@@ -1,0 +1,55 @@
+diff --git a/src/dxso/dxso_compiler.cpp b/src/dxso/dxso_compiler.cpp
+index 82c4511..48bcb52 100644
+--- a/src/dxso/dxso_compiler.cpp
++++ b/src/dxso/dxso_compiler.cpp
+@@ -701,6 +701,16 @@ namespace dxvk {
+         ? m_samplers[idx].color[type]
+         : m_samplers[idx].depth[type];
+ 
++#ifdef __APPLE__
++      if (depth) {
++        // BOZportable: SPIRV-Cross (MoltenVK) drops one of two variables aliasing a binding, so the shadow
++        // variant reuses the colour sampler and emitSample() does the depth compare itself.
++        sampler = m_samplers[idx].color[type];
++        sampler.emulatedDepth = true;
++        return;
++      }
++#endif
++
+       spv::Dim dimensionality;
+ 
+       const char* suffix = "_2d";
+@@ -3141,6 +3151,19 @@ void DxsoCompiler::emitControlFlowGenericLoop(
+ 
+     uint32_t val;
+ 
++    if (depthCompare && samplerInfo.emulatedDepth) {
++      // compare op is LESS_OR_EQUAL for D3D9 shadow samplers: 1.0 where ref <= stored depth
++      const uint32_t fType = m_module.defFloatType(32);
++      const uint32_t v4Type = m_module.defVectorType(fType, 4);
++      const uint32_t texel = explicitLod
++        ? m_module.opImageSampleExplicitLod(v4Type, sampledImage, coordinates.id, operands)
++        : m_module.opImageSampleImplicitLod(v4Type, sampledImage, coordinates.id, operands);
++      const uint32_t x = 0;
++      const uint32_t stored = m_module.opCompositeExtract(fType, texel, 1, &x);
++      const uint32_t pass = m_module.opFOrdLessThanEqual(m_module.defBoolType(), reference, stored);
++      return m_module.opSelect(resultType, pass, m_module.constf32(1.0f), m_module.constf32(0.0f));
++    }
++
+ 
+     if (depthCompare) {
+       if (explicitLod)
+diff --git a/src/dxso/dxso_compiler.h b/src/dxso/dxso_compiler.h
+index 917b47e..8d3ee0d 100644
+--- a/src/dxso/dxso_compiler.h
++++ b/src/dxso/dxso_compiler.h
+@@ -106,6 +106,9 @@ namespace dxvk {
+     uint32_t typeId = 0;
+ 
+     uint32_t imageTypeId = 0;
++
++    // macOS: the depth-compare variant aliases the colour one (MoltenVK cannot alias the binding); compare in the shader
++    bool emulatedDepth = false;
+   };
+ 
+   enum DxsoSamplerType : uint32_t {
