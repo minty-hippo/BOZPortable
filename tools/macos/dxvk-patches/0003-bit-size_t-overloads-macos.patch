@@ -1,0 +1,19 @@
+diff --git a/src/util/util_bit.h b/src/util/util_bit.h
+index 21ecfc0..2eda103 100644
+--- a/src/util/util_bit.h
++++ b/src/util/util_bit.h
+@@ -202,6 +202,14 @@ namespace dxvk::bit {
+     return hi ? lzcnt(hi) : lzcnt(lo) + 32u;
+     #endif
+   }
++#if defined(__APPLE__)
++  // macOS: size_t is unsigned long, a type distinct from uint64_t (unsigned long long), so calls with a size_t were
++  // ambiguous between the 32- and 64-bit overloads
++  inline uint32_t tzcnt(unsigned long n) { return tzcnt(uint64_t(n)); }
++  inline uint32_t bsf(unsigned long n) { return bsf(uint64_t(n)); }
++  inline uint32_t lzcnt(unsigned long n) { return lzcnt(uint64_t(n)); }
++#endif
++
+ 
+   template<typename T>
+   uint32_t pack(T& dst, uint32_t& shift, T src, uint32_t count) {
