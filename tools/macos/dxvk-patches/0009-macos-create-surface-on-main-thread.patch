@@ -1,0 +1,33 @@
+diff --git a/src/wsi/sdl3/wsi_platform_sdl3_funcs.h b/src/wsi/sdl3/wsi_platform_sdl3_funcs.h
+index 7115423..580edd8 100644
+--- a/src/wsi/sdl3/wsi_platform_sdl3_funcs.h
++++ b/src/wsi/sdl3/wsi_platform_sdl3_funcs.h
+@@ -19,4 +19,6 @@ SDL_PROC(bool, SDL_Vulkan_LoadLibrary, (const char*))
+ SDL_PROC(void, SDL_free, (void*))
+ SDL_PROC(bool, SDL_InitSubSystem, (SDL_InitFlags))
+ SDL_PROC(void, SDL_QuitSubSystem, (SDL_InitFlags))
++SDL_PROC(bool, SDL_IsMainThread, (void))
++SDL_PROC(bool, SDL_RunOnMainThread, (SDL_MainThreadCallback, void*, bool))
+ #undef SDL_PROC
+diff --git a/src/wsi/sdl3/wsi_window_sdl3.cpp b/src/wsi/sdl3/wsi_window_sdl3.cpp
+index 9891857..a41d586 100644
+--- a/src/wsi/sdl3/wsi_window_sdl3.cpp
++++ b/src/wsi/sdl3/wsi_window_sdl3.cpp
+@@ -168,6 +168,17 @@ namespace dxvk::wsi {
+           VkSurfaceKHR*             pSurface) {
+     SDL_Window* window = fromHwnd(hWindow);
+ 
++    // BOZportable: on macOS the Metal view behind the surface is an NSView, which AppKit only lets the main thread
++    // add to the window (made from another thread it never shows). Create it on the main thread.
++    if (!SDL_IsMainThread()) {
++      struct Args { Sdl3WsiDriver* self; SDL_Window* w; VkInstance i; VkSurfaceKHR* s; bool ok; } a = { this, window, instance, pSurface, false };
++      if (SDL_RunOnMainThread([](void* p) {
++            auto* x = static_cast<Args*>(p);
++            x->ok = x->self->SDL_Vulkan_CreateSurface(x->w, x->i, nullptr, x->s);
++          }, &a, true))
++        return a.ok ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
++    }
++
+     return SDL_Vulkan_CreateSurface(window, instance, nullptr, pSurface)
+       ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
