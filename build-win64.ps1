@@ -1,0 +1,152 @@
+#Requires -Version 5.1
+param(
+    [switch]$InstallVcpkgPackages,
+    [switch]$Clean
+)
+
+$ErrorActionPreference = "Stop"
+
+function Test-Tool {
+    param([string]$Name, [string[]]$ExtraDirs = @())
+    foreach ($dir in $ExtraDirs) {
+        $candidate = Join-Path $dir "$Name.exe"
+        if (Test-Path $candidate) {
+            $env:PATH = "$dir;$env:PATH"
+            return $candidate
+        }
+    }
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if ($cmd -and ($cmd.Source -notmatch "msys2|devkitPro")) { return $cmd.Source }
+    return $null
+}
+
+Write-Host "=== Checking Windows x64 build dependencies ===" -ForegroundColor Cyan
+
+# 1. Visual Studio / Windows SDK environment first (vcvars64.bat resets PATH)
+if (-not $env:INCLUDE -or -not $env:LIB) {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($vsPath) {
+            $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+            if (Test-Path $vcvars) {
+                Write-Host "[..] Importing MSVC/Windows SDK x64 environment from $vcvars" -ForegroundColor Yellow
+                & $env:ComSpec /c "`"$vcvars`" && set" | ForEach-Object {
+                    if ($_ -match "^([^=]+)=(.*)$") {
+                        [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], "Process")
+                    }
+                }
+            }
+        }
+    }
+}
+
+$missing = @()
+if (-not $env:INCLUDE -or -not $env:LIB) {
+    $missing += "Visual Studio 2022 C++ x64 / Windows SDK environment (run from x64 Native Tools prompt or install VS Build Tools)"
+} else {
+    Write-Host "[OK] MSVC/Windows SDK x64 environment loaded" -ForegroundColor Green
+}
+
+# 2. CMake, Ninja, clang-cl (prepend after vcvars64 so LLVM\bin stays on PATH)
+$cmake   = Test-Tool "cmake"    @(
+    "C:\Program Files\CMake\bin",
+    "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin",
+    "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
+)
+$ninja   = Test-Tool "ninja"    @(
+    "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja",
+    "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+)
+$clangCl = Test-Tool "clang-cl" @(
+    "C:\Program Files\LLVM\bin",
+    "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin",
+    "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin"
+)
+
+if (-not $cmake)   { $missing += "cmake (>= 3.24)" }   else { Write-Host "[OK] cmake:    $cmake" -ForegroundColor Green }
+if (-not $ninja)   { $missing += "ninja" }            else { Write-Host "[OK] ninja:    $ninja" -ForegroundColor Green }
+if (-not $clangCl) { $missing += "clang-cl (LLVM)" }  else { Write-Host "[OK] clang-cl: $clangCl" -ForegroundColor Green }
+
+# 3. vcpkg
+$vcpkgRoot = @($env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, "C:\vcpkg", "C:\src\vcpkg", "$env:USERPROFILE\vcpkg") |
+    Where-Object { $_ -and (Test-Path (Join-Path $_ "vcpkg.exe")) } |
+    Select-Object -First 1
+
+if (-not $vcpkgRoot) {
+    $vcpkgCmd = Get-Command "vcpkg" -ErrorAction SilentlyContinue
+    if ($vcpkgCmd) { $vcpkgRoot = Split-Path $vcpkgCmd.Source -Parent }
+}
+
+if (-not $vcpkgRoot) {
+    $missing += "vcpkg (set VCPKG_ROOT or install to C:\vcpkg)"
+} else {
+    $env:VCPKG_ROOT = $vcpkgRoot
+    $vcpkgExe = Join-Path $vcpkgRoot "vcpkg.exe"
+    $toolchain = Join-Path $vcpkgRoot "scripts\buildsystems\vcpkg.cmake"
+    Write-Host "[OK] vcpkg:    $vcpkgRoot" -ForegroundColor Green
+
+    # 4. Check/install x64-windows ports (manifest mode via vcpkg.json, or classic mode)
+    $manifest = Join-Path $PSScriptRoot "vcpkg.json"
+    if (Test-Path $manifest) {
+        Write-Host "[OK] vcpkg.json manifest found (CMake will provision sdl3, ffmpeg, libvpx for x64-windows)" -ForegroundColor Green
+    } else {
+        $prevEAP = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $installed = (& $vcpkgExe list 2>&1) | Out-String
+        $ErrorActionPreference = $prevEAP
+        $requiredPorts = @(
+            @{ Name = "sdl3";   Spec = "sdl3:x64-windows";                                      Pattern = "sdl3:x64-windows" },
+            @{ Name = "ffmpeg"; Spec = "ffmpeg[avcodec,avformat,swresample,swscale]:x64-windows"; Pattern = "ffmpeg:x64-windows" },
+            @{ Name = "libvpx"; Spec = "libvpx:x64-windows";                                    Pattern = "libvpx:x64-windows" }
+        )
+
+        $missingPorts = @()
+        foreach ($p in $requiredPorts) {
+            if ($installed -match [regex]::Escape($p.Pattern)) {
+                Write-Host "[OK] port:     $($p.Pattern)" -ForegroundColor Green
+            } else {
+                Write-Host "[!!] missing:  $($p.Spec)" -ForegroundColor Red
+                $missingPorts += $p.Spec
+            }
+        }
+
+        if ($missingPorts.Count -gt 0) {
+            if ($InstallVcpkgPackages) {
+                Write-Host "Installing missing vcpkg packages..." -ForegroundColor Yellow
+                & $vcpkgExe install $missingPorts
+                if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed." }
+            } else {
+                $missing += "vcpkg ports ($($missingPorts -join ', ')) -- re-run with -InstallVcpkgPackages"
+            }
+        }
+    }
+}
+
+if ($missing.Count -gt 0) {
+    Write-Host "`nMissing prerequisites:" -ForegroundColor Red
+    $missing | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
+    exit 1
+}
+
+# 5. Configure & Build win-x64 preset
+if ($Clean -and (Test-Path "build\win-x64")) {
+    Remove-Item -Recurse -Force "build\win-x64"
+}
+
+# Native tools write warnings to stderr; with "Stop" PowerShell would abort on the first one (for example when
+# the output is redirected). Run them with "Continue" and keep a copy of everything in build.log.
+$ErrorActionPreference = "Continue"
+$log = Join-Path $PSScriptRoot "build.log"
+
+Write-Host "`n=== Configuring win-x64 preset ===" -ForegroundColor Cyan
+& cmake --preset win-x64 -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DCMAKE_MAKE_PROGRAM="$ninja" 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+$rc = $LASTEXITCODE
+if ($rc -ne 0) { Write-Host "Configure failed ($rc); see $log" -ForegroundColor Red; exit $rc }
+
+Write-Host "`n=== Building win-x64 preset ===" -ForegroundColor Cyan
+& cmake --build --preset win-x64 -- -k 0 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log -Append
+$rc = $LASTEXITCODE
+if ($rc -ne 0) { Write-Host "Build failed ($rc); errors are in $log (search for 'error:')" -ForegroundColor Red }
+else { Write-Host "Build OK: build\win-x64\BO1Zombies.exe" -ForegroundColor Green }
+exit $rc

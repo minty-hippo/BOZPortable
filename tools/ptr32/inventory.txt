@@ -1,0 +1,131 @@
+    97  other
+    22  stub-header noise (D3D)
+     4  pointer truncation
+
+by directory (truncation + layout):
+     5  src/gfx_d3d
+
+all errors:
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1523: expected ';' after expression
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1523: use of undeclared identifier 'SECURITY_ATTRIBUTES'; did you mean '_SC_FILE_ATTRIBUTES'?
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1523: use of undeclared identifier 'secAttr'
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1526: use of undeclared identifier 'SECURITY_ATTRIBUTES'; did you mean '_SC_FILE_ATTRIBUTES'?
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1526: use of undeclared identifier 'secAttr'
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1527: use of undeclared identifier 'secAttr'
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1528: use of undeclared identifier 'secAttr'
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1571: use of undeclared identifier 'secAttr'
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1789: expected ';' after expression
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1789: use of undeclared identifier 'SECURITY_ATTRIBUTES'; did you mean '_SC_FILE_ATTRIBUTES'?
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1789: use of undeclared identifier 'secAttr'
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1791: use of undeclared identifier 'SECURITY_ATTRIBUTES'; did you mean '_SC_FILE_ATTRIBUTES'?
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1791: use of undeclared identifier 'secAttr'
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1792: use of undeclared identifier 'secAttr'
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1793: use of undeclared identifier 'secAttr'
+src/CubeMapGenLib/CCubeMapProcessor.cpp:1823: use of undeclared identifier 'secAttr'
+src/client/cl_compositing.cpp:28: no matching function for call to 'R_StreamAlloc_SetupTempImage'
+src/gfx_d3d/r_bsp_load_obj.cpp:755: no matching function for call to 'Image_Generate2D'
+src/gfx_d3d/r_bsp_load_obj.cpp:865: no matching function for call to 'Image_Generate2D'
+src/gfx_d3d/r_bsp_load_obj.cpp:906: no matching function for call to 'Image_Generate2D'
+src/gfx_d3d/r_cinematic.cpp:368: no matching function for call to 'Image_Setup'
+src/gfx_d3d/r_cinematic.cpp:377: no matching function for call to 'RB_Resource_CreateTexture'
+src/gfx_d3d/r_image.cpp:375: assigning to '_D3DPOOL' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_image.cpp:411: assigning to '_D3DPOOL' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_image.cpp:415: assigning to '_D3DPOOL' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_image.cpp:516: assigning to '_D3DPOOL' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_image.cpp:586: assigning to '_D3DPOOL' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_image.cpp:941: no matching function for call to 'Image_Register_FastFile'
+src/gfx_d3d/r_image_load_obj.cpp:63: no matching function for call to 'Image_LoadBitmap'
+src/gfx_d3d/r_image_load_obj.cpp:66: no matching function for call to 'Image_LoadBitmap'
+src/gfx_d3d/r_image_load_obj.cpp:69: no matching function for call to 'Image_LoadBitmap'
+src/gfx_d3d/r_image_load_obj.cpp:72: no matching function for call to 'Image_LoadBitmap'
+src/gfx_d3d/r_image_load_obj.cpp:75: no matching function for call to 'Image_LoadBitmap'
+src/gfx_d3d/r_image_load_obj.cpp:78: no matching function for call to 'Image_LoadWavelet'
+src/gfx_d3d/r_image_load_obj.cpp:81: no matching function for call to 'Image_LoadWavelet'
+src/gfx_d3d/r_image_load_obj.cpp:84: no matching function for call to 'Image_LoadWavelet'
+src/gfx_d3d/r_image_load_obj.cpp:87: no matching function for call to 'Image_LoadWavelet'
+src/gfx_d3d/r_image_load_obj.cpp:90: no matching function for call to 'Image_LoadWavelet'
+src/gfx_d3d/r_image_load_obj.cpp:93: no matching function for call to 'Image_LoadDxtc'
+src/gfx_d3d/r_image_load_obj.cpp:96: no matching function for call to 'Image_LoadDxtc'
+src/gfx_d3d/r_image_load_obj.cpp:99: no matching function for call to 'Image_LoadDxtc'
+src/gfx_d3d/r_image_load_obj.cpp:102: no matching function for call to 'Image_LoadDxtc'
+src/gfx_d3d/r_image_load_obj.cpp:370: no matching function for call to 'Image_UploadData'
+src/gfx_d3d/r_image_load_obj.cpp:905: no matching function for call to 'Image_UploadData'
+src/gfx_d3d/r_image_load_obj.cpp:992: no matching function for call to 'Image_Generate2D'
+src/gfx_d3d/r_image_load_obj.cpp:1000: no matching function for call to 'Image_Generate2D'
+src/gfx_d3d/r_image_load_obj.cpp:1008: no matching function for call to 'Image_Generate2D'
+src/gfx_d3d/r_image_load_obj.cpp:1018: no matching function for call to 'Image_Generate2D'
+src/gfx_d3d/r_image_load_obj.cpp:1051: no matching function for call to 'Image_Generate2D'
+src/gfx_d3d/r_image_load_obj.cpp:1114: no matching function for call to 'Image_SetupAndLoad'
+src/gfx_d3d/r_jpeg.cpp:121: assigning to '_D3DFORMAT' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_mapkit_render.cpp:210: no matching function for call to 'Image_Generate2D'
+src/gfx_d3d/r_mapkit_render.cpp:212: no matching function for call to 'Image_Generate2D'
+src/gfx_d3d/r_material_load_obj.cpp:2608: no matching function for call to 'memcpy'
+src/gfx_d3d/r_material_load_obj.cpp:2695: cast to 'const char *' from smaller integer type 'HRESULT' (aka 'int') [-Werror,-Wint-to-pointer-cast]
+src/gfx_d3d/r_material_load_obj.cpp:2700: cast to 'char *' from smaller integer type 'HRESULT' (aka 'int') [-Werror,-Wint-to-pointer-cast]
+src/gfx_d3d/r_material_load_obj.cpp:3330: cast to 'unsigned char *' from smaller integer type 'HRESULT' (aka 'int') [-Werror,-Wint-to-pointer-cast]
+src/gfx_d3d/r_material_load_obj.cpp:3389: no matching function for call to 'Material_CacheShader'
+src/gfx_d3d/r_material_load_obj.cpp:3498: cast to '_D3DXSHADER_CONSTANTTABLE *' from smaller integer type 'HRESULT' (aka 'int') [-Werror,-Wint-to-pointer-cast]
+src/gfx_d3d/r_material_load_obj.cpp:5244: no matching function for call to 'memcpy'
+src/gfx_d3d/r_model_lighting.cpp:1071: no matching function for call to 'Image_SetupAndLoad'
+src/gfx_d3d/r_outdoor.cpp:132: no matching function for call to 'Image_Generate2D'
+src/gfx_d3d/r_reflection_probe.cpp:394: assigning to '_D3DFORMAT' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_rendertarget.cpp:66: no matching function for call to 'R_IsDepthStencilFormatOk'
+src/gfx_d3d/r_rendertarget.cpp:100: no matching function for call to 'R_InitFullscreenRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:107: no matching function for call to 'R_InitFullscreenRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:114: no matching function for call to 'R_InitFullscreenRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:129: no matching function for call to 'R_InitFullscreenRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:196: no matching function for call to 'R_InitFullscreenRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:203: no matching function for call to 'R_InitFullscreenRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:210: no matching function for call to 'R_InitFullscreenRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:217: no matching function for call to 'R_InitFullscreenRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:224: no matching function for call to 'R_InitFullscreenRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:231: no matching function for call to 'R_InitFullscreenRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:524: no matching function for call to 'R_InitRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:674: no matching function for call to 'R_DescribeFormat'
+src/gfx_d3d/r_rendertarget.cpp:690: no matching function for call to 'R_InitFullscreenRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:702: no matching function for call to 'R_DescribeFormat'
+src/gfx_d3d/r_rendertarget.cpp:885: assigning to '_D3DFORMAT' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_rendertarget.cpp:1015: unknown type name 'NVDX_ObjectHandle__'
+src/gfx_d3d/r_rendertarget.cpp:1032: assigning to '_D3DPOOL' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_rendertarget.cpp:1176: no matching function for call to 'R_InitSizedRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:1273: no matching function for call to 'R_InitSizedRenderTargetImage'
+src/gfx_d3d/r_rendertarget.cpp:1282: no matching function for call to 'R_InitSizedRenderTargetImage'
+src/gfx_d3d/r_state.cpp:81: cannot initialize an array element of type 'const _D3DTEXTUREFILTERTYPE' with an rvalue of type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_state.cpp:82: cannot initialize an array element of type 'const _D3DTEXTUREFILTERTYPE' with an rvalue of type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_state.cpp:83: cannot initialize an array element of type 'const _D3DTEXTUREFILTERTYPE' with an rvalue of type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_state.cpp:84: cannot initialize an array element of type 'const _D3DTEXTUREFILTERTYPE' with an rvalue of type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_state.cpp:1062: assigning to '_D3DFORMAT' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/r_texturemem.cpp:22: incompatible function pointer types assigning to 'HRESULT (*)(_GUID *, void **, const _GUID *, int *)' (aka 'int (*)(_GUID *, void **, const _GUID *, int *)') from 'HRESULT (*)(_GUID *, void **, const _GUID *, IUnknown *)' (aka 'int (*)(_GUID *, void **, const _GUID *, IUnknown *)')
+src/gfx_d3d/r_texturemem.h:8: unknown type name 'IUnknown'
+src/gfx_d3d/r_water.cpp:31: no matching function for call to 'GenerateMipMaps'
+src/gfx_d3d/r_water.cpp:330: no matching function for call to 'Image_UploadData'
+src/gfx_d3d/r_water.cpp:336: no matching function for call to 'Image_UploadData'
+src/gfx_d3d/rb_draw3d.cpp:596: cannot initialize a variable of type '_D3DPOOL' with an rvalue of type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/rb_draw3d.cpp:616: assigning to '_D3DPOOL' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/gfx_d3d/rb_draw3d.cpp:782: use of undeclared identifier 'D3DPERF_BeginEvent'
+src/gfx_d3d/rb_resource.cpp:293: assigning to '_D3DCUBEMAP_FACES' from incompatible type '(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)'
+src/linux/dxshim/../d3dx9.h:14: definition of type 'D3DXIMAGE_FILEFORMAT' conflicts with typedef of the same name
+src/linux/dxshim/../d3dx9.h:26: redefinition of 'ID3DXBuffer'
+src/linux/dxshim/../d3dx9.h:60: redefinition of 'ID3DXConstantTable'
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::CheckDeviceFormat<unsigned int &, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), unsigned int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), (unnamed enum at tools/ptr32/stub/d3d9.h:28:1)>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::CreateIndexBuffer<int &, unsigned int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), Ptr32<IDirect3DIndexBuffer9> *&, int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::CreateIndexBuffer<unsigned int &, unsigned int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), IDirect3DIndexBuffer9 **&, int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::CreateTexture<int &, int &, int, int, _D3DFORMAT, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), IDirect3DTexture9 **, long>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::CreateTexture<int &, int &, unsigned int, int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), IDirect3DTexture9 **, int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::CreateTexture<int &, int &, unsigned int, unsigned int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), IDirect3DTexture9 **, int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::CreateVertexBuffer<int &, unsigned int, int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), IDirect3DVertexBuffer9 **&, int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::CreateVertexBuffer<int &, unsigned int, int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), IDirect3DVertexBuffer9 **, int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::CreateVertexBuffer<int &, unsigned int, int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), Ptr32<IDirect3DVertexBuffer9> *&, int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::CreateVertexBuffer<unsigned int, int, int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), IDirect3DVertexBuffer9 **, int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::DrawPrimitive<(unnamed enum at tools/ptr32/stub/d3d9.h:28:1), int, int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::GetData<long, int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1)>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::GetData<unsigned int *, int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1)>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::Issue<(unnamed enum at tools/ptr32/stub/d3d9.h:28:1)>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::SetRenderState<(unnamed enum at tools/ptr32/stub/d3d9.h:28:1), int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::SetRenderState<(unnamed enum at tools/ptr32/stub/d3d9.h:28:1), unsigned int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::SetSamplerState<int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), unsigned int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::SetSamplerState<unsigned int &, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::SetSamplerState<unsigned int &, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), unsigned char>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::SetSamplerState<unsigned int &, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1), unsigned int>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::StretchRect<IDirect3DSurface9 *&, int, IDirect3DSurface9 *&, int, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1)>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage
+tools/ptr32/stub/d3d9.h:75: function 'IUnknown::StretchRect<IDirect3DSurface9 *&, long, IDirect3DSurface9 *&, long, (unnamed enum at tools/ptr32/stub/d3d9.h:28:1)>' is used but not defined in this translation unit, and cannot be defined in any other translation unit because its type does not have linkage

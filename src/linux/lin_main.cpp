@@ -1,0 +1,188 @@
+#include "lin_local.h"
+#include "lin_lobby.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <signal.h>
+
+extern void Com_Init(char* commandLine);
+extern void Com_Frame();
+extern void Com_Quit_f();
+
+SDL_Window* g_sdlWindow     = nullptr;
+bool        g_windowFocused = true;
+bool        g_quitRequested = false;
+
+static uint64_t g_startTicks = 0;
+
+static void Lin_SignalHandler(int sig) {
+    fprintf(stderr, "\n[BO1Zombies] Caught signal %d, requesting clean shutdown...\n", sig);
+    g_quitRequested = true;
+}
+
+int Sys_Milliseconds() {
+    if (g_startTicks == 0) {
+        g_startTicks = SDL_GetTicks();
+    }
+    return static_cast<int>(SDL_GetTicks() - g_startTicks);
+}
+
+bool Lin_CreateWindow(const char* title, int width, int height, bool fullscreen) {
+    if (g_sdlWindow) {
+        Lin_DestroyWindow();
+    }
+
+    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+    if (fullscreen) {
+        flags |= SDL_WINDOW_FULLSCREEN;
+    }
+
+    g_sdlWindow = SDL_CreateWindow(title ? title : "Call of Duty: Black Ops Zombies",
+                                   width > 0 ? width : 1280,
+                                   height > 0 ? height : 720,
+                                   flags);
+    if (!g_sdlWindow) {
+        fprintf(stderr, "[SDL3] SDL_CreateWindow failed: %s\n", SDL_GetError());
+        return false;
+    }
+
+    SDL_StartTextInput(g_sdlWindow);
+    return true;
+}
+
+void Lin_DestroyWindow() {
+    if (g_sdlWindow) {
+        SDL_StopTextInput(g_sdlWindow);
+        SDL_DestroyWindow(g_sdlWindow);
+        g_sdlWindow = nullptr;
+    }
+}
+
+void* Lin_GetDXVKWindowHandle() {
+    return reinterpret_cast<void*>(g_sdlWindow);
+}
+
+void Lin_GetDrawableSize(int* outWidth, int* outHeight) {
+    int w = 1280, h = 720;
+    if (g_sdlWindow) {
+        SDL_GetWindowSizeInPixels(g_sdlWindow, &w, &h);
+    }
+    if (outWidth)  *outWidth  = w;
+    if (outHeight) *outHeight = h;
+}
+
+void Lin_GetDesktopResolution(int* outWidth, int* outHeight, float* outRefreshHz) {
+    int   w  = 1920;
+    int   h  = 1080;
+    float hz = 60.0f;
+
+    SDL_DisplayID display = g_sdlWindow
+        ? SDL_GetDisplayForWindow(g_sdlWindow)
+        : SDL_GetPrimaryDisplay();
+
+    if (display != 0) {
+        const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(display);
+        if (mode) {
+            w  = mode->w;
+            h  = mode->h;
+            hz = mode->refresh_rate;
+        }
+    }
+
+    if (outWidth)     *outWidth     = w;
+    if (outHeight)    *outHeight    = h;
+    if (outRefreshHz) *outRefreshHz = hz;
+}
+
+extern "C" void Lin_GetDesktopSize(int* outW, int* outH) {
+    int w = 1920, h = 1080;
+    float hz = 60.0f;
+    Lin_GetDesktopResolution(&w, &h, &hz);
+    if (outW) *outW = (w > 0) ? w : 1920;
+    if (outH) *outH = (h > 0) ? h : 1080;
+}
+
+extern "C" void Lin_GetWindowClientSize(int* outW, int* outH) {
+    int w = 1280, h = 720;
+    if (g_sdlWindow) {
+        SDL_GetWindowSize(g_sdlWindow, &w, &h);
+    }
+    if (outW) *outW = (w > 0) ? w : 1280;
+    if (outH) *outH = (h > 0) ? h : 720;
+}
+
+int main(int argc, char** argv) {
+    signal(SIGINT,  Lin_SignalHandler);
+    signal(SIGTERM, Lin_SignalHandler);
+
+    setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
+        fprintf(stderr, "[SDL3] SDL_Init failed: %s\n", SDL_GetError());
+        return EXIT_FAILURE;
+    }
+
+    {
+        // BOZportable: first run without the launcher - import the retail game files if the game folder lacks them
+        std::string gameDir;
+        for (int i = 1; i + 1 < argc; ++i)
+            if (!strcmp(argv[i], "fs_b"))
+                gameDir = argv[i + 1];
+        if (gameDir.empty())
+            if (const char *base = SDL_GetBasePath())
+                gameDir = base;
+        extern bool BO1_FirstRunSetup(const char *gameDir);
+        if (!BO1_FirstRunSetup(gameDir.c_str()))
+            return EXIT_SUCCESS;
+    }
+
+    g_startTicks = SDL_GetTicks();
+    Lin_InitInput();
+
+    extern void __cdecl Sys_InitMainThread();
+    extern void __cdecl PMem_Init();
+    extern void __cdecl track_init();
+    extern void __cdecl Com_InitParse();
+    extern void __cdecl Dvar_Init();
+    extern void __cdecl InitTiming();
+
+    Sys_InitMainThread();
+    PMem_Init();
+    track_init();
+    Com_InitParse();
+    Dvar_Init();
+    InitTiming();
+    Sys_Milliseconds();
+
+    std::string cmdline;
+    bool hasZombiesFlag = false;
+    for (int i = 1; i < argc; ++i) {
+        if (strstr(argv[i], "bo1_zombies") != nullptr) {
+            hasZombiesFlag = true;
+        }
+        if (i > 1) cmdline += ' ';
+        bool hasSpace = (strchr(argv[i], ' ') != nullptr);
+        if (hasSpace) cmdline += '"';
+        cmdline += argv[i];
+        if (hasSpace) cmdline += '"';
+    }
+    if (!hasZombiesFlag) {
+        cmdline = cmdline.empty() ? "+set bo1_zombies 1" : ("+set bo1_zombies 1 " + cmdline);
+    }
+
+    Com_Init(cmdline.data());
+
+    while (!g_quitRequested) {
+        Lin_PumpEvents();
+        Lin_LobbyFrame();
+        Com_Frame();
+    }
+
+    Com_Quit_f();
+    Lin_ShutdownInput();
+    Lin_DestroyWindow();
+    SDL_Quit();
+    return EXIT_SUCCESS;
+}

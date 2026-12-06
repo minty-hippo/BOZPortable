@@ -1,0 +1,89 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "win-x86",
+      "displayName": "Windows x86 (retail-layout reference, needs June 2010 DXSDK)",
+      "inherits": "base",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "Win32",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "win-x64",
+      "displayName": "Windows x64 (clang-cl + vcpkg: sdl3, ffmpeg, libvpx)",
+      "inherits": "base",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang-cl",
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "CMAKE_LINKER_TYPE": "MSVC",
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_TARGET_TRIPLET": "x64-windows"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "linux-i686",
+      "displayName": "Linux i686 (32-bit, current playable build)",
+      "inherits": "base",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "DXVK_ROOT": "/opt/bo1z-deps-i686",
+        "SDL3_DIR": "/opt/bo1z-deps-i686/lib32/cmake/SDL3"
+      }
+    },
+    {
+      "name": "linux-x64",
+      "displayName": "Linux x86_64 (Ptr32 arena)",
+      "inherits": "base",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "DXVK_ROOT": "/opt/bo1z-deps-x64"
+      }
+    },
+    {
+      "name": "macos-x86_64",
+      "displayName": "macOS x86_64 (Intel / Rosetta 2)",
+      "inherits": "base",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_OSX_ARCHITECTURES": "x86_64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0",
+        "DXVK_ROOT": "${sourceDir}/deps/macos-x86_64"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
+    },
+    {
+      "name": "macos-arm64",
+      "displayName": "macOS arm64 (Apple Silicon, needs third_party/sse2neon)",
+      "inherits": "base",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.0",
+        "DXVK_ROOT": "${sourceDir}/deps/macos-arm64"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "win-x86", "configurePreset": "win-x86", "configuration": "Release" },
+    { "name": "win-x64", "configurePreset": "win-x64" },
+    { "name": "linux-i686", "configurePreset": "linux-i686" },
+    { "name": "linux-x64", "configurePreset": "linux-x64" },
+    { "name": "macos-x86_64", "configurePreset": "macos-x86_64" },
+    { "name": "macos-arm64", "configurePreset": "macos-arm64" }
+  ]
+}

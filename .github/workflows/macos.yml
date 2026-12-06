@@ -1,0 +1,70 @@
+name: macOS build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  DXVK_TAG: "v2.6.1"
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          # Intel Macs: re-enable when needed
+          # - arch: x86_64
+          #   runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Homebrew dependencies
+        run: |
+          brew install cmake ninja meson pkg-config glslang molten-vk vulkan-loader vulkan-headers sdl3 ffmpeg libvpx
+      - name: sse2neon (arm64 only)
+        if: matrix.arch == 'arm64'
+        run: |
+          mkdir -p third_party/sse2neon
+          curl -fsSL https://raw.githubusercontent.com/DLTcollab/sse2neon/master/sse2neon.h -o third_party/sse2neon/sse2neon.h
+      - name: Build DXVK-Native (d3d9 only, SDL3 WSI, MoltenVK)
+        run: |
+          # DXVK upstream does not officially support MoltenVK. The patches in tools/macos/dxvk-patches/
+          # (empty for now) are where MoltenVK workarounds go; see docs/PORT64.md "macOS renderer".
+          git clone --depth 1 --recursive --branch "${{ env.DXVK_TAG }}" https://github.com/doitsujin/dxvk.git /tmp/dxvk
+          for p in tools/macos/dxvk-patches/*.patch; do [ -f "$p" ] && git -C /tmp/dxvk apply "$GITHUB_WORKSPACE/$p"; done
+          meson setup /tmp/dxvk-build /tmp/dxvk --buildtype release --prefix "$GITHUB_WORKSPACE/deps/macos-${{ matrix.arch }}" \
+            -Denable_d3d9=true -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false \
+            -Ddxvk_native_wsi=sdl3
+          meson compile -C /tmp/dxvk-build
+          meson install -C /tmp/dxvk-build
+          cp -R /tmp/dxvk/include/native "deps/macos-${{ matrix.arch }}/include/"
+      - name: Configure and build
+        run: |
+          cmake --preset macos-${{ matrix.arch }} -DCMAKE_PREFIX_PATH="$(brew --prefix)"
+          cmake --build --preset macos-${{ matrix.arch }} -- -k 0
+      - name: Stage macOS portable folder
+        if: success()
+        run: |
+          STAGE="stage/BO1Zombies-Portable-macOS-${{ matrix.arch }}"
+          mkdir -p "$STAGE/lib"
+          cp build/macos-${{ matrix.arch }}/BO1Zombies "$STAGE/"
+          cp -P deps/macos-${{ matrix.arch }}/lib/libdxvk_d3d9*.dylib "$STAGE/lib/"
+          cp -P "$(brew --prefix molten-vk)"/lib/libMoltenVK.dylib "$STAGE/lib/"
+          cp -P "$(brew --prefix sdl3)"/lib/libSDL3*.dylib "$STAGE/lib/"
+          [ -d mods ] && cp -r mods "$STAGE/mods"
+          [ -d data/main ] && mkdir -p "$STAGE/main" && cp -r data/main/. "$STAGE/main/"
+          cp Play.command "$STAGE/" && chmod +x "$STAGE/Play.command" "$STAGE/BO1Zombies"
+          (cd stage && zip -r --symlinks "$GITHUB_WORKSPACE/BO1Zombies-Portable-macOS-${{ matrix.arch }}.zip" "BO1Zombies-Portable-macOS-${{ matrix.arch }}")
+      - uses: actions/upload-artifact@v7
+        if: success()
+        with:
+          name: BO1Zombies-Portable-macOS-${{ matrix.arch }}.zip
+          path: BO1Zombies-Portable-macOS-${{ matrix.arch }}.zip
+          archive: false
+

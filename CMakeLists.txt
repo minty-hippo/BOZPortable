@@ -1,0 +1,376 @@
+cmake_minimum_required(VERSION 3.24)
+project(BO1Zombies LANGUAGES C CXX)
+
+set(BIN_NAME "BO1Zombies")
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# ----- Target architecture -----
+# 32-bit x86 builds are the reference (retail layout, Ptr32<T> == T*).
+# 64-bit builds (Windows x64, Linux x86_64, macOS x86_64/arm64) turn on the Ptr32 arena model,
+# see src/portable/ptr32.h and docs/PORT64.md.
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(BO1Z_64BIT ON)
+else()
+    set(BO1Z_64BIT OFF)
+endif()
+message(STATUS "BO1Zombies: ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}, 64-bit=${BO1Z_64BIT}")
+
+set(SRC_DIR   "${CMAKE_CURRENT_SOURCE_DIR}/src")
+set(TL_DIR    "${CMAKE_CURRENT_SOURCE_DIR}/tl")
+set(DW_DIR    "${CMAKE_CURRENT_SOURCE_DIR}/DemonWare")
+set(IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
+
+include(cmake_files.cmake)
+
+# Ptr32 arena (no-op on 32-bit, but always compiled so the header stays honest)
+target_sources(BO1Zombies PRIVATE "${SRC_DIR}/portable/arena.cpp")
+
+# ----- Common Preprocessor Defines -----
+target_compile_definitions(BO1Zombies PUBLIC
+    BO1_MP
+    $<$<CONFIG:Debug>:_DEBUG>
+    $<$<CONFIG:Debug>:TRACY_ENABLE>
+    $<$<CONFIG:Debug>:TRACY_ON_DEMAND>
+    $<$<CONFIG:Release>:NDEBUG>
+)
+
+# ----- Common Include Directories -----
+target_include_directories(BO1Zombies PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${SRC_DIR}"
+    "${SRC_DIR}/libs"
+    "${SRC_DIR}/libs/libtomcrypt-1.17/src/headers"
+    "${SRC_DIR}/libs/libtommath-1.0"
+)
+
+# ==============================================================================
+# WINDOWS (MSVC x86) - Preserves upstream build behavior
+# ==============================================================================
+if(WIN32 AND NOT BO1Z_64BIT)
+    set_source_files_properties(
+        "${SRC_DIR}/physics/phys_gjk.cpp"
+        PROPERTIES COMPILE_OPTIONS "/arch:IA32"
+    )
+
+    target_compile_definitions(BO1Zombies PUBLIC
+        WIN32
+        _CONSOLE
+        _CRT_SECURE_NO_WARNINGS
+        _WINSOCK_NO_DEPRECATED_NO_WARNINGS
+    )
+
+    set(DXSDK_DIR "C:/Program Files (x86)/Microsoft DirectX SDK (June 2010)" CACHE PATH "June 2010 DirectX SDK root")
+    target_include_directories(BO1Zombies PUBLIC
+        "${DXSDK_DIR}/Include"
+        "${SRC_DIR}/libs/libvpx-1.5.0/include"
+    )
+
+    target_link_directories(BO1Zombies PUBLIC
+        "${DXSDK_DIR}/Lib/x86"
+        "${SRC_DIR}/libs/libvpx-1.5.0"
+        "${SRC_DIR}/steam/redistributable_bin"
+        "${SRC_DIR}/binklib"
+        "${SRC_DIR}/nvapi"
+    )
+
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /MT /O2 /MP /W3 ${MSVC_WARNING_DISABLES} /permissive")
+    set(CMAKE_CXX_FLAGS_DEBUG   "${CMAKE_CXX_FLAGS_DEBUG} /MTd /Od /MP /W3 ${MSVC_WARNING_DISABLES} /permissive")
+
+    if(MSVC AND NOT MSVC_VERSION VERSION_LESS 142)
+        target_link_options(BO1Zombies PRIVATE $<$<CONFIG:Debug>:/INCREMENTAL>)
+        target_compile_options(BO1Zombies PRIVATE $<$<CONFIG:Debug>:/ZI>)
+        set(CMAKE_CXX_FLAGS_DEBUG           "${CMAKE_CXX_FLAGS_DEBUG} /SAFESEH:NO")
+        set(CMAKE_EXE_LINKER_FLAGS_DEBUG    "${CMAKE_EXE_LINKER_FLAGS_DEBUG} /SAFESEH:NO")
+        set(CMAKE_SHARED_LINKER_FLAGS_DEBUG "${CMAKE_SHARED_LINKER_FLAGS_DEBUG} /SAFESEH:NO")
+        set(CMAKE_MODULE_LINKER_FLAGS_DEBUG "${CMAKE_MODULE_LINKER_FLAGS_DEBUG} /SAFESEH:NO")
+    endif()
+
+    target_link_libraries(BO1Zombies PUBLIC
+        steam_api.lib binkw32.lib nvapi.lib d3d9.lib ws2_32.lib
+        dxguid.lib dsound.lib winmm.lib xinput.lib xapobase.lib
+        dxerr.lib libvpx.lib legacy_stdio_definitions.lib
+        $<$<CONFIG:Debug>:d3dx9d.lib>
+        $<$<CONFIG:Release>:d3dx9.lib>
+    )
+
+    target_link_options(BO1Zombies PRIVATE /machine:x86 /DYNAMICBASE:NO /LARGEADDRESSAWARE /DEBUG)
+    set_target_properties(BO1Zombies PROPERTIES
+        WIN32_EXECUTABLE TRUE
+        VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
+    )
+
+    file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}" BO1_SOURCE_DIR_NATIVE)
+    target_compile_options(BO1Zombies PRIVATE "/d1trimfile:${BO1_SOURCE_DIR_NATIVE}")
+    target_link_options(BO1Zombies PRIVATE "/PDBALTPATH:%_PDB%")
+
+
+# ==============================================================================
+# WINDOWS x64 (MSVC or clang-cl) - native Win32 layer + D3D9, Ptr32 arena
+#   Deps (vcpkg, x64-windows-static-md): sdl3 ffmpeg[avcodec,avformat,swresample,swscale] libvpx
+#   No DirectX SDK needed: d3d9.h/d3d9.lib ship with the Windows SDK; D3DX is replaced by
+#   src/linux/dxshim (math + DXErr), Bink by FFmpeg, Steam/NvAPI by stubs.
+# ==============================================================================
+elseif(WIN32 AND BO1Z_64BIT)
+    find_package(SDL3 CONFIG REQUIRED)
+    find_package(FFMPEG REQUIRED)            # vcpkg's FindFFMPEG wrapper
+    find_package(unofficial-libvpx CONFIG)   # vcpkg port name; falls back to pkg-config below
+    if(NOT unofficial-libvpx_FOUND)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(VPX REQUIRED IMPORTED_TARGET vpx)
+        set(BO1Z_VPX PkgConfig::VPX)
+    else()
+        set(BO1Z_VPX unofficial::libvpx::libvpx)
+    endif()
+
+    get_target_property(ALL_SRCS BO1Zombies SOURCES)
+    set(WIN64_FILTERED_SRCS "")
+    foreach(src_file ${ALL_SRCS})
+        # 32-bit-only binaries: binkw32, nvapi, steam_api; XAudio2 2.7 is DXSDK-only (SDL3 audio instead)
+        if(src_file MATCHES "/(nvapi|binklib)/" OR src_file MATCHES "snd_driver_xaudio2" OR src_file MATCHES "win32/win_steam\\.cpp")
+            continue()
+        endif()
+        list(APPEND WIN64_FILTERED_SRCS "${src_file}")
+    endforeach()
+    set_target_properties(BO1Zombies PROPERTIES SOURCES "${WIN64_FILTERED_SRCS}")
+
+    target_sources(BO1Zombies PRIVATE
+        "${SRC_DIR}/linux/lin_audio.cpp"
+        "${SRC_DIR}/linux/lin_bink.cpp"
+        "${SRC_DIR}/linux/lin_lobby.cpp"
+        "${SRC_DIR}/linux/lin_overlay.cpp"
+        "${SRC_DIR}/linux/lin_stubs.cpp"
+        "${SRC_DIR}/win32/win_sdl_gamepad.cpp"
+        "${SRC_DIR}/gfx_d3d/rb_padglyphs.cpp"
+        "${SRC_DIR}/gfx_d3d/r_vulkan.cpp"
+        "${SRC_DIR}/gfx_d3d/r_vulkan_sm3.cpp"
+        "${IMGUI_DIR}/imgui.cpp"
+        "${IMGUI_DIR}/imgui_draw.cpp"
+        "${IMGUI_DIR}/imgui_tables.cpp"
+        "${IMGUI_DIR}/imgui_widgets.cpp"
+        "${IMGUI_DIR}/backends/imgui_impl_win32.cpp"
+        "${IMGUI_DIR}/backends/imgui_impl_dx9.cpp"
+    )
+
+    find_package(Vulkan QUIET)
+    if(Vulkan_FOUND)
+        message(STATUS "BO1Zombies: Experimental Vulkan backend enabled (${Vulkan_LIBRARIES})")
+        target_compile_definitions(BO1Zombies PUBLIC BO1Z_HAS_VULKAN=1)
+        target_sources(BO1Zombies PRIVATE "${IMGUI_DIR}/backends/imgui_impl_vulkan.cpp")
+        target_include_directories(BO1Zombies PRIVATE ${Vulkan_INCLUDE_DIRS})
+        target_link_libraries(BO1Zombies PUBLIC ${Vulkan_LIBRARIES})
+        if(DEFINED ENV{VULKAN_SDK} AND EXISTS "$ENV{VULKAN_SDK}/Lib/shaderc_shared.lib")
+            target_link_libraries(BO1Zombies PUBLIC "$ENV{VULKAN_SDK}/Lib/shaderc_shared.lib")
+            if(EXISTS "$ENV{VULKAN_SDK}/Bin/shaderc_shared.dll")
+                add_custom_command(TARGET BO1Zombies POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$ENV{VULKAN_SDK}/Bin/shaderc_shared.dll"
+                    "$<TARGET_FILE_DIR:BO1Zombies>/shaderc_shared.dll"
+                    COMMENT "Copying shaderc_shared.dll for Vulkan SPIR-V shader compiler"
+                )
+            endif()
+        endif()
+        if(EXISTS "${CMAKE_SOURCE_DIR}/third_party/xess/lib/libxess.lib")
+            message(STATUS "BO1Zombies: Intel XeSS Vulkan SDK enabled")
+            target_compile_definitions(BO1Zombies PUBLIC BO1Z_HAS_XESS=1)
+            target_include_directories(BO1Zombies PRIVATE "${CMAKE_SOURCE_DIR}/third_party/xess/inc" "${CMAKE_SOURCE_DIR}/third_party/xess/inc/xess")
+            target_link_libraries(BO1Zombies PUBLIC "${CMAKE_SOURCE_DIR}/third_party/xess/lib/libxess.lib")
+            if(EXISTS "${CMAKE_SOURCE_DIR}/third_party/xess/bin/libxess.dll")
+                add_custom_command(TARGET BO1Zombies POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_SOURCE_DIR}/third_party/xess/bin/libxess.dll"
+                    "$<TARGET_FILE_DIR:BO1Zombies>/libxess.dll"
+                    COMMENT "Copying libxess.dll for Intel XeSS"
+                )
+            endif()
+        endif()
+    endif()
+
+    target_compile_definitions(BO1Zombies PUBLIC
+        WIN32 _WIN64 _CONSOLE NOMINMAX
+        _CRT_SECURE_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS
+        BO1Z_NO_BINKW32 BO1Z_NO_STEAM BO1Z_NO_NVAPI
+        STEAM_API_NODLL __RADINEXE__
+    )
+    target_include_directories(BO1Zombies BEFORE PUBLIC
+        "${SRC_DIR}/linux/dxshim"     # d3dx9.h / dxerr.h replacements
+    )
+    target_include_directories(BO1Zombies PRIVATE "${IMGUI_DIR}" "${IMGUI_DIR}/backends")
+
+    if(MSVC)
+        # Force-include the arena prefix after <windows.h> so engine VirtualAlloc lands in the Ptr32 arena.
+        target_compile_options(BO1Zombies PRIVATE
+            "/FI${SRC_DIR}/portable/win64_prefix.h"
+            /MP /W3 /permissive /bigobj /Zc:__cplusplus
+            $<$<COMPILE_LANGUAGE:CXX>:-Wno-microsoft -Wno-invalid-offsetof -Wno-c++11-narrowing -Wno-parentheses -Werror=pointer-to-int-cast -Werror=class-varargs>
+            $<$<COMPILE_LANGUAGE:C>:-Wno-implicit-function-declaration -Wno-incompatible-function-pointer-types -Wno-incompatible-pointer-types>
+        )
+        set_property(TARGET BO1Zombies PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        target_link_options(BO1Zombies PRIVATE /DEBUG /LARGEADDRESSAWARE)
+    endif()
+
+    target_link_libraries(BO1Zombies PUBLIC
+        SDL3::SDL3 ${FFMPEG_LIBRARIES} ${BO1Z_VPX}
+        d3d9.lib dxguid.lib ws2_32.lib winmm.lib xinput.lib dsound.lib
+    )
+    target_include_directories(BO1Zombies PRIVATE ${FFMPEG_INCLUDE_DIRS})
+    set_target_properties(BO1Zombies PROPERTIES
+        WIN32_EXECUTABLE TRUE
+        VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
+    )
+
+# ==============================================================================
+# POSIX: Linux (i686 / x86_64) and macOS (x86_64 / arm64)
+#   Clang + SDL3 + DXVK-Native (D3D9 -> Vulkan; MoltenVK -> Metal on macOS) + FFmpeg + Dear ImGui
+# ==============================================================================
+elseif(UNIX)
+    find_package(PkgConfig REQUIRED)
+    find_package(SDL3 REQUIRED)
+    find_package(Threads REQUIRED)
+    pkg_check_modules(VPX REQUIRED IMPORTED_TARGET vpx)
+    pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
+        libavformat
+        libavcodec
+        libavutil
+        libswscale
+        libswresample
+    )
+
+    if(BO1Z_64BIT)
+        set(_dxvk_default "/usr/local/dxvk-native")
+    else()
+        set(_dxvk_default "/usr/local/dxvk-native-i686")
+    endif()
+    set(DXVK_ROOT "${_dxvk_default}" CACHE PATH "DXVK-Native install root (include/native, lib)")
+
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64" OR CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+        set(BO1Z_ARM64 ON)
+    endif()
+
+    # Strip Windows-only source files added by cmake_files.cmake
+    get_target_property(ALL_SRCS BO1Zombies SOURCES)
+    set(LINUX_FILTERED_SRCS "")
+    foreach(src_file ${ALL_SRCS})
+        if(src_file MATCHES "/(win32|nvapi|binklib)/" OR src_file MATCHES "snd_driver_xaudio2")
+            continue()
+        endif()
+        list(APPEND LINUX_FILTERED_SRCS "${src_file}")
+    endforeach()
+    set_target_properties(BO1Zombies PROPERTIES SOURCES "${LINUX_FILTERED_SRCS}")
+
+    # Add Linux platform layer, FFmpeg Bink, SDL3 Audio, Lobby/Relay, and Dear ImGui
+    target_sources(BO1Zombies PRIVATE
+        "${SRC_DIR}/linux/lin_main.cpp"
+        "${SRC_DIR}/linux/lin_fs.cpp"
+        "${SRC_DIR}/linux/lin_input.cpp"
+        "${SRC_DIR}/linux/lin_net.cpp"
+        "${SRC_DIR}/linux/lin_sys.cpp"
+        "${SRC_DIR}/linux/lin_audio.cpp"
+        "${SRC_DIR}/linux/lin_bink.cpp"
+        "${SRC_DIR}/linux/lin_lobby.cpp"
+        "${SRC_DIR}/linux/lin_overlay.cpp"
+        "${SRC_DIR}/linux/lin_stubs.cpp"
+        "${IMGUI_DIR}/imgui.cpp"
+        "${IMGUI_DIR}/imgui_draw.cpp"
+        "${IMGUI_DIR}/imgui_tables.cpp"
+        "${IMGUI_DIR}/imgui_widgets.cpp"
+        "${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp"
+        "${IMGUI_DIR}/backends/imgui_impl_dx9.cpp"
+    )
+
+    if(NOT BO1Z_64BIT)
+        # retail GJK relies on x87 precision; only reproducible on i686
+        set_source_files_properties(
+            "${SRC_DIR}/physics/phys_gjk.cpp"
+            PROPERTIES COMPILE_OPTIONS "-mfpmath=387;-mno-sse"
+        )
+    endif()
+
+    target_compile_definitions(BO1Zombies PUBLIC
+        __LINUX__          # historical name for "POSIX platform layer"; also set on macOS
+        DXVK_NATIVE
+        NOMINMAX
+        $<$<BOOL:${APPLE}>:BO1Z_MACOS>
+    )
+    if(BO1Z_ARM64)
+        target_include_directories(BO1Zombies BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sse2neon")
+    endif()
+
+    target_include_directories(BO1Zombies BEFORE PUBLIC
+        "${SRC_DIR}/linux/dxshim"
+        "${DXVK_ROOT}/include/native/directx"
+        "${DXVK_ROOT}/include/native/windows"
+        "${SRC_DIR}/linux"
+    )
+
+    target_include_directories(BO1Zombies PRIVATE
+        "${IMGUI_DIR}"
+        "${IMGUI_DIR}/backends"
+    )
+
+    if(BO1Z_64BIT)
+        set(BO1Z_ARCH_FLAGS "")
+        if(NOT BO1Z_ARM64)
+            list(APPEND BO1Z_ARCH_FLAGS -msse2)
+        endif()
+        # Ptr32 safety nets: pointer truncation and Ptr32-through-varargs are hard errors.
+        list(APPEND BO1Z_ARCH_FLAGS -Werror=pointer-to-int-cast -Werror=int-to-pointer-cast -Werror=class-varargs)
+    else()
+        set(BO1Z_ARCH_FLAGS -m32 -mmmx -msse -msse2 -mstackrealign)
+    endif()
+
+    target_compile_options(BO1Zombies PRIVATE
+        ${BO1Z_ARCH_FLAGS}
+        -fno-strict-aliasing
+        -fms-extensions
+        $<$<COMPILE_LANGUAGE:CXX>:-fpermissive>
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
+        $<$<COMPILE_LANGUAGE:CXX>:-include>
+        $<$<COMPILE_LANGUAGE:CXX>:${SRC_DIR}/linux/compat.h>
+        $<$<COMPILE_LANGUAGE:C>:-Wno-implicit-function-declaration>
+        $<$<COMPILE_LANGUAGE:C>:-Wno-incompatible-function-pointer-types>
+        -Wno-microsoft
+        -Wno-unknown-pragmas
+        -Wno-invalid-offsetof
+        -Wno-deprecated-declarations
+        -Wno-write-strings
+        -Wno-c++11-narrowing
+    )
+
+    target_link_directories(BO1Zombies PUBLIC
+        "${DXVK_ROOT}/lib"
+        "${DXVK_ROOT}/lib32"
+    )
+
+    if(APPLE)
+        # Portable .app-less folder: libs sit next to the binary (libdxvk_d3d9.dylib, libMoltenVK.dylib, SDL3).
+        target_link_options(BO1Zombies PRIVATE -Wl,-rpath,@executable_path -Wl,-rpath,@executable_path/lib)
+        target_link_libraries(BO1Zombies PUBLIC
+            dxvk_d3d9 SDL3::SDL3 PkgConfig::VPX PkgConfig::FFMPEG Threads::Threads
+            "-framework CoreFoundation" "-framework Metal" "-framework QuartzCore" "-framework IOKit"
+        )
+    else()
+        if(NOT BO1Z_64BIT)
+            target_link_options(BO1Zombies PRIVATE -m32)
+        endif()
+        target_link_options(BO1Zombies PRIVATE
+            -Wl,-rpath,$ORIGIN
+            -Wl,-rpath,$ORIGIN/lib
+            -Wl,-rpath,${DXVK_ROOT}/lib
+            -Wl,-rpath,${DXVK_ROOT}/lib32
+        )
+        target_link_libraries(BO1Zombies PUBLIC
+            dxvk_d3d9 SDL3::SDL3 PkgConfig::VPX PkgConfig::FFMPEG Threads::Threads atomic dl m
+        )
+    endif()
+endif()
+
+# ----- Data & Mods Copy -----
+add_custom_target(copy_mods ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/mods" "${CMAKE_BINARY_DIR}/$<CONFIG>/mods"
+    COMMENT "Copying mods/ to the run folder"
+)
+add_custom_target(copy_base_data ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/data/main" "${CMAKE_BINARY_DIR}/$<CONFIG>/main"
+    COMMENT "Copying data/main/ to the run folder"
+)

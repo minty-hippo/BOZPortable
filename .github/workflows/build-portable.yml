@@ -1,0 +1,368 @@
+name: Build Portable BO1Zombies
+
+on:
+  # Windows/Linux packaging: run by hand for now (Windows builds locally); macOS builds run from macos.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PYTHON_VERSION: "3.13"
+  SDL3_TAG: "release-3.2.10"
+  DXVK_TAG: "v2.6.1"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Cache June 2010 DirectX SDK
+        id: cache-dxsdk
+        uses: actions/cache@v6
+        with:
+          path: C:\dxsdk
+          key: dxsdk-jun2010-v1
+
+      - name: Download and extract June 2010 DirectX SDK (no MSI)
+        if: steps.cache-dxsdk.outputs.cache-hit != 'true'
+        run: |
+          $url = "https://download.microsoft.com/download/A/E/7/AE743F1F-632B-4809-87A9-AA1BB3458E31/DXSDK_Jun10.exe"
+          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\DXSDK_Jun10.exe"
+          7z x "$env:TEMP\DXSDK_Jun10.exe" -o"C:\dxsdk" -y | Out-Null
+          Remove-Item "$env:TEMP\DXSDK_Jun10.exe" -Force
+
+      - name: Configure and build BO1Zombies (x86 Release)
+        run: |
+          $dxsdkRoot = (Get-ChildItem "C:\dxsdk" -Directory -Recurse -Filter "Include" | Select-Object -First 1).Parent.FullName
+          cmake -B build-win -A Win32 -DDXSDK_DIR="$dxsdkRoot"
+          cmake --build build-win --config Release --parallel
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Bundle BO1ZLauncher.exe with PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install PyQt6 pyinstaller
+          pyinstaller --noconfirm --clean --onefile --windowed `
+            --name BO1ZLauncher `
+            --add-data "zombies_manifest.json;." `
+            --hidden-import pack_zombies `
+            bo1z_launcher.py
+
+      - name: Stage Windows portable archive
+        run: |
+          $stage = "stage\BO1Zombies-Portable-Windows"
+          New-Item -ItemType Directory -Force "$stage" | Out-Null
+
+          Copy-Item "build-win\Release\BO1Zombies.exe" "$stage\"
+          Copy-Item "dist\BO1ZLauncher.exe" "$stage\"
+          Copy-Item "src\binklib\binkw32.dll" "$stage\"
+          Copy-Item "src\steam\redistributable_bin\*.dll" "$stage\"
+
+          if (Test-Path "mods")      { Copy-Item "mods" "$stage\mods" -Recurse }
+          if (Test-Path "data\main") {
+            New-Item -ItemType Directory -Force "$stage\data" | Out-Null
+            Copy-Item "data\main" "$stage\data\main" -Recurse
+          }
+
+          Compress-Archive -Path "$stage\*" -DestinationPath "BO1Zombies-Portable-Windows-x86.zip" -Force
+
+      - name: Upload Windows portable zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: BO1Zombies-Portable-Windows-x86.zip
+          path: BO1Zombies-Portable-Windows-x86.zip
+          archive: false
+          if-no-files-found: error
+
+  build-linux:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install 32-bit build toolchain and dependencies
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang llvm lld cmake ninja-build meson pkg-config glslang-tools zip \
+            gcc-multilib g++-multilib \
+            libvulkan-dev:i386 libvpx-dev:i386 \
+            libavformat-dev:i386 libavcodec-dev:i386 libavutil-dev:i386 \
+            libswscale-dev:i386 libswresample-dev:i386 \
+            libx11-dev:i386 libxext-dev:i386 libxrandr-dev:i386 libxcursor-dev:i386 \
+            libxi-dev:i386 libxfixes-dev:i386 libxss-dev:i386 libwayland-dev:i386 \
+            libxkbcommon-dev:i386 libasound2-dev:i386 libpulse-dev:i386
+
+      - name: Cache 32-bit SDL3 and DXVK-Native prefix
+        id: cache-linux-deps
+        uses: actions/cache@v6
+        with:
+          path: /opt/bo1z-deps-i686
+          key: linux-i686-deps-${{ env.SDL3_TAG }}-${{ env.DXVK_TAG }}-v1
+
+      - name: Build 32-bit SDL3 and DXVK-Native (on cache miss)
+        if: steps.cache-linux-deps.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p /opt/bo1z-deps-i686
+          sudo chown -R "$USER:$USER" /opt/bo1z-deps-i686
+
+          git clone --depth 1 --branch "${{ env.SDL3_TAG }}" https://github.com/libsdl-org/SDL.git /tmp/sdl3
+          cmake -S /tmp/sdl3 -B /tmp/sdl3-build -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_C_FLAGS="-m32" \
+            -DCMAKE_EXE_LINKER_FLAGS="-m32" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-m32" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/opt/bo1z-deps-i686 \
+            -DCMAKE_INSTALL_LIBDIR=lib32 \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build /tmp/sdl3-build --parallel
+          cmake --install /tmp/sdl3-build
+          ln -sf sdl3.pc /opt/bo1z-deps-i686/lib32/pkgconfig/SDL3.pc
+
+          git clone --depth 1 --recursive --branch "${{ env.DXVK_TAG }}" https://github.com/doitsujin/dxvk.git /tmp/dxvk
+          cat << 'EOF' > /tmp/dxvk/cross-i686.txt
+          [binaries]
+          c = 'clang'
+          cpp = 'clang++'
+          ar = 'llvm-ar'
+          strip = 'llvm-strip'
+          pkg-config = '/usr/bin/pkg-config'
+
+          [built-in options]
+          c_args = ['-m32']
+          cpp_args = ['-m32']
+          c_link_args = ['-m32']
+          cpp_link_args = ['-m32']
+
+          [properties]
+          pkg_config_libdir = ['/opt/bo1z-deps-i686/lib32/pkgconfig', '/usr/lib/i386-linux-gnu/pkgconfig']
+
+          [host_machine]
+          system = 'linux'
+          cpu_family = 'x86'
+          cpu = 'i686'
+          endian = 'little'
+          EOF
+
+          meson setup /tmp/dxvk-build /tmp/dxvk \
+            --cross-file /tmp/dxvk/cross-i686.txt \
+            --buildtype release \
+            --prefix /opt/bo1z-deps-i686 \
+            --libdir lib32 \
+            -Denable_d3d9=true \
+            -Denable_d3d8=false \
+            -Denable_d3d10=false \
+            -Denable_d3d11=false \
+            -Denable_dxgi=false \
+            -Ddxvk_native_wsi=sdl3
+          meson compile -C /tmp/dxvk-build
+          meson install -C /tmp/dxvk-build
+          cp -rn /tmp/dxvk/include/native /opt/bo1z-deps-i686/include/ || true
+
+      - name: Configure and build BO1Zombies (32-bit Linux Release)
+        env:
+          PKG_CONFIG_LIBDIR: /opt/bo1z-deps-i686/lib32/pkgconfig:/usr/lib/i386-linux-gnu/pkgconfig
+        run: |
+          cmake -B build-linux -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH=/opt/bo1z-deps-i686 \
+            -DDXVK_ROOT=/opt/bo1z-deps-i686 \
+            -DCMAKE_EXE_LINKER_FLAGS="-m32 -Wl,-rpath,\$ORIGIN"
+          cmake --build build-linux --parallel
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Bundle BO1ZLauncher with PyInstaller
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install PyQt6 pyinstaller
+          pyinstaller --noconfirm --clean --onefile --windowed \
+            --name BO1ZLauncher \
+            --add-data "zombies_manifest.json:." \
+            --hidden-import pack_zombies \
+            bo1z_launcher.py
+
+      - name: Stage Linux portable archive
+        run: |
+          STAGE="stage/BO1Zombies-Portable-Linux"
+          mkdir -p "$STAGE"
+
+          cp build-linux/BO1Zombies "$STAGE/"
+          cp dist/BO1ZLauncher "$STAGE/"
+          cp -P /opt/bo1z-deps-i686/lib32/libdxvk_d3d9.so* "$STAGE/"
+          cp -P /opt/bo1z-deps-i686/lib32/libSDL3.so* "$STAGE/"
+          chmod +x "$STAGE/BO1Zombies" "$STAGE/BO1ZLauncher"
+
+          [ -d mods ]      && cp -r mods "$STAGE/mods"
+          [ -d data/main ] && mkdir -p "$STAGE/data" && cp -r data/main "$STAGE/data/main"
+
+          (cd "$STAGE" && zip -r --symlinks "$GITHUB_WORKSPACE/BO1Zombies-Portable-Linux-i686.zip" .)
+
+      - name: Upload Linux portable zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: BO1Zombies-Portable-Linux-i686.zip
+          path: BO1Zombies-Portable-Linux-i686.zip
+          archive: false
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # 64-bit bring-up. These jobs are allowed to fail until the remaining
+  # pointer-truncation sites in docs/PORT64.md are fixed; their logs are the
+  # to-do list.
+  # ---------------------------------------------------------------------------
+  check-ptr32:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Ptr32 arena unit test (x86_64, ASan/UBSan)
+        run: |
+          g++ -std=c++20 -O1 -g -fsanitize=address,undefined -Isrc \
+            tools/ptr32_test/ptr32_test.cpp src/portable/arena.cpp -o ptr32_test -lpthread
+          ./ptr32_test
+      - name: 64-bit syntax pass with stub SDK headers (inventory)
+        continue-on-error: true
+        run: |
+          python3 tools/ptr32/compile_check.py --jobs 4 --summary ptr32-inventory.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ptr32-inventory
+          path: ptr32-inventory.txt
+          if-no-files-found: ignore
+
+  build-windows-x64:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: vcpkg dependencies (SDL3, FFmpeg, libvpx)
+        run: |
+          vcpkg install sdl3 "ffmpeg[avcodec,avformat,swresample,swscale]" libvpx --triplet x64-windows
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Configure and build (clang-cl x64)
+        run: |
+          cmake --preset win-x64 -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          cmake --build --preset win-x64 -- -k 0
+      - name: Stage Windows x64 portable archive
+        if: success()
+        run: |
+          $stage = "stage\BO1Zombies-Portable-Windows-x64"
+          New-Item -ItemType Directory -Force "$stage" | Out-Null
+          Copy-Item "build\win-x64\BO1Zombies.exe" "$stage\"
+          Copy-Item "build\win-x64\*.dll" "$stage\" -ErrorAction SilentlyContinue
+          if (Test-Path "mods") { Copy-Item "mods" "$stage\mods" -Recurse }
+          Compress-Archive -Path "$stage\*" -DestinationPath "BO1Zombies-Portable-Windows-x64.zip" -Force
+      - uses: actions/upload-artifact@v7
+        if: success()
+        with:
+          name: BO1Zombies-Portable-Windows-x64.zip
+          path: BO1Zombies-Portable-Windows-x64.zip
+          archive: false
+
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          # Intel Macs: re-enable when needed
+          # - arch: x86_64
+          #   runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Homebrew dependencies
+        run: |
+          brew install cmake ninja meson pkg-config glslang molten-vk vulkan-loader vulkan-headers sdl3 ffmpeg libvpx
+      - name: sse2neon (arm64 only)
+        if: matrix.arch == 'arm64'
+        run: |
+          mkdir -p third_party/sse2neon
+          curl -fsSL https://raw.githubusercontent.com/DLTcollab/sse2neon/master/sse2neon.h -o third_party/sse2neon/sse2neon.h
+      - name: Build DXVK-Native (d3d9 only, SDL3 WSI, MoltenVK)
+        run: |
+          # DXVK upstream does not officially support MoltenVK. The patches in tools/macos/dxvk-patches/
+          # (empty for now) are where MoltenVK workarounds go; see docs/PORT64.md "macOS renderer".
+          git clone --depth 1 --recursive --branch "${{ env.DXVK_TAG }}" https://github.com/doitsujin/dxvk.git /tmp/dxvk
+          for p in tools/macos/dxvk-patches/*.patch; do [ -f "$p" ] && git -C /tmp/dxvk apply "$GITHUB_WORKSPACE/$p"; done
+          meson setup /tmp/dxvk-build /tmp/dxvk --buildtype release --prefix "$GITHUB_WORKSPACE/deps/macos-${{ matrix.arch }}" \
+            -Denable_d3d9=true -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false \
+            -Ddxvk_native_wsi=sdl3
+          meson compile -C /tmp/dxvk-build
+          meson install -C /tmp/dxvk-build
+          cp -R /tmp/dxvk/include/native "deps/macos-${{ matrix.arch }}/include/"
+      - name: Configure and build
+        run: |
+          cmake --preset macos-${{ matrix.arch }} -DCMAKE_PREFIX_PATH="$(brew --prefix)"
+          cmake --build --preset macos-${{ matrix.arch }} -- -k 0
+      - name: Stage macOS portable folder
+        if: success()
+        run: |
+          STAGE="stage/BO1Zombies-Portable-macOS-${{ matrix.arch }}"
+          mkdir -p "$STAGE/lib"
+          cp build/macos-${{ matrix.arch }}/BO1Zombies "$STAGE/"
+          cp -P deps/macos-${{ matrix.arch }}/lib/libdxvk_d3d9*.dylib "$STAGE/lib/"
+          cp -P "$(brew --prefix molten-vk)"/lib/libMoltenVK.dylib "$STAGE/lib/"
+          cp -P "$(brew --prefix sdl3)"/lib/libSDL3*.dylib "$STAGE/lib/"
+          [ -d mods ] && cp -r mods "$STAGE/mods"
+          [ -d data/main ] && mkdir -p "$STAGE/main" && cp -r data/main/. "$STAGE/main/"
+          cp Play.command "$STAGE/" && chmod +x "$STAGE/Play.command" "$STAGE/BO1Zombies"
+          (cd stage && zip -r --symlinks "$GITHUB_WORKSPACE/BO1Zombies-Portable-macOS-${{ matrix.arch }}.zip" "BO1Zombies-Portable-macOS-${{ matrix.arch }}")
+      - uses: actions/upload-artifact@v7
+        if: success()
+        with:
+          name: BO1Zombies-Portable-macOS-${{ matrix.arch }}.zip
+          path: BO1Zombies-Portable-macOS-${{ matrix.arch }}.zip
+          archive: false
+
+  release:
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download portable archives
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/BO1Zombies-Portable-Windows-x86.zip
+            release-assets/BO1Zombies-Portable-Linux-i686.zip

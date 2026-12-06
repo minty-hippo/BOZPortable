@@ -1,0 +1,52 @@
+{
+  "core_fastfiles": [
+    "code_pre_gfx",
+    "code_pre_gfx_mp",
+    "code_post_gfx",
+    "code_post_gfx_mp",
+    "common",
+    "common_mp",
+    "common_patch",
+    "common_zombie",
+    "common_zombie_patch",
+    "frontend",
+    "frontend_patch",
+    "patch",
+    "patch_mp",
+    "patch_ui",
+    "patch_ui_mp",
+    "ui",
+    "ui_mp",
+    "ui_viewer_mp"
+  ],
+  "base_maps": {
+    "kino": "zombie_theater",
+    "five": "zombie_pentagon",
+    "doa": "zombietron"
+  },
+  "dlc_maps": {
+    "ascension": "zombie_cosmodrome",
+    "cotd": "zombie_coast",
+    "shang": "zombie_temple",
+    "moon": "zombie_moon",
+    "nacht": "zombie_cod5_prototype",
+    "verruckt": "zombie_cod5_asylum",
+    "shino": "zombie_cod5_sumpf",
+    "derriese": "zombie_cod5_factory"
+  },
+  "language_prefixes": {
+    "english": "en",
+    "french": "fr",
+    "german": "ge",
+    "italian": "it",
+    "spanish": "sp",
+    "russian": "ru",
+    "polish": "po",
+    "japanese": "ja"
+  },
+  "core_videos": [
+    "default.bik",
+    "frontend.bik",
+    "treyarch.bik"
+  ]
+}
