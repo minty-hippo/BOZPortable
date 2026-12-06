@@ -524,3 +524,27 @@ int BO1Pad_LobbyUpdate() { return 1; }
 const char *BO1Pad_LobbySlotName(int) { return nullptr; }
 void BO1Pad_LobbyCommit(int) {}
 #endif // !_WIN32
+
+// ---- POSIX (macOS / Linux) stand-ins for Windows-only modules -------------------------------------------------
+// The port's own Vulkan renderer (gfx_d3d/r_vulkan.cpp) is Windows-only for now; on POSIX, DXVK-Native (D3D9 on
+// Vulkan / MoltenVK) does the rendering, so the Vulkan backend reports itself as unavailable.
+bool R_Vk_IsEnabled() { return false; }
+bool R_Vk_IsInitialized() { return false; }
+bool R_Vk_Init(HWND, int, int) { return false; }
+void R_Vk_Shutdown() {}
+void R_Vk_BindVertexShader(const void *, const uint32_t *, const char *) {}
+void R_Vk_BindPixelShader(const void *, const uint32_t *, const char *) {}
+void R_Vk_RecordDrawIndexed(uint32_t, uint32_t, uint32_t) {}
+void R_Vk_Apply3DRenderScale(void *) {}
+float R_Vk_GetDynamicRenderScale() { return 1.0f; }
+bool R_Vk_PresentD3D9Backbuffer(void *) { return false; }
+void R_Vk_MirrorBuffer(const void *, uint64_t, bool) {}
+
+// The SDL controller-assignment layer (win32/win_sdl_gamepad.cpp) is Windows-only; POSIX input lives in lin_input.cpp.
+int BO1Pad_GetCount() { return 0; }
+const char *BO1Pad_GetName(int) { return nullptr; }
+int BO1Pad_GetAssignedPadIndex(int) { return -1; }
+void BO1Pad_AssignPad(int, int) {}
+void BO1Pad_ResetDefaults() {}
+bool BO1Pad_HasJoinPrompt() { return false; }
+void CL_Splitscreen_ReleaseGamepad(int) {}
