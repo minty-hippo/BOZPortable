@@ -8,7 +8,11 @@
 #include <execinfo.h>
 #include <unistd.h>
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include <sys/ucontext.h>
+#else
 #include <ucontext.h>
+#endif
 
 namespace
 {
