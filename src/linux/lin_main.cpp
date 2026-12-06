@@ -149,6 +149,7 @@ int main(int argc, char** argv) {
         if (access(mvk.c_str(), R_OK) == 0)
             setenv("SDL_VULKAN_LIBRARY", mvk.c_str(), 0);
     }
+    setenv("MVK_CONFIG_LOG_LEVEL", "2", 0); // MoltenVK: errors and warnings to stderr
 #endif
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
