@@ -2189,7 +2189,12 @@ iwd_t *__cdecl FS_LoadZipFile(char *zipfile, const char *basename)
         }
         while ( v3 );
         namePtr += &filename_inzip[strlen(filename_inzip) + 1] - &filename_inzip[1] + 1;
-        unzGetCurrentFileInfoPosition(uf, (unsigned long*)&buildBuffer[i].pos);
+        {
+            // unsigned long is 8 bytes on macOS/Linux: read into a local, or the write runs over .name
+            unsigned long pos = 0;
+            unzGetCurrentFileInfoPosition(uf, &pos);
+            buildBuffer[i].pos = (unsigned int)pos;
+        }
         buildBuffer[i].next = iwd->hashTable[hash];
         iwd->hashTable[hash] = &buildBuffer[i];
         unzGoToNextFile(uf);

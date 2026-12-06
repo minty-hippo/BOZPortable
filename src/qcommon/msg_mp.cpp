@@ -2469,8 +2469,11 @@ float (*__cdecl MSG_GetMapCenter())[3]
 int __cdecl GetMinBitCountForNum(unsigned int num)
 {
     int v2; // eax
+    unsigned long bsr = 0; // a real unsigned long: it is 8 bytes on macOS/Linux
 
-    if (!_BitScanReverse((unsigned long *)&v2, num))
+    const unsigned char found = _BitScanReverse(&bsr, num);
+    v2 = (int)bsr;
+    if (!found)
     {
         //v2 = `CountLeadingZeros'::`2': : notFound;
         v2 = 63;
