@@ -1,3 +1,6 @@
+extern "C" {
+#include <libavutil/log.h>
+}
 #include "lin_local.h"
 #include "lin_lobby.h"
 
@@ -193,6 +196,7 @@ int main(int argc, char** argv) {
     }
 
     g_startTicks = SDL_GetTicks();
+    av_log_set_level(getenv("BO1_FFMPEG_LOG") ? AV_LOG_WARNING : AV_LOG_FATAL); // xWMA sound decoding is noisy
     Lin_InitInput();
 
     extern void __cdecl Sys_InitMainThread();

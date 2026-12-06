@@ -84,7 +84,39 @@ struct BINK_FFMPEG {
 
     bool             hasRegisteredFB = false;
     BINKFRAMEBUFFERS registeredFB{};
+
+    // BINKFROMMEMORY: the movie is a rawfile in a fastfile; FFmpeg reads it through a custom AVIOContext
+    AVIOContext*     memIo        = nullptr;
+    const uint8_t*   memData      = nullptr;
+    int64_t          memSize      = 0;
+    int64_t          memPos       = 0;
 };
+
+static int MemRead(void* opaque, uint8_t* buf, int size) {
+    auto* b = static_cast<BINK_FFMPEG*>(opaque);
+    const int64_t left = b->memSize - b->memPos;
+    if (left <= 0) return AVERROR_EOF;
+    const int n = (int)std::min<int64_t>(left, size);
+    memcpy(buf, b->memData + b->memPos, n);
+    b->memPos += n;
+    return n;
+}
+
+static int64_t MemSeek(void* opaque, int64_t offset, int whence) {
+    auto* b = static_cast<BINK_FFMPEG*>(opaque);
+    if (whence & AVSEEK_SIZE) return b->memSize;
+    int64_t base = 0;
+    switch (whence & 3) {
+        case SEEK_SET: base = 0; break;
+        case SEEK_CUR: base = b->memPos; break;
+        case SEEK_END: base = b->memSize; break;
+        default: return -1;
+    }
+    const int64_t p = base + offset;
+    if (p < 0 || p > b->memSize) return -1;
+    b->memPos = p;
+    return p;
+}
 
 static thread_local char g_binkLastError[256] = "";
 
@@ -202,23 +234,43 @@ void BinkClose(HBINK b) {
     avcodec_free_context(&b->vidCtx);
     avcodec_free_context(&b->audCtx);
     avformat_close_input(&b->fmtCtx);
+    if (b->memIo) {
+        av_freep(&b->memIo->buffer);
+        avio_context_free(&b->memIo);
+    }
     delete b;
 }
 
 HBINK BinkOpen(const char* name, uint32_t flags) {
     g_binkLastError[0] = '\0';
     if (!name) return nullptr;
-    if (flags & 0x04000000u) {
-        SetBinkError("BINKFROMMEMORY not yet supported");
-        return nullptr;
-    }
-    if (!*name) return nullptr;
-
-    std::string resolved = Lin_ResolveCaseInsensitivePath(name);
     auto* b = new BINK_FFMPEG{};
     b->OpenFlags = flags;
+    std::string resolved;
+    if (flags & 0x04000000u) {
+        // BINKFROMMEMORY: 'name' is the movie data; the Bink header's second word is the file size minus 8
+        const auto* data = reinterpret_cast<const uint8_t*>(name);
+        uint32_t sizeMinus8 = 0;
+        memcpy(&sizeMinus8, data + 4, 4);
+        b->memData = data;
+        b->memSize = (int64_t)sizeMinus8 + 8;
+        const int kIo = 64 * 1024;
+        auto* ioBuf = static_cast<uint8_t*>(av_malloc(kIo));
+        b->memIo = avio_alloc_context(ioBuf, kIo, 0, b, MemRead, nullptr, MemSeek);
+        b->fmtCtx = avformat_alloc_context();
+        if (!b->memIo || !b->fmtCtx) {
+            SetBinkError("BINKFROMMEMORY: out of memory");
+            BinkClose(b);
+            return nullptr;
+        }
+        b->fmtCtx->pb = b->memIo;
+        b->fmtCtx->flags |= AVFMT_FLAG_CUSTOM_IO;
+    } else {
+        if (!*name) { delete b; return nullptr; }
+        resolved = Lin_ResolveCaseInsensitivePath(name);
+    }
 
-    if (avformat_open_input(&b->fmtCtx, resolved.c_str(), nullptr, nullptr) < 0) {
+    if (avformat_open_input(&b->fmtCtx, (flags & 0x04000000u) ? nullptr : resolved.c_str(), nullptr, nullptr) < 0) {
         SetBinkError("avformat_open_input failed");
         BinkClose(b);
         return nullptr;

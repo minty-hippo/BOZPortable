@@ -859,7 +859,9 @@ void __cdecl    Com_Quit_f()
         SV_Shutdown("EXE_SERVERQUIT");
         Sys_SyncDatabase();
         CL_ShutdownRef();
+#ifndef __APPLE__ // MoltenVK aborts when the device goes away while Metal still completes command buffers; the process ends here anyway
         R_Shutdown(1);
+#endif
         SL_ShutdownSystem(SCRIPTINSTANCE_SERVER, 1u);
         Com_Close();
         CL_FreePerLocalClientMemory();
