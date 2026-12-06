@@ -270,6 +270,9 @@ elseif(UNIX)
         "${SRC_DIR}/linux/lin_lobby.cpp"
         "${SRC_DIR}/linux/lin_overlay.cpp"
         "${SRC_DIR}/linux/lin_stubs.cpp"
+        "${SRC_DIR}/linux/lin_gamepad.cpp"
+        "${SRC_DIR}/win32/win_gamepad.cpp"       # shared controller code (SDL3 backed), see lin_gamepad.cpp
+        "${SRC_DIR}/win32/win_sdl_gamepad.cpp"
         "${IMGUI_DIR}/imgui.cpp"
         "${IMGUI_DIR}/imgui_draw.cpp"
         "${IMGUI_DIR}/imgui_tables.cpp"
@@ -300,6 +303,7 @@ elseif(UNIX)
     if(APPLE)
         target_include_directories(BO1Zombies BEFORE PUBLIC "${SRC_DIR}/linux/macshim")
     endif()
+    target_include_directories(BO1Zombies BEFORE PUBLIC "${SRC_DIR}/linux/posixshim")
     target_include_directories(BO1Zombies BEFORE PUBLIC
         "${SRC_DIR}/linux/dxshim"
         "${DXVK_ROOT}/include/native/directx"

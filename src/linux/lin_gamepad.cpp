@@ -1,0 +1,75 @@
+// POSIX (macOS / Linux) controller input: the Windows build's pad path, shared. win32/win_gamepad.cpp (GPad_*) reads
+// pads through BO1_XInputGetState (win32/win_sdl_gamepad.cpp, SDL3), which also does rumble, gyro, the light bar,
+// splitscreen pad assignment and the lobby joins. This file is the POSIX IN_GamepadsMove (win32/win_input.cpp).
+#include <portable/local_clients.h>
+#include <portable/bo1_padfx.h>
+#include <win32/win_gamepad.h>
+#include <client/cl_gamepad.h>
+#include <universal/dvar.h>
+#include <win32/win_shared.h>
+#include <cstdlib>
+
+extern const dvar_t *gpad_present;
+
+namespace
+{
+// controller button -> engine key number (as win_input.cpp's buttonList)
+const struct
+{
+    GamePadButton button;
+    int key;
+} kButtons[] = {
+    { GPAD_X, 3 },       { GPAD_A, 1 },       { GPAD_B, 2 },       { GPAD_Y, 4 },
+    { GPAD_L_TRIG, 18 }, { GPAD_R_TRIG, 19 }, { GPAD_L_SHLDR, 5 }, { GPAD_R_SHLDR, 6 },
+    { GPAD_START, 14 },  { GPAD_BACK, 15 },   { GPAD_L3, 16 },     { GPAD_R3, 17 },
+    { GPAD_UP, 20 },     { GPAD_DOWN, 21 },   { GPAD_LEFT, 22 },   { GPAD_RIGHT, 23 },
+};
+bool s_inited;
+} // namespace
+
+void Lin_GamepadsFrame()
+{
+    if (!s_inited)
+    {
+        s_inited = true;
+        GPad_InitAll();
+    }
+    bool present = false;
+    GPad_UpdateAll();
+    const unsigned int time = Sys_Milliseconds();
+    for (int port = 0; port < MAX_LOCAL_CLIENTS; ++port)
+    {
+        if (!GPad_IsActive(port))
+            continue;
+        present = true;
+        const int lx = (int)(GPad_GetStick(port, GPAD_LX) * 65535.0);
+        const int ly = (int)(GPad_GetStick(port, GPAD_LY) * 65535.0);
+        const int rx = (int)(GPad_GetStick(port, GPAD_RX) * 65535.0);
+        const int ry = (int)(GPad_GetStick(port, GPAD_RY) * 65535.0);
+        const int lt = (int)(GPad_GetButton(port, GPAD_L_TRIG) * 65535.0);
+        const int rt = (int)(GPad_GetButton(port, GPAD_R_TRIG) * 65535.0);
+        CL_GamepadEvent(port, 0, rx);
+        CL_GamepadEvent(port, 1u, ry);
+        CL_GamepadEvent(port, 2u, lx);
+        CL_GamepadEvent(port, 3u, ly);
+        CL_GamepadEvent(port, 5u, lt);
+        CL_GamepadEvent(port, 4u, rt);
+        const int big = 65535 / 2;
+        if (abs(lx) > big || abs(ly) > big || abs(rx) > big || abs(ry) > big || lt > big || rt > big)
+            BO1Pad_NoteInput(true);
+        for (const auto &b : kButtons)
+        {
+            if (GPad_IsButtonPressed(port, b.button))
+            {
+                BO1Pad_NoteInput(true);
+                CL_GamepadButtonEventForPort(port, b.key, 1, time, b.button);
+            }
+            else if (GPad_ButtonRequiresUpdates(port, b.button))
+                CL_GamepadButtonEventForPort(port, b.key, 2, time, b.button);
+            else if (GPad_IsButtonReleased(port, b.button))
+                CL_GamepadButtonEventForPort(port, b.key, 0, time, b.button);
+        }
+    }
+    if (gpad_present && (bool)gpad_present->current.enabled != present)
+        Dvar_SetBool((dvar_s *)gpad_present, present);
+}

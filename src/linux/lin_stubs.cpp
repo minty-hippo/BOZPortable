@@ -303,31 +303,12 @@ uint32_t timeEndPeriod(uint32_t uPeriod)   { (void)uPeriod; return 0; }
 
 // Input / Gamepad
 extern void Lin_PumpEvents();
-void __cdecl IN_Frame() { Lin_PumpEvents(); }
+extern void Lin_GamepadsFrame();
+void __cdecl IN_Frame() { Lin_PumpEvents(); Lin_GamepadsFrame(); }
 void __cdecl IN_SetCursorPos(unsigned int, unsigned int) {}
 void __cdecl IN_ShowSystemCursor(bool) {}
 
-static dvar_t g_gpadEnabledFallback = []() {
-    dvar_t d{};
-    d.name = "gpad_enabled";
-    d.current.enabled = false;
-    d.latched.enabled = false;
-    return d;
-}();
-const dvar_t* gpad_enabled = &g_gpadEnabledFallback;
-void GPad_InitAll() {}
-void __cdecl GPad_UpdateAll() {}
-int GPad_RefreshAll() { return 0; }
-void __cdecl GPad_Check(int) {}
-bool __cdecl GPad_IsActive(int) { return false; }
-double __cdecl GPad_GetButton(int, GamePadButton) { return 0.0; }
-bool __cdecl GPad_ButtonRequiresUpdates(int, GamePadButton) { return false; }
-bool __cdecl GPad_IsButtonPressed(int, GamePadButton) { return false; }
-bool __cdecl GPad_IsButtonReleased(int, GamePadButton) { return false; }
-double __cdecl GPad_GetStick(int, GamePadStick) { return 0.0; }
-bool __cdecl GPad_IsStickPressed(int, GamePadStick, GamePadStickDir) { return false; }
-bool __cdecl GPad_GetStickChangedToPressedState(int, GamePadStick, GamePadStickDir, bool) { return false; }
-bool __cdecl GPad_IsStickReleased(int, GamePadStick, GamePadStickDir) { return false; }
+// gamepads: win32/win_gamepad.cpp + win32/win_sdl_gamepad.cpp (SDL3) are shared with Windows; see lin_gamepad.cpp
 
 // GamerProfile
 static GamerSettingState g_dummyProfile{};
@@ -510,19 +491,6 @@ extern "C" {
 // (Windows x64 gets the real ones from win32/win_sdl_gamepad.cpp.)
 #if !defined(_WIN32)
 #include <portable/bo1_padfx.h>
-void BO1Pad_Pulse(float, float, int, int) {}
-void BO1Pad_SetShake(float, int) {}
-void BO1Pad_RunScript() {}
-bool BO1Pad_Simulating() { return false; }
-void BO1Pad_SetHealth(float, bool, bool, int) {}
-bool BO1Pad_TakeGyro(float *yawDeg, float *pitchDeg, int) { *yawDeg = *pitchDeg = 0.0f; return false; }
-void BO1Pad_NoteInput(bool) {}
-bool BO1Pad_PromptsUseGamepad() { return false; }
-BO1PadStyle BO1Pad_Style() { return BO1PAD_STYLE_XBOX; }
-void BO1Pad_LobbySetActive(bool) {}
-int BO1Pad_LobbyUpdate() { return 1; }
-const char *BO1Pad_LobbySlotName(int) { return nullptr; }
-void BO1Pad_LobbyCommit(int) {}
 #endif // !_WIN32
 
 #if !defined(_WIN32)
@@ -541,12 +509,4 @@ float R_Vk_GetDynamicRenderScale() { return 1.0f; }
 bool R_Vk_PresentD3D9Backbuffer(void *) { return false; }
 void R_Vk_MirrorBuffer(const void *, uint64_t, bool) {}
 
-// The SDL controller-assignment layer (win32/win_sdl_gamepad.cpp) is Windows-only; POSIX input lives in lin_input.cpp.
-int BO1Pad_GetCount() { return 0; }
-const char *BO1Pad_GetName(int) { return nullptr; }
-int BO1Pad_GetAssignedPadIndex(int) { return -1; }
-void BO1Pad_AssignPad(int, int) {}
-void BO1Pad_ResetDefaults() {}
-bool BO1Pad_HasJoinPrompt() { return false; }
-void CL_Splitscreen_ReleaseGamepad(int) {}
 #endif // !_WIN32
