@@ -1,4 +1,5 @@
 #include "compat.h"
+#include <SDL3/SDL.h>
 #include "lin_lobby.h"
 
 #include <cstdio>
@@ -213,6 +214,10 @@ int Sys_GetPacket(netadr_t* net_from, msg_t* net_message) {
 }
 
 void NET_Sleep(unsigned int msec) {
+    // The main thread busy-waits here while the render thread starts the renderer; macOS only lets the main thread
+    // create windows, so keep serving SDL's main-thread calls (Lin_CreateWindow) and the Cocoa run loop meanwhile.
+    if (SDL_IsMainThread())
+        SDL_PumpEvents();
     if (msec == 0) return;
     struct timespec ts{};
     ts.tv_sec = static_cast<time_t>(msec / 1000);

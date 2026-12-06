@@ -29,7 +29,19 @@ int Sys_Milliseconds() {
     return static_cast<int>(SDL_GetTicks() - g_startTicks);
 }
 
+static bool Lin_CreateWindowMain(const char* title, int width, int height, bool fullscreen);
 bool Lin_CreateWindow(const char* title, int width, int height, bool fullscreen) {
+    if (SDL_IsMainThread())
+        return Lin_CreateWindowMain(title, width, height, fullscreen);
+    // the renderer starts on the render thread; windows must be made on the main thread (required on macOS)
+    struct Args { const char *title; int w, h; bool fs, ok; } a{ title, width, height, fullscreen, false };
+    if (!SDL_RunOnMainThread([](void *p) { auto *x = (Args *)p; x->ok = Lin_CreateWindowMain(x->title, x->w, x->h, x->fs); },
+                             &a, true))
+        fprintf(stderr, "[SDL3] SDL_RunOnMainThread failed: %s\n", SDL_GetError());
+    return a.ok;
+}
+
+static bool Lin_CreateWindowMain(const char* title, int width, int height, bool fullscreen) {
     if (g_sdlWindow) {
         Lin_DestroyWindow();
     }
@@ -52,7 +64,14 @@ bool Lin_CreateWindow(const char* title, int width, int height, bool fullscreen)
     return true;
 }
 
+static void Lin_DestroyWindowMain();
 void Lin_DestroyWindow() {
+    if (SDL_IsMainThread() || !g_sdlWindow)
+        return Lin_DestroyWindowMain();
+    SDL_RunOnMainThread([](void *) { Lin_DestroyWindowMain(); }, nullptr, true);
+}
+
+static void Lin_DestroyWindowMain() {
     if (g_sdlWindow) {
         SDL_StopTextInput(g_sdlWindow);
         SDL_DestroyWindow(g_sdlWindow);
