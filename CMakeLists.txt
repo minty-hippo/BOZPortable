@@ -271,6 +271,7 @@ elseif(UNIX)
         "${SRC_DIR}/linux/lin_overlay.cpp"
         "${SRC_DIR}/linux/lin_stubs.cpp"
         "${SRC_DIR}/linux/lin_gamepad.cpp"
+        "${SRC_DIR}/linux/lin_crash.cpp"
         "${SRC_DIR}/win32/win_gamepad.cpp"       # shared controller code (SDL3 backed), see lin_gamepad.cpp
         "${SRC_DIR}/win32/win_sdl_gamepad.cpp"
         "${IMGUI_DIR}/imgui.cpp"
@@ -352,7 +353,8 @@ elseif(UNIX)
 
     if(APPLE)
         # Portable .app-less folder: libs sit next to the binary (libdxvk_d3d9.dylib, libMoltenVK.dylib, SDL3).
-        target_link_options(BO1Zombies PRIVATE -Wl,-rpath,@executable_path -Wl,-rpath,@executable_path/lib)
+        target_link_options(BO1Zombies PRIVATE -Wl,-rpath,@executable_path -Wl,-rpath,@executable_path/lib
+            -Wl,-export_dynamic) # function names in crash backtraces
         target_link_libraries(BO1Zombies PUBLIC
             dxvk_d3d9 SDL3::SDL3 PkgConfig::VPX PkgConfig::FFMPEG Threads::Threads
             "-framework CoreFoundation" "-framework Metal" "-framework QuartzCore" "-framework IOKit"

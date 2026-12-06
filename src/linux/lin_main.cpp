@@ -116,6 +116,8 @@ extern "C" void Lin_GetWindowClientSize(int* outW, int* outH) {
 int main(int argc, char** argv) {
     signal(SIGINT,  Lin_SignalHandler);
     signal(SIGTERM, Lin_SignalHandler);
+    extern void Lin_InstallCrashHandler();
+    Lin_InstallCrashHandler();
 
     setenv("DXVK_WSI_DRIVER", "SDL3", 0);
 #ifdef __APPLE__
