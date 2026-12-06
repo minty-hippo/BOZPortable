@@ -525,6 +525,7 @@ const char *BO1Pad_LobbySlotName(int) { return nullptr; }
 void BO1Pad_LobbyCommit(int) {}
 #endif // !_WIN32
 
+#if !defined(_WIN32)
 // ---- POSIX (macOS / Linux) stand-ins for Windows-only modules -------------------------------------------------
 // The port's own Vulkan renderer (gfx_d3d/r_vulkan.cpp) is Windows-only for now; on POSIX, DXVK-Native (D3D9 on
 // Vulkan / MoltenVK) does the rendering, so the Vulkan backend reports itself as unavailable.
@@ -548,3 +549,4 @@ void BO1Pad_AssignPad(int, int) {}
 void BO1Pad_ResetDefaults() {}
 bool BO1Pad_HasJoinPrompt() { return false; }
 void CL_Splitscreen_ReleaseGamepad(int) {}
+#endif // !_WIN32
