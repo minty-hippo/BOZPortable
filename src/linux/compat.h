@@ -31,10 +31,8 @@
 #elif defined(__aarch64__)
 // Apple Silicon / ARM64 Linux: SSE intrinsics are provided by sse2neon (third_party/sse2neon).
 #if __has_include(<sse2neon.h>)
-#include <sse2neon.h>
-// sse2neon #defines __int64 as int64_t, which breaks the engine's "unsigned __int64" (MSVC spelling); use long long
-#undef __int64
-inline void _ReadWriteBarrier() { __asm__ __volatile__("" ::: "memory"); }
+// sse2neon (plus the MMX bits it lacks); it #defines __int64 as int64_t, which breaks the engine's "unsigned __int64"
+#include "arm64shim/bo1_mmx_neon.h"
 #else
 #error "ARM64 build needs third_party/sse2neon/sse2neon.h (https://github.com/DLTcollab/sse2neon)"
 #endif
@@ -47,6 +45,35 @@ inline void _ReadWriteBarrier() { __asm__ __volatile__("" ::: "memory"); }
 
 // Pull in DXVK-Native's minimal Win32/COM definitions first
 #include <windows.h>
+
+#ifdef __cplusplus
+#include <new>       // placement new (DemonWare containers, physics pools)
+#include <algorithm> // std::min / std::max (pulled in by glibc headers on Linux, not by libc++)
+#endif
+#ifndef INVALID_FILE_ATTRIBUTES
+#define INVALID_FILE_ATTRIBUTES ((DWORD)-1)
+#endif
+#ifndef EXCEPTION_CONTINUE_SEARCH
+#define EXCEPTION_CONTINUE_SEARCH 0
+#endif
+#ifndef EXCEPTION_EXECUTE_HANDLER
+#define EXCEPTION_EXECUTE_HANDLER 1
+#endif
+
+#if defined(__APPLE__)
+// macOS has no separate LFS (*64) API: off_t is always 64-bit
+#define stat64 stat
+#define fstat64 fstat
+#define lstat64 lstat
+#define dirent64 dirent
+#define readdir64 readdir
+#define off64_t off_t
+#define lseek64 lseek
+#define open64 open
+#define fopen64 fopen
+#define ftello64 ftello
+#define fseeko64 fseeko
+#endif
 
 // ----- Calling conventions & MSVC qualifiers -----
 #ifndef __cdecl

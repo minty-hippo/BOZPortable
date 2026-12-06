@@ -192,6 +192,9 @@ elseif(WIN32 AND BO1Z_64BIT)
         BO1Z_NO_BINKW32 BO1Z_NO_STEAM BO1Z_NO_NVAPI
         STEAM_API_NODLL __RADINEXE__
     )
+    if(APPLE)
+        target_include_directories(BO1Zombies BEFORE PUBLIC "${SRC_DIR}/linux/macshim")
+    endif()
     target_include_directories(BO1Zombies BEFORE PUBLIC
         "${SRC_DIR}/linux/dxshim"     # d3dx9.h / dxerr.h replacements
     )

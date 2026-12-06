@@ -174,7 +174,7 @@ extern "C" void* Lin_CreateThread(WinThreadProc startAddr, void* param, uint32_t
     }
 
     if (outThreadId) {
-        *outThreadId = static_cast<uint32_t>(static_cast<uintptr_t>(*tid));
+        *outThreadId = static_cast<uint32_t>((uintptr_t)(*tid));
     }
     return tid;
 }
@@ -212,7 +212,7 @@ extern "C" void* Lin_CreateThreadEx(WinStdThreadProc startAddr, void* param, uin
     }
 
     if (outThreadId) {
-        *outThreadId = static_cast<uint32_t>(static_cast<uintptr_t>(th->tid));
+        *outThreadId = static_cast<uint32_t>((uintptr_t)(th->tid));
     }
     return th;
 }
@@ -229,7 +229,7 @@ extern "C" uint32_t Lin_ResumeThread(void* hThread) {
 }
 
 extern "C" uint32_t Lin_GetCurrentThreadId() {
-    return static_cast<uint32_t>(static_cast<uintptr_t>(pthread_self()));
+    return static_cast<uint32_t>((uintptr_t)pthread_self());
 }
 
 // ============================================================================
