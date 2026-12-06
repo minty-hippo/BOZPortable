@@ -293,7 +293,8 @@ elseif(UNIX)
         $<$<BOOL:${APPLE}>:BO1Z_MACOS>
     )
     if(BO1Z_ARM64)
-        target_include_directories(BO1Zombies BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sse2neon")
+        target_include_directories(BO1Zombies BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sse2neon"
+            "${SRC_DIR}/linux/arm64shim")
     endif()
 
     target_include_directories(BO1Zombies BEFORE PUBLIC

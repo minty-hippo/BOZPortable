@@ -32,7 +32,14 @@ jobs:
         run: |
           mkdir -p third_party/sse2neon
           curl -fsSL https://raw.githubusercontent.com/DLTcollab/sse2neon/master/sse2neon.h -o third_party/sse2neon/sse2neon.h
+      - name: Cache DXVK-Native
+        id: cache-dxvk
+        uses: actions/cache@v4
+        with:
+          path: deps/macos-${{ matrix.arch }}
+          key: dxvk-${{ env.DXVK_TAG }}-${{ matrix.arch }}-${{ hashFiles('tools/macos/dxvk-patches/*.patch') }}
       - name: Build DXVK-Native (d3d9 only, SDL3 WSI, MoltenVK)
+        if: steps.cache-dxvk.outputs.cache-hit != 'true'
         run: |
           # DXVK upstream does not officially support MoltenVK. The patches in tools/macos/dxvk-patches/
           # (empty for now) are where MoltenVK workarounds go; see docs/PORT64.md "macOS renderer".

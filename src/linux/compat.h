@@ -32,6 +32,9 @@
 // Apple Silicon / ARM64 Linux: SSE intrinsics are provided by sse2neon (third_party/sse2neon).
 #if __has_include(<sse2neon.h>)
 #include <sse2neon.h>
+// sse2neon #defines __int64 as int64_t, which breaks the engine's "unsigned __int64" (MSVC spelling); use long long
+#undef __int64
+inline void _ReadWriteBarrier() { __asm__ __volatile__("" ::: "memory"); }
 #else
 #error "ARM64 build needs third_party/sse2neon/sse2neon.h (https://github.com/DLTcollab/sse2neon)"
 #endif
@@ -361,8 +364,13 @@ typedef struct _SYSTEMTIME {
 #endif
 
 #define __RADNT__ 1
+#if defined(__APPLE__) // jmp_buf is int[] on macOS
+#define _setjmp(buf) setjmp(reinterpret_cast<int*>(buf))
+inline void Lin_LongJmp(void* buf, int val) { ::longjmp(reinterpret_cast<int*>(buf), val); }
+#else
 #define _setjmp(buf) setjmp(reinterpret_cast<__jmp_buf_tag*>(buf))
 inline void Lin_LongJmp(void* buf, int val) { ::longjmp(reinterpret_cast<__jmp_buf_tag*>(buf), val); }
+#endif
 #define longjmp(buf, val) Lin_LongJmp((buf), (val))
 #ifndef STDAPI
 #define STDAPI extern "C" long __stdcall
@@ -457,7 +465,7 @@ typedef uintptr_t DWORD_PTR;
 inline void OutputDebugStringA(const char* s) { (void)s; }
 inline HWND GetActiveWindow() { return nullptr; }
 inline int DestroyWindow(HWND hwnd) { (void)hwnd; return 1; }
-inline HANDLE GetCurrentThread() { return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(pthread_self())); }
+inline HANDLE GetCurrentThread() { return (HANDLE)(uintptr_t)pthread_self(); } // pthread_t is a pointer on macOS
 inline void RaiseException(uint32_t code, uint32_t flags, uint32_t nArgs, const uintptr_t* args) {
     (void)code; (void)flags; (void)nArgs; (void)args;
     abort();
