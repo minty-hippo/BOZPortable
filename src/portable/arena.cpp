@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cerrno>
 #include <mutex>
 #include <unordered_map>
 #include <map>
@@ -68,6 +69,14 @@ namespace bo1mem
         size_t g_extCommittedBytes;
         bool g_coversImage;
 
+#if !defined(_WIN32)
+        size_t OsPageSize()
+        {
+            static const size_t s = (size_t)sysconf(_SC_PAGESIZE);
+            return s;
+        }
+#endif
+
         bool OsReserve(void **out, size_t size)
         {
 #if defined(_WIN32)
@@ -87,7 +96,14 @@ namespace bo1mem
 #if defined(_WIN32)
             return ::VirtualAlloc(p, size, MEM_COMMIT, PAGE_READWRITE) != nullptr;
 #else
-            return mprotect(p, size, PROT_READ | PROT_WRITE) == 0;
+            // The OS page can be larger than the engine's 4 KB (16 KB on Apple Silicon): widen to whole OS pages.
+            const uintptr_t pg = (uintptr_t)OsPageSize();
+            const uintptr_t a = (uintptr_t)p & ~(pg - 1);
+            const uintptr_t b = ((uintptr_t)p + size + pg - 1) & ~(pg - 1);
+            if (mprotect((void *)a, b - a, PROT_READ | PROT_WRITE) == 0)
+                return true;
+            fprintf(stderr, "[arena] commit %p+%zu failed: %s\n", p, size, strerror(errno));
+            return false;
 #endif
         }
 
@@ -96,8 +112,14 @@ namespace bo1mem
 #if defined(_WIN32)
             ::VirtualFree(p, size, MEM_DECOMMIT);
 #else
-            // Drop the pages and make the range fault again, like MEM_DECOMMIT.
-            mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0);
+            // Drop the pages and make the range fault again, like MEM_DECOMMIT. Only whole OS pages inside the
+            // range: an OS page larger than 4 KB can also hold live neighbouring data.
+            const uintptr_t pg = (uintptr_t)OsPageSize();
+            const uintptr_t a = ((uintptr_t)p + pg - 1) & ~(pg - 1);
+            const uintptr_t b = ((uintptr_t)p + size) & ~(pg - 1);
+            if (b <= a)
+                return;
+            mmap((void *)a, b - a, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED, -1, 0);
 #endif
         }
 
