@@ -7,6 +7,18 @@
 #include <Windows.h>
 #include <xinput.h>
 #include <SDL3/SDL.h>
+#ifndef ERROR_SUCCESS // POSIX: another xinput.h may come first on the include path
+#define ERROR_SUCCESS 0L
+#endif
+#ifndef ERROR_DEVICE_NOT_CONNECTED
+#define ERROR_DEVICE_NOT_CONNECTED 1167L
+#endif
+#ifndef XINPUT_DEVTYPE_GAMEPAD
+#define XINPUT_DEVTYPE_GAMEPAD 0x01
+#endif
+#ifndef XINPUT_DEVSUBTYPE_GAMEPAD
+#define XINPUT_DEVSUBTYPE_GAMEPAD 0x01
+#endif
 #include <algorithm>
 #include <cstring>
 
