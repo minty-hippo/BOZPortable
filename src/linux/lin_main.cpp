@@ -118,6 +118,17 @@ int main(int argc, char** argv) {
     signal(SIGTERM, Lin_SignalHandler);
 
     setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+#ifdef __APPLE__
+    // The portable folder ships MoltenVK in lib/; point SDL's Vulkan loader at it (Homebrew is not needed).
+    {
+        std::string exeDir = argv[0];
+        const size_t slash = exeDir.find_last_of('/');
+        exeDir = slash == std::string::npos ? std::string(".") : exeDir.substr(0, slash);
+        const std::string mvk = exeDir + "/lib/libMoltenVK.dylib";
+        if (access(mvk.c_str(), R_OK) == 0)
+            setenv("SDL_VULKAN_LIBRARY", mvk.c_str(), 0);
+    }
+#endif
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
         fprintf(stderr, "[SDL3] SDL_Init failed: %s\n", SDL_GetError());

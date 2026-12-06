@@ -26,7 +26,7 @@ jobs:
           submodules: recursive
       - name: Homebrew dependencies
         run: |
-          brew install cmake ninja meson pkg-config glslang molten-vk vulkan-loader vulkan-headers sdl3 ffmpeg libvpx
+          brew install dylibbundler cmake ninja meson pkg-config glslang molten-vk vulkan-loader vulkan-headers sdl3 ffmpeg libvpx
       - name: sse2neon (arm64 only)
         if: matrix.arch == 'arm64'
         run: |
@@ -61,9 +61,18 @@ jobs:
           STAGE="stage/BO1Zombies-Portable-macOS-${{ matrix.arch }}"
           mkdir -p "$STAGE/lib"
           cp build/macos-${{ matrix.arch }}/BO1Zombies "$STAGE/"
-          cp -P deps/macos-${{ matrix.arch }}/lib/libdxvk_d3d9*.dylib "$STAGE/lib/"
-          cp -P "$(brew --prefix molten-vk)"/lib/libMoltenVK.dylib "$STAGE/lib/"
-          cp -P "$(brew --prefix sdl3)"/lib/libSDL3*.dylib "$STAGE/lib/"
+          # copy every non-system library the game links (DXVK, SDL3, ffmpeg and their dependencies) into lib/
+          # and rewrite the references to @executable_path/lib, so the folder runs on a Mac without Homebrew
+          dylibbundler -of -b -cd -x "$STAGE/BO1Zombies" -d "$STAGE/lib" -p @executable_path/lib/ \
+            -s "deps/macos-${{ matrix.arch }}/lib" -s "$(brew --prefix)/lib"
+          # loaded at run time (dlopen), not linked: MoltenVK (Vulkan) and the SDL3 name DXVK asks for
+          cp "$(brew --prefix molten-vk)"/lib/libMoltenVK.dylib "$STAGE/lib/"
+          chmod u+w "$STAGE"/lib/*.dylib
+          install_name_tool -id @executable_path/lib/libMoltenVK.dylib "$STAGE/lib/libMoltenVK.dylib"
+          [ -f "$STAGE/lib/libSDL3.0.dylib" ] || cp "$(brew --prefix sdl3)"/lib/libSDL3.0.dylib "$STAGE/lib/"
+          codesign --force -s - "$STAGE"/lib/*.dylib "$STAGE/BO1Zombies"
+          echo "--- game links:"; otool -L "$STAGE/BO1Zombies"
+          if otool -L "$STAGE/BO1Zombies" "$STAGE"/lib/*.dylib | grep -E "/opt/homebrew|/Users/runner|/usr/local"; then echo "unbundled library reference"; exit 1; fi
           [ -d mods ] && cp -r mods "$STAGE/mods"
           [ -d data/main ] && mkdir -p "$STAGE/main" && cp -r data/main/. "$STAGE/main/"
           cp Play.command "$STAGE/" && chmod +x "$STAGE/Play.command" "$STAGE/BO1Zombies"
