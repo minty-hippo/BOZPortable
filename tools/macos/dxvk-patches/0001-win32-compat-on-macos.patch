@@ -1,0 +1,12 @@
+diff --git a/src/util/util_win32_compat.h b/src/util/util_win32_compat.h
+index 5b156c6..c9b8ac1 100644
+--- a/src/util/util_win32_compat.h
++++ b/src/util/util_win32_compat.h
+@@ -1,6 +1,6 @@
+ #pragma once
+ 
+-#if defined(__unix__)
++#if defined(__unix__) || defined(__APPLE__)
+ 
+ #include <windows.h>
+ #include <dlfcn.h>
