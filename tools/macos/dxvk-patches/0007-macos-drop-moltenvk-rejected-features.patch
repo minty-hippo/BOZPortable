@@ -1,0 +1,64 @@
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index f9dbae1..8449700 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -504,6 +504,30 @@ namespace dxvk {
+       queueInfos.push_back(graphicsQueue);
+     }
+ 
++#ifdef __APPLE__
++    // BOZportable: MoltenVK reports some features in the query that vkCreateDevice then rejects
++    // (geometryShader, shaderCullDistance, robustness2). Ask only for what the device reports and drop the rest.
++    {
++      auto *want = reinterpret_cast<VkBool32*>(&enabledFeatures.core.features);
++      const auto *have = reinterpret_cast<const VkBool32*>(&m_deviceFeatures.core.features);
++      for (size_t i = 0; i < sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32); i++) {
++        if (want[i] && !have[i]) {
++          Logger::warn(str::format("DxvkAdapter: macOS: dropping unsupported core feature #", i + 1));
++          want[i] = VK_FALSE;
++        }
++      }
++      // MoltenVK: these are listed but fail device creation
++      const bool noGs = env::getEnvVar("BO1_MVK_KEEP_GS") != "1";
++      if (noGs) {
++        enabledFeatures.core.features.geometryShader = VK_FALSE;
++        enabledFeatures.core.features.shaderCullDistance = VK_FALSE;
++      }
++      if (env::getEnvVar("BO1_MVK_KEEP_ROBUSTNESS2") != "1") {
++        enabledFeatures.extRobustness2.robustBufferAccess2 = VK_FALSE;
++        enabledFeatures.extRobustness2.nullDescriptor = VK_FALSE;
++      }
++    }
++#endif
+     VkDeviceCreateInfo info = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, enabledFeatures.core.pNext };
+     info.queueCreateInfoCount       = queueInfos.size();
+     info.pQueueCreateInfos          = queueInfos.data();
+diff --git a/src/vulkan/vulkan_loader.cpp b/src/vulkan/vulkan_loader.cpp
+index 17e9b62..d5ff542 100644
+--- a/src/vulkan/vulkan_loader.cpp
++++ b/src/vulkan/vulkan_loader.cpp
+@@ -10,15 +10,22 @@
+ namespace dxvk::vk {
+ 
+   static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary() {
+-    static const std::array<const char*, 2> dllNames = {{
++    static const char* const dllNames[] = {
+ #ifdef _WIN32
+       "winevulkan.dll",
+       "vulkan-1.dll",
++#elif defined(__APPLE__)
++      // BOZportable: MoltenVK ships next to the game and exports the Vulkan entry points itself
++      "@executable_path/lib/libMoltenVK.dylib",
++      "@executable_path/lib/libvulkan.1.dylib",
++      "libvulkan.1.dylib",
++      "libMoltenVK.dylib",
++      "/opt/homebrew/lib/libMoltenVK.dylib",
+ #else
+       "libvulkan.so",
+       "libvulkan.so.1",
+ #endif
+-    }};
++    };
+ 
+     for (auto dllName : dllNames) {
+       HMODULE library = LoadLibraryA(dllName);
