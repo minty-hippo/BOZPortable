@@ -150,6 +150,27 @@ int main(int argc, char** argv) {
             setenv("SDL_VULKAN_LIBRARY", mvk.c_str(), 0);
     }
     setenv("MVK_CONFIG_LOG_LEVEL", "2", 0); // MoltenVK: errors and warnings to stderr
+    {
+        // bo1_env.txt next to the game: KEY=VALUE lines set before anything starts (MoltenVK / DXVK tuning, tests)
+        std::string exeDir = argv[0];
+        const size_t slash = exeDir.find_last_of('/');
+        exeDir = slash == std::string::npos ? std::string(".") : exeDir.substr(0, slash);
+        if (FILE *ef = fopen((exeDir + "/bo1_env.txt").c_str(), "r"))
+        {
+            char line[512];
+            while (fgets(line, sizeof(line), ef))
+            {
+                line[strcspn(line, "\r\n")] = 0;
+                char *eq = strchr(line, '=');
+                if (line[0] == '#' || !eq)
+                    continue;
+                *eq = 0;
+                setenv(line, eq + 1, 1);
+                fprintf(stderr, "[env] %s=%s\n", line, eq + 1);
+            }
+            fclose(ef);
+        }
+    }
 #endif
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
