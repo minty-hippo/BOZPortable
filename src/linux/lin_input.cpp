@@ -305,3 +305,27 @@ extern "C" uint32_t Lin_XInputGetState(uint32_t dwUserIndex, XINPUT_STATE_SHIM* 
 
     return 0;
 }
+// Per-frame mouse (POSIX IN_MouseMove): hand the motion to the game. CL_MouseEvent answers whether the game wants the
+// cursor captured (in play) or free (menus, which use the absolute position).
+int __cdecl CL_MouseEvent(int x, int y, int dx, int dy);
+void Lin_MouseFrame() {
+    if (!g_sdlWindow)
+        return;
+    if (!g_windowFocused || Lin_OverlayIsOpen()) {
+        if (g_mouseGrabbed) {
+            g_mouseGrabbed = false;
+            SDL_SetWindowRelativeMouseMode(g_sdlWindow, false);
+        }
+        g_mouseAccumX = g_mouseAccumY = 0.0f;
+        return;
+    }
+    int dx = 0, dy = 0;
+    Lin_GetMouseDelta(&dx, &dy);
+    float fx = 0.0f, fy = 0.0f;
+    SDL_GetMouseState(&fx, &fy);
+    const bool capture = CL_MouseEvent((int)fx, (int)fy, dx, dy) != 0;
+    if (capture != g_mouseGrabbed) {
+        g_mouseGrabbed = capture;
+        SDL_SetWindowRelativeMouseMode(g_sdlWindow, capture);
+    }
+}
