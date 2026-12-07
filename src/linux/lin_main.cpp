@@ -54,10 +54,19 @@ static bool Lin_CreateWindowMain(const char* title, int width, int height, bool 
         flags |= SDL_WINDOW_FULLSCREEN;
     }
 
-    g_sdlWindow = SDL_CreateWindow(title ? title : "Call of Duty: Black Ops Zombies",
-                                   width > 0 ? width : 1280,
-                                   height > 0 ? height : 720,
-                                   flags);
+    if (width <= 0) width = 1280;
+    if (height <= 0) height = 720;
+#ifdef __APPLE__
+    // Retina: the game's resolution is in pixels; the window is sized in points, so the drawable is exactly that size
+    {
+        const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+        if (scale > 1.0f && !fullscreen) {
+            width = (int)(width / scale + 0.5f);
+            height = (int)(height / scale + 0.5f);
+        }
+    }
+#endif
+    g_sdlWindow = SDL_CreateWindow(title ? title : "Call of Duty: Black Ops Zombies", width, height, flags);
     if (!g_sdlWindow) {
         fprintf(stderr, "[SDL3] SDL_CreateWindow failed: %s\n", SDL_GetError());
         return false;

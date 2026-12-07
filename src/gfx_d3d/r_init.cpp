@@ -1421,8 +1421,8 @@ void __cdecl R_EnumDisplayModes(unsigned int adapterIndex)
     }
     dx.resolutionNameTable[resolutionIndex] = 0;
 #ifdef __APPLE__
-    // macOS: the modes are in window points of the desktop. Default to the largest that leaves room for the menu bar and
-    // the Dock (the window is created at that size in points and renders at full Retina pixel density).
+    // macOS: the modes are display pixels. Default to the largest that leaves room for the menu bar and
+    // the Dock (Lin_CreateWindow sizes the window in points so its Retina drawable is exactly this size).
     if ( resolutionCount > 1 )
     {
         const int maxW = availableResolutions[resolutionCount - 1][0];
@@ -1819,19 +1819,6 @@ char __cdecl R_CreateWindow(GfxWindowParms *wndParms)
         return 0;
     }
     wndParms->hwnd = static_cast<HWND>(Lin_GetDXVKWindowHandle());
-#ifdef __APPLE__
-    {
-        // Retina: the window is sized in points; render at its full pixel size
-        int pw = 0, ph = 0;
-        Lin_GetDrawableSize(&pw, &ph);
-        if (pw > wndParms->displayWidth && ph > wndParms->displayHeight)
-        {
-            Com_Printf(8, "macOS: %dx%d window, rendering at %dx%d pixels\n", wndParms->displayWidth, wndParms->displayHeight, pw, ph);
-            wndParms->displayWidth = pw;
-            wndParms->displayHeight = ph;
-        }
-    }
-#endif
     s_borderlessWindow = wndParms->borderless;
     Com_Printf(8, "Game window successfully created.\n");
     return 1;

@@ -170,6 +170,7 @@ void Lin_PumpEvents() {
         switch (ev.type) {
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
                 g_windowFocused = true;
+                SDL_HideCursor(); // the game draws its own cursor in menus
                 if (g_mouseGrabbed && !Lin_OverlayIsOpen()) {
                     SDL_SetWindowRelativeMouseMode(g_sdlWindow, true);
                 }
@@ -177,6 +178,7 @@ void Lin_PumpEvents() {
 
             case SDL_EVENT_WINDOW_FOCUS_LOST:
                 g_windowFocused = false;
+                SDL_ShowCursor();
                 if (g_mouseGrabbed) {
                     SDL_SetWindowRelativeMouseMode(g_sdlWindow, false);
                 }
