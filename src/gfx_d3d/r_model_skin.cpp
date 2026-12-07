@@ -616,6 +616,31 @@ void R_SkinXModelCmd(SkinXModelCmd *data)
                 const float *in = (const float *)(const GfxPackedVertex *)xsurf->verts0;
                 const float *out = (const float *)skinVerticesOut;
                 const DObjSkelMat *bm = &boneSkelMats[boneIndex];
+                {
+                    // per weight group: max |xyz| and NaN count of the skinned output (32-byte verts)
+                    int v0 = 0;
+                    for (int g = 0; g < 4; ++g)
+                    {
+                        const int n = (xsurf->flags & 0x80) ? (int)xsurf->vertInfo.vertCount[g] : (g ? 0 : (int)xsurf->vertCount);
+                        float mx = 0.0f;
+                        int nans = 0;
+                        for (int k = v0; k < v0 + n; ++k)
+                        {
+                            const float *p = out + 8 * k;
+                            for (int c = 0; c < 3; ++c)
+                            {
+                                if (p[c] != p[c])
+                                    ++nans;
+                                else if (fabsf(p[c]) > mx)
+                                    mx = fabsf(p[c]);
+                            }
+                        }
+                        if (n)
+                            Com_Printf(8, "[skindiag]   group %d: %d verts, max |xyz| %g, NaN %d, last (%g %g %g)\n", g, n, mx, nans,
+                                out[8 * (v0 + n - 1)], out[8 * (v0 + n - 1) + 1], out[8 * (v0 + n - 1) + 2]);
+                        v0 += n;
+                    }
+                }
                 Com_Printf(8, "[skindiag] sse %d flags 0x%x verts %d bones %d+%d vc %d/%d/%d/%d in (%g %g %g) out (%g %g %g) bone0 org (%g %g %g) ax0 (%g %g %g)\n",
                     (int)useSSE_, (unsigned)xsurf->flags, (int)xsurf->vertCount, boneIndex, (int)skinnedSurf->info.boneCount,
                     (int)xsurf->vertInfo.vertCount[0], (int)xsurf->vertInfo.vertCount[1], (int)xsurf->vertInfo.vertCount[2],
