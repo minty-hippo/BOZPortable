@@ -299,7 +299,11 @@ void UpdateScale()
     s = g_baseStyle;
     s.ScaleAllSizes(g_scale);
     s.FontScaleMain = g_scale;
+#if defined(__APPLE__)
+    s.FontScaleDpi = 1.0f; // sizes are in points; the Retina density comes from the framebuffer scale
+#else
     s.FontScaleDpi = SDL_GetWindowDisplayScale(g_window) > 0 ? SDL_GetWindowDisplayScale(g_window) : 1.0f;
+#endif
 }
 
 ImFont *LoadFirstFont(const std::vector<std::string> &paths)
@@ -2269,7 +2273,9 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     ScanMaps(gameDir);
     ScanDisplays();
     net::Init();
+    Log("startup: checking the game files");
     RescanFiles();
+    Log("startup: game files %s, %d install(s) found", g_haveCoreFiles ? "present" : "missing", (int)g_installs.size());
     if (!g_haveCoreFiles)
     {
         g_screen = Screen::Files;
@@ -2277,12 +2283,14 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         Log("game files missing: showing GAME FILES");
     }
     update::Init(gameDir, exePath, g_store.GetGlobal("_repo", kDefaultRepo), [](const char *l) { Log("%s", l); });
+    Log("startup: updater ready");
     {
         const std::string last = g_store.GetGlobal("_lastmap", "zombie_theater");
         for (int i = 0; i < kMapCount; ++i)
             if (last == g_maps[i].ff)
                 g_mapIdx = i;
     }
+    Log("startup: opening controllers");
     {
         int n = 0;
         SDL_JoystickID *ids = SDL_GetGamepads(&n);
@@ -2291,6 +2299,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         SDL_free(ids);
     }
 
+    Log("startup: running");
     // self-test: show every screen and tab, save a picture of each, then optionally start a match
     struct Shot
     {
@@ -2367,6 +2376,8 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         ImGui::NewFrame();
         DrawFrame();
         ImGui::Render();
+        // Retina: ImGui works in points, the renderer in pixels (the SDL renderer backend leaves the scale to us)
+        SDL_SetRenderScale(g_renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
         SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
         SDL_RenderClear(g_renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g_renderer);

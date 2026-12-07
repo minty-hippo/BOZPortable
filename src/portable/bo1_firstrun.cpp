@@ -374,6 +374,7 @@ bool HasCoreFiles(const std::string &dir)
 
 std::vector<std::string> FindInstalls()
 {
+    SDL_Log("import: looking for Black Ops installs");
     std::vector<std::string> out;
     for (const fs::path &p : CandidateInstalls())
         out.push_back(p.string());

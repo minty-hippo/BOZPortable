@@ -11,6 +11,7 @@ extern "C" {
 #include <string>
 #include <signal.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 extern void Com_Init(char* commandLine);
 extern void Com_Frame();
@@ -222,13 +223,21 @@ int main(int argc, char** argv) {
         extern int BO1_LauncherMain(const char *exePath, const char *gameDir);
         if (BO1_LauncherShouldRun(all.c_str()))
         {
+            // the launcher reads its self-test level from the environment here (Windows: the command line)
+            for (int i = 1; i + 1 < argc; ++i)
+                if (!strcmp(argv[i], "bo1_launcher_selftest"))
+                    setenv("BO1_LAUNCHER_SELFTEST", argv[i + 1], 1);
             char exePath[4096] = {};
             if (!realpath(argv[0], exePath))
                 snprintf(exePath, sizeof(exePath), "%s", argv[0]);
             std::string dir = gameDir;
             while (dir.size() > 1 && dir.back() == '/')
                 dir.pop_back();
-            return BO1_LauncherMain(exePath, dir.c_str());
+            const int code = BO1_LauncherMain(exePath, dir.c_str());
+            // skip the engine's static destructors (never meant to run: the game always ends with Com_Quit / _exit);
+            // running them from a launcher exit aborted in a global's destructor
+            fflush(nullptr);
+            _exit(code);
         }
         extern bool BO1_FirstRunSetup(const char *gameDir);
         if (!BO1_FirstRunSetup(gameDir.c_str()))
