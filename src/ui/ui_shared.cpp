@@ -11032,10 +11032,35 @@ void __cdecl Menu_PaintAll(int localClientNum, UiContext *dc)
 static bool s_nativePortableOpen[MAX_LOCAL_CLIENTS];
 static int s_nativePortableSel[MAX_LOCAL_CLIENTS];
 
+static int s_nativePortableKeepPause[MAX_LOCAL_CLIENTS];
+
 void BO1_OpenNativePortableOptions(int localClientNum)
 {
     if ( localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS )
+    {
         s_nativePortableOpen[localClientNum] = true;
+        // the pause menu's Options item closes the pause menu around its "open": the settings panel lives on the
+        // pause menu, so it is put back (for the next few frames, whichever order the item's script runs in)
+        s_nativePortableKeepPause[localClientNum] = 10;
+    }
+}
+
+// every client frame (CL_CoopPause_Check): keeps the pause menu up under a settings panel that was just opened
+void BO1_NativePortableOptionsFrame(int localClientNum)
+{
+    if ( localClientNum < 0 || localClientNum >= MAX_LOCAL_CLIENTS || s_nativePortableKeepPause[localClientNum] <= 0 )
+        return;
+    --s_nativePortableKeepPause[localClientNum];
+    UiContext *dc = &UI_GetInfo(localClientNum)->uiDC;
+    menuDef_t *pause = Menus_FindByName(dc, "pausedmenu");
+    if ( !pause )
+        return;
+    if ( !Menus_MenuIsInStack(dc, pause) )
+    {
+        Com_Printf(14, "[menu] settings: keeping the pause menu open under the settings panel\n");
+        Menus_OpenByName(localClientNum, dc, "pausedmenu");
+    }
+    s_nativePortableOpen[localClientNum] = true;
 }
 
 void BO1_CloseNativePortableOptions(int localClientNum)

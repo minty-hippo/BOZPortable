@@ -10,13 +10,35 @@ namespace bo1mtl
 {
 // ---------------------------------------------------------------------------------------------------------------------
 // textures on the GPU
+uint32_t SampleCount(D3DMULTISAMPLE_TYPE ms)
+{
+    if (ms <= D3DMULTISAMPLE_NONMASKABLE)
+        return 1;
+    for (uint32_t n = std::min<uint32_t>((uint32_t)ms, 8); n > 1; n >>= 1)
+        if ([g_device supportsTextureSampleCount:n])
+            return n;
+    return 1;
+}
+
 id<MTLTexture> NewTexture(MTLTextureType type, D3DFORMAT format, uint32_t w, uint32_t h, uint32_t d, uint32_t levels,
-                          bool renderTarget, bool depth)
+                          bool renderTarget, bool depth, uint32_t samples)
 {
     const FormatInfo &fi = GetFormat(format);
     if (fi.mtl == MTLPixelFormatInvalid)
         return nil;
     MTLTextureDescriptor *td = [MTLTextureDescriptor new];
+    if (samples > 1)
+    {
+        // a multisampled render target / depth buffer (D3D9 surfaces with a MultiSampleType)
+        td.textureType = MTLTextureType2DMultisample;
+        td.sampleCount = samples;
+        td.pixelFormat = fi.mtl;
+        td.width = std::max(1u, w);
+        td.height = std::max(1u, h);
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView;
+        td.storageMode = MTLStorageModePrivate;
+        return [g_device newTextureWithDescriptor:td];
+    }
     td.textureType = type;
     td.pixelFormat = fi.mtl;
     td.width = std::max(1u, w);
@@ -224,12 +246,33 @@ id<MTLTexture> Surface::Tex()
 void Surface::EnsureOwnTexture(bool renderTarget, bool depth)
 {
     if (!m_tex && !m_parentTex && m_pool != D3DPOOL_SYSTEMMEM)
-        m_tex = NewTexture(MTLTextureType2D, m_format, m_w, m_h, 1, 1, renderTarget, depth);
+        m_tex = NewTexture(MTLTextureType2D, m_format, m_w, m_h, 1, 1, renderTarget, depth, SampleCount(m_ms));
+}
+
+// a multisampled surface resolved into a single-sample texture of the same size (others: the texture itself)
+id<MTLTexture> Surface::Resolved()
+{
+    id<MTLTexture> t = Tex();
+    if (!t || t.sampleCount <= 1)
+        return t;
+    if (GetFormat(m_format).depth)
+        return nil;
+    if (!m_resolved)
+        m_resolved = NewTexture(MTLTextureType2D, m_format, m_w, m_h, 1, 1, true, false);
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = t;
+    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStoreAndMultisampleResolve;
+    rp.colorAttachments[0].resolveTexture = m_resolved;
+    id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+    [[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
+    [cb commit];
+    return m_resolved;
 }
 
 void Surface::ReadBack()
 {
-    id<MTLTexture> t = Tex();
+    id<MTLTexture> t = Resolved();
     if (!t || GetFormat(m_format).depth)
         return;
     const uint32_t pitch = Pitch(), rows = RowCount(m_format, m_h);
@@ -613,8 +656,15 @@ HRESULT Shader::GetFunction(void *data, UINT *size)
 
 VertexDecl::VertexDecl(IDirect3DDevice9 *dev, const D3DVERTEXELEMENT9 *e) : m_dev(dev)
 {
+    uint64_t h = 1469598103934665603ull;
     for (; e->Stream != 0xFF; ++e)
+    {
         m_elems.push_back(*e);
+        const uint8_t *p = (const uint8_t *)e;
+        for (size_t k = 0; k < sizeof(*e); ++k)
+            h = (h ^ p[k]) * 1099511628211ull;
+    }
+    m_hash = h | 1;
 }
 
 HRESULT STDMETHODCALLTYPE VertexDecl::GetDeclaration(D3DVERTEXELEMENT9 *e, UINT *n)

@@ -9,6 +9,7 @@ namespace bo1mtl
 {
 class SwapChain;
 struct DrawCaches;
+struct LayoutEntry;
 
 class Device final : public IDirect3DDevice9
 {
@@ -154,6 +155,11 @@ class Device final : public IDirect3DDevice9
 
     // draws (mtl_draw.mm)
     bool BeginPass(bool srgbWrite);
+    bool BeginPassInner(bool srgbWrite);
+    LayoutEntry *Layout(Shader &vs, const ShaderInfo &vi, bool up, UINT upStride);
+    void FrameStats();
+    void TrackGpu(id<MTLCommandBuffer> cb);
+    uint64_t m_vsFGen = 1, m_psFGen = 1, m_vsIBGen = 1, m_psIBGen = 1;
     id<MTLSamplerState> SamplerFor(int slot, bool compare);
     id<MTLDepthStencilState> DepthStencilState();
     void FrameEnd(id<MTLCommandBuffer> cb);

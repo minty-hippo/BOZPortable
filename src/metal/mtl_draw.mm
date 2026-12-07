@@ -25,14 +25,34 @@ struct Alloc
     void *cpu;
 };
 
+static inline uint64_t Mix(uint64_t h, uint64_t v)
+{
+    h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    return h * 0xFF51AFD7ED558CCDull;
+}
+
+// a vertex layout: the declaration + vertex shader + stream strides it was built for
+struct LayoutEntry
+{
+    MTLVertexDescriptor *vd = nil;
+    VertexVariant vv;
+    uint32_t streamsUsed = 0;
+    uint64_t hash = 0;
+    id<MTLFunction> vf = nil;
+    bool perInstance[16] = {};
+};
+
 struct DrawCaches
 {
     id<MTLBuffer> ring[kRingSlots];
     int slot = 0;
     size_t used = 0;
+    uint64_t frame = 0;
     dispatch_semaphore_t inFlight;
 
-    std::unordered_map<std::string, id<MTLRenderPipelineState>> pipelines;
+    std::unordered_map<uint64_t, LayoutEntry> layouts;
+    std::unordered_map<uint64_t, id<MTLFunction>> pixelFns;
+    std::unordered_map<uint64_t, id<MTLRenderPipelineState>> pipelines;
     std::unordered_map<uint64_t, id<MTLDepthStencilState>> dss;
     std::unordered_map<uint64_t, id<MTLSamplerState>> samplers;
     id<MTLTexture> dummy2D, dummyCube, dummy3D, dummyDepth;
@@ -43,13 +63,61 @@ struct DrawCaches
     MTLPixelFormat passDepth = MTLPixelFormatInvalid;
     bool passStencil = false;
     bool passSrgb = false;
-    NSUInteger passW = 0, passH = 0;
+    NSUInteger passW = 0, passH = 0, passSamples = 1;
 
-    // last state set on the open encoder
-    id<MTLRenderPipelineState> curPipe = nil;
-    id<MTLDepthStencilState> curDss = nil;
+    // state already set on the open encoder (reset when a pass begins)
+    struct Bound
+    {
+        id<MTLRenderPipelineState> pipe;
+        id<MTLDepthStencilState> dss;
+        __unsafe_unretained id<MTLTexture> ftex[16];
+        __unsafe_unretained id<MTLSamplerState> fsmp[16];
+        __unsafe_unretained id<MTLTexture> vtex[4];
+        __unsafe_unretained id<MTLSamplerState> vsmp[4];
+        __unsafe_unretained id<MTLBuffer> vb[16];
+        NSUInteger vbOff[16];
+        int cull, fill;
+        float bias, slope;
+        uint32_t stencilRef;
+        DWORD blendColor;
+        MTLViewport vp;
+        MTLScissorRect sc;
+        DriverUniforms du;
+        bool duSet;
+        uint64_t vsConstGen, psConstGen, vsIbGen, psIbGen;
+        int vsConstCount, psConstCount;
+    } b;
+    void ResetBound()
+    {
+        b.pipe = nil;
+        b.dss = nil;
+        for (auto &t : b.ftex)
+            t = nil;
+        for (auto &t : b.fsmp)
+            t = nil;
+        for (auto &t : b.vtex)
+            t = nil;
+        for (auto &t : b.vsmp)
+            t = nil;
+        for (auto &t : b.vb)
+            t = nil;
+        memset(b.vbOff, 0xFF, sizeof(b.vbOff));
+        b.cull = b.fill = -1;
+        b.bias = b.slope = -12345.0f;
+        b.stencilRef = 0xFFFFFFFF;
+        b.blendColor = 0x12345678;
+        b.vp = MTLViewport{ -1, -1, -1, -1, -1, -1 };
+        b.sc = MTLScissorRect{ 0, 0, 0, 0 };
+        b.duSet = false;
+        b.vsConstGen = b.psConstGen = b.vsIbGen = b.psIbGen = 0;
+        b.vsConstCount = b.psConstCount = 0;
+    }
 
+    // statistics
     uint64_t skippedNoShader = 0, skippedFailed = 0;
+    uint64_t drawNs = 0;
+    std::atomic<uint64_t> gpuNs{ 0 };
+    uint64_t statFrames = 0, statStartNs = 0;
     FILE *errLog = nullptr;
 
     Alloc Get(size_t size, size_t align = 256)
@@ -58,8 +126,8 @@ struct DrawCaches
         if (off + size > kRingSize)
         {
             // ring full this frame: a one-off buffer (kept alive by the command buffer that uses it)
-            id<MTLBuffer> b = [g_device newBufferWithLength:std::max<size_t>(size, 16) options:MTLResourceStorageModeShared];
-            return { b, 0, [b contents] };
+            id<MTLBuffer> buf = [g_device newBufferWithLength:std::max<size_t>(size, 16) options:MTLResourceStorageModeShared];
+            return { buf, 0, [buf contents] };
         }
         used = off + size;
         return { ring[slot], off, (uint8_t *)[ring[slot] contents] + off };
@@ -125,6 +193,7 @@ void Device::FrameAdvance()
     }
     dc->slot = (dc->slot + 1) % kRingSlots;
     dc->used = 0;
+    ++dc->frame;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -356,6 +425,14 @@ id<MTLDepthStencilState> Device::DepthStencilState()
 // render pass on the current targets
 bool Device::BeginPass(bool srgbWrite)
 {
+    @autoreleasepool
+    {
+        return BeginPassInner(srgbWrite);
+    }
+}
+
+bool Device::BeginPassInner(bool srgbWrite)
+{
     DrawCaches *dc = Caches(m_dc);
     if (m_enc && dc->passSrgb == srgbWrite)
         return true;
@@ -415,10 +492,15 @@ bool Device::BeginPass(bool srgbWrite)
     dc->passW = w;
     dc->passH = h;
     dc->passSrgb = srgbWrite;
+    dc->passSamples = 1;
+    for (int a = 0; a < 4; ++a)
+        if (rp.colorAttachments[a].texture)
+            dc->passSamples = rp.colorAttachments[a].texture.sampleCount;
+    if (rp.depthAttachment.texture && !rp.colorAttachments[0].texture)
+        dc->passSamples = rp.depthAttachment.texture.sampleCount;
     m_enc = [CurrentCommands() renderCommandEncoderWithDescriptor:rp];
     [m_enc setFrontFacingWinding:MTLWindingClockwise];
-    dc->curPipe = nil;
-    dc->curDss = nil;
+    dc->ResetBound();
     return m_enc != nil;
 }
 
@@ -524,37 +606,25 @@ static UINT VertexCount(D3DPRIMITIVETYPE t, UINT prims)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bool indexed, INT baseVertex, UINT startIndex,
-                     UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices, D3DFORMAT upIndexFormat)
+// the vertex layout for the current declaration / shader / strides (cached: built once per combination)
+LayoutEntry *Device::Layout(Shader &vs, const ShaderInfo &vi, bool up, UINT upStride)
 {
-    if (!primCount)
-        return D3D_OK;
+    DrawCaches *dc = m_dc;
+    const bool instanced = (m_streams[0].freq & D3DSTREAMSOURCE_INDEXEDDATA) != 0;
+    // by content, not address: a freed shader / declaration's address can come back as a different one
+    uint64_t key = Mix(Mix(Mix(0, vs.m_hash), m_decl ? static_cast<VertexDecl *>(m_decl)->m_hash : 0), m_decl ? 0 : m_fvf);
+    key = Mix(key, up ? 0x10000ull | upStride : 0);
+    if (!up)
+        for (int st = 0; st < 16; ++st)
+            if (m_streams[st].vb || m_streams[st].stride)
+                key = Mix(key, (uint64_t)st << 32 | m_streams[st].stride | (instanced ? (uint64_t)(m_streams[st].freq >> 30) << 20 : 0));
+    auto it = dc->layouts.find(key);
+    if (it != dc->layouts.end())
+        return &it->second;
+
     @autoreleasepool
     {
-        DrawCaches *dc = Caches(m_dc);
-        for (auto &s : m_streams)
-            if (s.vb)
-                ((VertexBuffer *)s.vb)->m_b.m_usedSinceDiscard = true;
-        if (indexed && m_ib && !upIndices)
-            ((IndexBuffer *)m_ib)->m_b.m_usedSinceDiscard = true;
-        ++m_drawsThisFrame;
-
-        if (!m_vs || !m_ps)
-        {
-            ++dc->skippedNoShader; // fixed function: the engine draws everything with shaders
-            return D3D_OK;
-        }
-        Shader &vs = static_cast<VertexShader *>(m_vs)->m_s;
-        Shader &ps = static_cast<PixelShader *>(m_ps)->m_s;
-        const ShaderInfo &vi = vs.Info();
-        const ShaderInfo &pi = ps.Info();
-        if (!vi.ok || !pi.ok)
-        {
-            ++dc->skippedFailed;
-            return D3D_OK;
-        }
-
-        // vertex layout: each shader input finds the declaration element with its semantic
+        LayoutEntry le;
         std::vector<D3DVERTEXELEMENT9> fvfElems;
         const std::vector<D3DVERTEXELEMENT9> *elems = nullptr;
         if (m_decl)
@@ -564,13 +634,9 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             ElementsFromFVF(m_fvf, fvfElems);
             elems = &fvfElems;
         }
-        VertexVariant vv;
-        vv.inputTypes.resize(vi.inputs.size(), -1);
+        le.vv.inputTypes.resize(vi.inputs.size(), -1);
         MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
-        std::string layoutKey;
-        uint32_t streamsUsed = 0;
-        const bool instanced = (m_streams[0].freq & D3DSTREAMSOURCE_INDEXEDDATA) != 0;
-        const UINT instances = instanced ? std::max<UINT>(1, m_streams[0].freq & 0x3FFFFF) : 1;
+        uint64_t lh = 0;
         for (size_t k = 0; k < vi.inputs.size(); ++k)
         {
             const auto &in = vi.inputs[k];
@@ -587,22 +653,20 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             const MTLVertexFormat f = VertexFormat(e->Type);
             if (f == MTLVertexFormatInvalid)
                 continue;
-            vv.inputTypes[k] = e->Type;
+            le.vv.inputTypes[k] = e->Type;
             vd.attributes[in.reg].format = f;
             vd.attributes[in.reg].offset = e->Offset;
             vd.attributes[in.reg].bufferIndex = kBufVertex0 + e->Stream;
-            streamsUsed |= 1u << e->Stream;
-            char buf[64];
-            snprintf(buf, sizeof(buf), "%d:%d/%d/%d,", in.reg, (int)e->Type, (int)e->Offset, (int)e->Stream);
-            layoutKey += buf;
+            le.streamsUsed |= 1u << e->Stream;
+            lh = Mix(lh, (uint64_t)in.reg << 40 | (uint64_t)e->Type << 32 | (uint64_t)e->Offset << 8 | e->Stream);
         }
         for (int st = 0; st < 16; ++st)
         {
-            if (!(streamsUsed & (1u << st)))
+            if (!(le.streamsUsed & (1u << st)))
                 continue;
-            const UINT stride = upVerts ? upStride : m_streams[st].stride;
+            const UINT stride = up ? upStride : m_streams[st].stride;
             MTLVertexBufferLayoutDescriptor *ld = vd.layouts[kBufVertex0 + st];
-            const bool perInstance = instanced && (m_streams[st].freq & D3DSTREAMSOURCE_INSTANCEDATA);
+            le.perInstance[st] = instanced && (m_streams[st].freq & D3DSTREAMSOURCE_INSTANCEDATA);
             if (stride == 0)
             {
                 ld.stride = 0;
@@ -612,362 +676,541 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             else
             {
                 ld.stride = stride;
-                ld.stepFunction = perInstance ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex;
+                ld.stepFunction = le.perInstance[st] ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex;
                 ld.stepRate = 1;
             }
-            char buf[48];
-            snprintf(buf, sizeof(buf), "s%d:%u%s,", st, stride, perInstance ? "i" : "");
-            layoutKey += buf;
+            lh = Mix(lh, (uint64_t)st << 33 | (uint64_t)le.perInstance[st] << 32 | stride);
         }
+        le.vd = vd;
+        le.hash = lh;
         std::string vsKey;
-        for (int t : vv.inputTypes)
+        for (int t : le.vv.inputTypes)
             vsKey += std::to_string(t) + ",";
-        id<MTLFunction> vf = CompileVariant(dc, vs, vsKey, false, &vv, nullptr);
+        le.vf = CompileVariant(dc, vs, vsKey, false, &le.vv, nullptr);
+        return &(dc->layouts[key] = le);
+    }
+}
 
-        // pixel variant: varyings the vertex shader provides; depth textures bound to its samplers
-        PixelVariant pv;
-        pv.provided = vi.varyings;
-        const bool srgbWrite = m_rs[D3DRS_SRGBWRITEENABLE] != 0;
-        id<MTLTexture> psTex[16] = {};
-        bool psCompare[16] = {};
-        for (int k = 0; k < 16; ++k)
+HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bool indexed, INT baseVertex, UINT startIndex,
+                     UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices, D3DFORMAT upIndexFormat)
+{
+    if (!primCount)
+        return D3D_OK;
+    DrawCaches *dc = Caches(m_dc);
+    const uint64_t t0 = SDL_GetTicksNS();
+    struct Timer
+    {
+        DrawCaches *dc;
+        uint64_t t0;
+        ~Timer() { dc->drawNs += SDL_GetTicksNS() - t0; }
+    } timer{ dc, t0 };
+
+    for (auto &s : m_streams)
+        if (s.vb)
+            ((VertexBuffer *)s.vb)->m_b.m_usedSinceDiscard = true;
+    if (indexed && m_ib && !upIndices)
+        ((IndexBuffer *)m_ib)->m_b.m_usedSinceDiscard = true;
+    ++m_drawsThisFrame;
+
+    if (!m_vs || !m_ps)
+    {
+        ++dc->skippedNoShader; // fixed function: the engine draws everything with shaders
+        return D3D_OK;
+    }
+    Shader &vs = static_cast<VertexShader *>(m_vs)->m_s;
+    Shader &ps = static_cast<PixelShader *>(m_ps)->m_s;
+    const ShaderInfo &vi = vs.Info();
+    const ShaderInfo &pi = ps.Info();
+    if (!vi.ok || !pi.ok)
+    {
+        ++dc->skippedFailed;
+        return D3D_OK;
+    }
+    LayoutEntry *le = Layout(vs, vi, upVerts != nullptr, upStride);
+    if (!le->vf)
+    {
+        ++dc->skippedFailed;
+        return D3D_OK;
+    }
+    const bool instanced = (m_streams[0].freq & D3DSTREAMSOURCE_INDEXEDDATA) != 0;
+    const UINT instances = instanced ? std::max<UINT>(1, m_streams[0].freq & 0x3FFFFF) : 1;
+
+    // pixel shader variant: depth textures bound to its samplers
+    id<MTLTexture> psTex[16];
+    bool psCompare[16] = {};
+    uint32_t depthMask = 0, compareMask = 0;
+    for (int k = 0; k < 16; ++k)
+    {
+        psTex[k] = nil;
+        if (!(pi.samplersUsed & (1u << k)))
+            continue;
+        D3DFORMAT fmt;
+        id<MTLTexture> t = TextureOf(m_tex[k], m_ss[k][D3DSAMP_SRGBTEXTURE] != 0, &fmt);
+        const int want = pi.samplerType[k];
+        if (t)
         {
-            if (!(pi.samplersUsed & (1u << k)))
-                continue;
-            D3DFORMAT fmt;
-            id<MTLTexture> t = TextureOf(m_tex[k], m_ss[k][D3DSAMP_SRGBTEXTURE] != 0, &fmt);
-            const int want = pi.samplerType[k];
-            const MTLTextureType tt = t ? t.textureType : MTLTextureType2D;
-            const bool typeOk = t && ((want == 3) == (tt == MTLTextureTypeCube)) && ((want == 4) == (tt == MTLTextureType3D));
-            if (!typeOk)
+            const MTLTextureType tt = t.textureType;
+            if (((want == 3) != (tt == MTLTextureTypeCube)) || ((want == 4) != (tt == MTLTextureType3D)))
                 t = nil;
-            if (t && GetFormat(fmt).depth && want == 2)
+        }
+        if (t && want == 2 && GetFormat(fmt).depth)
+        {
+            depthMask |= 1u << k;
+            if (IsShadowFormat(fmt))
             {
-                pv.depthSamplers |= 1u << k;
-                if (IsShadowFormat(fmt))
-                {
-                    pv.compareSamplers |= 1u << k;
-                    psCompare[k] = true;
-                }
+                compareMask |= 1u << k;
+                psCompare[k] = true;
             }
-            psTex[k] = t;
         }
-        std::string psKey;
-        for (const Semantic &s : pv.provided)
-            psKey += std::to_string(s.usage) + "_" + std::to_string(s.index) + ",";
-        psKey += "|" + std::to_string(pv.depthSamplers) + "|" + std::to_string(pv.compareSamplers);
-        id<MTLFunction> pf = CompileVariant(dc, ps, psKey, true, nullptr, &pv);
-        if (!vf || !pf)
+        psTex[k] = t;
+    }
+    const uint64_t pfKey = Mix(Mix(Mix(ps.m_hash, vs.m_hash), depthMask), compareMask);
+    id<MTLFunction> pf;
+    {
+        auto it = dc->pixelFns.find(pfKey);
+        if (it != dc->pixelFns.end())
+            pf = it->second;
+        else
         {
-            ++dc->skippedFailed;
-            return D3D_OK;
+            @autoreleasepool
+            {
+                PixelVariant pv;
+                pv.provided = vi.varyings;
+                pv.depthSamplers = depthMask;
+                pv.compareSamplers = compareMask;
+                std::string psKey;
+                for (const Semantic &sm : pv.provided)
+                    psKey += std::to_string(sm.usage) + "_" + std::to_string(sm.index) + ",";
+                psKey += "|" + std::to_string(depthMask) + "|" + std::to_string(compareMask);
+                pf = CompileVariant(dc, ps, psKey, true, nullptr, &pv);
+            }
+            dc->pixelFns[pfKey] = pf;
         }
+    }
+    if (!pf)
+    {
+        ++dc->skippedFailed;
+        return D3D_OK;
+    }
 
-        // the pass, then the pipeline for its formats
-        if (!BeginPass(srgbWrite))
-            return D3D_OK;
-        const bool blend = m_rs[D3DRS_ALPHABLENDENABLE] != 0;
-        DWORD srcB = m_rs[D3DRS_SRCBLEND], dstB = m_rs[D3DRS_DESTBLEND];
-        if (srcB == D3DBLEND_BOTHSRCALPHA)
-            srcB = D3DBLEND_SRCALPHA, dstB = D3DBLEND_INVSRCALPHA;
-        else if (srcB == D3DBLEND_BOTHINVSRCALPHA)
-            srcB = D3DBLEND_INVSRCALPHA, dstB = D3DBLEND_SRCALPHA;
-        const bool sepAlpha = m_rs[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
-        const DWORD srcA = sepAlpha ? m_rs[D3DRS_SRCBLENDALPHA] : srcB, dstA = sepAlpha ? m_rs[D3DRS_DESTBLENDALPHA] : dstB;
-        const DWORD opC = m_rs[D3DRS_BLENDOP], opA = sepAlpha ? m_rs[D3DRS_BLENDOPALPHA] : opC;
-        DWORD wm[4];
-        for (int a = 0; a < 4; ++a)
-        {
-            wm[a] = m_rs[a == 0 ? D3DRS_COLORWRITEENABLE : D3DRS_COLORWRITEENABLE1 + a - 1] & 0xF;
-            if (dc->passD3DColor[a] == D3DFMT_X8R8G8B8 || dc->passD3DColor[a] == D3DFMT_X8B8G8R8)
-                wm[a] &= 7; // no alpha in the format: D3D9 keeps it at 1 (the clear writes 1)
-        }
-        char pk[320];
-        snprintf(pk, sizeof(pk), "%p|%p|%d,%d,%d,%d|%d|%d|%u,%u,%u,%u,%u,%u|%u%u%u%u", (__bridge void *)vf, (__bridge void *)pf,
-                 (int)dc->passColor[0], (int)dc->passColor[1], (int)dc->passColor[2], (int)dc->passColor[3], (int)dc->passDepth,
-                 (int)blend, (unsigned)srcB, (unsigned)dstB, (unsigned)srcA, (unsigned)dstA, (unsigned)opC, (unsigned)opA,
-                 (unsigned)wm[0], (unsigned)wm[1], (unsigned)wm[2], (unsigned)wm[3]);
-        const std::string pipeKey = std::string(pk) + "|" + layoutKey;
-        id<MTLRenderPipelineState> pipe;
-        auto pit = dc->pipelines.find(pipeKey);
+    // the pass, then the pipeline for its formats
+    if (!BeginPass(m_rs[D3DRS_SRGBWRITEENABLE] != 0))
+        return D3D_OK;
+    const bool blend = m_rs[D3DRS_ALPHABLENDENABLE] != 0;
+    DWORD srcB = m_rs[D3DRS_SRCBLEND], dstB = m_rs[D3DRS_DESTBLEND];
+    if (srcB == D3DBLEND_BOTHSRCALPHA)
+        srcB = D3DBLEND_SRCALPHA, dstB = D3DBLEND_INVSRCALPHA;
+    else if (srcB == D3DBLEND_BOTHINVSRCALPHA)
+        srcB = D3DBLEND_INVSRCALPHA, dstB = D3DBLEND_SRCALPHA;
+    const bool sepAlpha = m_rs[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
+    const DWORD srcA = sepAlpha ? m_rs[D3DRS_SRCBLENDALPHA] : srcB, dstA = sepAlpha ? m_rs[D3DRS_DESTBLENDALPHA] : dstB;
+    const DWORD opC = m_rs[D3DRS_BLENDOP], opA = sepAlpha ? m_rs[D3DRS_BLENDOPALPHA] : opC;
+    DWORD wm[4];
+    for (int a = 0; a < 4; ++a)
+    {
+        wm[a] = m_rs[a == 0 ? D3DRS_COLORWRITEENABLE : D3DRS_COLORWRITEENABLE1 + a - 1] & 0xF;
+        if (dc->passD3DColor[a] == D3DFMT_X8R8G8B8 || dc->passD3DColor[a] == D3DFMT_X8B8G8R8)
+            wm[a] &= 7; // no alpha in the format: D3D9 keeps it at 1 (the clear writes 1)
+    }
+    const int topo = type == D3DPT_POINTLIST ? 0 : (type == D3DPT_LINELIST || type == D3DPT_LINESTRIP) ? 1 : 2;
+    uint64_t pk = Mix(Mix((uint64_t)(uintptr_t)(__bridge void *)le->vf, (uint64_t)(uintptr_t)(__bridge void *)pf), le->hash);
+    pk = Mix(pk, (uint64_t)dc->passColor[0] | (uint64_t)dc->passColor[1] << 16 | (uint64_t)dc->passColor[2] << 32 |
+                     (uint64_t)dc->passColor[3] << 48);
+    pk = Mix(pk, (uint64_t)dc->passDepth | (uint64_t)dc->passSamples << 16 | (uint64_t)topo << 24 | (uint64_t)blend << 28);
+    if (blend)
+        pk = Mix(pk, (uint64_t)srcB | (uint64_t)dstB << 5 | (uint64_t)srcA << 10 | (uint64_t)dstA << 15 | (uint64_t)opC << 20 |
+                         (uint64_t)opA << 24);
+    pk = Mix(pk, wm[0] | wm[1] << 4 | wm[2] << 8 | wm[3] << 12);
+    id<MTLRenderPipelineState> pipe;
+    {
+        auto pit = dc->pipelines.find(pk);
         if (pit != dc->pipelines.end())
             pipe = pit->second;
         else
         {
-            MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-            pd.vertexFunction = vf;
-            pd.fragmentFunction = pf;
-            pd.vertexDescriptor = vd;
-            for (int a = 0; a < 4; ++a)
+            @autoreleasepool
             {
-                if (dc->passColor[a] == MTLPixelFormatInvalid)
-                    continue;
-                MTLRenderPipelineColorAttachmentDescriptor *ca = pd.colorAttachments[a];
-                ca.pixelFormat = dc->passColor[a];
-                ca.writeMask = (wm[a] & 1 ? MTLColorWriteMaskRed : 0) | (wm[a] & 2 ? MTLColorWriteMaskGreen : 0) |
-                               (wm[a] & 4 ? MTLColorWriteMaskBlue : 0) | (wm[a] & 8 ? MTLColorWriteMaskAlpha : 0);
-                if (blend)
+                MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+                pd.vertexFunction = le->vf;
+                pd.fragmentFunction = pf;
+                pd.vertexDescriptor = le->vd;
+                pd.rasterSampleCount = dc->passSamples;
+                for (int a = 0; a < 4; ++a)
                 {
-                    ca.blendingEnabled = YES;
-                    ca.sourceRGBBlendFactor = BlendFactor(srcB, false);
-                    ca.destinationRGBBlendFactor = BlendFactor(dstB, false);
-                    ca.rgbBlendOperation = BlendOp(opC);
-                    ca.sourceAlphaBlendFactor = BlendFactor(srcA, true);
-                    ca.destinationAlphaBlendFactor = BlendFactor(dstA, true);
-                    ca.alphaBlendOperation = BlendOp(opA);
+                    if (dc->passColor[a] == MTLPixelFormatInvalid)
+                        continue;
+                    MTLRenderPipelineColorAttachmentDescriptor *ca = pd.colorAttachments[a];
+                    ca.pixelFormat = dc->passColor[a];
+                    ca.writeMask = (wm[a] & 1 ? MTLColorWriteMaskRed : 0) | (wm[a] & 2 ? MTLColorWriteMaskGreen : 0) |
+                                   (wm[a] & 4 ? MTLColorWriteMaskBlue : 0) | (wm[a] & 8 ? MTLColorWriteMaskAlpha : 0);
+                    if (blend)
+                    {
+                        ca.blendingEnabled = YES;
+                        ca.sourceRGBBlendFactor = BlendFactor(srcB, false);
+                        ca.destinationRGBBlendFactor = BlendFactor(dstB, false);
+                        ca.rgbBlendOperation = BlendOp(opC);
+                        ca.sourceAlphaBlendFactor = BlendFactor(srcA, true);
+                        ca.destinationAlphaBlendFactor = BlendFactor(dstA, true);
+                        ca.alphaBlendOperation = BlendOp(opA);
+                    }
                 }
-            }
-            if (dc->passDepth != MTLPixelFormatInvalid)
-            {
-                pd.depthAttachmentPixelFormat = dc->passDepth;
-                if (dc->passStencil)
-                    pd.stencilAttachmentPixelFormat = dc->passDepth;
-            }
-            pd.inputPrimitiveTopology = type == D3DPT_POINTLIST ? MTLPrimitiveTopologyClassPoint
-                                        : (type == D3DPT_LINELIST || type == D3DPT_LINESTRIP) ? MTLPrimitiveTopologyClassLine
-                                                                                                : MTLPrimitiveTopologyClassTriangle;
-            NSError *err = nil;
-            pipe = [g_device newRenderPipelineStateWithDescriptor:pd error:&err];
-            if (!pipe)
-            {
-                Log("pipeline (vs %016llx, ps %016llx) failed: %s", (unsigned long long)vs.m_hash,
-                    (unsigned long long)ps.m_hash, err ? [[err localizedDescription] UTF8String] : "?");
-                if (!dc->errLog)
-                    dc->errLog = fopen("metal_shader_errors.txt", "w");
-                if (dc->errLog)
+                if (dc->passDepth != MTLPixelFormatInvalid)
                 {
-                    fprintf(dc->errLog, "==== pipeline vs %016llx ps %016llx: %s\n", (unsigned long long)vs.m_hash,
-                            (unsigned long long)ps.m_hash, err ? [[err localizedDescription] UTF8String] : "?");
-                    fflush(dc->errLog);
+                    pd.depthAttachmentPixelFormat = dc->passDepth;
+                    if (dc->passStencil)
+                        pd.stencilAttachmentPixelFormat = dc->passDepth;
                 }
+                pd.inputPrimitiveTopology = topo == 0   ? MTLPrimitiveTopologyClassPoint
+                                            : topo == 1 ? MTLPrimitiveTopologyClassLine
+                                                        : MTLPrimitiveTopologyClassTriangle;
+                NSError *err = nil;
+                pipe = [g_device newRenderPipelineStateWithDescriptor:pd error:&err];
+                if (!pipe)
+                {
+                    const char *msg = err ? [[err localizedDescription] UTF8String] : "?";
+                    Log("pipeline (vs %016llx, ps %016llx) failed: %s", (unsigned long long)vs.m_hash,
+                        (unsigned long long)ps.m_hash, msg);
+                    if (!dc->errLog)
+                        dc->errLog = fopen("metal_shader_errors.txt", "w");
+                    if (dc->errLog)
+                    {
+                        fprintf(dc->errLog, "==== pipeline vs %016llx ps %016llx: %s\n", (unsigned long long)vs.m_hash,
+                                (unsigned long long)ps.m_hash, msg);
+                        fflush(dc->errLog);
+                    }
+                }
+                dc->pipelines[pk] = pipe;
             }
-            dc->pipelines[pipeKey] = pipe;
         }
-        if (!pipe)
-        {
-            ++dc->skippedFailed;
-            return D3D_OK;
-        }
+    }
+    if (!pipe)
+    {
+        ++dc->skippedFailed;
+        return D3D_OK;
+    }
 
-        id<MTLRenderCommandEncoder> e = m_enc;
-        if (dc->curPipe != pipe)
+    // encoder state (only what changed since the last draw in this pass)
+    id<MTLRenderCommandEncoder> e = m_enc;
+    DrawCaches::Bound &b = dc->b;
+    if (b.pipe != pipe)
+    {
+        [e setRenderPipelineState:pipe];
+        b.pipe = pipe;
+    }
+    id<MTLDepthStencilState> dss = DepthStencilState();
+    if (b.dss != dss)
+    {
+        [e setDepthStencilState:dss];
+        b.dss = dss;
+    }
+    if (b.stencilRef != (m_rs[D3DRS_STENCILREF] & 0xFF))
+    {
+        b.stencilRef = m_rs[D3DRS_STENCILREF] & 0xFF;
+        [e setStencilReferenceValue:b.stencilRef];
+    }
+    if (blend && b.blendColor != m_rs[D3DRS_BLENDFACTOR])
+    {
+        const D3DCOLOR bf = b.blendColor = m_rs[D3DRS_BLENDFACTOR];
+        [e setBlendColorRed:((bf >> 16) & 0xFF) / 255.0f
+                      green:((bf >> 8) & 0xFF) / 255.0f
+                       blue:(bf & 0xFF) / 255.0f
+                      alpha:((bf >> 24) & 0xFF) / 255.0f];
+    }
+    {
+        const DWORD cullRs = m_rs[D3DRS_CULLMODE];
+        const int cull = cullRs == D3DCULL_CW ? 1 : cullRs == D3DCULL_CCW ? 2 : 0;
+        if (b.cull != cull)
         {
-            [e setRenderPipelineState:pipe];
-            dc->curPipe = pipe;
+            b.cull = cull;
+            [e setCullMode:cull == 1 ? MTLCullModeFront : cull == 2 ? MTLCullModeBack : MTLCullModeNone];
         }
-        id<MTLDepthStencilState> dss = DepthStencilState();
-        if (dc->curDss != dss)
+        const int fill = m_rs[D3DRS_FILLMODE] == D3DFILL_WIREFRAME ? 1 : 0;
+        if (b.fill != fill)
         {
-            [e setDepthStencilState:dss];
-            dc->curDss = dss;
+            b.fill = fill;
+            [e setTriangleFillMode:fill ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
         }
-        [e setStencilReferenceValue:m_rs[D3DRS_STENCILREF] & 0xFF];
+        float bias, slope;
+        memcpy(&bias, &m_rs[D3DRS_DEPTHBIAS], 4);
+        memcpy(&slope, &m_rs[D3DRS_SLOPESCALEDEPTHBIAS], 4);
+        if (b.bias != bias || b.slope != slope)
         {
-            const D3DCOLOR bf = m_rs[D3DRS_BLENDFACTOR];
-            [e setBlendColorRed:((bf >> 16) & 0xFF) / 255.0f
-                          green:((bf >> 8) & 0xFF) / 255.0f
-                           blue:(bf & 0xFF) / 255.0f
-                          alpha:((bf >> 24) & 0xFF) / 255.0f];
-        }
-        const DWORD cull = m_rs[D3DRS_CULLMODE];
-        [e setCullMode:cull == D3DCULL_CW ? MTLCullModeFront : cull == D3DCULL_CCW ? MTLCullModeBack : MTLCullModeNone];
-        [e setTriangleFillMode:m_rs[D3DRS_FILLMODE] == D3DFILL_WIREFRAME ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
-        {
-            float bias, slope;
-            memcpy(&bias, &m_rs[D3DRS_DEPTHBIAS], 4);
-            memcpy(&slope, &m_rs[D3DRS_SLOPESCALEDEPTHBIAS], 4);
+            b.bias = bias;
+            b.slope = slope;
             [e setDepthBias:bias * 16777216.0f slopeScale:slope clamp:0.0f];
         }
+    }
+    {
         // viewport and scissor (Metal wants both inside the pass)
+        const double vx = std::min<double>(m_vp.X, dc->passW), vy = std::min<double>(m_vp.Y, dc->passH);
+        const double vw = std::min<double>(m_vp.Width, dc->passW - vx), vh = std::min<double>(m_vp.Height, dc->passH - vy);
+        const MTLViewport vp = { vx, vy, std::max(1.0, vw), std::max(1.0, vh), m_vp.MinZ, m_vp.MaxZ };
+        if (memcmp(&vp, &b.vp, sizeof(vp)))
         {
-            const double vx = std::min<double>(m_vp.X, dc->passW), vy = std::min<double>(m_vp.Y, dc->passH);
-            const double vw = std::min<double>(m_vp.Width, dc->passW - vx), vh = std::min<double>(m_vp.Height, dc->passH - vy);
-            [e setViewport:(MTLViewport){ vx, vy, std::max(1.0, vw), std::max(1.0, vh), m_vp.MinZ, m_vp.MaxZ }];
-            NSUInteger sx = 0, sy = 0, sw = dc->passW, sh = dc->passH;
-            if (m_rs[D3DRS_SCISSORTESTENABLE])
-            {
-                sx = (NSUInteger)std::clamp<LONG>(m_scissor.left, 0, (LONG)dc->passW);
-                sy = (NSUInteger)std::clamp<LONG>(m_scissor.top, 0, (LONG)dc->passH);
-                sw = (NSUInteger)std::clamp<LONG>(m_scissor.right, (LONG)sx, (LONG)dc->passW) - sx;
-                sh = (NSUInteger)std::clamp<LONG>(m_scissor.bottom, (LONG)sy, (LONG)dc->passH) - sy;
-            }
-            if (!sw || !sh)
-                return D3D_OK;
-            [e setScissorRect:(MTLScissorRect){ sx, sy, sw, sh }];
+            b.vp = vp;
+            [e setViewport:vp];
         }
+        NSUInteger sx = 0, sy = 0, sw = dc->passW, sh = dc->passH;
+        if (m_rs[D3DRS_SCISSORTESTENABLE])
+        {
+            sx = (NSUInteger)std::clamp<LONG>(m_scissor.left, 0, (LONG)dc->passW);
+            sy = (NSUInteger)std::clamp<LONG>(m_scissor.top, 0, (LONG)dc->passH);
+            sw = (NSUInteger)std::clamp<LONG>(m_scissor.right, (LONG)sx, (LONG)dc->passW) - sx;
+            sh = (NSUInteger)std::clamp<LONG>(m_scissor.bottom, (LONG)sy, (LONG)dc->passH) - sy;
+        }
+        if (!sw || !sh)
+            return D3D_OK;
+        const MTLScissorRect sc = { sx, sy, sw, sh };
+        if (memcmp(&sc, &b.sc, sizeof(sc)))
+        {
+            b.sc = sc;
+            [e setScissorRect:sc];
+        }
+    }
 
-        // constants
+    // constants: uploaded when they changed since the last upload this frame (generation counters)
+    {
         DriverUniforms du = {};
-        // D3D9 puts pixel centres on integer coordinates, Metal on half-integers: geometry moves half a pixel right
-        // and down so each pixel samples what it did under D3D9 (else every downsample of the bloom chain drifts)
-        du.halfPixel[0] = m_vp.Width ? 1.0f / (float)m_vp.Width : 0.0f;
+        du.halfPixel[0] = m_vp.Width ? 1.0f / (float)m_vp.Width : 0.0f; // D3D9 pixel centres (see mtl_shader.h)
         du.halfPixel[1] = m_vp.Height ? -1.0f / (float)m_vp.Height : 0.0f;
         du.alphaFunc = m_rs[D3DRS_ALPHATESTENABLE] ? (int)m_rs[D3DRS_ALPHAFUNC] : 8;
         du.alphaRef = (m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
-        [e setVertexBytes:&du length:sizeof(du) atIndex:kBufDriver];
-        [e setFragmentBytes:&du length:sizeof(du) atIndex:kBufDriver];
-        auto bindConsts = [&](const ShaderInfo &si, const float (*f)[4], const int (*iv)[4], const WINBOOL_ *bv, bool vertex) {
-            if (si.maxConstF >= 0)
-            {
-                const size_t bytes = (size_t)(si.maxConstF + 1) * 16;
-                Alloc a = dc->Get(bytes);
-                memcpy(a.cpu, f, bytes);
-                if (vertex)
-                    [e setVertexBuffer:a.buf offset:a.off atIndex:kBufConstF];
-                else
-                    [e setFragmentBuffer:a.buf offset:a.off atIndex:kBufConstF];
-            }
-            if (si.usesIntOrBool)
-            {
-                int ib[32][4] = {};
-                memcpy(ib, iv, sizeof(int) * 4 * 16);
-                for (int k = 0; k < 16; ++k)
-                    ib[16 + k][0] = bv[k] ? 1 : 0;
-                if (vertex)
-                    [e setVertexBytes:ib length:sizeof(ib) atIndex:kBufConstIB];
-                else
-                    [e setFragmentBytes:ib length:sizeof(ib) atIndex:kBufConstIB];
-            }
-        };
-        bindConsts(vi, m_vsF, m_vsI, m_vsB, true);
-        bindConsts(pi, m_psF, m_psI, m_psB, false);
-
-        // textures and samplers
-        for (int k = 0; k < 16; ++k)
+        if (!b.duSet || memcmp(&du, &b.du, sizeof(du)))
         {
-            if (!(pi.samplersUsed & (1u << k)))
-                continue;
-            id<MTLTexture> t = psTex[k];
-            if (!t)
-                t = (pv.depthSamplers & (1u << k)) ? dc->dummyDepth
-                    : pi.samplerType[k] == 3       ? dc->dummyCube
-                    : pi.samplerType[k] == 4       ? dc->dummy3D
-                                                   : dc->dummy2D;
+            b.du = du;
+            b.duSet = true;
+            [e setVertexBytes:&du length:sizeof(du) atIndex:kBufDriver];
+            [e setFragmentBytes:&du length:sizeof(du) atIndex:kBufDriver];
+        }
+    }
+    struct ConstCache
+    {
+        uint64_t gen = 0, frame = ~0ull;
+        int count = 0;
+        Alloc a = {};
+    };
+    static ConstCache s_vsC, s_psC;
+    auto bindConsts = [&](const ShaderInfo &si, const float (*f)[4], const int (*iv)[4], const WINBOOL_ *bv, bool vertex,
+                          uint64_t gen, uint64_t ibGen, ConstCache &cc, uint64_t &boundGen, int &boundCount, uint64_t &boundIb) {
+        if (si.maxConstF >= 0)
+        {
+            const int count = si.maxConstF + 1;
+            if (cc.gen != gen || cc.frame != dc->frame || cc.count < count)
+            {
+                const int n = std::max(count, cc.gen == gen && cc.frame == dc->frame ? cc.count : 0);
+                cc.a = dc->Get((size_t)n * 16);
+                memcpy(cc.a.cpu, f, (size_t)n * 16);
+                cc.gen = gen;
+                cc.frame = dc->frame;
+                cc.count = n;
+                boundGen = 0;
+            }
+            if (boundGen != gen || boundCount < count)
+            {
+                if (vertex)
+                    [e setVertexBuffer:cc.a.buf offset:cc.a.off atIndex:kBufConstF];
+                else
+                    [e setFragmentBuffer:cc.a.buf offset:cc.a.off atIndex:kBufConstF];
+                boundGen = gen;
+                boundCount = cc.count;
+            }
+        }
+        if (si.usesIntOrBool && boundIb != ibGen)
+        {
+            int ib[32][4] = {};
+            memcpy(ib, iv, sizeof(int) * 4 * 16);
+            for (int k = 0; k < 16; ++k)
+                ib[16 + k][0] = bv[k] ? 1 : 0;
+            if (vertex)
+                [e setVertexBytes:ib length:sizeof(ib) atIndex:kBufConstIB];
+            else
+                [e setFragmentBytes:ib length:sizeof(ib) atIndex:kBufConstIB];
+            boundIb = ibGen;
+        }
+    };
+    bindConsts(vi, m_vsF, m_vsI, m_vsB, true, m_vsFGen, m_vsIBGen, s_vsC, b.vsConstGen, b.vsConstCount, b.vsIbGen);
+    bindConsts(pi, m_psF, m_psI, m_psB, false, m_psFGen, m_psIBGen, s_psC, b.psConstGen, b.psConstCount, b.psIbGen);
+
+    // textures and samplers
+    for (int k = 0; k < 16; ++k)
+    {
+        if (!(pi.samplersUsed & (1u << k)))
+            continue;
+        id<MTLTexture> t = psTex[k];
+        if (!t)
+            t = (depthMask & (1u << k)) ? dc->dummyDepth
+                : pi.samplerType[k] == 3 ? dc->dummyCube
+                : pi.samplerType[k] == 4 ? dc->dummy3D
+                                         : dc->dummy2D;
+        if (b.ftex[k] != t)
+        {
             [e setFragmentTexture:t atIndex:k];
-            [e setFragmentSamplerState:SamplerFor(k, psCompare[k]) atIndex:k];
+            b.ftex[k] = t;
         }
-        for (int k = 0; k < 4; ++k)
+        id<MTLSamplerState> sm = SamplerFor(k, psCompare[k]);
+        if (b.fsmp[k] != sm)
         {
-            if (!(vi.samplersUsed & (1u << k)))
-                continue;
-            D3DFORMAT fmt;
-            id<MTLTexture> t = TextureOf(m_tex[16 + k], false, &fmt);
-            const int want = vi.samplerType[k];
-            if (t && (((want == 3) != (t.textureType == MTLTextureTypeCube)) || ((want == 4) != (t.textureType == MTLTextureType3D)) ||
-                      GetFormat(fmt).depth))
-                t = nil;
-            if (!t)
-                t = want == 3 ? dc->dummyCube : want == 4 ? dc->dummy3D : dc->dummy2D;
+            [e setFragmentSamplerState:sm atIndex:k];
+            b.fsmp[k] = sm;
+        }
+    }
+    for (int k = 0; k < 4; ++k)
+    {
+        if (!(vi.samplersUsed & (1u << k)))
+            continue;
+        D3DFORMAT fmt;
+        id<MTLTexture> t = TextureOf(m_tex[16 + k], false, &fmt);
+        const int want = vi.samplerType[k];
+        if (t && (((want == 3) != (t.textureType == MTLTextureTypeCube)) || ((want == 4) != (t.textureType == MTLTextureType3D)) ||
+                  GetFormat(fmt).depth))
+            t = nil;
+        if (!t)
+            t = want == 3 ? dc->dummyCube : want == 4 ? dc->dummy3D : dc->dummy2D;
+        if (b.vtex[k] != t)
+        {
             [e setVertexTexture:t atIndex:k];
-            [e setVertexSamplerState:SamplerFor(16 + k, false) atIndex:k];
+            b.vtex[k] = t;
         }
-
-        // vertex streams
-        UINT vertCount = VertexCount(type, primCount);
-        if (upVerts)
+        id<MTLSamplerState> sm = SamplerFor(16 + k, false);
+        if (b.vsmp[k] != sm)
         {
-            const UINT n = indexed ? upVertCount : vertCount;
-            const size_t bytes = (size_t)n * upStride;
-            Alloc a = dc->Get(bytes, 16);
-            memcpy(a.cpu, upVerts, bytes);
-            [e setVertexBuffer:a.buf offset:a.off atIndex:kBufVertex0];
+            [e setVertexSamplerState:sm atIndex:k];
+            b.vsmp[k] = sm;
         }
-        else
-            for (int st = 0; st < 16; ++st)
-                if ((streamsUsed & (1u << st)) && m_streams[st].vb)
-                    [e setVertexBuffer:static_cast<VertexBuffer *>(m_streams[st].vb)->m_b.m_buf
-                                offset:m_streams[st].offset
-                               atIndex:kBufVertex0 + st];
-                else if (streamsUsed & (1u << st))
-                {
-                    Alloc a = dc->Get(64, 16); // a missing stream reads zeros
-                    memset(a.cpu, 0, 64);
-                    [e setVertexBuffer:a.buf offset:a.off atIndex:kBufVertex0 + st];
-                }
+    }
 
-        // primitive
-        MTLPrimitiveType mpt;
-        switch (type)
+    // vertex streams
+    const UINT vertCount = VertexCount(type, primCount);
+    if (upVerts)
+    {
+        const UINT n = indexed ? upVertCount : vertCount;
+        const size_t bytes = (size_t)n * upStride;
+        Alloc a = dc->Get(bytes, 16);
+        memcpy(a.cpu, upVerts, bytes);
+        [e setVertexBuffer:a.buf offset:a.off atIndex:kBufVertex0];
+        b.vb[0] = nil;
+    }
+    else
+        for (int st = 0; st < 16; ++st)
         {
-        case D3DPT_POINTLIST: mpt = MTLPrimitiveTypePoint; break;
-        case D3DPT_LINELIST: mpt = MTLPrimitiveTypeLine; break;
-        case D3DPT_LINESTRIP: mpt = MTLPrimitiveTypeLineStrip; break;
-        case D3DPT_TRIANGLESTRIP: mpt = MTLPrimitiveTypeTriangleStrip; break;
-        default: mpt = MTLPrimitiveTypeTriangle; break;
-        }
-
-        if (!indexed)
-        {
-            if (type == D3DPT_TRIANGLEFAN)
+            if (!(le->streamsUsed & (1u << st)))
+                continue;
+            if (m_streams[st].vb)
             {
-                // fans become lists
-                Alloc a = dc->Get((size_t)primCount * 3 * 4, 16);
-                uint32_t *ix = (uint32_t *)a.cpu;
-                for (UINT p = 0; p < primCount; ++p)
+                id<MTLBuffer> vbuf = static_cast<VertexBuffer *>(m_streams[st].vb)->m_b.m_buf;
+                const NSUInteger off = m_streams[st].offset;
+                if (b.vb[st] != vbuf)
                 {
-                    ix[p * 3] = startVertex;
-                    ix[p * 3 + 1] = startVertex + p + 1;
-                    ix[p * 3 + 2] = startVertex + p + 2;
+                    [e setVertexBuffer:vbuf offset:off atIndex:kBufVertex0 + st];
+                    b.vb[st] = vbuf;
+                    b.vbOff[st] = off;
                 }
-                [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                              indexCount:primCount * 3
-                               indexType:MTLIndexTypeUInt32
-                             indexBuffer:a.buf
-                       indexBufferOffset:a.off];
+                else if (b.vbOff[st] != off)
+                {
+                    [e setVertexBufferOffset:off atIndex:kBufVertex0 + st];
+                    b.vbOff[st] = off;
+                }
             }
             else
-                [e drawPrimitives:mpt vertexStart:upVerts ? 0 : startVertex vertexCount:vertCount instanceCount:instances];
-            return D3D_OK;
+            {
+                Alloc a = dc->Get(64, 16); // a missing stream reads zeros
+                memset(a.cpu, 0, 64);
+                [e setVertexBuffer:a.buf offset:a.off atIndex:kBufVertex0 + st];
+                b.vb[st] = nil;
+            }
         }
 
-        // indexed
-        const bool idx32 = upIndices ? upIndexFormat == D3DFMT_INDEX32
-                                     : (m_ib && static_cast<IndexBuffer *>(m_ib)->m_format == D3DFMT_INDEX32);
-        const size_t isz = idx32 ? 4 : 2;
-        const uint8_t *srcIdx = nullptr;
-        id<MTLBuffer> ibuf = nil;
-        NSUInteger ioff = 0;
-        if (upIndices)
-            srcIdx = (const uint8_t *)upIndices;
-        else
-        {
-            if (!m_ib)
-                return D3D_OK;
-            ibuf = static_cast<IndexBuffer *>(m_ib)->m_b.m_buf;
-            ioff = (NSUInteger)startIndex * isz;
-            if (ioff + (size_t)vertCount * isz > ibuf.length)
-                return D3D_OK;
-            if ((ioff & 3) || type == D3DPT_TRIANGLEFAN)
-                srcIdx = (const uint8_t *)[ibuf contents] + ioff; // misaligned / fan: copy (and rebuild)
-        }
+    // primitive
+    MTLPrimitiveType mpt;
+    switch (type)
+    {
+    case D3DPT_POINTLIST: mpt = MTLPrimitiveTypePoint; break;
+    case D3DPT_LINELIST: mpt = MTLPrimitiveTypeLine; break;
+    case D3DPT_LINESTRIP: mpt = MTLPrimitiveTypeLineStrip; break;
+    case D3DPT_TRIANGLESTRIP: mpt = MTLPrimitiveTypeTriangleStrip; break;
+    default: mpt = MTLPrimitiveTypeTriangle; break;
+    }
+
+    if (!indexed)
+    {
         if (type == D3DPT_TRIANGLEFAN)
         {
+            // fans become lists
             Alloc a = dc->Get((size_t)primCount * 3 * 4, 16);
             uint32_t *ix = (uint32_t *)a.cpu;
-            auto at = [&](UINT n) -> uint32_t { return idx32 ? ((const uint32_t *)srcIdx)[n] : ((const uint16_t *)srcIdx)[n]; };
+            const UINT base = upVerts ? 0 : startVertex;
             for (UINT p = 0; p < primCount; ++p)
             {
-                ix[p * 3] = at(0);
-                ix[p * 3 + 1] = at(p + 1);
-                ix[p * 3 + 2] = at(p + 2);
+                ix[p * 3] = base;
+                ix[p * 3 + 1] = base + p + 1;
+                ix[p * 3 + 2] = base + p + 2;
             }
             [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                           indexCount:primCount * 3
                            indexType:MTLIndexTypeUInt32
                          indexBuffer:a.buf
-                   indexBufferOffset:a.off
-                       instanceCount:instances
-                          baseVertex:baseVertex
-                        baseInstance:0];
+                   indexBufferOffset:a.off];
+        }
+        else
+            [e drawPrimitives:mpt vertexStart:upVerts ? 0 : startVertex vertexCount:vertCount instanceCount:instances];
+        return D3D_OK;
+    }
+
+    // indexed
+    const bool idx32 = upIndices ? upIndexFormat == D3DFMT_INDEX32
+                                 : (m_ib && static_cast<IndexBuffer *>(m_ib)->m_format == D3DFMT_INDEX32);
+    const size_t isz = idx32 ? 4 : 2;
+    const uint8_t *srcIdx = nullptr;
+    id<MTLBuffer> ibuf = nil;
+    NSUInteger ioff = 0;
+    if (upIndices)
+        srcIdx = (const uint8_t *)upIndices;
+    else
+    {
+        if (!m_ib)
             return D3D_OK;
-        }
-        if (srcIdx)
+        ibuf = static_cast<IndexBuffer *>(m_ib)->m_b.m_buf;
+        ioff = (NSUInteger)startIndex * isz;
+        if (ioff + (size_t)vertCount * isz > ibuf.length)
+            return D3D_OK;
+        if ((ioff & 3) || type == D3DPT_TRIANGLEFAN)
+            srcIdx = (const uint8_t *)[ibuf contents] + ioff; // misaligned / fan: copy (and rebuild)
+    }
+    if (type == D3DPT_TRIANGLEFAN)
+    {
+        Alloc a = dc->Get((size_t)primCount * 3 * 4, 16);
+        uint32_t *ix = (uint32_t *)a.cpu;
+        auto at = [&](UINT n) -> uint32_t { return idx32 ? ((const uint32_t *)srcIdx)[n] : ((const uint16_t *)srcIdx)[n]; };
+        for (UINT p = 0; p < primCount; ++p)
         {
-            Alloc a = dc->Get((size_t)vertCount * isz, 16);
-            memcpy(a.cpu, srcIdx, (size_t)vertCount * isz);
-            ibuf = a.buf;
-            ioff = a.off;
+            ix[p * 3] = at(0);
+            ix[p * 3 + 1] = at(p + 1);
+            ix[p * 3 + 2] = at(p + 2);
         }
+        [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                      indexCount:primCount * 3
+                       indexType:MTLIndexTypeUInt32
+                     indexBuffer:a.buf
+               indexBufferOffset:a.off
+                   instanceCount:instances
+                      baseVertex:baseVertex
+                    baseInstance:0];
+        return D3D_OK;
+    }
+    if (srcIdx)
+    {
+        Alloc a = dc->Get((size_t)vertCount * isz, 16);
+        memcpy(a.cpu, srcIdx, (size_t)vertCount * isz);
+        ibuf = a.buf;
+        ioff = a.off;
+    }
+    if (instances == 1 && baseVertex == 0)
+        [e drawIndexedPrimitives:mpt
+                      indexCount:vertCount
+                       indexType:idx32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
+                     indexBuffer:ibuf
+               indexBufferOffset:ioff];
+    else
         [e drawIndexedPrimitives:mpt
                       indexCount:vertCount
                        indexType:idx32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
@@ -976,10 +1219,43 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                    instanceCount:instances
                       baseVertex:baseVertex
                     baseInstance:0];
-    }
     return D3D_OK;
 }
 
+// frame statistics (every 300 frames): frame rate, CPU time in draws, GPU time
+void Device::FrameStats()
+{
+    DrawCaches *dc = Caches(m_dc);
+    const uint64_t now = SDL_GetTicksNS();
+    if (!dc->statStartNs)
+    {
+        dc->statStartNs = now;
+        dc->drawNs = 0;
+        dc->gpuNs = 0;
+        return;
+    }
+    if (++dc->statFrames < 300)
+        return;
+    const double secs = (now - dc->statStartNs) / 1e9;
+    Log("%.1f fps; per frame: %.2f ms CPU in draws, %.2f ms GPU; %zu pipelines, %zu layouts", dc->statFrames / secs,
+        dc->drawNs / 1e6 / dc->statFrames, dc->gpuNs.load() / 1e6 / dc->statFrames, dc->pipelines.size(), dc->layouts.size());
+    dc->statFrames = 0;
+    dc->statStartNs = now;
+    dc->drawNs = 0;
+    dc->gpuNs = 0;
+}
+
+// adds a committed command buffer's GPU time to the statistics
+void Device::TrackGpu(id<MTLCommandBuffer> cb)
+{
+    DrawCaches *dc = Caches(m_dc);
+    std::atomic<uint64_t> *acc = &dc->gpuNs;
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> c) {
+        const double t = c.GPUEndTime - c.GPUStartTime;
+        if (t > 0 && t < 1.0)
+            acc->fetch_add((uint64_t)(t * 1e9));
+    }];
+}
 void Device::LogDrawStats()
 {
     if (m_dc && (m_dc->skippedNoShader || m_dc->skippedFailed))

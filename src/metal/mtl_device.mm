@@ -85,7 +85,8 @@ Device::Device(IDirect3D9 *d3d, HWND window, DWORD behavior, const D3DPRESENT_PA
     CreateBackBuffer();
     if (!AttachLayer(m_window))
         Log("presenting is not possible (no Metal layer)");
-    Log("device created: %ux%u, window %p", m_pp.BackBufferWidth, m_pp.BackBufferHeight, (void *)m_window);
+    Log("device created: %ux%u, %ux multisampling, window %p", m_pp.BackBufferWidth, m_pp.BackBufferHeight,
+        SampleCount(m_pp.MultiSampleType), (void *)m_window);
 }
 
 Device::~Device()
@@ -118,7 +119,7 @@ void Device::CreateBackBuffer()
     if (m_backBuffer)
         m_backBuffer->Release();
     m_backBuffer = new Surface(this, nullptr, m_pp.BackBufferFormat, D3DPOOL_DEFAULT, D3DUSAGE_RENDERTARGET,
-                               m_pp.BackBufferWidth, m_pp.BackBufferHeight, D3DMULTISAMPLE_NONE, false);
+                               m_pp.BackBufferWidth, m_pp.BackBufferHeight, m_pp.MultiSampleType, false);
     m_backBuffer->EnsureOwnTexture(true, false);
     SetRenderTargetInternal(0, m_backBuffer);
     if (m_autoDepth)
@@ -134,7 +135,7 @@ void Device::CreateBackBuffer()
     if (m_pp.EnableAutoDepthStencil)
     {
         m_autoDepth = new Surface(this, nullptr, m_pp.AutoDepthStencilFormat, D3DPOOL_DEFAULT, D3DUSAGE_DEPTHSTENCIL,
-                                  m_pp.BackBufferWidth, m_pp.BackBufferHeight, D3DMULTISAMPLE_NONE, false);
+                                  m_pp.BackBufferWidth, m_pp.BackBufferHeight, m_pp.MultiSampleType, false);
         m_autoDepth->EnsureOwnTexture(false, true);
         SetDepthStencilSurface(m_autoDepth);
     }
@@ -388,14 +389,17 @@ static void CopySurface(Surface *src, const RECT *sr, Surface *dst, const POINT 
     const LONG h = std::min<LONG>(r.bottom - r.top, (LONG)dst->m_h - p.y);
     if (w <= 0 || h <= 0)
         return;
-    id<MTLTexture> st = src->Tex(), dt = dst->Tex();
+    id<MTLTexture> st = src->Resolved(), dt = dst->Tex();
+    const bool srcResolved = st && st != src->Tex();
+    if (dt && dt.sampleCount > 1)
+        return; // copies into multisampled surfaces: not supported
     if (st && dt && src->m_pool != D3DPOOL_SYSTEMMEM && dst->m_pool != D3DPOOL_SYSTEMMEM && st.pixelFormat == dt.pixelFormat)
     {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
         [blit copyFromTexture:st
-                  sourceSlice:src->m_slice
-                  sourceLevel:src->m_level
+                  sourceSlice:srcResolved ? 0 : src->m_slice
+                  sourceLevel:srcResolved ? 0 : src->m_level
                  sourceOrigin:MTLOriginMake(r.left, r.top, 0)
                    sourceSize:MTLSizeMake(w, h, 1)
                     toTexture:dt
@@ -896,6 +900,7 @@ template <class T, size_t N> static HRESULT GetConsts(const T (&src)[N][4], UINT
 }
 HRESULT STDMETHODCALLTYPE Device::SetVertexShaderConstantF(UINT start, const float *c, UINT n)
 {
+    ++m_vsFGen;
     return SetConsts(m_vsF, start, c, n);
 }
 HRESULT STDMETHODCALLTYPE Device::GetVertexShaderConstantF(UINT start, float *c, UINT n)
@@ -904,6 +909,7 @@ HRESULT STDMETHODCALLTYPE Device::GetVertexShaderConstantF(UINT start, float *c,
 }
 HRESULT STDMETHODCALLTYPE Device::SetVertexShaderConstantI(UINT start, const int *c, UINT n)
 {
+    ++m_vsIBGen;
     return SetConsts(m_vsI, start, c, n);
 }
 HRESULT STDMETHODCALLTYPE Device::GetVertexShaderConstantI(UINT start, int *c, UINT n)
@@ -912,6 +918,7 @@ HRESULT STDMETHODCALLTYPE Device::GetVertexShaderConstantI(UINT start, int *c, U
 }
 HRESULT STDMETHODCALLTYPE Device::SetVertexShaderConstantB(UINT start, const WINBOOL_ *c, UINT n)
 {
+    ++m_vsIBGen;
     if (!c || start + n > 16)
         return D3DERR_INVALIDCALL;
     memcpy(m_vsB + start, c, sizeof(WINBOOL_) * n);
@@ -1007,6 +1014,7 @@ HRESULT STDMETHODCALLTYPE Device::GetPixelShader(IDirect3DPixelShader9 **pp)
 }
 HRESULT STDMETHODCALLTYPE Device::SetPixelShaderConstantF(UINT start, const float *c, UINT n)
 {
+    ++m_psFGen;
     return SetConsts(m_psF, start, c, n);
 }
 HRESULT STDMETHODCALLTYPE Device::GetPixelShaderConstantF(UINT start, float *c, UINT n)
@@ -1015,6 +1023,7 @@ HRESULT STDMETHODCALLTYPE Device::GetPixelShaderConstantF(UINT start, float *c, 
 }
 HRESULT STDMETHODCALLTYPE Device::SetPixelShaderConstantI(UINT start, const int *c, UINT n)
 {
+    ++m_psIBGen;
     return SetConsts(m_psI, start, c, n);
 }
 HRESULT STDMETHODCALLTYPE Device::GetPixelShaderConstantI(UINT start, int *c, UINT n)
@@ -1023,6 +1032,7 @@ HRESULT STDMETHODCALLTYPE Device::GetPixelShaderConstantI(UINT start, int *c, UI
 }
 HRESULT STDMETHODCALLTYPE Device::SetPixelShaderConstantB(UINT start, const WINBOOL_ *c, UINT n)
 {
+    ++m_psIBGen;
     if (!c || start + n > 16)
         return D3DERR_INVALIDCALL;
     memcpy(m_psB + start, c, sizeof(WINBOOL_) * n);

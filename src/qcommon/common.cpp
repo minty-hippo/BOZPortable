@@ -3207,8 +3207,41 @@ static void Com_LoadFrontEnd_SP()
     Cbuf_AddText(primary, "map frontend\n");
 }
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+// BOZportable launcher child: once its match is over the game closes instead of loading the front end (whose
+// loading screen and menus flashed up for a moment before the quit)
+bool BO1_LauncherChildLeaving()
+{
+    extern bool g_bo1WasInGame;
+    const dvar_s *child = Dvar_FindVar("bo1_launcherchild");
+    if ( !g_bo1WasInGame || !child || !child->current.enabled )
+        return false;
+    static bool s_queued;
+    if ( !s_queued )
+    {
+        s_queued = true;
+        Com_Printf(14, "launcher: match over, returning to the launcher\n");
+        extern void BO1_HideGameWindow();
+        BO1_HideGameWindow();
+        // the full shutdown (unloading every zone, the loading screen while it runs) is what drew stray icons
+        // between the match and the launcher: save the settings the launcher reads back and end the process here
+        Com_WriteConfiguration(0);
+        fflush(nullptr);
+#ifdef _WIN32
+        TerminateProcess(GetCurrentProcess(), 0);
+#else
+        _exit(0);
+#endif
+    }
+    return true;
+}
+
 void __cdecl Com_LoadFrontEnd()
 {
+    if ( BO1_LauncherChildLeaving() )
+        return;
     Dvar_SetBool((dvar_s *)xblive_matchEndingSoon, 0);
     if (!IsDedicatedServer())
     {
@@ -3291,6 +3324,8 @@ void __cdecl Com_UnloadFrontEnd()
 
 static void Com_AssetLoadUIWithMsg(const char *finalmsg)
 {
+    if ( BO1_LauncherChildLeaving() )
+        return;
     if ( useFastFile->current.enabled )
     {
         Com_LoadCommonFastFile();

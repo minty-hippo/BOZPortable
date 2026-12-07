@@ -11,8 +11,9 @@
 
 namespace bo1mtl
 {
+uint32_t SampleCount(D3DMULTISAMPLE_TYPE ms); // what Metal supports for a D3D9 multisample type (1 = none)
 id<MTLTexture> NewTexture(MTLTextureType type, D3DFORMAT format, uint32_t w, uint32_t h, uint32_t d, uint32_t levels,
-                          bool renderTarget, bool depth);
+                          bool renderTarget, bool depth, uint32_t samples = 1);
 void UploadLevel(id<MTLTexture> tex, D3DFORMAT format, uint32_t level, uint32_t slice, uint32_t w, uint32_t h, uint32_t d,
                  const void *data, uint32_t rowPitch, uint32_t slicePitch, const RECT *dirty);
 
@@ -114,6 +115,8 @@ class Surface : public Resource<IDirect3DSurface9, D3DRTYPE_SURFACE>
 
     id<MTLTexture> Tex();     // the texture this surface lives in (its own, or its parent's)
     id<MTLTexture> CubeTex(); // a cube face's texture
+    id<MTLTexture> Resolved(); // single-sample contents (resolves a multisampled surface)
+    id<MTLTexture> m_resolved = nil;
     void EnsureOwnTexture(bool renderTarget, bool depth);
     void ReadBack();
     uint32_t Pitch() const;
@@ -332,6 +335,7 @@ class VertexDecl : public Unknown<IDirect3DVertexDeclaration9>
     HRESULT STDMETHODCALLTYPE GetDeclaration(D3DVERTEXELEMENT9 *e, UINT *n) override;
     IDirect3DDevice9 *m_dev;
     std::vector<D3DVERTEXELEMENT9> m_elems;
+    uint64_t m_hash = 0;
 };
 
 class Query : public Unknown<IDirect3DQuery9>

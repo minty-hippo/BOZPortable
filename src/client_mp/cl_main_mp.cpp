@@ -4011,6 +4011,11 @@ void CL_CoopPause_Check()
 {
     extern void BO1_LauncherLinkFrame();
     BO1_LauncherLinkFrame();
+    {
+        extern void BO1_NativePortableOptionsFrame(int localClientNum);
+        for ( int lc = 0; lc < MAX_LOCAL_CLIENTS; ++lc )
+            BO1_NativePortableOptionsFrame(lc);
+    }
     if ( !g_bo1WasInGame && CL_GetLocalClientConnectionState(0) == CA_ACTIVE )
     {
         // the front end is a local map too: only a real match counts
@@ -4026,10 +4031,8 @@ void CL_CoopPause_Check()
             && CL_GetLocalClientConnectionState(0) <= CA_DISCONNECTED )
         {
             s_leaving = true;
-            Com_Printf(14, "launcher: match over, returning to the launcher\n");
-            extern void BO1_HideGameWindow();
-            BO1_HideGameWindow();
-            Cbuf_AddText(0, "quit\n");
+            extern bool BO1_LauncherChildLeaving();
+            BO1_LauncherChildLeaving();
         }
     }
     {

@@ -71,16 +71,18 @@ static bool UtilInit()
 }
 
 // colour: one colour attachment of `color` (fragment fn by name); depth-only: no fragment function
-static id<MTLRenderPipelineState> UtilPipe(const char *frag, MTLPixelFormat color, MTLPixelFormat depth, uint32_t writeMask)
+static id<MTLRenderPipelineState> UtilPipe(const char *frag, MTLPixelFormat color, MTLPixelFormat depth, uint32_t writeMask,
+                                           NSUInteger samples = 1)
 {
     if (!UtilInit())
         return nil;
     const std::string key = std::string(frag ? frag : "-") + "/" + std::to_string((int)color) + "/" +
-                            std::to_string((int)depth) + "/" + std::to_string(writeMask);
+                            std::to_string((int)depth) + "/" + std::to_string(writeMask) + "/" + std::to_string(samples);
     auto it = s_utilPipes.find(key);
     if (it != s_utilPipes.end())
         return it->second;
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    pd.rasterSampleCount = samples;
     pd.vertexFunction = [s_utilLib newFunctionWithName:@"quad_vs"];
     if (frag)
         pd.fragmentFunction = [s_utilLib newFunctionWithName:[NSString stringWithUTF8String:frag]];
@@ -144,6 +146,7 @@ void Device::EndPass()
     }
     if (m_cmd)
     {
+        TrackGpu(m_cmd);
         [m_cmd commit];
         m_cmd = nil;
     }
@@ -233,7 +236,7 @@ void Device::ClearTargets(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOL
                 id<MTLRenderCommandEncoder> e = [CurrentCommands() renderCommandEncoderWithDescriptor:rp];
                 if (!(full && fullMask) && wm)
                 {
-                    id<MTLRenderPipelineState> ps = UtilPipe("color_fs", s->Tex().pixelFormat, MTLPixelFormatInvalid, wm);
+                    id<MTLRenderPipelineState> ps = UtilPipe("color_fs", s->Tex().pixelFormat, MTLPixelFormatInvalid, wm, s->Tex().sampleCount);
                     if (ps)
                     {
                         QuadArgs qa = {};
@@ -273,7 +276,7 @@ void Device::ClearTargets(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOL
             id<MTLRenderCommandEncoder> e = [CurrentCommands() renderCommandEncoderWithDescriptor:rp];
             if (!dFull)
             {
-                id<MTLRenderPipelineState> ps = UtilPipe(nullptr, MTLPixelFormatInvalid, dt.pixelFormat, 0);
+                id<MTLRenderPipelineState> ps = UtilPipe(nullptr, MTLPixelFormatInvalid, dt.pixelFormat, 0, dt.sampleCount);
                 if (ps)
                 {
                     MTLDepthStencilDescriptor *dd = [MTLDepthStencilDescriptor new];
@@ -333,7 +336,7 @@ void Device::ClearSurface(Surface *s, const RECT *r, D3DCOLOR color)
     }
     id<MTLRenderCommandEncoder> e = [CurrentCommands() renderCommandEncoderWithDescriptor:rp];
     if (!full)
-        if (id<MTLRenderPipelineState> ps = UtilPipe("color_fs", s->Tex().pixelFormat, MTLPixelFormatInvalid, 0xF))
+        if (id<MTLRenderPipelineState> ps = UtilPipe("color_fs", s->Tex().pixelFormat, MTLPixelFormatInvalid, 0xF, s->Tex().sampleCount))
         {
             QuadArgs qa = {};
             memcpy(qa.color, rgba, sizeof(rgba));
@@ -352,9 +355,11 @@ void Device::ClearSurface(Surface *s, const RECT *r, D3DCOLOR color)
 // scaled copy between GPU surfaces: a textured quad into the destination rect
 void Device::BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &dr, bool linear)
 {
-    id<MTLTexture> st = src->Tex(), dt = dst->Tex();
-    if (!st || !dt || GetFormat(src->m_format).depth || GetFormat(dst->m_format).depth)
+    id<MTLTexture> st = src->Resolved(), dt = dst->Tex();
+    if (!st || !dt || GetFormat(src->m_format).depth || GetFormat(dst->m_format).depth || dt.sampleCount > 1)
         return;
+    const bool srcResolved = st != src->Tex();
+    const NSUInteger srcLevel = srcResolved ? 0 : src->m_level, srcSlice = srcResolved ? 0 : src->m_slice;
     if (!(dt.usage & MTLTextureUsageRenderTarget))
     {
         static bool once;
@@ -366,8 +371,8 @@ void Device::BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &
     id<MTLRenderPipelineState> ps = UtilPipe("tex_fs", dt.pixelFormat, MTLPixelFormatInvalid, 0xF);
     if (!ps)
         return;
-    const float lw = (float)std::max<NSUInteger>(1, st.width >> src->m_level);
-    const float lh = (float)std::max<NSUInteger>(1, st.height >> src->m_level);
+    const float lw = (float)std::max<NSUInteger>(1, st.width >> srcLevel);
+    const float lh = (float)std::max<NSUInteger>(1, st.height >> srcLevel);
     QuadArgs qa = {};
     qa.uvRect[0] = sr.left / lw;
     qa.uvRect[1] = sr.top / lh;
@@ -377,8 +382,8 @@ void Device::BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &
     if (st.textureType == MTLTextureTypeCube || st.mipmapLevelCount > 1)
         view = [st newTextureViewWithPixelFormat:st.pixelFormat
                                      textureType:MTLTextureType2D
-                                          levels:NSMakeRange(src->m_level, 1)
-                                          slices:NSMakeRange(src->m_slice, 1)];
+                                          levels:NSMakeRange(srcLevel, 1)
+                                          slices:NSMakeRange(srcSlice, 1)];
     MTLRenderPassDescriptor *rp = PassFor(dst, nullptr);
     id<MTLRenderCommandEncoder> e = [CurrentCommands() renderCommandEncoderWithDescriptor:rp];
     [e setRenderPipelineState:ps];
@@ -407,6 +412,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             LogDrawStats();
         }
         m_drawsThisFrame = m_clearsThisFrame = 0;
+        FrameStats();
         // the ring buffer slot of this frame is released when its last command buffer completes
         struct FrameGuard
         {
@@ -464,7 +470,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             qa.uvRect[2] = qa.uvRect[3] = 1.0f;
             [e setRenderPipelineState:ps];
             [e setVertexBytes:&qa length:sizeof(qa) atIndex:0];
-            [e setFragmentTexture:m_backBuffer->Tex() atIndex:0];
+            [e setFragmentTexture:m_backBuffer->Resolved() atIndex:0];
             [e setFragmentSamplerState:s_linearClamp atIndex:0];
             if (useRamp)
                 [e setFragmentBytes:ramp length:sizeof(ramp) atIndex:1];
@@ -472,6 +478,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         }
         [e endEncoding];
         [cb presentDrawable:drawable];
+        TrackGpu(cb);
         [cb commit];
     }
     return D3D_OK;
@@ -552,8 +559,9 @@ class D3D9 final : public Unknown<IDirect3D9>
             return D3DERR_INVALIDCALL;
         if (quality)
             *quality = 1;
-        // multisampling is not implemented yet
-        return ms <= D3DMULTISAMPLE_NONMASKABLE ? D3D_OK : D3DERR_NOTAVAILABLE;
+        if (ms <= D3DMULTISAMPLE_NONMASKABLE)
+            return D3D_OK;
+        return SampleCount(ms) == (uint32_t)ms ? D3D_OK : D3DERR_NOTAVAILABLE;
     }
     HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT adapter, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, D3DFORMAT ds) override
     {
@@ -647,16 +655,21 @@ class D3D9 final : public Unknown<IDirect3D9>
         SDL_DisplayMode **list = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), &count);
         for (int i = 0; list && i < count; ++i)
         {
-            D3DDISPLAYMODE m = {};
-            m.Width = (UINT)(list[i]->w * list[i]->pixel_density);
-            m.Height = (UINT)(list[i]->h * list[i]->pixel_density);
-            m.RefreshRate = list[i]->refresh_rate > 0 ? (UINT)(list[i]->refresh_rate + 0.5f) : 60;
-            m.Format = D3DFMT_X8R8G8B8;
-            bool dup = false;
-            for (const auto &o : modes)
-                dup |= o.Width == m.Width && o.Height == m.Height && o.RefreshRate == m.RefreshRate;
-            if (!dup)
-                modes.push_back(m);
+            // each mode in pixels (a Retina "looks like 1024x640" mode is 2048x1280) and in points, as DXVK lists them
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                const float scale = pass == 0 ? list[i]->pixel_density : 1.0f;
+                D3DDISPLAYMODE m = {};
+                m.Width = (UINT)(list[i]->w * scale + 0.5f);
+                m.Height = (UINT)(list[i]->h * scale + 0.5f);
+                m.RefreshRate = list[i]->refresh_rate > 0 ? (UINT)(list[i]->refresh_rate + 0.5f) : 60;
+                m.Format = D3DFMT_X8R8G8B8;
+                bool dup = false;
+                for (const auto &o : modes)
+                    dup |= o.Width == m.Width && o.Height == m.Height && o.RefreshRate == m.RefreshRate;
+                if (!dup)
+                    modes.push_back(m);
+            }
         }
         SDL_free(list);
         if (modes.empty())
