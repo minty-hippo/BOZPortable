@@ -1012,3 +1012,26 @@ void CL_Splitscreen_CopyControls(int localClientNum)
     }
     Com_Printf(14, "splitscreen: player %d gets player 1's controls (%d bindings)\n", localClientNum + 1, copied);
 }
+
+// BOZportable: a game pad that shows up with no stick bindings (a fresh config: retail only ran the stick/button configs
+// from its controls menu) could press buttons but neither move nor look. Run the configured layouts once in that case.
+void CL_GamepadEnsureBindings()
+{
+    static int s_tries;
+    static int s_next;
+    if (s_tries >= 5 || Sys_Milliseconds() < s_next)
+        return;
+    bool anyBound = false;
+    for (int axisIndex = 0; axisIndex < 6; ++axisIndex)
+        anyBound |= gaGlobs[0].virtualAxes[axisIndex].physicalAxis != GPAD_PHYSAXIS_NONE;
+    if (anyBound)
+    {
+        s_tries = 5;
+        return;
+    }
+    ++s_tries;
+    s_next = Sys_Milliseconds() + 3000; // the layouts live in a fastfile: try again if it was not loaded yet
+    Com_Printf(14, "game pad: no stick bindings yet, applying '%s' and '%s'\n", Dvar_GetString("gpad_sticksConfig"),
+               Dvar_GetString("gpad_buttonsConfig"));
+    Cbuf_AddText(0, "bindgpsticksconfigs\nbindgpbuttonsconfigs\n");
+}

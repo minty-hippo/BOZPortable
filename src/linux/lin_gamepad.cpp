@@ -62,6 +62,8 @@ void Lin_GamepadsFrame()
         if (!GPad_IsActive(port))
             continue;
         present = true;
+        extern void CL_GamepadEnsureBindings();
+        CL_GamepadEnsureBindings();
         const int lx = (int)(GPad_GetStick(port, GPAD_LX) * 65535.0);
         const int ly = (int)(GPad_GetStick(port, GPAD_LY) * 65535.0);
         const int rx = (int)(GPad_GetStick(port, GPAD_RX) * 65535.0);

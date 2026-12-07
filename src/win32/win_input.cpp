@@ -267,6 +267,10 @@ void IN_GamepadsMove()
         if (GPad_IsActive(controllerIndex))
         {
             gpadPresent = 1;
+            {
+                extern void CL_GamepadEnsureBindings();
+                CL_GamepadEnsureBindings();
+            }
             lx = (int)(GPad_GetStick(controllerIndex, GPAD_LX) * 65535.0);
             ly = (int)(GPad_GetStick(controllerIndex, GPAD_LY) * 65535.0);
             rx = (int)(GPad_GetStick(controllerIndex, GPAD_RX) * 65535.0);
