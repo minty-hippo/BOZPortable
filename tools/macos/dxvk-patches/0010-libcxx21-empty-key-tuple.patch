@@ -1,0 +1,13 @@
+diff --git a/src/dxvk/dxvk_pipemanager.cpp b/src/dxvk/dxvk_pipemanager.cpp
+index 84a07c1..d100f38 100644
+--- a/src/dxvk/dxvk_pipemanager.cpp
++++ b/src/dxvk/dxvk_pipemanager.cpp
+@@ -443,7 +443,7 @@ namespace dxvk {
+ 
+     auto iter = m_shaderLibraries.emplace(
+       std::piecewise_construct,
+-      std::tuple(),
++      std::forward_as_tuple(key), // BOZportable: libc++ 21 rejects an empty key tuple
+       std::tuple(m_device, this, key, layout));
+     return &iter.first->second;
+   }
