@@ -658,21 +658,12 @@ void __cdecl CG_Draw2DInternal(int localClientNum)
                                 if ( frac < 0.0f ) frac = 0.0f;
                                 if ( frac > 1.0f ) frac = 1.0f;
                             }
-                            // bleed-out colour: white -> yellow -> orange -> red over the bleed-out time
-                            float iconCol[4] = { 1.0f, 1.0f, 1.0f, 0.95f };
-                            if ( frac < 1.0f / 3.0f )
+                            // bleed-out colour: yellow fading to red over the bleed-out time; white while being revived
+                            float iconCol[4] = { 1.0f, 1.0f - frac, 0.0f, 0.95f };
+                            if ( info->needsRevive == 2 )
                             {
-                                iconCol[2] = 1.0f - frac * 3.0f; // white -> yellow
-                            }
-                            else if ( frac < 2.0f / 3.0f )
-                            {
-                                iconCol[1] = 1.0f - (frac - 1.0f / 3.0f) * 1.5f; // yellow -> orange (G 1 -> 0.5)
-                                iconCol[2] = 0.0f;
-                            }
-                            else
-                            {
-                                iconCol[1] = 0.5f - (frac - 2.0f / 3.0f) * 1.5f; // orange -> red (G 0.5 -> 0)
-                                iconCol[2] = 0.0f;
+                                iconCol[1] = 1.0f;
+                                iconCol[2] = 1.0f;
                             }
                             // these coordinates are real pixels: size the icon from the view's height (64 px at 1080)
                             const float vh = scrPlace->realViewportSize[1] > 1.0f ? scrPlace->realViewportSize[1] : 1080.0f;

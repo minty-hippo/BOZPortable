@@ -2592,7 +2592,8 @@ void __cdecl ClientEndFrame(gentity_s *ent)
                     && client->ps.pm_type != 5
                     && client->ps.pm_type != 9
                     && client->ps.pm_type != 10;
-                G_GetClientState(client->ps.clientNum)->needsRevive = aliveDowned ? 1 : 0;
+                // BOZportable: 2 while being revived (pm_type 7), so the revive marker turns white then
+                G_GetClientState(client->ps.clientNum)->needsRevive = aliveDowned ? (client->ps.pm_type == 7 ? 2 : 1) : 0;
             }
             else if ( client->ps.pm_type != 8 )
             {

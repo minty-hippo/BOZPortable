@@ -1972,7 +1972,7 @@ NetField clientStateFields[50] =
   { "xuid32[0]", 120, 4, 32, 0u, "32", "0" },
   { "prestige", 104, 4, 8, 0u, "PRESTIGE_BITS", "0" },
   { "ffaTeam", 8, 4, 2, 0u, "2", "0" },
-  { "needsRevive", 152, 4, 1, 0u, "1", "0" },
+  { "needsRevive", 152, 4, 2, 0u, "2", "0" }, // BOZportable: 2 bits, 2 = being revived
   { "maxSprintTimeMultiplier", 96, 4, 0, 0u, "MSG_FIELD_FLOAT", "0" },
   { "vehAnimState", 156, 4, 2, 0u, "MAX_BITS_VEHICLEANIMSTATE", "0" },
   { "name[16]", 80, 4, 32, 0u, "32", "0" },

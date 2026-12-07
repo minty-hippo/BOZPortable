@@ -3969,10 +3969,30 @@ int cl_pausedByPlayer = 0;
 
 // BOZportable: the pause lasts while some local player has a menu open. Closing the pause menu any way (Resume, the
 // menu's Back, Start) unpauses, instead of only Start through CL_Pause_f.
+static int CL_CoopPause_OpenMenusFor(int localClientNum)
+{
+    extern uiInfo_s *__cdecl UI_GetInfo(int localClientNum);
+    const UiContext *dc = &UI_GetInfo(localClientNum)->uiDC;
+    int n = 0;
+    for ( int i = 0; i < dc->openMenuCount && i < 16; ++i )
+    {
+        if ( dc->menuStack[i].menu && dc->menuStack[i].localClientNum == localClientNum )
+            ++n;
+    }
+    return n;
+}
+
+// BOZportable: the pause lasts while some local player has a menu open. Closing the pause menu any way (Resume, the
+// menu's Back, Start) unpauses, instead of only Start through CL_Pause_f.
+// It is also the watchdog for the "menu gone but still paused" state: a menu closed by its own script (close self)
+// can leave the menu key catcher (0x10) set with nothing open, and a late "coop_pause 1" can re-set cl_paused after
+// the unpause. On the host, with no menu open for a few frames, both are cleared and the game resumes.
 void CL_CoopPause_Check()
 {
     static int s_closedFrames;
-    if ( !cl_pausedByPlayer || !SV_IsCoopPaused() || !com_sv_running || !com_sv_running->current.enabled )
+    static int s_strayCatcherFrames[MAX_LOCAL_CLIENTS];
+    if ( !com_sv_running || !com_sv_running->current.enabled || !zombiemode || !zombiemode->current.enabled
+        || CL_GetLocalClientConnectionState(0) != CA_ACTIVE )
     {
         s_closedFrames = 0;
         return;
@@ -3980,19 +4000,44 @@ void CL_CoopPause_Check()
     bool anyMenu = false;
     for ( int i = 0; i < MAX_LOCAL_CLIENTS; ++i )
     {
-        if ( CL_LocalClient_IsActive(i) && (clientUIActives[i].keyCatchers & 0x10) != 0 )
-            anyMenu = true;
+        if ( !CL_LocalClient_IsActive(i) || (clientUIActives[i].keyCatchers & 0x10) == 0 )
+        {
+            s_strayCatcherFrames[i] = 0;
+            continue;
+        }
+        if ( CL_CoopPause_OpenMenusFor(i) == 0 )
+        {
+            // catcher with no menu: the hidden-menu pause. Give the UI a few frames (a menu may be opening).
+            if ( ++s_strayCatcherFrames[i] >= 12 )
+            {
+                s_strayCatcherFrames[i] = 0;
+                Com_Printf(14, "[pause] client %d had the menu catcher with no menu open: cleared\n", i);
+                Key_RemoveCatcher(i, -17);
+                Key_ClearStates(i);
+                continue;
+            }
+        }
+        else
+        {
+            s_strayCatcherFrames[i] = 0;
+        }
+        anyMenu = true;
     }
-    if ( anyMenu )
+    const bool paused = SV_IsCoopPaused() || (cl_paused && cl_paused->current.integer != 0);
+    if ( anyMenu || !paused )
     {
         s_closedFrames = 0;
         return;
     }
-    if ( ++s_closedFrames >= 2 )
+    if ( ++s_closedFrames >= 8 )
     {
         s_closedFrames = 0;
+        if ( !cl_pausedByPlayer )
+            Com_Printf(14, "[pause] paused with no menu open (sv %d cl %d): resuming\n", (int)SV_IsCoopPaused(),
+                       cl_paused ? cl_paused->current.integer : -1);
         cl_pausedByPlayer = 0;
         SV_SetCoopPaused(false);
+        CL_PauseGame(false);
     }
 }
 

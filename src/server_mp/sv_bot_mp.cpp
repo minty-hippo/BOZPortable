@@ -743,6 +743,19 @@ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
         __debugbreak();
     }
     botInfo = &botInfos[clientNum];
+    // BOZportable: the MP bot dvars that let testclients move and fire default to off (they were dev testclients).
+    // Zombies co-op bots stood still and never shot. Turn both on the first time a Zombies bot thinks; a player can
+    // still set them back to 0 afterwards.
+    {
+        static bool s_zmBotDvarsSet;
+        if ( !s_zmBotDvarsSet && zombiemode && zombiemode->current.enabled )
+        {
+            s_zmBotDvarsSet = true;
+            Dvar_SetBool((dvar_s *)sv_botsAllowMovement, true);
+            Dvar_SetBool((dvar_s *)sv_botsPressAttackBtn, true);
+            Dvar_SetBool((dvar_s *)sv_botsPressMeleeBtn, true);
+        }
+    }
     if ( clientNum < 64 && BO1_DvarOn("bo1_botdiag") )
     {
         static int s_nextEntry[64];
@@ -976,6 +989,31 @@ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
             if ( svs.time >= s_nextLog[clientNum] )
             {
                 s_nextLog[clientNum] = svs.time + 3000;
+                int actors = 0, inSight = 0;
+                float nearest = 1e9f;
+                for ( int e = 0; e < level.num_entities; ++e )
+                {
+                    const gentity_s *zEnt = &level.gentities[e];
+                    if ( !zEnt->r.inuse || !zEnt->actor || zEnt->health <= 0 )
+                        continue;
+                    if ( zEnt->sentient && zEnt->sentient->eTeam == TEAM_ALLIES )
+                        continue;
+                    ++actors;
+                    const float d = sqrtf(Vec3DistanceSq(bot->gentity->r.currentOrigin, zEnt->r.currentOrigin));
+                    if ( d < nearest )
+                        nearest = d;
+                    float dot = 0.0f;
+                    Bot_IsFacingEnemy(bot, zEnt, &dot);
+                    if ( d < 900.0f )
+                        dot = 1.0f;
+                    if ( Bot_ThreatSightCheck(bot, zEnt, dot) )
+                        ++inSight;
+                }
+                Com_Printf(14, "[bot_diag] %s actors %d nearest %.0f insight %d fovcos %.3f dot %.2f yaw %.0f cmdyaw %.0f path %d\n",
+                           bot->name, actors, actors ? nearest : -1.0f, inSight, g_botFovCos, botInfo->threat.dot,
+                           bot->gentity->client->ps.viewangles[1],
+                           (float)cmd->angles[1] / 182.04445f + bot->gentity->client->ps.delta_angles[1],
+                           (int)Path_Exists(&botInfo->path));
                 const gentity_s *en = botInfo->threat.enemy;
                 const playerState_s *bps = &bot->gentity->client->ps;
                 Com_Printf(14, "[bot_diag] %s hp %d pm %d weap %d score %d pos %.0f %.0f %.0f enemy %d dist %.0f sight %d attack %d fwd %d goal %d\n",
@@ -1323,7 +1361,12 @@ void __cdecl Bot_UpdateThreat(bot_info_t *botInfo, const client_t *bot)
             float dot = 0.0f;
             float distSq = 0.0f;
             Bot_IsFacingEnemy(bot, zEnt, &dot);
-            if ( !Bot_ThreatSightCheck(bot, zEnt, dot) )
+            // BOZportable: zombies come from every side. With the MP bot's ~65 degree view cone a bot standing by
+            // the player never noticed a zombie beside or behind it and did nothing. Within 900 units a bot
+            // "hears" the zombie: only the line-of-sight trace decides (the bot then turns to face it).
+            const float awareDot = Vec3DistanceSq(bot->gentity->r.currentOrigin, zEnt->r.currentOrigin) < 900.0f * 900.0f
+                ? 1.0f : dot;
+            if ( !Bot_ThreatSightCheck(bot, zEnt, awareDot) )
                 continue;
             Bot_IsInRangeOfEnemy(bot, zEnt, &distSq);
             if ( downedMate && Vec3DistanceSq(zEnt->r.currentOrigin, downedMate->r.currentOrigin) < 220.0f * 220.0f )
@@ -1806,6 +1849,12 @@ void __cdecl Bot_UpdateMovement(bot_info_t *botInfo, const client_t *bot, usercm
             Bot_UpdateMantle(botInfo, bot, cmd);
             //if ( g_DXDeviceThread != GetCurrentThreadId() )
             //    return;
+        }
+        else if ( zombiemode && zombiemode->current.enabled && botInfo->threat.enemy && botInfo->threat.enemy->actor )
+        {
+            // BOZportable: an unseen zombie threat and no path: turn to it (Bot_UpdateDirection faces nearby zombies)
+            // instead of random input, so the sight check can pass and the bot fires.
+            Bot_UpdateDirection(botInfo, bot, cmd);
         }
         else
         {
@@ -2518,7 +2567,13 @@ void __cdecl Bot_UpdateDirection(bot_info_t *botInfo, const client_t *bot, userc
                             goto LABEL_4;
                         return;
                     }
-                    if ( Path_Exists(&botInfo->path) || !botInfo->threat.enemy )
+                    // BOZportable: in Zombies a bot with a nearby zombie threat turns to face it even while it has a
+                    // path (it always does: it follows a player). Before, it looked along its path, never faced the
+                    // zombie, so its sight check (which needs facing) never passed and it never fired.
+                    const bool faceZombie = zombiemode && zombiemode->current.enabled && botInfo->threat.enemy
+                        && botInfo->threat.enemy->actor && botInfo->threat.enemy->health > 0
+                        && botInfo->threat.distSq < 900.0f * 900.0f;
+                    if ( !faceZombie && (Path_Exists(&botInfo->path) || !botInfo->threat.enemy) )
                     {
                         if ( botInfo->threat.enemy
                             && (!botInfo->sightHitNum
