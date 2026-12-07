@@ -45,6 +45,7 @@ IDirect3D9 *CreateD3D9();
 
 // wait accounting for the frame statistics (ns)
 extern std::atomic<uint64_t> g_waitReadbackNs, g_waitFrameNs, g_waitDrawableNs, g_readbacks, g_uploads, g_bufferAllocs;
+extern std::atomic<uint64_t> g_endPassNs, g_presentNs, g_encodeNs, g_frameIntervalNs;
 // frame being recorded / last frame the GPU finished (dynamic buffer reuse)
 extern std::atomic<uint64_t> g_frameIndex, g_completedFrame;
 

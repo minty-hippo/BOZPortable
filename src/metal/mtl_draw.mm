@@ -916,6 +916,12 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
     }
 
     // encoder state (only what changed since the last draw in this pass)
+    const uint64_t encodeStart = SDL_GetTicksNS();
+    struct EncT
+    {
+        uint64_t t0;
+        ~EncT() { g_encodeNs += SDL_GetTicksNS() - t0; }
+    } encTimer{ encodeStart };
     id<MTLRenderCommandEncoder> e = m_enc;
     DrawCaches::Bound &b = dc->b;
     if (b.pipe != pipe)
@@ -1265,10 +1271,13 @@ void Device::FrameStats()
     const double secs = (now - dc->statStartNs) / 1e9;
     const double nf = (double)dc->statFrames;
     Log("%.1f fps; per frame: %.2f ms CPU in draws, %.1f passes, %.1f read-backs (%.2f ms), waits: %.2f ms GPU frames, "
-        "%.2f ms drawable; %.1f uploads, %.1f buffer allocations; %zu pipelines",
+        "%.2f ms drawable; %.1f uploads, %.1f buffer allocations; %zu pipelines; frame %.2f ms: encode %.2f, end pass %.2f, "
+        "present %.2f",
         nf / secs, dc->drawNs / 1e6 / nf, dc->passes / nf, g_readbacks.load() / nf, g_waitReadbackNs.load() / 1e6 / nf,
         g_waitFrameNs.load() / 1e6 / nf, g_waitDrawableNs.load() / 1e6 / nf, g_uploads.load() / nf, g_bufferAllocs.load() / nf,
-        dc->pipelines.size());
+        dc->pipelines.size(), g_frameIntervalNs.load() / 1e6 / nf, g_encodeNs.load() / 1e6 / nf, g_endPassNs.load() / 1e6 / nf,
+        g_presentNs.load() / 1e6 / nf);
+    g_frameIntervalNs = g_encodeNs = g_endPassNs = g_presentNs = 0;
     g_uploads = 0;
     g_bufferAllocs = 0;
     g_readbacks = 0;

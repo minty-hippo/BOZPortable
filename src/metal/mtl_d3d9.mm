@@ -122,6 +122,7 @@ SDL_MetalView g_view;
 std::mutex g_frameMx;
 std::atomic<uint64_t> g_waitReadbackNs, g_waitFrameNs, g_waitDrawableNs, g_readbacks, g_uploads, g_bufferAllocs;
 std::atomic<uint64_t> g_frameIndex{ 1 }, g_completedFrame{ 0 };
+std::atomic<uint64_t> g_endPassNs, g_presentNs, g_encodeNs, g_frameIntervalNs;
 
 bool EnsureDevice()
 {

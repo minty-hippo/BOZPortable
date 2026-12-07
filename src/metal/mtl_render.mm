@@ -139,6 +139,12 @@ id<MTLCommandBuffer> Device::CurrentCommands()
 
 void Device::EndPass(bool flushClears)
 {
+    const uint64_t t0 = SDL_GetTicksNS();
+    struct T
+    {
+        uint64_t t0;
+        ~T() { g_endPassNs += SDL_GetTicksNS() - t0; }
+    } timer{ t0 };
     if (m_enc)
     {
         [m_enc endEncoding];
@@ -477,6 +483,16 @@ void Device::BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &
 // present: draw the back buffer into the layer's next drawable
 HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
+    static uint64_t s_last;
+    const uint64_t pt0 = SDL_GetTicksNS();
+    if (s_last)
+        g_frameIntervalNs += pt0 - s_last;
+    s_last = pt0;
+    struct T
+    {
+        uint64_t t0;
+        ~T() { g_presentNs += SDL_GetTicksNS() - t0; }
+    } ptimer{ pt0 };
     @autoreleasepool
     {
         EndPass();
