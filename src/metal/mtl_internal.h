@@ -1,0 +1,73 @@
+// BOZportable Metal renderer: shared internals (Objective-C++ only).
+#pragma once
+
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+#include <windows.h>
+#include <d3d9.h>
+
+#include <SDL3/SDL.h>
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <vector>
+
+namespace bo1mtl
+{
+void Log(const char *fmt, ...);
+
+struct FormatInfo
+{
+    MTLPixelFormat mtl;
+    uint32_t bytesPerBlock; // bytes per pixel, or per 4x4 block for compressed formats
+    uint32_t blockDim;      // 1, or 4 for block-compressed formats
+    bool depth;
+    bool stencil;
+};
+const FormatInfo &GetFormat(D3DFORMAT f);
+bool FormatSupported(D3DFORMAT f);
+uint32_t RowPitch(D3DFORMAT f, uint32_t width);
+uint32_t RowCount(D3DFORMAT f, uint32_t height);
+
+extern id<MTLDevice> g_device;
+extern id<MTLCommandQueue> g_queue;
+extern CAMetalLayer *g_layer;
+extern std::mutex g_frameMx;
+bool EnsureDevice();
+bool AttachLayer(SDL_Window *window);
+
+IDirect3D9 *CreateD3D9();
+
+// a COM object: reference counted, deleted at zero
+template <class Iface> class Unknown : public Iface
+{
+  public:
+    virtual ~Unknown() = default;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override
+    {
+        if (!ppv)
+            return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(Iface))
+        {
+            *ppv = this;
+            this->AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refs; }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG r = --m_refs;
+        if (r == 0)
+            delete this;
+        return r;
+    }
+
+  protected:
+    std::atomic<ULONG> m_refs{ 1 };
+};
+} // namespace bo1mtl

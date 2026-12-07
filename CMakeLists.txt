@@ -307,6 +307,18 @@ elseif(UNIX)
 
     if(APPLE)
         target_include_directories(BO1Zombies BEFORE PUBLIC "${SRC_DIR}/linux/macshim")
+        # native Metal renderer (BO1_RENDERER=metal selects it at run time; DXVK stays the default)
+        enable_language(OBJCXX)
+        set(BO1Z_METAL_SOURCES
+            "${SRC_DIR}/metal/mtl_d3d9.mm"
+            "${SRC_DIR}/metal/mtl_objects.mm"
+            "${SRC_DIR}/metal/mtl_device.mm"
+            "${SRC_DIR}/metal/mtl_render.mm"
+        )
+        target_sources(BO1Zombies PRIVATE ${BO1Z_METAL_SOURCES})
+        set_source_files_properties(${BO1Z_METAL_SOURCES} PROPERTIES
+            COMPILE_OPTIONS "-fobjc-arc;-std=c++17;-Wno-unused-parameter")
+        target_compile_definitions(BO1Zombies PUBLIC BO1Z_METAL)
     endif()
     target_include_directories(BO1Zombies BEFORE PUBLIC "${SRC_DIR}/linux/posixshim")
     target_include_directories(BO1Zombies BEFORE PUBLIC
@@ -364,7 +376,7 @@ elseif(UNIX)
         # copy is a fatal 'duplicate LC_RPATH' for newer dyld # function names in crash backtraces
         target_link_libraries(BO1Zombies PUBLIC
             dxvk_d3d9 SDL3::SDL3 PkgConfig::VPX PkgConfig::FFMPEG Threads::Threads
-            "-framework CoreFoundation" "-framework Metal" "-framework QuartzCore" "-framework IOKit"
+            "-framework CoreFoundation" "-framework Foundation" "-framework Metal" "-framework QuartzCore" "-framework IOKit"
         )
     else()
         if(NOT BO1Z_64BIT)

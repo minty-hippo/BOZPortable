@@ -1,3 +1,6 @@
+#ifdef BO1Z_METAL
+#include "../metal/mtl_d3d9.h"
+#endif
 #include "r_init.h"
 #ifdef __LINUX__
 #include <linux/lin_local.h>
@@ -1204,7 +1207,15 @@ char __cdecl R_PreCreateWindow()
             dx.d3d9 = d3d9ex;
         }
         else
-        dx.d3d9 = Direct3DCreate9(0x20u);
+        {
+#ifdef BO1Z_METAL
+            // BO1_RENDERER=metal: the native Metal renderer (src/metal); otherwise / on failure DXVK + MoltenVK
+            if ( BO1Metal_Wanted() )
+                dx.d3d9 = BO1Metal_Create9();
+            if ( !dx.d3d9 )
+#endif
+            dx.d3d9 = Direct3DCreate9(0x20u);
+        }
         if ( !dx.d3d9 )
         {
             Com_Printf(8, "Direct3D 9 failed to initialize\n");

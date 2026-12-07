@@ -1,4 +1,7 @@
 extern "C" {
+#ifdef BO1Z_METAL
+#include "../metal/mtl_d3d9.h"
+#endif
 #include <libavutil/log.h>
 }
 #include "lin_local.h"
@@ -53,6 +56,10 @@ static bool Lin_CreateWindowMain(const char* title, int width, int height, bool 
     }
 
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#ifdef BO1Z_METAL
+    if (BO1Metal_Wanted())
+        flags = (flags & ~SDL_WINDOW_VULKAN) | SDL_WINDOW_METAL; // the Metal renderer attaches its own layer
+#endif
     if (fullscreen) {
         flags |= SDL_WINDOW_FULLSCREEN;
     }
