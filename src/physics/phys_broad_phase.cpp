@@ -1906,7 +1906,16 @@ void __cdecl destroy_broad_phase_info_list(broad_phase_info *list_bpi)
             if ( v1->m_sap_node && _tlAssert("source/phys_broad_phase.cpp", 131, "bpi->m_sap_node == NULL", "") )
                 __debugbreak();
             m_list_bpb_next = (broad_phase_info *)v1->m_list_bpb_next;
-            p_m_gjk_geom = (char *)&v1[-1].m_gjk_geom;
+            p_m_gjk_geom = (char *)phys_free_list<broad_phase_info>::from_data(v1);
+            {
+                static bool s_logged;
+                if (!s_logged && (char *)&v1[-1].m_gjk_geom != p_m_gjk_geom)
+                {
+                    s_logged = true;
+                    Com_Printf(14, "[phys] broad_phase_info node header: old formula off by %d bytes (sizeof %d)\n",
+                        (int)((char *)&v1[-1].m_gjk_geom - p_m_gjk_geom), (int)sizeof(broad_phase_info));
+                }
+            }
             p_g_list_broad_phase_info = &G_BPM->g_list_broad_phase_info;
             PMM_VALIDATE(p_m_gjk_geom, 0x90u, 0x10u);
             if ( !p_m_gjk_geom )
@@ -1971,9 +1980,9 @@ void __cdecl destroy_broad_phase_collision_pair(broad_phase_collision_pair *bpcp
     p_g_list_broad_phase_collision_pair = &G_BPM->g_list_broad_phase_collision_pair;
     if ( bpcp )
     {
-        PMM_VALIDATE((char *)&bpcp[-1].m_bpi2, 0x18u, 4u);
+        PMM_VALIDATE((char *)phys_free_list<broad_phase_collision_pair>::from_data(bpcp), 0x18u, 4u);
         //phys_free_list<broad_phase_collision_pair>::remove(p_g_list_broad_phase_collision_pair, (phys_free_list<broad_phase_collision_pair>::T_internal *)&bpcp[-1].m_bpi2);
-        p_g_list_broad_phase_collision_pair->remove((phys_free_list<broad_phase_collision_pair>::T_internal *) &bpcp[-1].m_bpi2);
+        p_g_list_broad_phase_collision_pair->remove(phys_free_list<broad_phase_collision_pair>::from_data(bpcp));
     }
 }
 
@@ -1992,9 +2001,9 @@ void __cdecl destroy_broad_phase_collision_pair_list(broad_phase_collision_pair 
         do
         {
             m_next_bpcp = v1->m_next_bpcp;
-            p_m_bpi2 = (phys_free_list<broad_phase_collision_pair>::T_internal *)&v1[-1].m_bpi2;
+            p_m_bpi2 = phys_free_list<broad_phase_collision_pair>::from_data(v1);
             p_g_list_broad_phase_collision_pair = &G_BPM->g_list_broad_phase_collision_pair;
-            PMM_VALIDATE((char *)&v1[-1].m_bpi2, 0x18u, 4u);
+            PMM_VALIDATE((char *)phys_free_list<broad_phase_collision_pair>::from_data(v1), 0x18u, 4u);
             if ( !p_m_bpi2 )
             {
                 if ( _tlAssert("c:\\projects_pc\\cod\\codsrc\\tl\\physics\\include\\phys_mem.h", 477, "data", "") )
@@ -2058,9 +2067,9 @@ void __cdecl destroy_broad_phase_group(broad_phase_group *bpg)
     p_g_list_broad_phase_group = &G_BPM->g_list_broad_phase_group;
     if ( bpg )
     {
-        PMM_VALIDATE((char *)&bpg[-1].m_list_bpi_head, 0x80u, 0x10u);
+        PMM_VALIDATE((char *)phys_free_list<broad_phase_group>::from_data(bpg), 0x80u, 0x10u);
         //phys_free_list<broad_phase_group>::remove(p_g_list_broad_phase_group, (phys_free_list<broad_phase_group>::T_internal *)&bpg[-1].m_list_bpi_head);
-        p_g_list_broad_phase_group->remove((phys_free_list<broad_phase_group>::T_internal *) &bpg[-1].m_list_bpi_head);
+        p_g_list_broad_phase_group->remove(phys_free_list<broad_phase_group>::from_data(bpg));
     }
 }
 

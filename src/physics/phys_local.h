@@ -912,6 +912,13 @@ public:
         int m_ptr_list_index;
     };
 
+    // the list node that holds 'data' (the decompiled code used &data[-1].<last member>, which only finds the node
+    // when the struct's tail padding happens to equal the node header; this is exact on every platform)
+    static T_internal *from_data(T *data)
+    {
+        return (T_internal *)((char *)data - offsetof(T_internal, m_data));
+    }
+
     struct iterator//phys_free_list<broad_phase_collision_pair>::iterator // sizeof=0x4
     {
         //phys_free_list<broad_phase_collision_pair>::T_internal_base *m_ptr;
