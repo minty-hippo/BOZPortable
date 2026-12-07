@@ -243,6 +243,13 @@ struct Buffer
     DWORD m_usage;
     D3DPOOL m_pool;
     bool m_usedSinceDiscard = false; // a draw has used it since the last discard
+    // storage retired by discard locks, reusable once the GPU has finished the frame that last read it
+    struct Retired
+    {
+        id<MTLBuffer> buf;
+        uint64_t frame;
+    };
+    std::vector<Retired> m_retired;
 };
 
 class VertexBuffer : public Resource<IDirect3DVertexBuffer9, D3DRTYPE_VERTEXBUFFER>

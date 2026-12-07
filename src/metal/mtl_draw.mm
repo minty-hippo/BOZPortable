@@ -179,7 +179,15 @@ void Device::FrameEnd(id<MTLCommandBuffer> cb)
 {
     DrawCaches *dc = Caches(m_dc);
     dispatch_semaphore_t sem = dc->inFlight;
-    [cb addCompletedHandler:^(id<MTLCommandBuffer>) { dispatch_semaphore_signal(sem); }];
+    const uint64_t frame = g_frameIndex.load();
+    [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+        uint64_t prev = g_completedFrame.load();
+        while (prev < frame && !g_completedFrame.compare_exchange_weak(prev, frame))
+        {
+        }
+        dispatch_semaphore_signal(sem);
+    }];
+    ++g_frameIndex;
 }
 
 void Device::FrameAdvance()
@@ -1257,9 +1265,12 @@ void Device::FrameStats()
     const double secs = (now - dc->statStartNs) / 1e9;
     const double nf = (double)dc->statFrames;
     Log("%.1f fps; per frame: %.2f ms CPU in draws, %.1f passes, %.1f read-backs (%.2f ms), waits: %.2f ms GPU frames, "
-        "%.2f ms drawable; %zu pipelines",
+        "%.2f ms drawable; %.1f uploads, %.1f buffer allocations; %zu pipelines",
         nf / secs, dc->drawNs / 1e6 / nf, dc->passes / nf, g_readbacks.load() / nf, g_waitReadbackNs.load() / 1e6 / nf,
-        g_waitFrameNs.load() / 1e6 / nf, g_waitDrawableNs.load() / 1e6 / nf, dc->pipelines.size());
+        g_waitFrameNs.load() / 1e6 / nf, g_waitDrawableNs.load() / 1e6 / nf, g_uploads.load() / nf, g_bufferAllocs.load() / nf,
+        dc->pipelines.size());
+    g_uploads = 0;
+    g_bufferAllocs = 0;
     g_readbacks = 0;
     g_waitReadbackNs = 0;
     g_waitFrameNs = 0;

@@ -104,6 +104,7 @@ void UploadLevel(id<MTLTexture> tex, D3DFORMAT format, uint32_t level, uint32_t 
     const uint32_t copyPitch = RowPitch(format, x1 - x0);
     const size_t size = (size_t)copyPitch * rows * std::max(1u, d);
     id<MTLBuffer> staging = [g_device newBufferWithLength:size options:MTLResourceStorageModeShared];
+    ++g_uploads;
     uint8_t *dst = (uint8_t *)[staging contents];
     for (uint32_t z = 0; z < std::max(1u, d); ++z)
         for (uint32_t r = 0; r < rows; ++r)
@@ -569,7 +570,25 @@ void *Buffer::Lock(UINT offset, UINT size, DWORD flags)
     (void)size;
     if ((flags & D3DLOCK_DISCARD) && m_usedSinceDiscard)
     {
-        m_buf = [g_device newBufferWithLength:std::max(4u, m_size) options:MTLResourceStorageModeShared];
+        // the GPU may still read the current storage: switch to one it has finished with (or a new one)
+        m_retired.push_back({ m_buf, g_frameIndex.load() });
+        id<MTLBuffer> next = nil;
+        const uint64_t done = g_completedFrame.load();
+        for (size_t i = 0; i < m_retired.size(); ++i)
+            if (m_retired[i].frame + 1 <= done)
+            {
+                next = m_retired[i].buf;
+                m_retired.erase(m_retired.begin() + (long)i);
+                break;
+            }
+        if (!next)
+        {
+            next = [g_device newBufferWithLength:std::max(4u, m_size) options:MTLResourceStorageModeShared];
+            ++g_bufferAllocs;
+        }
+        if (m_retired.size() > 8)
+            m_retired.erase(m_retired.begin());
+        m_buf = next;
         m_usedSinceDiscard = false;
     }
     return (uint8_t *)[m_buf contents] + offset;

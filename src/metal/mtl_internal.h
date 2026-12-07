@@ -44,7 +44,9 @@ bool AttachLayer(SDL_Window *window);
 IDirect3D9 *CreateD3D9();
 
 // wait accounting for the frame statistics (ns)
-extern std::atomic<uint64_t> g_waitReadbackNs, g_waitFrameNs, g_waitDrawableNs, g_readbacks;
+extern std::atomic<uint64_t> g_waitReadbackNs, g_waitFrameNs, g_waitDrawableNs, g_readbacks, g_uploads, g_bufferAllocs;
+// frame being recorded / last frame the GPU finished (dynamic buffer reuse)
+extern std::atomic<uint64_t> g_frameIndex, g_completedFrame;
 
 // a COM object: reference counted, deleted at zero
 template <class Iface> class Unknown : public Iface

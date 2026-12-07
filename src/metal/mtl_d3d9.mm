@@ -120,7 +120,8 @@ id<MTLCommandQueue> g_queue;
 CAMetalLayer *g_layer;
 SDL_MetalView g_view;
 std::mutex g_frameMx;
-std::atomic<uint64_t> g_waitReadbackNs, g_waitFrameNs, g_waitDrawableNs, g_readbacks;
+std::atomic<uint64_t> g_waitReadbackNs, g_waitFrameNs, g_waitDrawableNs, g_readbacks, g_uploads, g_bufferAllocs;
+std::atomic<uint64_t> g_frameIndex{ 1 }, g_completedFrame{ 0 };
 
 bool EnsureDevice()
 {
