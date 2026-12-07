@@ -10,5 +10,5 @@
 
 struct IDirect3D9;
 
-bool BO1Metal_Wanted();       // BO1_RENDERER=metal
-IDirect3D9 *BO1Metal_Create9(); // the Metal Direct3D 9 object (nullptr if no Metal device)
+extern "C" bool BO1Metal_Wanted();       // BO1_RENDERER=metal
+extern "C" IDirect3D9 *BO1Metal_Create9(); // the Metal Direct3D 9 object (nullptr if no Metal device)
