@@ -1433,7 +1433,7 @@ void __cdecl R_EnumDisplayModes(unsigned int adapterIndex)
                 defaultResolutionIndex = k;
         }
         Com_Printf(8, "macOS: %d window sizes, largest %dx%d, default %s\n", resolutionCount, maxW, maxH,
-                   dx.resolutionNameTable[defaultResolutionIndex]);
+                   (const char *)dx.resolutionNameTable[defaultResolutionIndex]);
     }
 #endif
     // x64: dvar enum tables are native string arrays; dx keeps the retail-layout copy
