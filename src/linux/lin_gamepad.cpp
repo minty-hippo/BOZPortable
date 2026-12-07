@@ -42,6 +42,7 @@ void Lin_GamepadsFrame()
     static const bool s_diag = getenv("BO1_PADDIAG") != nullptr;
     static unsigned s_lastDiag;
     static unsigned s_lastPortDiag;
+    extern int BO1Pad_GetCount();
     if (s_diag && Sys_Milliseconds() - s_lastPortDiag > 2000)
     {
         s_lastPortDiag = Sys_Milliseconds();
