@@ -26,6 +26,8 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #else
 extern "C" char __executable_start[];
 extern "C" char _end[];
@@ -239,6 +241,15 @@ namespace bo1mem
             if (p)
                 ::VirtualFree(p, 0, MEM_RELEASE);
             return false;
+#elif defined(__APPLE__)
+            // macOS treats an mmap address as a loose hint; ask the kernel for exactly this range (fails if any of it
+            // is taken, never replaces a mapping)
+            mach_vm_address_t addr = hint;
+            if (mach_vm_allocate(mach_task_self(), &addr, size, VM_FLAGS_FIXED) != KERN_SUCCESS)
+                return false;
+            mprotect((void *)addr, size, PROT_NONE); // reserved; OsCommit makes pages usable
+            *out = (void *)addr;
+            return true;
 #else
             void *p = mmap((void *)hint, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
             if (p == MAP_FAILED)
@@ -266,9 +277,18 @@ namespace bo1mem
         // both. Several hints, 64 MB apart, in case a shared library already sits there.
         if (imgStart && imgEnd > imgStart)
         {
-            for (int i = 0; i < 16 && !base; ++i)
+#ifdef __APPLE__
+            const uintptr_t kHintStep = 0x1000000; // 16 MB: macOS puts malloc regions right after the image
+            const int kHints = 64;
+            const uintptr_t kHintAlign = 0x1000000;
+#else
+            const uintptr_t kHintStep = 0x4000000;
+            const int kHints = 16;
+            const uintptr_t kHintAlign = 0x10000000;
+#endif
+            for (int i = 0; i < kHints && !base; ++i)
             {
-                const uintptr_t hint = (RoundUp(imgEnd, 0x10000000) + (uintptr_t)i * 0x4000000);
+                const uintptr_t hint = (RoundUp(imgEnd, kHintAlign) + (uintptr_t)i * kHintStep);
                 if (hint + ARENA_BYTES - imgStart > WINDOW_SIZE)
                     break;
                 if (ReserveAt(hint, ARENA_BYTES, &base))
