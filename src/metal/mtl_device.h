@@ -140,7 +140,6 @@ class Device final : public IDirect3DDevice9
 
   private:
     friend class SwapChain;
-struct DrawCaches;
     void CreateBackBuffer();
     void SetRenderTargetInternal(DWORD index, Surface *s);
 
