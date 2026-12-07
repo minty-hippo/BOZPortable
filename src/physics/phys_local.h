@@ -1092,7 +1092,7 @@ public:
         if (ptr_array_size > 0)
         {
             v4 = ptr_array;
-            p_m_avl_key = (T_internal_base *) & (*ptr_array)[-1].m_avl_key;
+            p_m_avl_key = (T_internal_base *)from_data(*ptr_array); // was &(*ptr_array)[-1].m_avl_key
             v6 = &ptr_array[ptr_array_size - 1];
             p_m_avl_key->m_prev_T_internal = &this->m_dummy_head;
             this->m_dummy_head.m_next_T_internal = p_m_avl_key;
@@ -1100,9 +1100,9 @@ public:
             {
                 do
                 {
-                    v7 = (T_internal_base *)v4[1];
+                    v7 = (T_internal_base *)from_data(v4[1]); // was --(T_internal_base *)v4[1] (assumed an 8-byte header)
                     ++v4;
-                    p_m_avl_key->m_next_T_internal = --v7;
+                    p_m_avl_key->m_next_T_internal = v7;
                     v7->m_prev_T_internal = p_m_avl_key;
                     p_m_avl_key = v7;
                 } while (v4 < v6);
