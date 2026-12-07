@@ -151,6 +151,8 @@ int main(int argc, char** argv) {
     Lin_InstallCrashHandler();
 
     setenv("DXVK_WSI_DRIVER", "SDL3", 0);
+    extern void Lin_MacDisablePressAndHold();
+    Lin_MacDisablePressAndHold();
 #ifdef __APPLE__
     // The portable folder ships MoltenVK in lib/; point SDL's Vulkan loader at it (Homebrew is not needed).
     {

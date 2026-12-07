@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "r_model_skin.h"
 #include "r_dvars.h"
 #include "r_buffers.h"
@@ -604,6 +605,23 @@ void R_SkinXModelCmd(SkinXModelCmd *data)
         else
         {
             R_SkinXSurfaceSkinned(xsurf, &boneSkelMats[boneIndex], skinVerticesOut);
+        }
+        {
+            // diag (BO1_SKINDIAG=1, macOS bring-up: weighted models were invisible): first verts in and out
+            static const bool s_diag = getenv("BO1_SKINDIAG") != nullptr;
+            static int s_count;
+            if (s_diag && s_count < 40 && skinnedSurf->info.boneCount > 1)
+            {
+                ++s_count;
+                const float *in = (const float *)(const GfxPackedVertex *)xsurf->verts0;
+                const float *out = (const float *)skinVerticesOut;
+                const DObjSkelMat *bm = &boneSkelMats[boneIndex];
+                Com_Printf(8, "[skindiag] sse %d flags 0x%x verts %d bones %d+%d vc %d/%d/%d/%d in (%g %g %g) out (%g %g %g) bone0 org (%g %g %g) ax0 (%g %g %g)\n",
+                    (int)useSSE_, (unsigned)xsurf->flags, (int)xsurf->vertCount, boneIndex, (int)skinnedSurf->info.boneCount,
+                    (int)xsurf->vertInfo.vertCount[0], (int)xsurf->vertInfo.vertCount[1], (int)xsurf->vertInfo.vertCount[2],
+                    (int)xsurf->vertInfo.vertCount[3], in ? in[0] : 0.f, in ? in[1] : 0.f, in ? in[2] : 0.f,
+                    out[0], out[1], out[2], bm->origin[0], bm->origin[1], bm->origin[2], bm->axis[0][0], bm->axis[0][1], bm->axis[0][2]);
+            }
         }
     }
 
