@@ -11283,7 +11283,8 @@ const std::vector<PortTab> &PortTabs()
 #if defined(_WIN32)
         { "Graphics", { 0, 1, 2, 3, 4, 5, 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 108, 109, 110, 6, 111 } },
 #else
-        { "Graphics", { 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 108, 109, 110, 6, 111 } },
+        // no Shader Warming on macOS: compiling every Metal pipeline at once stalls the game for minutes
+        { "Graphics", { 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 109, 110, 6, 111 } },
 #endif
         { "Display", { 120, 20, 21, 121, 122, 7, 22, 19 } },
         { "Audio", { 130, 131, 132, 133, 134, 15 } },
