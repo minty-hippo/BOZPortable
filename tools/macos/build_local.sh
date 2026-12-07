@@ -32,7 +32,7 @@ if [ ! -f "$DXVK/lib/libdxvk_d3d9.0.dylib" ]; then
   for p in tools/macos/dxvk-patches/*.patch; do git -C "$T/dxvk" apply "$SRC/$p"; done
   meson setup "$T/build" "$T/dxvk" --buildtype release --prefix "$DXVK" \
     -Denable_d3d9=true -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false \
-    -Ddxvk_native_wsi=sdl3
+    -Ddxvk_native_wsi=sdl3 -Dcpp_args="-include cstddef -include cstdint -include cstring"
   meson compile -C "$T/build"
   meson install -C "$T/build"
   cp -R "$T/dxvk/include/native" "$DXVK/include/"
