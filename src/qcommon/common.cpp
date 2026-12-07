@@ -1161,7 +1161,21 @@ void __cdecl Com_PacketEventLoop(int localClientNum, msg_t *netmsg)
 
 void __cdecl Com_DispatchClientPacketEvent(netadr_t adr, msg_t *netmsg)
 {
-    CL_PacketEvent(0, adr, netmsg, Sys_Milliseconds(), 0);
+    // BOZportable online splitscreen: each local player of a launcher-tunnelled match talks to its own tunnel port
+    // (bo1_tunnelports), so a packet belongs to the local player whose server address it came from
+    int localClientNum = 0;
+    for ( int lc = 1; lc < MAX_LOCAL_CLIENTS; ++lc )
+    {
+        if ( !CL_LocalClient_IsActive(lc) )
+            continue;
+        const clientConnection_t *clc = CL_GetLocalClientConnection(lc);
+        if ( clc && clc->serverAddress.type == adr.type && NET_CompareAdr(clc->serverAddress, adr) )
+        {
+            localClientNum = lc;
+            break;
+        }
+    }
+    CL_PacketEvent(localClientNum, adr, netmsg, Sys_Milliseconds(), 0);
 }
 
 void __cdecl Com_ReadCDKey()

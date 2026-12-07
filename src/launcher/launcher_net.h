@@ -94,7 +94,8 @@ struct StartOrder
     int bots = 0;
     int totalPlayers = 1;
     int gamePort = 0;  // host: the port its game listens on (127.0.0.1)
-    int proxyPort = 0; // client: connect the game to 127.0.0.1:proxyPort
+    int proxyPort = 0; // client: connect the game to 127.0.0.1:proxyPort (local player 1)
+    int proxyPorts[4] = {}; // client: one tunnel port per local player (splitscreen players 2..4 connect to theirs)
     int voicePort = 0; // the game reports push-to-talk here
 };
 

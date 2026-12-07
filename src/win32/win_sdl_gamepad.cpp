@@ -531,7 +531,12 @@ void SplitscreenJoinCheck()
     const dvar_s *want = Dvar_FindVar("bo1_splitplayers");
     const dvar_s *svRunning = Dvar_FindVar("sv_running");
     const int wanted = want && want->current.string ? std::atoi(want->current.string) : 0;
-    if (wanted > 1 && svRunning && svRunning->current.enabled)
+    // a launcher lobby guest: player 1 is in the host's match and players 2..N have tunnels of their own
+    extern int CL_SplitscreenTunnelPort(int localClientNum);
+    extern bool CL_SplitscreenPlayerOneInMatch();
+    const bool remoteReady = !(svRunning && svRunning->current.enabled) && CL_SplitscreenTunnelPort(1) > 0 &&
+                             CL_SplitscreenPlayerOneInMatch();
+    if (wanted > 1 && ((svRunning && svRunning->current.enabled) || remoteReady))
     {
         for (int lc = 1; lc < wanted && lc < MAX_LOCAL_CLIENTS; ++lc)
         {
@@ -556,7 +561,7 @@ void SplitscreenJoinCheck()
             Cbuf_AddText(0, ("splitscreen_join " + std::to_string(lc + 1) + "\n").c_str());
         }
     }
-    else if (!svRunning || !svRunning->current.enabled)
+    else if ((!svRunning || !svRunning->current.enabled) && !CL_SplitscreenPlayerOneInMatch())
     {
         for (int lc = 0; lc < MAX_LOCAL_CLIENTS; ++lc)
             s_autoJoined[lc] = false;

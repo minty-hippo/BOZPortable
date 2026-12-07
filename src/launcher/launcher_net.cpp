@@ -7,10 +7,12 @@
 //   S          lobby state from the host ("phase|map|bots|members"; member = "id,name,ready,lp,ping,talking,host")
 //   R          ready flag (1 byte)                          K / k keepalive and its echo (ping)
 //   L          leave                                        C lobby closed by the host
-//   G          game traffic tunnelled between a client's game and the host's game
+//   G          game traffic tunnelled between a client's game and the host's game: [local player 0..3][packet]
+//              (each local player of a client has its own tunnel, so the host's game sees them as separate clients)
 //   V          voice from a client to the host ([codec][data]); v voice from the host ([talker][codec][data])
-// Room codes use the rendezvous server (rendezvous.py): "\xFF\xFF\xFF\xFFBO1Z" REG / FIND / PEER, and its relay
-// ("...BO1ZRLY\0" + IPv4 + port + payload) when a direct path cannot be punched.
+// Room codes use the rendezvous server (rendezvous.py): "\xFF\xFF\xFF\xFFBO1Z" REG / UNREG / FIND / PEER / NOROOM,
+// and its relay ("...BO1ZRLY\0" + IPv4 + port + payload) when a direct path cannot be punched. REG and FIND carry
+// the sender's LAN addresses, and PEER passes them on, so players behind the same router reach each other directly.
 #include "launcher_net.h"
 
 #include <portable/net_compat.h>
@@ -50,7 +52,7 @@ constexpr char kRelayPrefix[] = "\xFF\xFF\xFF\xFF" "BO1ZRLY\0";
 constexpr int kRelayPrefixLen = 12;
 constexpr int kRelayHeaderLen = 18;
 constexpr int kLobbyPortFirst = 3080, kLobbyPortLast = 3083;
-constexpr int kVersion = 1;
+constexpr int kVersion = 2; // 2: per-player game tunnels
 constexpr int kTimeoutMs = 9000;
 
 // ---- shared with the UI thread (g_mx)
@@ -67,9 +69,10 @@ SOCKET g_sock = INVALID_SOCKET;     // lobby socket
 bool g_sockIsHost = false;
 SOCKET g_ctl = INVALID_SOCKET;      // 127.0.0.1: push-to-talk reports from our game
 SOCKET g_probe = INVALID_SOCKET;    // host: asks its own game for getinfo
-SOCKET g_proxy = INVALID_SOCKET;    // client: our game connects here
-sockaddr_in g_proxyGame{};          // client: where our game talks from
-bool g_proxyGameKnown = false;
+SOCKET g_proxy[4] = { INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET }; // client: our game's local
+                                    // players connect here (one tunnel each)
+sockaddr_in g_proxyGame[4]{};       // client: where our game talks from, per local player
+bool g_proxyGameKnown[4] = {};
 int g_ctlPort = 0;
 
 sockaddr_in g_broker{};
@@ -104,13 +107,18 @@ struct Peer
     bool punched = false;
     Uint64 lastRecv = 0;
     int id = 0;
+    std::string token; // the join's token: the same player reaching us on another path (LAN / public / relay)
     std::string name;
     bool ready = false;
     int localPlayers = 1;
     int pingMs = -1;
     Uint64 talkingUntil = 0;
-    SOCKET gameSock = INVALID_SOCKET; // host: tunnel socket towards our game for this member
+    SOCKET gameSock[4] = { INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET }; // host: tunnel sockets
+                                      // towards our game, one per local player of this member
+    std::vector<sockaddr_in> candidates; // client: other addresses the host may answer from (its LAN addresses)
 };
+
+void CloseGameSocks(Peer &p);
 std::vector<Peer> g_peers;           // host: members; client: [0] = host
 struct RemoteMember                  // client: members as the host reports them
 {
@@ -126,6 +134,12 @@ bool g_gameUp = false;
 Uint64 g_nextProbe = 0;
 // client game
 bool g_clientGameRunning = false;
+
+// room codes
+std::string g_joinToken; // client: identifies this join on every path it is sent on
+Uint64 g_nextFind = 0;
+int g_findTries = 0;
+int g_noRoom = 0;
 
 // timers
 Uint64 g_nextKeepalive = 0, g_nextState = 0, g_nextReg = 0, g_joinDeadline = 0, g_nextJoinSend = 0;
@@ -301,6 +315,98 @@ std::vector<std::string> Split(const std::string &s, char sep)
     return out;
 }
 
+void CloseGameSocks(Peer &p)
+{
+    for (SOCKET &s : p.gameSock)
+        CloseSock(s);
+}
+
+void CloseProxies()
+{
+    for (int i = 0; i < 4; ++i)
+    {
+        CloseSock(g_proxy[i]);
+        g_proxyGameKnown[i] = false;
+    }
+}
+
+// this machine's IPv4 LAN addresses (the route a UDP socket would take to the internet, plus the host name's)
+std::vector<std::string> LocalAddresses()
+{
+    std::vector<std::string> out;
+    auto add = [&](const in_addr &a) {
+        const uint32_t h = ntohl(a.s_addr);
+        if (!h || (h >> 24) == 127 || (h >> 16) == 0xA9FE) // none, loopback, link-local
+            return;
+        char ip[INET_ADDRSTRLEN] = {};
+        inet_ntop(AF_INET, &a, ip, sizeof(ip));
+        if (std::find(out.begin(), out.end(), ip) == out.end())
+            out.push_back(ip);
+    };
+    // the interface a packet to a public address would leave from (no traffic is sent: UDP connect only picks it)
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s != INVALID_SOCKET)
+    {
+        sockaddr_in pub{};
+        pub.sin_family = AF_INET;
+        pub.sin_port = htons(53);
+        inet_pton(AF_INET, "8.8.8.8", &pub.sin_addr);
+        if (connect(s, reinterpret_cast<sockaddr *>(&pub), sizeof(pub)) == 0)
+        {
+            sockaddr_in me{};
+            socklen_t_compat len = sizeof(me);
+            if (getsockname(s, reinterpret_cast<sockaddr *>(&me), &len) == 0)
+                add(me.sin_addr);
+        }
+        closesocket(s);
+    }
+    char host[256] = {};
+    if (gethostname(host, sizeof(host)) == 0)
+    {
+        addrinfo hints{};
+        hints.ai_family = AF_INET;
+        addrinfo *res = nullptr;
+        if (getaddrinfo(host, nullptr, &hints, &res) == 0)
+        {
+            for (addrinfo *r = res; r && out.size() < 4; r = r->ai_next)
+                add(reinterpret_cast<sockaddr_in *>(r->ai_addr)->sin_addr);
+            freeaddrinfo(res);
+        }
+    }
+    return out;
+}
+
+// "ip:port,ip:port" of this machine's LAN addresses with the lobby socket's port
+std::string LocalCandidates()
+{
+    std::string t;
+    const int port = LocalPort(g_sock);
+    for (const std::string &ip : LocalAddresses())
+        t += (t.empty() ? "" : ",") + ip + ":" + std::to_string(port);
+    return t;
+}
+
+std::vector<sockaddr_in> ParseCandidates(const std::string &text)
+{
+    std::vector<sockaddr_in> out;
+    for (const std::string &c : Split(text, ','))
+    {
+        const size_t colon = c.rfind(':');
+        if (colon == std::string::npos)
+            continue;
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        if (inet_pton(AF_INET, c.substr(0, colon).c_str(), &a.sin_addr) != 1)
+            continue;
+        const int port = atoi(c.c_str() + colon + 1);
+        if (port <= 0 || port > 65535)
+            continue;
+        a.sin_port = htons((uint16_t)port);
+        out.push_back(a);
+    }
+    return out;
+}
+
 std::string GenerateCode()
 {
     static constexpr char kAlphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -355,16 +461,19 @@ bool EnsureSocket(bool host)
 
 void ResetLobby()
 {
+    if (g_isHost && g_online && !g_code.empty())
+        SendBroker("UNREG|" + g_code); // the room code stops working at once (not after the server's 45 s)
     for (Peer &p : g_peers)
     {
-        CloseSock(p.gameSock);
+        CloseGameSocks(p);
         voice::DropTalker(p.id);
     }
     g_peers.clear();
     g_remoteMembers.clear();
-    CloseSock(g_proxy);
+    CloseProxies();
     CloseSock(g_probe);
-    g_proxyGameKnown = false;
+    g_findTries = 0;
+    g_noRoom = 0;
     g_phase = Phase::Idle;
     g_isHost = false;
     g_online = false;
@@ -452,6 +561,25 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
             SendText(tmp, 'F', "The host runs a different launcher version.");
             break;
         }
+        if (!p && f.size() > 3 && !f[3].empty())
+        {
+            // the same join on another path (its LAN address, its public one, the relay): one member, and the path
+            // that worked first stays unless it has gone quiet
+            for (Peer &q : g_peers)
+                if (q.token == f[3])
+                {
+                    if (SDL_GetTicks() - q.lastRecv > 1500)
+                    {
+                        Log("lobby: %s now reached at %s%s", q.name.c_str(), AddrText(from).c_str(), viaRelay ? " (relay)" : "");
+                        q.addr = from;
+                        q.relayed = viaRelay;
+                        q.lastRecv = SDL_GetTicks();
+                        p = &q;
+                    }
+                    else
+                        return;
+                }
+        }
         if (!p)
         {
             if (g_phase != Phase::Lobby)
@@ -471,6 +599,7 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
             np.addr = from;
             np.relayed = viaRelay;
             np.id = id;
+            np.token = f.size() > 3 ? f[3] : "";
             np.lastRecv = SDL_GetTicks();
             g_peers.push_back(np);
             p = &g_peers.back();
@@ -505,7 +634,7 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
         case 'L':
         {
             Log("lobby: %s left", p->name.c_str());
-            CloseSock(p->gameSock);
+            CloseGameSocks(*p);
             voice::DropTalker(p->id);
             const int id = p->id;
             g_peers.erase(std::remove_if(g_peers.begin(), g_peers.end(), [id](const Peer &q) { return q.id == id; }),
@@ -514,15 +643,21 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
             break;
         }
         case 'G':
-            if (g_gamePort && n > 0)
+            // [local player][packet]: each local player of the member reaches our game from its own socket
+            if (g_gamePort && n > 1 && d[0] < 4)
             {
-                if (p->gameSock == INVALID_SOCKET)
-                    p->gameSock = OpenUdp(INADDR_LOOPBACK, 0, false);
+                SOCKET &gs = p->gameSock[d[0]];
+                if (gs == INVALID_SOCKET)
+                {
+                    gs = OpenUdp(INADDR_LOOPBACK, 0, false);
+                    Log("lobby: %s's player %d is in the match (tunnel port %d)", p->name.c_str(), d[0] + 1,
+                        gs != INVALID_SOCKET ? LocalPort(gs) : 0);
+                }
                 sockaddr_in game{};
                 game.sin_family = AF_INET;
                 game.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
                 game.sin_port = htons((uint16_t)g_gamePort);
-                SendTo(p->gameSock, game, d, (size_t)n);
+                SendTo(gs, game, d + 1, (size_t)(n - 1));
             }
             break;
         case 'V':
@@ -570,8 +705,21 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
         }
         return;
     }
-    if (g_peers.empty() || !SameAddr(g_peers[0].addr, from))
+    if (g_peers.empty())
         return;
+    if (!SameAddr(g_peers[0].addr, from))
+    {
+        // while connecting, the host may answer from one of its LAN addresses: that path wins (no NAT in between)
+        bool candidate = false;
+        if (g_phase == Phase::Connecting && !viaRelay)
+            for (const sockaddr_in &c : g_peers[0].candidates)
+                candidate |= SameAddr(c, from);
+        if (!candidate)
+            return;
+        Log("lobby: the host answers on its LAN address %s", AddrText(from).c_str());
+        g_peers[0].addr = from;
+        g_peers[0].relayed = false;
+    }
     Peer &host = g_peers[0];
     host.lastRecv = SDL_GetTicks();
     if (!viaRelay)
@@ -584,6 +732,8 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
         g_myId = atoi(text.c_str());
         if (g_phase == Phase::Connecting)
         {
+            host.addr = from; // the path the host answered on is the one we use from now on
+            host.relayed = viaRelay;
             g_phase = Phase::Lobby;
             EnterLobbyVoice();
             Log("lobby: joined as member %d (%s)", g_myId, host.relayed ? "relay" : "direct");
@@ -639,14 +789,17 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
         g_remoteMembers = ms;
         if (g_hostPhase == "ingame" && prev != "ingame" && !g_clientGameRunning)
         {
-            // the host's game is up: start ours, connected through the tunnel
-            CloseSock(g_proxy);
-            g_proxy = OpenUdp(INADDR_LOOPBACK, 0, false);
-            g_proxyGameKnown = false;
+            // the host's game is up: start ours, each local player connected through a tunnel of its own
+            CloseProxies();
             StartOrder o;
+            for (int i = 0; i < g_localPlayers && i < 4; ++i)
+            {
+                g_proxy[i] = OpenUdp(INADDR_LOOPBACK, 0, false);
+                o.proxyPorts[i] = g_proxy[i] != INVALID_SOCKET ? LocalPort(g_proxy[i]) : 0;
+            }
             o.host = false;
             o.map = g_map;
-            o.proxyPort = LocalPort(g_proxy);
+            o.proxyPort = o.proxyPorts[0];
             o.voicePort = g_ctlPort;
             o.totalPlayers = g_localPlayers;
             g_clientGameRunning = true;
@@ -660,8 +813,8 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
         break;
     }
     case 'G':
-        if (g_proxy != INVALID_SOCKET && g_proxyGameKnown && n > 0)
-            SendTo(g_proxy, g_proxyGame, d, (size_t)n);
+        if (n > 1 && d[0] < 4 && g_proxy[d[0]] != INVALID_SOCKET && g_proxyGameKnown[d[0]])
+            SendTo(g_proxy[d[0]], g_proxyGame[d[0]], d + 1, (size_t)(n - 1));
         break;
     case 'v':
         if (n > 2)
@@ -679,8 +832,15 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
 
 void HandleBroker(const std::string &body)
 {
-    // PEER|H|ip|port (we host: a player wants in) or PEER|C|ip|port (we join: here is the host)
+    // PEER|H|ip|port[|lan candidates] (we host: a player wants in) or PEER|C|ip|port[|candidates] (we join: here is
+    // the host); NOROOM|code (no lobby has that code)
     const auto f = Split(body, '|');
+    if (f.size() >= 2 && f[0] == "NOROOM")
+    {
+        if (!g_isHost && g_phase == Phase::Connecting && !g_peers.empty() && g_peers[0].addr.sin_port == 0)
+            ++g_noRoom; // the host may simply not have registered yet: give up after a few answers like this
+        return;
+    }
     if (f.size() < 4 || f[0] != "PEER")
         return;
     sockaddr_in a{};
@@ -688,9 +848,13 @@ void HandleBroker(const std::string &body)
     inet_pton(AF_INET, f[2].c_str(), &a.sin_addr);
     a.sin_port = htons((uint16_t)atoi(f[3].c_str()));
     Log("lobby: rendezvous says %s is at %s", f[1] == "H" ? "a player" : "the host", AddrText(a).c_str());
+    const std::vector<sockaddr_in> lan = f.size() >= 5 ? ParseCandidates(f[4]) : std::vector<sockaddr_in>{};
     if (f[1] == "C" && !g_isHost && !g_peers.empty())
     {
+        if (g_peers[0].addr.sin_port != 0)
+            return; // a repeated answer to a repeated FIND
         g_peers[0].addr = a;
+        g_peers[0].candidates = lan;
         g_punchLeft = 10;
         g_nextPunch = 0;
         g_punchStart = SDL_GetTicks(); // no direct answer within 2 s: use the relay
@@ -699,10 +863,17 @@ void HandleBroker(const std::string &body)
     }
     else if (f[1] == "H" && g_isHost)
     {
+        // open our NAT towards the player (and reach it directly if it is on our network)
         Peer tmp;
         tmp.addr = a;
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < 4; ++i)
             SendText(tmp, 'p', "");
+        for (const sockaddr_in &c : lan)
+        {
+            tmp.addr = c;
+            for (int i = 0; i < 2; ++i)
+                SendText(tmp, 'p', "");
+        }
     }
 }
 
@@ -750,22 +921,39 @@ void DoJoin(const sockaddr_in &host, const std::string &code)
     p.lastRecv = SDL_GetTicks();
     g_peers.push_back(p);
     g_phase = Phase::Connecting;
+    {
+        std::random_device rd;
+        g_joinToken = std::to_string(rd()) + std::to_string(rd());
+    }
     g_online = !code.empty();
     g_code = code.empty() ? "LAN" : code;
     g_nextJoinSend = 0;
     g_joinDeadline = SDL_GetTicks() + (code.empty() ? 6000 : 8000);
     if (!code.empty())
     {
-        SendBroker("FIND|" + code);
-        g_peers[0].addr = sockaddr_in{}; // unknown until the rendezvous answers
+        g_peers[0].addr = sockaddr_in{}; // unknown until the rendezvous answers (FIND is sent from Tick, repeated)
+        g_nextFind = 0;
+        g_findTries = 0;
+        g_noRoom = 0;
     }
+}
+
+std::string JoinText()
+{
+    return std::to_string(kVersion) + "|" + Clean(g_name) + "|" + std::to_string(g_localPlayers) + "|" + g_joinToken;
 }
 
 void SendJoin()
 {
     if (g_peers.empty() || g_peers[0].addr.sin_port == 0)
         return;
-    SendText(g_peers[0], 'J', std::to_string(kVersion) + "|" + Clean(g_name) + "|" + std::to_string(g_localPlayers));
+    SendText(g_peers[0], 'J', JoinText());
+}
+
+// a join sent directly to one of the host's LAN addresses
+void SendJoin(const sockaddr_in &to)
+{
+    SendRawMsg(to, 'J', JoinText());
 }
 
 // ---- the loop
@@ -781,14 +969,14 @@ void Tick()
         if (g_online && now >= g_nextReg)
         {
             g_nextReg = now + 10000;
-            SendBroker("REG|" + g_code + "|" + Clean(g_name) + "|" + g_map);
+            SendBroker("REG|" + g_code + "|" + Clean(g_name) + "|" + g_map + "|" + LocalCandidates());
         }
         // drop silent members
         for (auto it = g_peers.begin(); it != g_peers.end();)
             if (now - it->lastRecv > (Uint64)kTimeoutMs)
             {
                 Log("lobby: %s timed out", it->name.c_str());
-                CloseSock(it->gameSock);
+                CloseGameSocks(*it);
                 voice::DropTalker(it->id);
                 it = g_peers.erase(it);
             }
@@ -828,6 +1016,19 @@ void Tick()
         Peer &host = g_peers[0];
         if (g_phase == Phase::Connecting)
         {
+            if (g_online && host.addr.sin_port == 0 && now >= g_nextFind)
+            {
+                // ask the rendezvous until it answers (UDP: a single FIND can be lost)
+                if (g_noRoom >= 3)
+                {
+                    g_error = "No lobby has the code " + g_code + ".";
+                    g_phase = Phase::Failed;
+                    return;
+                }
+                g_nextFind = now + 1000;
+                ++g_findTries;
+                SendBroker("FIND|" + g_code + "|" + LocalCandidates());
+            }
             if (host.addr.sin_port != 0)
             {
                 if (g_punchLeft > 0 && now >= g_nextPunch)
@@ -837,6 +1038,12 @@ void Tick()
                     Peer direct = host;
                     direct.relayed = false;
                     SendText(direct, 'P', "");
+                    for (const sockaddr_in &c : host.candidates)
+                    {
+                        direct.addr = c;
+                        SendText(direct, 'P', "");
+                        SendJoin(c);
+                    }
                 }
                 if (now >= g_nextJoinSend)
                 {
@@ -955,16 +1162,18 @@ void Receive()
     if (g_isHost)
     {
         for (Peer &p : g_peers)
-            for (int guard = 0; guard < 256 && p.gameSock != INVALID_SOCKET; ++guard)
-            {
-                sockaddr_in from{};
-                socklen_t_compat fl = sizeof(from);
-                const int n = (int)recvfrom(p.gameSock, reinterpret_cast<char *>(buf), sizeof(buf), 0,
-                                            reinterpret_cast<sockaddr *>(&from), &fl);
-                if (n <= 0)
-                    break;
-                SendMsg(p, 'G', buf, (size_t)n);
-            }
+            for (int lp = 0; lp < 4; ++lp)
+                for (int guard = 0; guard < 256 && p.gameSock[lp] != INVALID_SOCKET; ++guard)
+                {
+                    sockaddr_in from{};
+                    socklen_t_compat fl = sizeof(from);
+                    const int n = (int)recvfrom(p.gameSock[lp], reinterpret_cast<char *>(buf + 1), sizeof(buf) - 1, 0,
+                                                reinterpret_cast<sockaddr *>(&from), &fl);
+                    if (n <= 0)
+                        break;
+                    buf[0] = (uint8_t)lp;
+                    SendMsg(p, 'G', buf, (size_t)n + 1);
+                }
         for (int guard = 0; guard < 16 && g_probe != INVALID_SOCKET; ++guard)
         {
             sockaddr_in from{};
@@ -983,20 +1192,22 @@ void Receive()
             }
         }
     }
-    // client: our game's traffic to the host
-    for (int guard = 0; guard < 256 && g_proxy != INVALID_SOCKET; ++guard)
-    {
-        sockaddr_in from{};
-        socklen_t_compat fl = sizeof(from);
-        const int n = (int)recvfrom(g_proxy, reinterpret_cast<char *>(buf), sizeof(buf), 0,
-                                    reinterpret_cast<sockaddr *>(&from), &fl);
-        if (n <= 0)
-            break;
-        g_proxyGame = from;
-        g_proxyGameKnown = true;
-        if (!g_peers.empty())
-            SendMsg(g_peers[0], 'G', buf, (size_t)n);
-    }
+    // client: our game's traffic to the host, per local player
+    for (int lp = 0; lp < 4; ++lp)
+        for (int guard = 0; guard < 256 && g_proxy[lp] != INVALID_SOCKET; ++guard)
+        {
+            sockaddr_in from{};
+            socklen_t_compat fl = sizeof(from);
+            const int n = (int)recvfrom(g_proxy[lp], reinterpret_cast<char *>(buf + 1), sizeof(buf) - 1, 0,
+                                        reinterpret_cast<sockaddr *>(&from), &fl);
+            if (n <= 0)
+                break;
+            g_proxyGame[lp] = from;
+            g_proxyGameKnown[lp] = true;
+            buf[0] = (uint8_t)lp;
+            if (!g_peers.empty())
+                SendMsg(g_peers[0], 'G', buf, (size_t)n + 1);
+        }
     // push-to-talk from our game: "PTT0" / "PTT1"
     for (int guard = 0; guard < 64 && g_ctl != INVALID_SOCKET; ++guard)
     {
@@ -1106,9 +1317,11 @@ void ThreadMain()
         add(g_sock);
         add(g_ctl);
         add(g_probe);
-        add(g_proxy);
+        for (SOCKET px : g_proxy)
+            add(px);
         for (const Peer &p : g_peers)
-            add(p.gameSock);
+            for (SOCKET gs : p.gameSock)
+                add(gs);
         timeval tv{ 0, 5000 };
         select((int)maxs + 1, &rs, nullptr, nullptr, &tv);
         Receive();
@@ -1333,7 +1546,7 @@ void GameExited()
         if (g_isHost && (g_phase == Phase::Starting || g_phase == Phase::InGame))
         {
             for (Peer &p : g_peers)
-                CloseSock(p.gameSock);
+                CloseGameSocks(p);
             CloseSock(g_probe);
             g_gamePort = 0;
             g_phase = Phase::Lobby;
@@ -1343,8 +1556,7 @@ void GameExited()
         else if (!g_isHost && g_clientGameRunning)
         {
             g_clientGameRunning = false;
-            CloseSock(g_proxy);
-            g_proxyGameKnown = false;
+            CloseProxies();
             if (g_phase == Phase::InGame)
                 g_phase = Phase::Lobby;
         }

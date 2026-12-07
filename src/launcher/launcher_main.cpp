@@ -785,13 +785,21 @@ void StartLobbyGame(const net::StartOrder &o)
     if (o.host)
     {
         const int maxClients = std::clamp(o.totalPlayers + o.bots, 1, 4);
+        // the level waits for every player in the lobby (the guests' splitscreen players included), not only ours
         args.insert(args.end(), { "+set", "net_port", std::to_string(o.gamePort), "+set", "sv_maxclients",
-                                  std::to_string(maxClients), "+set", "bo1_coop_bots", std::to_string(o.bots), "+map",
-                                  o.map });
+                                  std::to_string(maxClients), "+set", "bo1_coop_bots", std::to_string(o.bots), "+set",
+                                  "bo1_lobbyplayers", std::to_string(std::clamp(o.totalPlayers, 1, 4)), "+map", o.map });
     }
     else
-        args.insert(args.end(), { "+set", "net_port", "3090", "+set", "bo1_launcherconnect", "1", "+connect",
-                                  "127.0.0.1:" + std::to_string(o.proxyPort) });
+    {
+        // each local player has a tunnel of its own: player 1 connects to the first, the game brings the others in
+        // through theirs once player 1 is in (bo1_tunnelports)
+        std::string ports;
+        for (int i = 0; i < players && i < 4; ++i)
+            ports += (i ? "|" : "") + std::to_string(o.proxyPorts[i]);
+        args.insert(args.end(), { "+set", "net_port", "3090", "+set", "bo1_launcherconnect", "1", "+set",
+                                  "bo1_tunnelports", ports, "+connect", "127.0.0.1:" + std::to_string(o.proxyPort) });
+    }
     if (StartGame(args))
         SetStatus(o.host ? std::string("Starting ") + MapLabel(o.map) + "..." : "Joining the match...");
     else

@@ -359,12 +359,68 @@ bool __cdecl CL_CDKeyValidate(netadr_t addr)
 // extra client of its own listen server over that player's loopback channel - the same handshake a co-op friend does.
 void CL_Splitscreen_CopyControls(int localClientNum); // cl_gamepad.cpp
 
+// BOZportable online splitscreen: the launcher gives each local player of a tunnelled match its own port
+// (bo1_tunnelports "p1|p2|p3|p4"); 0 when there is none for this player
+int CL_SplitscreenTunnelPort(int localClientNum)
+{
+    const dvar_s *ports = Dvar_FindVar("bo1_tunnelports");
+    if ( !ports || !ports->current.string || !*ports->current.string )
+        return 0;
+    const char *p = ports->current.string;
+    for ( int i = 0; i < localClientNum && p; ++i )
+    {
+        p = strchr(p, '|');
+        if ( p )
+            ++p;
+    }
+    return p ? atoi(p) : 0;
+}
+
+bool CL_SplitscreenPlayerOneInMatch()
+{
+    return CL_GetLocalClientConnectionState(0) == CA_ACTIVE;
+}
+
+// player 2..4 joining the remote match player 1 is in (a launcher lobby guest): connects through its own tunnel
+static void CL_SplitscreenJoinRemote(int localClientNum, int tunnelPort)
+{
+    if ( CL_LocalClient_IsActive(localClientNum) && CL_GetLocalClientConnectionState(localClientNum) >= CA_CONNECTING )
+        return;
+    CL_LocalClient_SetActive(localClientNum, true);
+    Com_LocalClient_SetBeingUsed(localClientNum, 1);
+    CL_LocalClient_SetCUIFlag(localClientNum, 2);
+    clientConnection_t *clc = CL_GetLocalClientConnection(localClientNum);
+    clientUIActive_t *clUI = CL_GetLocalClientUIGlobals(localClientNum);
+    clc->serverMessage[0] = 0;
+    if ( !NET_StringToAdr(va("127.0.0.1:%d", tunnelPort), &clc->serverAddress) )
+    {
+        Com_Printf(14, "splitscreen: player %d has no tunnel to the host\n", localClientNum + 1);
+        return;
+    }
+    // a real connection (challenge first), unlike the loopback join below
+    CL_SetLocalClientConnectionState(localClientNum, CA_CONNECTING);
+    clUI->keyCatchers = 0;
+    clc->connectTime = -99999;
+    clc->connectPacketCount = 0;
+    CL_GetLocalClientGlobals(localClientNum)->serverId = cls.serverId ^ 0xF0;
+    clc->qport = g_qport + localClientNum;
+    CL_Splitscreen_CopyControls(localClientNum);
+    Com_Printf(14, "splitscreen: player %d joining the host's match (tunnel port %d)\n", localClientNum + 1, tunnelPort);
+}
+
 void __cdecl CL_SplitscreenJoin(int localClientNum)
 {
     if ( localClientNum <= 0 || localClientNum >= MAX_LOCAL_CLIENTS )
         return;
     if ( !com_sv_running || !com_sv_running->current.enabled )
     {
+        // a guest in a launcher lobby: player 1 is in the host's match, the others connect through their tunnels
+        const int tunnelPort = CL_SplitscreenTunnelPort(localClientNum);
+        if ( tunnelPort > 0 && CL_GetLocalClientConnectionState(0) == CA_ACTIVE )
+        {
+            CL_SplitscreenJoinRemote(localClientNum, tunnelPort);
+            return;
+        }
         Com_Printf(14, "splitscreen: start a game first (player %d needs a running local server)\n", localClientNum + 1);
         return;
     }
