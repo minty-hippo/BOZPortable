@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "r_stream.h"
 #include "r_dvars.h"
 #include <xanim/xanim.h>
@@ -248,6 +249,17 @@ void __cdecl R_StreamUpdate_ReadTextures()
         unsigned __int8 *buffer = 0;
         int bufferSize = 0;
         const bool loaded = Image_LoadToBuffer(&imageCopy, highMip, &buffer, &bufferSize) != 0;
+        {
+            static const bool s_diag = getenv("BO1_STREAMDIAG") != nullptr;
+            static int s_ok, s_fail;
+            if (s_diag)
+            {
+                (loaded ? s_ok : s_fail)++;
+                if ((s_ok + s_fail) <= 20 || ((s_ok + s_fail) % 200) == 0)
+                    Com_Printf(8, "[streamdiag] %s '%s' highMip %d -> %s (ok %d fail %d)\n", loaded ? "loaded" : "FAILED",
+                               imageCopy.name ? (const char *)imageCopy.name : "?", (int)highMip, loaded ? "ok" : "fail", s_ok, s_fail);
+            }
+        }
         R_StreamAlloc_Lock();
         if ( request->status == STREAM_STATUS_INPROGRESS )
         {
