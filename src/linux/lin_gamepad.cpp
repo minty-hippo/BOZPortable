@@ -48,6 +48,10 @@ void Lin_GamepadsFrame()
         s_lastPortDiag = Sys_Milliseconds();
         extern DWORD WINAPI BO1_XInputGetCapabilities(DWORD index, DWORD flags, XINPUT_CAPABILITIES *caps);
         XINPUT_CAPABILITIES caps;
+        const bool before = GPad_IsActive(0);
+        GPad_Check(0);
+        Com_Printf(14, "[paddiag] port0 active before check %d after %d, gpad_debug %d\n", (int)before, (int)GPad_IsActive(0),
+                   Dvar_FindVar("gpad_debug") ? Dvar_FindVar("gpad_debug")->current.integer : -999);
         Com_Printf(14, "[paddiag] pads open %d, port0 caps %d active %d, port1 caps %d active %d, local clients %d\n",
                    BO1Pad_GetCount(), (int)BO1_XInputGetCapabilities(0, 1, &caps), (int)GPad_IsActive(0),
                    (int)BO1_XInputGetCapabilities(1, 1, &caps), (int)GPad_IsActive(1), CL_LocalClient_GetActiveCount());
