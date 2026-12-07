@@ -582,6 +582,10 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     std::vector<std::string> args = { "+set", "bo1_zombies", "1", "+set", "fs_b", g_store.gameDir, "+set", "fs_h",
                                        g_store.gameDir, "+set", "logfile", "2", "+set", "bo1_launcherchild", "1",
                                        "+exec", "bo1_launch.cfg" };
+#ifdef __APPLE__
+    if (g_store.GetGlobal("_renderer", "dxvk") == "metal")
+        args.insert(args.begin(), { "+set", "bo1_renderer", "metal" });
+#endif
     args.insert(args.end(), matchArgs.begin(), matchArgs.end());
     std::string line;
     for (const std::string &a : args)

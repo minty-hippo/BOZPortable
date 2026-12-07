@@ -2,6 +2,7 @@
 #include "mtl_device.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -27,6 +28,13 @@ fragment float4 color_fs(VOut i [[stage_in]], constant QuadArgs &a [[buffer(0)]]
 fragment float4 tex_fs(VOut i [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])
 {
     return t.sample(s, i.uv);
+}
+fragment float4 gamma_fs(VOut i [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]],
+                         constant float *ramp [[buffer(1)]])
+{
+    float4 c = saturate(t.sample(s, i.uv));
+    uint3 ix = uint3(c.rgb * 255.0 + 0.5);
+    return float4(ramp[ix.r], ramp[256 + ix.g], ramp[512 + ix.b], 1.0);
 }
 )MSL";
 
@@ -424,7 +432,25 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         id<CAMetalDrawable> drawable = [g_layer nextDrawable];
         if (!drawable)
             return D3D_OK;
-        id<MTLRenderPipelineState> ps = UtilPipe("tex_fs", g_layer.pixelFormat, MTLPixelFormatInvalid, 0xF);
+        // the gamma ramp (SetGammaRamp: the game's brightness) is applied here; an identity ramp skips it
+        bool identity = true;
+        static float ramp[768];
+        for (int k = 0; k < 256 && identity; ++k)
+        {
+            const int want = k * 257;
+            identity = abs((int)m_gamma.red[k] - want) < 300 && abs((int)m_gamma.green[k] - want) < 300 &&
+                       abs((int)m_gamma.blue[k] - want) < 300;
+        }
+        const bool allZero = m_gamma.red[255] == 0 && m_gamma.green[255] == 0 && m_gamma.blue[255] == 0;
+        const bool useRamp = !identity && !allZero;
+        if (useRamp)
+            for (int k = 0; k < 256; ++k)
+            {
+                ramp[k] = m_gamma.red[k] / 65535.0f;
+                ramp[256 + k] = m_gamma.green[k] / 65535.0f;
+                ramp[512 + k] = m_gamma.blue[k] / 65535.0f;
+            }
+        id<MTLRenderPipelineState> ps = UtilPipe(useRamp ? "gamma_fs" : "tex_fs", g_layer.pixelFormat, MTLPixelFormatInvalid, 0xF);
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = drawable.texture;
@@ -440,6 +466,8 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             [e setVertexBytes:&qa length:sizeof(qa) atIndex:0];
             [e setFragmentTexture:m_backBuffer->Tex() atIndex:0];
             [e setFragmentSamplerState:s_linearClamp atIndex:0];
+            if (useRamp)
+                [e setFragmentBytes:ramp length:sizeof(ramp) atIndex:1];
             [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         }
         [e endEncoding];
