@@ -224,7 +224,7 @@ HRESULT STDMETHODCALLTYPE Device::SetCursorProperties(UINT, UINT, IDirect3DSurfa
     return D3D_OK;
 }
 void STDMETHODCALLTYPE Device::SetCursorPosition(int, int, DWORD) {}
-BOOL STDMETHODCALLTYPE Device::ShowCursor(BOOL)
+WINBOOL_ STDMETHODCALLTYPE Device::ShowCursor(WINBOOL_)
 {
     return FALSE;
 }
@@ -275,7 +275,7 @@ HRESULT STDMETHODCALLTYPE Device::GetRasterStatus(UINT, D3DRASTER_STATUS *rs)
     rs->ScanLine = 0;
     return D3D_OK;
 }
-HRESULT STDMETHODCALLTYPE Device::SetDialogBoxMode(BOOL)
+HRESULT STDMETHODCALLTYPE Device::SetDialogBoxMode(WINBOOL_)
 {
     return D3D_OK;
 }
@@ -340,7 +340,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateIndexBuffer(UINT size, DWORD usage, D3DF
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::CreateRenderTarget(UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, DWORD,
-                                                    BOOL lockable, IDirect3DSurface9 **pp, HANDLE *)
+                                                    WINBOOL_ lockable, IDirect3DSurface9 **pp, HANDLE *)
 {
     if (!pp || !w || !h)
         return D3DERR_INVALIDCALL;
@@ -352,7 +352,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateRenderTarget(UINT w, UINT h, D3DFORMAT f
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::CreateDepthStencilSurface(UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, DWORD,
-                                                           BOOL, IDirect3DSurface9 **pp, HANDLE *)
+                                                           WINBOOL_, IDirect3DSurface9 **pp, HANDLE *)
 {
     if (!pp || !w || !h)
         return D3DERR_INVALIDCALL;
@@ -612,11 +612,11 @@ HRESULT STDMETHODCALLTYPE Device::GetLight(DWORD, D3DLIGHT9 *l)
         memset(l, 0, sizeof(*l));
     return D3D_OK;
 }
-HRESULT STDMETHODCALLTYPE Device::LightEnable(DWORD, BOOL)
+HRESULT STDMETHODCALLTYPE Device::LightEnable(DWORD, WINBOOL_)
 {
     return D3D_OK;
 }
-HRESULT STDMETHODCALLTYPE Device::GetLightEnable(DWORD, BOOL *e)
+HRESULT STDMETHODCALLTYPE Device::GetLightEnable(DWORD, WINBOOL_ *e)
 {
     if (e)
         *e = FALSE;
@@ -769,11 +769,11 @@ HRESULT STDMETHODCALLTYPE Device::GetScissorRect(RECT *r)
     *r = m_scissor;
     return D3D_OK;
 }
-HRESULT STDMETHODCALLTYPE Device::SetSoftwareVertexProcessing(BOOL)
+HRESULT STDMETHODCALLTYPE Device::SetSoftwareVertexProcessing(WINBOOL_)
 {
     return D3D_OK;
 }
-BOOL STDMETHODCALLTYPE Device::GetSoftwareVertexProcessing()
+WINBOOL_ STDMETHODCALLTYPE Device::GetSoftwareVertexProcessing()
 {
     return FALSE;
 }
@@ -906,18 +906,18 @@ HRESULT STDMETHODCALLTYPE Device::GetVertexShaderConstantI(UINT start, int *c, U
 {
     return GetConsts(m_vsI, start, c, n);
 }
-HRESULT STDMETHODCALLTYPE Device::SetVertexShaderConstantB(UINT start, const BOOL *c, UINT n)
+HRESULT STDMETHODCALLTYPE Device::SetVertexShaderConstantB(UINT start, const WINBOOL_ *c, UINT n)
 {
     if (!c || start + n > 16)
         return D3DERR_INVALIDCALL;
-    memcpy(m_vsB + start, c, sizeof(BOOL) * n);
+    memcpy(m_vsB + start, c, sizeof(WINBOOL_) * n);
     return D3D_OK;
 }
-HRESULT STDMETHODCALLTYPE Device::GetVertexShaderConstantB(UINT start, BOOL *c, UINT n)
+HRESULT STDMETHODCALLTYPE Device::GetVertexShaderConstantB(UINT start, WINBOOL_ *c, UINT n)
 {
     if (!c || start + n > 16)
         return D3DERR_INVALIDCALL;
-    memcpy(c, m_vsB + start, sizeof(BOOL) * n);
+    memcpy(c, m_vsB + start, sizeof(WINBOOL_) * n);
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::SetStreamSource(UINT i, IDirect3DVertexBuffer9 *vb, UINT offset, UINT stride)
@@ -1017,18 +1017,18 @@ HRESULT STDMETHODCALLTYPE Device::GetPixelShaderConstantI(UINT start, int *c, UI
 {
     return GetConsts(m_psI, start, c, n);
 }
-HRESULT STDMETHODCALLTYPE Device::SetPixelShaderConstantB(UINT start, const BOOL *c, UINT n)
+HRESULT STDMETHODCALLTYPE Device::SetPixelShaderConstantB(UINT start, const WINBOOL_ *c, UINT n)
 {
     if (!c || start + n > 16)
         return D3DERR_INVALIDCALL;
-    memcpy(m_psB + start, c, sizeof(BOOL) * n);
+    memcpy(m_psB + start, c, sizeof(WINBOOL_) * n);
     return D3D_OK;
 }
-HRESULT STDMETHODCALLTYPE Device::GetPixelShaderConstantB(UINT start, BOOL *c, UINT n)
+HRESULT STDMETHODCALLTYPE Device::GetPixelShaderConstantB(UINT start, WINBOOL_ *c, UINT n)
 {
     if (!c || start + n > 16)
         return D3DERR_INVALIDCALL;
-    memcpy(c, m_psB + start, sizeof(BOOL) * n);
+    memcpy(c, m_psB + start, sizeof(WINBOOL_) * n);
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::DrawRectPatch(UINT, const float *, const D3DRECTPATCH_INFO *)

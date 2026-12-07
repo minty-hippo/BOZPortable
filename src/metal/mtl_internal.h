@@ -4,8 +4,11 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+// Objective-C's BOOL (bool on arm64) and Windows' BOOL (int) collide: the Windows one is WINBOOL_ in these files
+#define BOOL WINBOOL_
 #include <windows.h>
 #include <d3d9.h>
+#undef BOOL
 
 #include <SDL3/SDL.h>
 

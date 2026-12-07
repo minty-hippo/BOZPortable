@@ -8,8 +8,6 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <Foundation/Foundation.h>
 
-#include <windows.h>
-#include <d3d9.h>
 
 #include <SDL3/SDL.h>
 

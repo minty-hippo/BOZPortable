@@ -615,10 +615,10 @@ DWORD STDMETHODCALLTYPE Query::GetDataSize()
 {
     switch (m_type)
     {
-    case D3DQUERYTYPE_EVENT: return sizeof(BOOL);
+    case D3DQUERYTYPE_EVENT: return sizeof(WINBOOL_);
     case D3DQUERYTYPE_OCCLUSION: return sizeof(DWORD);
     case D3DQUERYTYPE_TIMESTAMP: return sizeof(UINT64);
-    case D3DQUERYTYPE_TIMESTAMPDISJOINT: return sizeof(BOOL);
+    case D3DQUERYTYPE_TIMESTAMPDISJOINT: return sizeof(WINBOOL_);
     case D3DQUERYTYPE_TIMESTAMPFREQ: return sizeof(UINT64);
     default: return 0;
     }
@@ -631,10 +631,10 @@ HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD)
     {
         switch (m_type)
         {
-        case D3DQUERYTYPE_EVENT: *(BOOL *)data = TRUE; break;
+        case D3DQUERYTYPE_EVENT: *(WINBOOL_ *)data = TRUE; break;
         case D3DQUERYTYPE_OCCLUSION: *(DWORD *)data = 1000; break;
         case D3DQUERYTYPE_TIMESTAMP: *(UINT64 *)data = SDL_GetTicksNS(); break;
-        case D3DQUERYTYPE_TIMESTAMPDISJOINT: *(BOOL *)data = FALSE; break;
+        case D3DQUERYTYPE_TIMESTAMPDISJOINT: *(WINBOOL_ *)data = FALSE; break;
         case D3DQUERYTYPE_TIMESTAMPFREQ: *(UINT64 *)data = 1000000000ull; break;
         default: break;
         }

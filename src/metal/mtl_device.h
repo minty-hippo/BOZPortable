@@ -179,7 +179,7 @@ class Device final : public IDirect3DDevice9
     IDirect3DPixelShader9 *m_ps = nullptr;
     float m_vsF[256][4] = {}, m_psF[224][4] = {};
     int m_vsI[16][4] = {}, m_psI[16][4] = {};
-    BOOL m_vsB[16] = {}, m_psB[16] = {};
+    WINBOOL_ m_vsB[16] = {}, m_psB[16] = {};
     std::atomic<uint64_t> m_frameCounter{ 0 };
 
     // the open command buffer and pass

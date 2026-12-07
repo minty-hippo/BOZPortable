@@ -496,7 +496,7 @@ class D3D9 final : public Unknown<IDirect3D9>
         }
         return D3D_OK;
     }
-    HRESULT STDMETHODCALLTYPE CheckDeviceType(UINT adapter, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, BOOL) override
+    HRESULT STDMETHODCALLTYPE CheckDeviceType(UINT adapter, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, WINBOOL_) override
     {
         return adapter == 0 ? D3D_OK : D3DERR_INVALIDCALL;
     }
@@ -515,7 +515,7 @@ class D3D9 final : public Unknown<IDirect3D9>
         (void)type;
         return D3D_OK;
     }
-    HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT adapter, D3DDEVTYPE, D3DFORMAT, BOOL,
+    HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT adapter, D3DDEVTYPE, D3DFORMAT, WINBOOL_,
                                                          D3DMULTISAMPLE_TYPE ms, DWORD *quality) override
     {
         if (adapter != 0)
