@@ -945,6 +945,12 @@ void __cdecl R_Cinematic_UpdateTimeInMsec(const BINKREALTIME *binkRealtime)
     {
         frameRateDiv = binkRealtime->FrameRateDiv;
         frameRate = binkRealtime->FrameRate;
+        // portable: a movie being torn down (or not yet started) can report FrameRate 0 -> integer divide fault
+        if ( !frameRate )
+        {
+            cinematicGlob.timeInMsec = 0;
+            return;
+        }
         timeInMsec = 1000 * frameNum * frameRateDiv / frameRate;
         cinematicGlob.timeInMsec = timeInMsec;
         if ( timeInMsec != (unsigned int)timeInMsec )
