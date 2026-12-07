@@ -9,6 +9,7 @@
 #include <win32/win_shared.h>
 #include <cstdlib>
 #include <xinput.h>
+#include <client/splitscreen.h>
 #include <qcommon/common.h>
 
 extern const dvar_t *gpad_present;
