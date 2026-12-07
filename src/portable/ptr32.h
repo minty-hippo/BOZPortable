@@ -111,6 +111,7 @@ namespace bo1mem
 
     // Reserve the window/arena. Idempotent; also run lazily by the first encode (static initializers).
     bool Arena_Init();
+    bool Mem_IsReadable(const void *p, size_t size);
     // VirtualAlloc-compatible commit/reserve inside the arena (MEM_COMMIT|MEM_RESERVE semantics).
     void *Arena_VirtualAlloc(void *addr, size_t size, uint32_t type, uint32_t protect);
     int Arena_VirtualFree(void *addr, size_t size, uint32_t type);

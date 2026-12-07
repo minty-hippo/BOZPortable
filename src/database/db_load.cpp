@@ -6008,6 +6008,12 @@ void __cdecl Mark_itemDef_ptr()
     if ( *varitemDef_ptr )
     {
         varitemDef_t = *varitemDef_ptr;
+#if BO1_PTR32 && defined(__APPLE__)
+        // macOS: returning to the front end, a menu list kept from the base zones can still name items of the map's
+        // menus that the unload released (Windows reads stale but mapped memory there). Skip what is not readable.
+        if ( ((uintptr_t)(itemDef_s *)varitemDef_t & 3) || !bo1mem::Mem_IsReadable((itemDef_s *)varitemDef_t, sizeof(itemDef_s)) )
+            return;
+#endif
         Mark_itemDef_t();
     }
 }
@@ -6042,6 +6048,10 @@ void __cdecl Mark_menuDef_ptr()
     if ( *varmenuDef_ptr )
     {
         varmenuDef_t = *varmenuDef_ptr;
+#if BO1_PTR32 && defined(__APPLE__)
+        if ( ((uintptr_t)(menuDef_t *)varmenuDef_t & 3) || !bo1mem::Mem_IsReadable((menuDef_t *)varmenuDef_t, sizeof(menuDef_t)) )
+            return;
+#endif
         Mark_MenuAsset(varmenuDef_t);
         Mark_menuDef_t();
     }

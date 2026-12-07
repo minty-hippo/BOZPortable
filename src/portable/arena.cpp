@@ -353,6 +353,29 @@ namespace bo1mem
 
     bool Ptr32_WindowCoversImage() { return g_coversImage; }
 
+    // Can 'size' bytes at p be read? (macOS: asks the kernel; elsewhere assumed.) For defensive checks on data that may
+    // point into memory a fastfile unload already released.
+    bool Mem_IsReadable(const void *p, size_t size)
+    {
+        if (!p)
+            return false;
+#if defined(__APPLE__)
+        mach_vm_address_t a = (mach_vm_address_t)p;
+        mach_vm_size_t sz = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS)
+            return false;
+        if (a > (mach_vm_address_t)p || !(info.protection & VM_PROT_READ))
+            return false;
+        return (mach_vm_address_t)p + size <= a + sz || Mem_IsReadable((const char *)(a + sz), (mach_vm_address_t)p + size - (a + sz));
+#else
+        (void)size;
+        return true;
+#endif
+    }
+
     namespace
     {
         // Per-thread direct-mapped cache in front of the interning table. Interned values are permanent, so a hit is
