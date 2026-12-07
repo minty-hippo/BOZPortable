@@ -7,7 +7,7 @@
 #include <cmath>
 #include <universal/com_math.h>
 
-#ifdef _WIN64
+#if defined(_WIN64) || !defined(_WIN32) // 64-bit Windows, macOS, Linux
 // Port: pads go through SDL3 (win_sdl_gamepad.cpp) so DualSense/DS4/Switch Pro/generic pads work, not only XInput.
 DWORD WINAPI BO1_XInputGetState(DWORD index, XINPUT_STATE *state);
 DWORD WINAPI BO1_XInputGetCapabilities(DWORD index, DWORD flags, XINPUT_CAPABILITIES *caps);
