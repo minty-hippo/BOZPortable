@@ -1,6 +1,9 @@
 #ifdef BO1Z_METAL
 #include "../metal/mtl_d3d9.h"
 #endif
+#ifdef __APPLE__
+#include <SDL3/SDL.h>
+#endif
 #include "r_init.h"
 #ifdef __LINUX__
 #include <linux/lin_local.h>
@@ -538,6 +541,17 @@ HRESULT __cdecl R_CreateDeviceInternal(HWND__ *hwnd, unsigned int behavior, _D3D
 
 bool __cdecl R_GetMonitorDimensions(int *width, int *height)
 {
+#ifdef __APPLE__
+    // Retina: the display's size in pixels (the window clamp below r_mode used points, so a 2048x1280 r_mode on a
+    // 1440x900-point screen ran at 1440x900)
+    if ( const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay()) )
+    {
+        *width = (int)(dm->w * dm->pixel_density + 0.5f);
+        *height = (int)(dm->h * dm->pixel_density + 0.5f);
+        if ( *width > 0 && *height > 0 )
+            return 1;
+    }
+#endif
     tagMONITORINFO mi; // [esp+0h] [ebp-2Ch] BYREF
     HMONITOR__ *adapterMonitor; // [esp+28h] [ebp-4h]
 
