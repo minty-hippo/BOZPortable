@@ -2,6 +2,10 @@
 #pragma once
 
 #include "mtl_internal.h"
+#include "mtl_shader.h"
+
+#include <map>
+#include <string>
 
 #include <vector>
 
@@ -11,6 +15,8 @@ id<MTLTexture> NewTexture(MTLTextureType type, D3DFORMAT format, uint32_t w, uin
                           bool renderTarget, bool depth);
 void UploadLevel(id<MTLTexture> tex, D3DFORMAT format, uint32_t level, uint32_t slice, uint32_t w, uint32_t h, uint32_t d,
                  const void *data, uint32_t rowPitch, uint32_t slicePitch, const RECT *dirty);
+
+MTLPixelFormat SrgbFormat(MTLPixelFormat f);
 
 // IDirect3DResource9 plumbing shared by everything
 template <class Iface, D3DRESOURCETYPE kType> class Resource : public Unknown<Iface>
@@ -66,8 +72,23 @@ template <class Iface, D3DRESOURCETYPE kType> class BaseTexture : public Resourc
         [cb commit];
     }
     id<MTLTexture> Tex() const { return m_tex; }
+    // the texture as sRGB (D3DSAMP_SRGBTEXTURE), when the format has an sRGB twin
+    id<MTLTexture> SrgbTex()
+    {
+        if (!m_tex)
+            return nil;
+        if (!m_srgb)
+        {
+            const MTLPixelFormat f = SrgbFormat(m_tex.pixelFormat);
+            m_srgb = f == m_tex.pixelFormat ? m_tex : [m_tex newTextureViewWithPixelFormat:f];
+            if (!m_srgb)
+                m_srgb = m_tex;
+        }
+        return m_srgb;
+    }
 
     UINT m_levels = 1;
+    id<MTLTexture> m_srgb = nil;
     id<MTLTexture> m_tex = nil;
     DWORD m_lod = 0;
 };
@@ -261,9 +282,13 @@ struct Shader
 {
     Shader(IDirect3DDevice9 *dev, const DWORD *fn);
     HRESULT GetFunction(void *data, UINT *size);
+    const ShaderInfo &Info(); // analysed on first use
     IDirect3DDevice9 *m_dev;
     std::vector<DWORD> m_code;
-    void *m_compiled = nullptr; // stage 2: the translated MSL function
+    uint64_t m_hash = 0;
+    bool m_analyzed = false;
+    ShaderInfo m_info;
+    std::map<std::string, id<MTLFunction>> m_variants; // translated + compiled, by variant key (nil = failed)
 };
 
 class VertexShader : public Unknown<IDirect3DVertexShader9>

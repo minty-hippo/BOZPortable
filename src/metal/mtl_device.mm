@@ -90,6 +90,8 @@ Device::Device(IDirect3D9 *d3d, HWND window, DWORD behavior, const D3DPRESENT_PA
 
 Device::~Device()
 {
+    EndPass();
+    DestroyDrawCaches();
     SetRenderTargetInternal(0, nullptr);
     if (m_depth)
         m_depth->Release();
@@ -508,7 +510,8 @@ HRESULT STDMETHODCALLTYPE Device::SetRenderTarget(DWORD index, IDirect3DSurface9
 {
     if (index >= 4 || (index == 0 && !s))
         return D3DERR_INVALIDCALL;
-    EndPass();
+    if (m_rt[index] != (Surface *)s)
+        EndPass();
     SetRenderTargetInternal(index, (Surface *)s);
     if (index == 0 && s)
     {
@@ -530,7 +533,8 @@ HRESULT STDMETHODCALLTYPE Device::GetRenderTarget(DWORD index, IDirect3DSurface9
 }
 HRESULT STDMETHODCALLTYPE Device::SetDepthStencilSurface(IDirect3DSurface9 *s)
 {
-    EndPass();
+    if (m_depth != (Surface *)s)
+        EndPass();
     if (s)
         s->AddRef();
     if (m_depth)

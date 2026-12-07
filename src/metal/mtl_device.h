@@ -8,6 +8,7 @@
 namespace bo1mtl
 {
 class SwapChain;
+struct DrawCaches;
 
 class Device final : public IDirect3DDevice9
 {
@@ -139,6 +140,7 @@ class Device final : public IDirect3DDevice9
 
   private:
     friend class SwapChain;
+struct DrawCaches;
     void CreateBackBuffer();
     void SetRenderTargetInternal(DWORD index, Surface *s);
 
@@ -150,6 +152,16 @@ class Device final : public IDirect3DDevice9
     HRESULT Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bool indexed, INT baseVertex, UINT startIndex,
                  UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices, D3DFORMAT upIndexFormat);
     id<MTLCommandBuffer> CurrentCommands();
+
+    // draws (mtl_draw.mm)
+    bool BeginPass(bool srgbWrite);
+    id<MTLSamplerState> SamplerFor(int slot, bool compare);
+    id<MTLDepthStencilState> DepthStencilState();
+    void FrameEnd(id<MTLCommandBuffer> cb);
+    void FrameAdvance();
+    void DestroyDrawCaches();
+    void LogDrawStats();
+    DrawCaches *m_dc = nullptr;
 
     std::atomic<ULONG> m_refs{ 1 };
     IDirect3D9 *m_d3d;

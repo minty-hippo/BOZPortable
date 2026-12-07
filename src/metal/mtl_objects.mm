@@ -24,7 +24,8 @@ id<MTLTexture> NewTexture(MTLTextureType type, D3DFORMAT format, uint32_t w, uin
     td.depth = type == MTLTextureType3D ? std::max(1u, d) : 1;
     td.arrayLength = 1;
     td.mipmapLevelCount = std::max(1u, levels);
-    td.usage = MTLTextureUsageShaderRead | (renderTarget || depth ? MTLTextureUsageRenderTarget : 0);
+    td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView |
+               (renderTarget || depth ? MTLTextureUsageRenderTarget : 0);
     td.storageMode = MTLStorageModePrivate;
     // L8 / A8L8 sample as luminance in D3D9: replicate into rgb (sampled textures only: render targets can't swizzle)
     if (renderTarget || depth)
@@ -42,6 +43,19 @@ id<MTLTexture> NewTexture(MTLTextureType type, D3DFORMAT format, uint32_t w, uin
     if (!t)
         Log("could not create a %ux%u texture (format %u)", w, h, (unsigned)format);
     return t;
+}
+
+MTLPixelFormat SrgbFormat(MTLPixelFormat f)
+{
+    switch (f)
+    {
+    case MTLPixelFormatBGRA8Unorm: return MTLPixelFormatBGRA8Unorm_sRGB;
+    case MTLPixelFormatRGBA8Unorm: return MTLPixelFormatRGBA8Unorm_sRGB;
+    case MTLPixelFormatBC1_RGBA: return MTLPixelFormatBC1_RGBA_sRGB;
+    case MTLPixelFormatBC2_RGBA: return MTLPixelFormatBC2_RGBA_sRGB;
+    case MTLPixelFormatBC3_RGBA: return MTLPixelFormatBC3_RGBA_sRGB;
+    default: return f;
+    }
 }
 
 // copies CPU pixels into a texture level / slice (a staging buffer and a blit: the texture is private)
@@ -569,6 +583,21 @@ static size_t ShaderLength(const DWORD *fn)
 Shader::Shader(IDirect3DDevice9 *dev, const DWORD *fn) : m_dev(dev)
 {
     m_code.assign(fn, fn + ShaderLength(fn));
+    uint64_t h = 1469598103934665603ull; // FNV-1a
+    for (DWORD w : m_code)
+        for (int b = 0; b < 4; ++b)
+            h = (h ^ ((w >> (b * 8)) & 0xFF)) * 1099511628211ull;
+    m_hash = h;
+}
+
+const ShaderInfo &Shader::Info()
+{
+    if (!m_analyzed)
+    {
+        m_info = AnalyzeShader((const uint32_t *)m_code.data(), m_code.size());
+        m_analyzed = true;
+    }
+    return m_info;
 }
 
 HRESULT Shader::GetFunction(void *data, UINT *size)

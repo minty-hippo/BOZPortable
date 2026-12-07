@@ -214,6 +214,9 @@ void Device::ClearTargets(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOL
                 const DWORD wm = m_rs[a == 0 ? D3DRS_COLORWRITEENABLE : D3DRS_COLORWRITEENABLE1 + a - 1] & 0xF;
                 MTLRenderPassDescriptor *rp = PassFor(s, nullptr);
                 const bool fullMask = wm == 0xF;
+                ColorOf(color, rgba);
+                if (s->m_format == D3DFMT_X8R8G8B8 || s->m_format == D3DFMT_X8B8G8R8)
+                    rgba[3] = 1.0f; // no alpha in the format: reads as 1 when blending
                 if (full && fullMask)
                 {
                     rp.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -382,22 +385,6 @@ void Device::BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// draws: stage 1 keeps buffers' discard bookkeeping right and counts
-HRESULT Device::Draw(D3DPRIMITIVETYPE, UINT, UINT primCount, bool indexed, INT, UINT, UINT, const void *, UINT,
-                     const void *, D3DFORMAT)
-{
-    if (!primCount)
-        return D3D_OK;
-    for (auto &s : m_streams)
-        if (s.vb)
-            ((VertexBuffer *)s.vb)->m_b.m_usedSinceDiscard = true;
-    if (indexed && m_ib)
-        ((IndexBuffer *)m_ib)->m_b.m_usedSinceDiscard = true;
-    ++m_drawsThisFrame;
-    return D3D_OK;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
 // present: draw the back buffer into the layer's next drawable
 HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
@@ -406,9 +393,24 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         EndPass();
         const uint64_t frame = ++m_frameCounter;
         if (frame == 1 || frame == 60 || frame % 1800 == 0)
+        {
             Log("frame %llu: %llu draws, %llu clears", (unsigned long long)frame, (unsigned long long)m_drawsThisFrame,
                 (unsigned long long)m_clearsThisFrame);
+            LogDrawStats();
+        }
         m_drawsThisFrame = m_clearsThisFrame = 0;
+        // the ring buffer slot of this frame is released when its last command buffer completes
+        struct FrameGuard
+        {
+            Device *d;
+            ~FrameGuard()
+            {
+                id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+                d->FrameEnd(cb);
+                [cb commit];
+                d->FrameAdvance();
+            }
+        } guard{ this };
         if (!g_layer || !m_backBuffer || !m_backBuffer->Tex())
             return D3D_OK;
         int w = (int)m_pp.BackBufferWidth, h = (int)m_pp.BackBufferHeight;

@@ -314,7 +314,10 @@ elseif(UNIX)
             "${SRC_DIR}/metal/mtl_objects.mm"
             "${SRC_DIR}/metal/mtl_device.mm"
             "${SRC_DIR}/metal/mtl_render.mm"
+            "${SRC_DIR}/metal/mtl_draw.mm"
+            "${SRC_DIR}/metal/mtl_shader.cpp"
         )
+        set_source_files_properties("${SRC_DIR}/metal/mtl_shader.cpp" PROPERTIES LANGUAGE OBJCXX)
         target_sources(BO1Zombies PRIVATE ${BO1Z_METAL_SOURCES})
         set_source_files_properties(${BO1Z_METAL_SOURCES} PROPERTIES
             COMPILE_OPTIONS "-fobjc-arc;-std=c++17;-Wno-unused-parameter")
