@@ -28,6 +28,8 @@
 #include <monkey/monkey.h>
 #include <universal/com_math_anglevectors.h>
 #include <cgame/cg_main.h>
+
+bool g_bo1BotOrderHeld[MAX_LOCAL_CLIENTS]; // +botorder (keyboard hold-Y for bot orders)
 #include <bgame/bg_misc.h>
 #include <bgame/bg_misc.h>
 #include <qcommon/cmd.h>
@@ -1110,7 +1112,7 @@ void __cdecl CL_GamepadMove(int localClientNum, usercmd_s *cmd)
                     static unsigned int s_yHeldSince[MAX_LOCAL_CLIENTS];
                     static bool s_ySent[MAX_LOCAL_CLIENTS];
                     const unsigned int nowMs = Sys_Milliseconds();
-                    if ( padActive && GPad_GetButton(padIdx, GPAD_Y) > 0.5f )
+                    if ( (padActive && GPad_GetButton(padIdx, GPAD_Y) > 0.5f) || g_bo1BotOrderHeld[localClientNum] )
                     {
                         if ( !s_yHeldSince[localClientNum] )
                             s_yHeldSince[localClientNum] = nowMs ? nowMs : 1;
@@ -1951,6 +1953,12 @@ void __cdecl CL_InitInput()
     Cmd_AddCommandInternal("-smoke", IN_Smoke_Up, &IN_Smoke_Up_VAR);
     Cmd_AddCommandInternal("+breath_sprint", IN_BreathSprint_Down, &IN_BreathSprint_Down_VAR);
     Cmd_AddCommandInternal("-breath_sprint", IN_BreathSprint_Up, &IN_BreathSprint_Up_VAR);
+    {
+        // BOZportable: keyboard / mouse equivalent of holding Y for the co-op bots (bound to H unless H is taken)
+        static cmd_function_s s_botOrderDownVar, s_botOrderUpVar;
+        Cmd_AddCommandInternal("+botorder", []() { g_bo1BotOrderHeld[Cmd_LocalClientNum()] = true; }, &s_botOrderDownVar);
+        Cmd_AddCommandInternal("-botorder", []() { g_bo1BotOrderHeld[Cmd_LocalClientNum()] = false; }, &s_botOrderUpVar);
+    }
     Cmd_AddCommandInternal("+activate", IN_Activate_Down, &IN_Activate_Down_VAR);
     Cmd_AddCommandInternal("-activate", IN_Activate_Up, &IN_Activate_Up_VAR);
     Cmd_AddCommandInternal("+reload", IN_Reload_Down, &IN_Reload_Down_VAR);

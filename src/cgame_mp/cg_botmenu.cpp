@@ -22,6 +22,8 @@
 #include <win32/win_shared.h>
 #include <client/cl_gamepad.h>
 #include <gfx_d3d/r_material.h>
+#include <portable/bo1_padfx.h>
+#include <ui/ui_shared.h>
 
 #include <cmath>
 #include <cstring>
@@ -135,6 +137,17 @@ void CG_BotMenu_Input(int lc, int padIdx, bool padActive)
         return;
     MenuState &m = s_menu[lc];
     const unsigned int now = Sys_Milliseconds();
+    {
+        // the keyboard key for "hold Y" bot orders: H, unless the player has bound H to something else
+        static bool s_bound;
+        if ( !s_bound && lc == 0 )
+        {
+            s_bound = true;
+            const char *cur = Key_GetBinding(0, 'h', 0);
+            if ( !cur || !*cur )
+                Key_SetBinding(0, 'h', "+botorder", 0);
+        }
+    }
     const bool padHeld = padActive && GPad_GetButton(padIdx, GPAD_DOWN) > 0.5f;
     const bool kbHeld = lc == 0 && playerKeys[0].keys['b'].down && !(clientUIActives[0].keyCatchers & 0x11);
     const bool held = BotsActive() && (padHeld || kbHeld);
@@ -218,7 +231,8 @@ void CG_BotMenu_Draw(int lc)
     }
 }
 
-// under a use hint: what holding Y does with the bots (windows, doors, debris, power)
+// under a use hint: what holding Y does with the bots (windows, doors, debris, power), written like the game's own
+// hints ("Hold &&1 to ..."), with the controller button glyph or the keyboard key, in the hint's font and colour
 void CG_BotMenu_DrawHintLine(int lc, Font_s *font, float fontscale, float y, int horzAlign, int vertAlign,
                              const float *color, int textStyle)
 {
@@ -226,15 +240,21 @@ void CG_BotMenu_DrawHintLine(int lc, Font_s *font, float fontscale, float y, int
         return;
     const cg_s *cg = CG_GetLocalClientGlobals(lc);
     const char *hint = HintText(cg);
-    const char *line = IsBarricadeHint(hint) ? "Hold [Y]  Bots: hold and repair this window"
-                       : IsBuyForBotHint(hint) ? "Hold [Y]  Send a bot to buy this"
+    const char *text = IsBarricadeHint(hint) ? "Hold &&1 to have the bots hold and repair this window"
+                       : IsBuyForBotHint(hint) ? "Hold &&1 to send a bot to buy this"
                                                : nullptr;
-    if ( !line )
+    if ( !text )
         return;
-    const float scale = fontscale * 0.85f;
-    const float w = (float)UI_TextWidth(line, 0, font, scale);
-    const float h = (float)UI_TextHeight(font, scale);
-    const float col[4] = { 1.0f, 0.85f, 0.28f, color ? color[3] : 1.0f };
-    UI_DrawText(&scrPlaceView[lc], (char *)line, 0x7FFFFFFF, font, -w * 0.5f, y + h * 1.6f, horzAlign, vertAlign, scale,
-                col, textStyle);
+    char binding[256];
+    if ( gpad_enabled && gpad_enabled->current.enabled && BO1Pad_PromptsUseGamepad() )
+        I_strncpyz(binding, Key_KeynumToString(K_BUTTON_Y, 1), sizeof(binding)); // the font's Y glyph (or PS / Switch)
+    else
+        UI_GetKeyBindingLocalizedString(lc, "+botorder", binding, 0);
+    char buf[512];
+    I_strncpyz(buf, text, sizeof(buf));
+    const char *line = UI_ReplaceConversionString(buf, binding);
+    const float w = (float)UI_TextWidth(line, 0, font, fontscale);
+    const float h = (float)UI_TextHeight(font, fontscale);
+    UI_DrawText(&scrPlaceView[lc], (char *)line, 0x7FFFFFFF, font, -w * 0.5f, y + h * 1.25f, horzAlign, vertAlign,
+                fontscale, color, textStyle);
 }
