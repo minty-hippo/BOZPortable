@@ -1,3 +1,5 @@
+#include <vector>
+#include <string>
 #include <portable/bo1_diag.h>
 #include <algorithm>
 #include <portable/local_clients.h>
@@ -11222,6 +11224,182 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Portable settings: tabs (Graphics / Display / Audio / Controls / Game). Rows 0..24 are the original hand-made options
+// (BO1_AdjustNativePortableOption); rows from 100 are plain dvar settings described by the table below.
+namespace
+{
+enum PortKind { PK_BOOL, PK_FLOAT, PK_INT, PK_ENUM, PK_LIST };
+struct PortGeneric
+{
+    int id;
+    const char *label;
+    const char *dvar;
+    PortKind kind;
+    float minV, maxV, step;
+    const char *const *list; // PK_LIST: values (strings); labels follow after a nullptr
+    const char *after;       // command run after a change (e.g. re-apply stick layout), or nullptr
+    bool latched;            // takes effect with Apply Video
+};
+const char *const kStickLayouts[] = { "thumbstick_default", "thumbstick_southpaw", "thumbstick_legacy",
+                                      "thumbstick_legacysouthpaw", nullptr, "Default", "Southpaw", "Legacy",
+                                      "Legacy Southpaw" };
+const char *const kPicmip[] = { "0", "1", "2", "3", nullptr, "Extra", "High", "Normal", "Low" };
+const char *const kAa[] = { "1", "2", "4", "8", nullptr, "Off", "2x", "4x", "8x" };
+const char *const kAniso[] = { "1", "2", "4", "8", "16", nullptr, "Off", "2x", "4x", "8x", "16x" };
+const PortGeneric kGeneric[] = {
+    { 100, "Texture Quality", "r_picmip", PK_LIST, 0, 0, 0, kPicmip, "set r_picmip_manual 1\nset r_picmip_bump $v\nset r_picmip_spec $v\n", true },
+    { 101, "Anisotropic Filtering", "r_texFilterAnisoMax", PK_LIST, 0, 0, 0, kAniso, nullptr, false },
+    { 102, "Anti-Aliasing", "r_aaSamples", PK_LIST, 0, 0, 0, kAa, nullptr, true },
+    { 103, "Specular Lighting", "r_specular", PK_BOOL, 0, 0, 0, nullptr, nullptr, false },
+    { 104, "Distortion Effects", "r_distortion", PK_BOOL, 0, 0, 0, nullptr, nullptr, false },
+    { 105, "Soft Particles", "r_zfeather", PK_BOOL, 0, 0, 0, nullptr, nullptr, false },
+    { 106, "Water", "r_drawWater", PK_BOOL, 0, 0, 0, nullptr, nullptr, false },
+    { 107, "Dynamic Foliage", "r_gfxopt_dynamic_foliage", PK_BOOL, 0, 0, 0, nullptr, nullptr, false },
+    { 108, "Shader Warming (less stutter)", "r_shaderWarming", PK_BOOL, 0, 0, 0, nullptr, nullptr, false },
+    { 109, "Shell Casings", "cg_brass", PK_BOOL, 0, 0, 0, nullptr, nullptr, false },
+    { 110, "Brightness", "r_gamma", PK_FLOAT, 0.5f, 2.0f, 0.05f, nullptr, nullptr, false },
+    { 111, "Show FPS", "cg_drawFPS", PK_ENUM, 0, 0, 0, nullptr, nullptr, false },
+    { 120, "Resolution (Apply Video)", "r_mode", PK_ENUM, 0, 0, 0, nullptr, nullptr, true },
+    { 121, "Aspect Ratio (Apply Video)", "r_aspectRatio", PK_ENUM, 0, 0, 0, nullptr, nullptr, true },
+    { 122, "Refresh Rate (Apply Video)", "r_displayRefresh", PK_ENUM, 0, 0, 0, nullptr, nullptr, true },
+    { 130, "Master Volume", "snd_menu_master", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
+    { 131, "Music Volume", "snd_menu_music", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
+    { 132, "Effects Volume", "snd_menu_sfx", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
+    { 133, "Dialogue Volume", "snd_menu_voice", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
+    { 134, "Cinematic Volume", "snd_menu_cinematic", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
+    { 140, "Mouse Sensitivity", "sensitivity", PK_FLOAT, 0.5f, 30.0f, 0.5f, nullptr, nullptr, false },
+    { 141, "Invert Look", "input_invertPitch", PK_BOOL, 0, 0, 0, nullptr, nullptr, false },
+    { 142, "Stick Sensitivity", "input_viewSensitivity", PK_FLOAT, 0.25f, 3.0f, 0.05f, nullptr, nullptr, false },
+    { 143, "Stick Layout", "gpad_sticksConfig", PK_LIST, 0, 0, 0, kStickLayouts, "bindgpsticksconfigs\n", false },
+    { 144, "Gyro Sensitivity", "gpad_gyro_sens", PK_FLOAT, 0.1f, 10.0f, 0.1f, nullptr, nullptr, false },
+    { 145, "Invert Gyro", "gpad_gyro_invert", PK_BOOL, 0, 0, 0, nullptr, nullptr, false },
+};
+
+struct PortTab { const char *name; std::vector<int> rows; };
+const std::vector<PortTab> &PortTabs()
+{
+    static const std::vector<PortTab> tabs = {
+#if defined(_WIN32)
+        { "Graphics", { 0, 1, 2, 3, 4, 5, 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 108, 109, 110, 6, 111 } },
+#else
+        { "Graphics", { 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 108, 109, 110, 6, 111 } },
+#endif
+        { "Display", { 120, 20, 21, 121, 122, 7, 22, 19 } },
+        { "Audio", { 130, 131, 132, 133, 134, 15 } },
+        { "Controls", { 140, 141, 142, 143, 11, 12, 13, 14, 144, 145, 23 } },
+        { "Game", { 17, 16, 18, 24 } },
+    };
+    return tabs;
+}
+int s_portTab[MAX_LOCAL_CLIENTS];
+
+const PortGeneric *PortGenericRow(int id)
+{
+    for (const PortGeneric &g : kGeneric)
+        if (g.id == id)
+            return &g;
+    return nullptr;
+}
+
+int PortListCount(const char *const *list)
+{
+    int n = 0;
+    while (list[n])
+        ++n;
+    return n;
+}
+
+void PortGenericValue(const PortGeneric &g, char *out, int outSize)
+{
+    const dvar_s *d = Dvar_FindVar(g.dvar);
+    if (!d)
+    {
+        Com_sprintf(out, outSize, "n/a");
+        return;
+    }
+    switch (g.kind)
+    {
+    case PK_BOOL: Com_sprintf(out, outSize, "%s", d->current.enabled ? "On" : "Off"); break;
+    case PK_FLOAT:
+        if (g.maxV <= 1.0f && g.minV >= 0.0f)
+            Com_sprintf(out, outSize, "%d%%", (int)(d->current.value * 100.0f + 0.5f));
+        else
+            Com_sprintf(out, outSize, "%.2f", d->current.value);
+        break;
+    case PK_INT: Com_sprintf(out, outSize, "%d", d->current.integer); break;
+    case PK_ENUM:
+    {
+        const int i = d->current.integer;
+        Com_sprintf(out, outSize, "%s", (i >= 0 && i < d->domain.enumeration.stringCount) ? d->domain.enumeration.strings[i] : "?");
+        break;
+    }
+    case PK_LIST:
+    {
+        const int n = PortListCount(g.list);
+        const char *cur = Dvar_DisplayableValue(d);
+        Com_sprintf(out, outSize, "%s", cur);
+        for (int i = 0; i < n; ++i)
+            if (!I_stricmp(g.list[i], cur))
+                Com_sprintf(out, outSize, "%s", g.list[n + 1 + i]);
+        break;
+    }
+    }
+    if (g.latched && d->latched.integer != d->current.integer)
+        I_strncat(out, outSize, " *");
+}
+
+void PortGenericAdjust(int localClientNum, const PortGeneric &g, int dir)
+{
+    const dvar_s *d = Dvar_FindVar(g.dvar);
+    if (!d)
+        return;
+    char value[128] = {};
+    switch (g.kind)
+    {
+    case PK_BOOL: Com_sprintf(value, sizeof(value), "%d", d->current.enabled ? 0 : 1); break;
+    case PK_FLOAT:
+    {
+        float v = d->current.value + dir * g.step;
+        v = std::clamp(v, g.minV, g.maxV);
+        Com_sprintf(value, sizeof(value), "%g", v);
+        break;
+    }
+    case PK_INT:
+        Com_sprintf(value, sizeof(value), "%d", std::clamp(d->current.integer + dir * (int)g.step, (int)g.minV, (int)g.maxV));
+        break;
+    case PK_ENUM:
+    {
+        const int n = d->domain.enumeration.stringCount;
+        if (n <= 0)
+            return;
+        const int i = ((g.latched ? d->latched.integer : d->current.integer) + dir + n) % n;
+        Com_sprintf(value, sizeof(value), "%s", d->domain.enumeration.strings[i]);
+        break;
+    }
+    case PK_LIST:
+    {
+        const int n = PortListCount(g.list);
+        const char *cur = Dvar_DisplayableValue(d);
+        int at = 0;
+        for (int i = 0; i < n; ++i)
+            if (!I_stricmp(g.list[i], cur))
+                at = i;
+        Com_sprintf(value, sizeof(value), "%s", g.list[(at + dir + n) % n]);
+        break;
+    }
+    }
+    Cbuf_AddText(localClientNum, va("set %s \"%s\"\n", g.dvar, value));
+    if (g.after)
+    {
+        std::string cmd = g.after;
+        for (size_t p; (p = cmd.find("$v")) != std::string::npos;)
+            cmd.replace(p, 2, value);
+        Cbuf_AddText(localClientNum, cmd.c_str());
+    }
+}
+} // namespace
+
 bool BO1_HandleNativePortableOptionsKey(int localClientNum, int key, int down)
 {
     if ( !down || localClientNum < 0 || localClientNum >= MAX_LOCAL_CLIENTS )
@@ -11240,25 +11418,47 @@ bool BO1_HandleNativePortableOptionsKey(int localClientNum, int key, int down)
     if ( !s_nativePortableOpen[localClientNum] )
         return false;
 
-    const int kNumRows = 25;
-    if ( key == 154 || key == 183 ) // UPARROW
+    const std::vector<PortTab> &tabs = PortTabs();
+    int &tab = s_portTab[localClientNum];
+    tab = std::clamp(tab, 0, (int)tabs.size() - 1);
+    const int kNumRows = (int)tabs[tab].rows.size();
+    int &sel = s_nativePortableSel[localClientNum];
+    sel = std::clamp(sel, 0, kNumRows - 1);
+    // tabs: LB / RB (5 / 6), Q / E, Tab, PgUp / PgDn
+    if ( key == 5 || key == 'q' || key == 'Q' || key == 164 )
     {
-        s_nativePortableSel[localClientNum] = (s_nativePortableSel[localClientNum] - 1 + kNumRows) % kNumRows;
+        tab = (tab - 1 + (int)tabs.size()) % (int)tabs.size();
+        sel = 0;
         return true;
     }
-    if ( key == 155 || key == 189 ) // DOWNARROW
+    if ( key == 6 || key == 'e' || key == 'E' || key == 9 || key == 163 )
     {
-        s_nativePortableSel[localClientNum] = (s_nativePortableSel[localClientNum] + 1) % kNumRows;
+        tab = (tab + 1) % (int)tabs.size();
+        sel = 0;
         return true;
     }
-    if ( key == 156 || key == 185 ) // LEFTARROW
+    if ( key == 154 || key == 183 || key == 20 ) // UPARROW / dpad up
     {
-        BO1_AdjustNativePortableOption(localClientNum, s_nativePortableSel[localClientNum], -1);
+        sel = (sel - 1 + kNumRows) % kNumRows;
         return true;
     }
-    if ( key == 157 || key == 187 || key == 1 || key == 13 || key == 14 ) // RIGHTARROW / A / ENTER
+    if ( key == 155 || key == 189 || key == 21 ) // DOWNARROW / dpad down
     {
-        BO1_AdjustNativePortableOption(localClientNum, s_nativePortableSel[localClientNum], 1);
+        sel = (sel + 1) % kNumRows;
+        return true;
+    }
+    const int row = tabs[tab].rows[sel];
+    int dir = 0;
+    if ( key == 156 || key == 185 || key == 22 ) // LEFTARROW / dpad left
+        dir = -1;
+    else if ( key == 157 || key == 187 || key == 23 || key == 1 || key == 13 || key == 14 ) // RIGHTARROW / A / ENTER
+        dir = 1;
+    if ( dir )
+    {
+        if ( const PortGeneric *g = PortGenericRow(row) )
+            PortGenericAdjust(localClientNum, *g, dir);
+        else
+            BO1_AdjustNativePortableOption(localClientNum, row, dir);
         return true;
     }
     if ( key == 2 || key == 27 ) // BUTTON_B / ESC closes panel back to pausedmenu
@@ -11316,7 +11516,7 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     {
         const float bg[4] = { 0.04f, 0.05f, 0.07f, 0.80f };
         const float gold[4] = { 1.0f, 0.82f, 0.25f, 0.95f };
-        const char *hint = "[Y / F2] Portable Graphics & Controls";
+        const char *hint = "[Y / F2] Settings";
         const float hw = (float)UI_TextWidth(hint, 0, font, 0.24f);
         UI_DrawHandlePic(scrPlace, -hw * 0.5f - 10.0f, -26.0f, hw + 20.0f, 18.0f, 2, 3, bg, whiteMat);
         UI_DrawText(scrPlace, (char *)hint, 0x7FFFFFFF, font, -hw * 0.5f, -12.0f, 2, 3, 0.24f, gold, 3);
@@ -11412,37 +11612,74 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
         Com_sprintf(rows[24].val, 48, "%d enabled  [A]", BO1_Mods_EnabledCount());
     }
 
-    const float panelW = 356.0f;
+    const std::vector<PortTab> &tabs = PortTabs();
+    const int tab = std::clamp(s_portTab[localClientNum], 0, (int)tabs.size() - 1);
+    const std::vector<int> &tabRows = tabs[tab].rows;
+    const int nRows = (int)tabRows.size();
+    const int kMaxRows = 22;
+    const float panelW = 380.0f;
     const float rowH = 13.5f;
-    const float panelH = 38.0f + 25.0f * rowH + 20.0f;
+    const float panelH = 56.0f + (float)kMaxRows * rowH + 20.0f;
     const float x0 = -panelW * 0.5f;
     const float y0 = -panelH * 0.5f;
     const float panelBg[4] = { 0.03f, 0.04f, 0.06f, 0.92f };
     const float borderCol[4] = { 0.78f, 0.60f, 0.18f, 0.90f };
     const float selBg[4] = { 0.75f, 0.55f, 0.12f, 0.35f };
+    const float tabBg[4] = { 0.75f, 0.55f, 0.12f, 0.55f };
     const float goldCol[4] = { 1.0f, 0.85f, 0.28f, 1.0f };
     const float whiteCol[4] = { 0.92f, 0.92f, 0.92f, 0.95f };
+    const float dimCol[4] = { 0.60f, 0.60f, 0.60f, 0.90f };
 
     UI_DrawHandlePic(scrPlace, x0, y0, panelW, panelH, 2, 2, panelBg, whiteMat);
     UI_DrawHandlePic(scrPlace, x0, y0, panelW, 2.0f, 2, 2, borderCol, whiteMat);
-    UI_DrawHandlePic(scrPlace, x0 + 12.0f, y0 + 27.0f, panelW - 24.0f, 1.0f, 2, 2, borderCol, whiteMat);
     UI_DrawHandlePic(scrPlace, x0, y0 + panelH - 2.0f, panelW, 2.0f, 2, 2, borderCol, whiteMat);
-    UI_DrawText(scrPlace, (char *)"PORTABLE GRAPHICS & CONTROLS", 0x7FFFFFFF, hdrFont, x0 + 14.0f, y0 + 21.0f, 2, 2, 0.31f, goldCol, 3);
+    UI_DrawText(scrPlace, (char *)"SETTINGS", 0x7FFFFFFF, hdrFont, x0 + 14.0f, y0 + 21.0f, 2, 2, 0.31f, goldCol, 3);
 
-    const int sel = std::clamp(s_nativePortableSel[localClientNum], 0, 24);
-    for ( int i = 0; i < 25; ++i )
+    // tab strip
     {
-        const float ry = y0 + 39.0f + (float)i * rowH;
+        float tx = x0 + 14.0f;
+        const float ty = y0 + 40.0f;
+        for ( int t = 0; t < (int)tabs.size(); ++t )
+        {
+            const float tw = (float)UI_TextWidth(tabs[t].name, 0, font, 0.24f) + 14.0f;
+            if ( t == tab )
+                UI_DrawHandlePic(scrPlace, tx - 2.0f, ty - 12.0f, tw, 15.0f, 2, 2, tabBg, whiteMat);
+            UI_DrawText(scrPlace, (char *)tabs[t].name, 0x7FFFFFFF, font, tx + 5.0f, ty, 2, 2, 0.24f, t == tab ? goldCol : dimCol, 3);
+            tx += tw + 4.0f;
+        }
+        UI_DrawHandlePic(scrPlace, x0 + 12.0f, ty + 5.0f, panelW - 24.0f, 1.0f, 2, 2, borderCol, whiteMat);
+    }
+
+    const int sel = std::clamp(s_nativePortableSel[localClientNum], 0, nRows - 1);
+    const int first = std::clamp(sel - kMaxRows + 1, 0, std::max(0, nRows - kMaxRows));
+    for ( int i = first; i < nRows && i < first + kMaxRows; ++i )
+    {
+        const int id = tabRows[i];
+        const char *label;
+        char valBuf[64];
+        bool adjustable = true;
+        if ( const PortGeneric *g = PortGenericRow(id) )
+        {
+            label = g->label;
+            PortGenericValue(*g, valBuf, sizeof(valBuf));
+        }
+        else
+        {
+            label = rows[id].label;
+            Com_sprintf(valBuf, sizeof(valBuf), "%s", rows[id].val);
+            adjustable = id < 18 || (id >= 20 && id < 24);
+        }
+        const float ry = y0 + 60.0f + (float)(i - first) * rowH;
         if ( i == sel )
             UI_DrawHandlePic(scrPlace, x0 + 8.0f, ry - 11.0f, panelW - 16.0f, rowH - 1.0f, 2, 2, selBg, whiteMat);
         const float *col = (i == sel) ? goldCol : whiteCol;
-        UI_DrawText(scrPlace, (char *)rows[i].label, 0x7FFFFFFF, font, x0 + 14.0f, ry, 2, 2, 0.225f, col, 3);
-        const char *valStr = (i == sel && (i < 18 || (i >= 20 && i < 24))) ? va("< %s >", rows[i].val) : rows[i].val;
+        UI_DrawText(scrPlace, (char *)label, 0x7FFFFFFF, font, x0 + 14.0f, ry, 2, 2, 0.225f, col, 3);
+        const char *valStr = (i == sel && adjustable) ? va("< %s >", valBuf) : va("%s", valBuf);
         const float vw = (float)UI_TextWidth(valStr, 0, font, 0.225f);
         UI_DrawText(scrPlace, (char *)valStr, 0x7FFFFFFF, font, x0 + panelW - 14.0f - vw, ry, 2, 2, 0.225f, col, 3);
     }
-    const char *footer = "D-Pad / Arrows: Adjust   |   Y / B / Esc: Back";
-    UI_DrawText(scrPlace, (char *)footer, 0x7FFFFFFF, font, x0 + 14.0f, y0 + panelH - 6.0f, 2, 2, 0.21f, whiteCol, 3);
+    const char *footer = "LB / RB / Q / E: Tab   |   D-Pad / Arrows: Adjust   |   B / Esc: Back   |   * = Apply Video";
+    UI_DrawText(scrPlace, (char *)footer, 0x7FFFFFFF, font, x0 + 14.0f, y0 + panelH - 6.0f, 2, 2, 0.19f, whiteCol, 3);
 }
 
 int __cdecl GetBlurFocus(int localClientNum, UiContext *dc)
