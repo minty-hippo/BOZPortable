@@ -207,6 +207,12 @@ int main(int argc, char** argv) {
     extern void __cdecl InitTiming();
 
     Sys_InitMainThread();
+    {
+        // as WinMain: physics (TL) errors and memory go through the engine. Without this a TL assert (e.g. a ragdoll
+        // slot check) stopped the game with SIGTRAP; Windows logs it and carries on.
+        extern void __cdecl Sys_SetupTLCallbacks(int hunkMemSize);
+        Sys_SetupTLCallbacks(0x900000);
+    }
     PMem_Init();
     track_init();
     Com_InitParse();
