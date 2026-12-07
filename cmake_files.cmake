@@ -2658,6 +2658,8 @@ set(SRC_UI
 	"${SRC_DIR}/launcher/launcher_net.h"
 	"${SRC_DIR}/launcher/launcher_net.cpp"
 	"${SRC_DIR}/launcher/launcher_voice.cpp"
+	"${SRC_DIR}/launcher/launcher_update.h"
+	"${SRC_DIR}/launcher/launcher_update.cpp"
 	"${SRC_DIR}/launcher/launcher_gamelink.cpp"
 	"${SRC_DIR}/ui/ui_shared.h"
 	"${SRC_DIR}/ui/ui_shared_obj.cpp"

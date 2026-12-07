@@ -1,0 +1,454 @@
+// BOZportable launcher: update from GitHub (source + local build).
+//
+// The launcher keeps (or finds) a git checkout of the project, fetches it, and on request pulls, rebuilds it with the
+// project's own build script (build-win64.ps1 on Windows, tools/macos/build_local.sh on macOS), installs the new game
+// next to the old one and restarts. The checkout is the first folder above the game that is a git repository with
+// CMakeLists.txt, else <game>/source (cloned on first use). git uses the machine's own GitHub sign-in (the repository
+// is private), and never prompts in a terminal.
+#include "launcher_update.h"
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <thread>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+#endif
+
+namespace fs = std::filesystem;
+
+namespace bo1l::update
+{
+namespace
+{
+std::mutex g_mx;
+Status g_status;
+std::thread g_worker;
+std::string g_gameDir, g_exePath, g_repoUrl;
+void (*g_log)(const char *) = nullptr;
+
+void SetState(State s, const std::string &msg)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_status.state = s;
+    g_status.message = msg;
+}
+
+void AddLine(const std::string &line)
+{
+    if (g_log)
+        g_log(("update: " + line).c_str());
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_status.lines.push_back(line);
+    if (g_status.lines.size() > 200)
+        g_status.lines.erase(g_status.lines.begin(), g_status.lines.begin() + 50);
+}
+
+// runs a command, streaming its output into the status lines; returns the exit code (-1: could not start)
+int Run(const std::string &cmd, const std::string &cwd, std::string *output = nullptr)
+{
+    AddLine("> " + cmd);
+#if defined(_WIN32)
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0))
+        return -1;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi = {};
+    std::string line = "cmd.exe /d /s /c \"" + cmd + "\"";
+    SetEnvironmentVariableA("GIT_TERMINAL_PROMPT", "0");
+    if (!CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+                        cwd.empty() ? nullptr : cwd.c_str(), &si, &pi))
+    {
+        CloseHandle(rd);
+        CloseHandle(wr);
+        AddLine("could not start the command (error " + std::to_string(GetLastError()) + ")");
+        return -1;
+    }
+    CloseHandle(wr);
+    std::string pending;
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n > 0)
+    {
+        pending.append(buf, n);
+        if (output)
+            output->append(buf, n);
+        size_t nl;
+        while ((nl = pending.find_first_of("\r\n")) != std::string::npos)
+        {
+            if (nl > 0)
+                AddLine(pending.substr(0, nl));
+            pending.erase(0, nl + 1);
+        }
+    }
+    if (!pending.empty())
+        AddLine(pending);
+    CloseHandle(rd);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return (int)code;
+#else
+    setenv("GIT_TERMINAL_PROMPT", "0", 1);
+    const std::string full = (cwd.empty() ? "" : "cd '" + cwd + "' && ") + cmd + " 2>&1";
+    FILE *p = popen(full.c_str(), "r");
+    if (!p)
+        return -1;
+    char buf[4096];
+    while (fgets(buf, sizeof(buf), p))
+    {
+        std::string l = buf;
+        if (output)
+            *output += l;
+        while (!l.empty() && (l.back() == '\n' || l.back() == '\r'))
+            l.pop_back();
+        AddLine(l);
+    }
+    const int st = pclose(p);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#endif
+}
+
+std::string Quote(const std::string &s)
+{
+#if defined(_WIN32)
+    return "\"" + s + "\"";
+#else
+    return "'" + s + "'";
+#endif
+}
+
+std::string Trim(std::string s)
+{
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' '))
+        s.pop_back();
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\n'))
+        s.erase(0, 1);
+    return s;
+}
+
+std::string FindSource()
+{
+    std::error_code ec;
+    fs::path p = fs::path(g_gameDir);
+    for (int i = 0; i < 6 && !p.empty(); ++i)
+    {
+        if (fs::exists(p / "CMakeLists.txt", ec) && fs::exists(p / ".git", ec))
+            return p.string();
+        const fs::path parent = p.parent_path();
+        if (parent == p)
+            break;
+        p = parent;
+    }
+    return (fs::path(g_gameDir) / "source").string();
+}
+
+bool HasGit(const std::string &dir)
+{
+    std::error_code ec;
+    return fs::exists(fs::path(dir) / ".git", ec);
+}
+
+void DoCheck()
+{
+    SetState(State::Checking, "Checking GitHub for updates...");
+    std::string src = FindSource();
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_status.sourceDir = src;
+        g_status.haveSource = HasGit(src);
+    }
+    std::string out;
+    if (Run("git --version", "", &out) != 0)
+    {
+        SetState(State::Failed, "git is not installed. Install Git (git-scm.com) to update from GitHub.");
+        return;
+    }
+    if (!HasGit(src))
+    {
+        SetState(State::NoSource, "No copy of the source yet. Download it to update from GitHub.");
+        return;
+    }
+    if (Run("git fetch --quiet origin", src) != 0)
+    {
+        SetState(State::Failed, "Could not reach GitHub. Check your connection and that git is signed in to GitHub.");
+        return;
+    }
+    out.clear();
+    Run("git rev-parse --short HEAD", src, &out);
+    const std::string local = Trim(out);
+    out.clear();
+    Run("git rev-parse --short @{u}", src, &out);
+    const std::string remote = Trim(out);
+    out.clear();
+    Run("git rev-list --count HEAD..@{u}", src, &out);
+    const int behind = atoi(Trim(out).c_str());
+    out.clear();
+    Run("git log \"--format=%h  %s\" -n 8 HEAD..@{u}", src, &out);
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_status.localCommit = local;
+        g_status.remoteCommit = remote;
+        g_status.behind = behind;
+        g_status.changes = Trim(out);
+    }
+    if (behind > 0)
+        SetState(State::UpdateAvailable, std::to_string(behind) + " update(s) available.");
+    else
+        SetState(State::UpToDate, "Up to date.");
+}
+
+void DoClone()
+{
+    const std::string src = (fs::path(g_gameDir) / "source").string();
+    SetState(State::Working, "Downloading the source from GitHub...");
+    if (Run("git clone " + Quote(g_repoUrl) + " " + Quote(src), g_gameDir) != 0)
+    {
+        SetState(State::Failed, "Could not download the source. The repository is private: sign git in to GitHub "
+                                "(Git Credential Manager, GitHub Desktop or 'gh auth login').");
+        return;
+    }
+    DoCheck();
+}
+
+// copies a file over one that may be in use: the old one is moved aside first (Windows can rename a running exe;
+// macOS kills a process whose binary is overwritten in place, so the old inode must be unlinked, not written)
+bool Replace(const fs::path &from, const fs::path &to)
+{
+    std::error_code ec;
+    if (fs::exists(to, ec))
+    {
+        const fs::path old = to.string() + ".old";
+        fs::remove(old, ec);
+        fs::rename(to, old, ec);
+        if (ec)
+        {
+            AddLine("could not move " + to.string() + " aside: " + ec.message());
+            return false;
+        }
+    }
+    fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+    if (ec)
+    {
+        AddLine("could not copy " + from.string() + ": " + ec.message());
+        return false;
+    }
+#if !defined(_WIN32)
+    fs::permissions(to, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read |
+                            fs::perms::others_exec,
+                    ec);
+#endif
+    return true;
+}
+
+void DoUpdate()
+{
+    const std::string src = FindSource();
+    if (!HasGit(src))
+    {
+        SetState(State::Failed, "No source checkout found.");
+        return;
+    }
+    SetState(State::Working, "Downloading the update...");
+    if (Run("git pull --ff-only", src) != 0)
+    {
+        SetState(State::Failed, "git pull failed (local changes in " + src + "?).");
+        return;
+    }
+    std::string out;
+    Run("git rev-parse HEAD", src, &out);
+    const std::string commit = Trim(out);
+    SetState(State::Working, "Building (this takes a few minutes)...");
+    std::error_code ec;
+#if defined(_WIN32)
+    {
+        // building in place: the running game exe cannot be overwritten, but it can be renamed
+        const fs::path built0 = fs::path(src) / "build" / "win-x64";
+        if (fs::exists(built0, ec) && fs::equivalent(built0, fs::path(g_gameDir), ec))
+        {
+            const fs::path exe = fs::path(g_gameDir) / "BO1Zombies.exe";
+            fs::remove(exe.string() + ".old", ec);
+            fs::rename(exe, exe.string() + ".old", ec);
+            fs::copy_file(exe.string() + ".old", exe, ec); // the build replaces this copy
+        }
+    }
+    if (Run("powershell -NoProfile -ExecutionPolicy Bypass -File " + Quote((fs::path(src) / "build-win64.ps1").string()),
+            src) != 0)
+    {
+        SetState(State::Failed, "The build failed. See the log below (Visual Studio Build Tools, CMake and vcpkg are needed).");
+        return;
+    }
+    const fs::path built = fs::path(src) / "build" / "win-x64";
+    if (!fs::exists(built / "BO1Zombies.exe", ec))
+    {
+        SetState(State::Failed, "The build did not produce BO1Zombies.exe.");
+        return;
+    }
+    SetState(State::Working, "Installing...");
+    if (!fs::equivalent(built, fs::path(g_gameDir), ec))
+    {
+        for (const auto &e : fs::directory_iterator(built, ec))
+        {
+            const std::string ext = e.path().extension().string();
+            if (ext == ".exe" || ext == ".dll")
+                if (!Replace(e.path(), fs::path(g_gameDir) / e.path().filename()))
+                {
+                    SetState(State::Failed, "Could not install the new build.");
+                    return;
+                }
+        }
+    }
+#else
+    const fs::path zip = fs::temp_directory_path(ec) / "bozportable_update.zip";
+    const fs::path unpack = fs::temp_directory_path(ec) / "bozportable_update";
+    if (Run("bash " + Quote((fs::path(src) / "tools" / "macos" / "build_local.sh").string()) + " " + Quote(zip.string()),
+            src) != 0)
+    {
+        SetState(State::Failed, "The build failed. See the log below (Xcode command line tools and Homebrew are needed).");
+        return;
+    }
+    fs::remove_all(unpack, ec);
+    fs::create_directories(unpack, ec);
+    if (Run("unzip -q -o " + Quote(zip.string()) + " -d " + Quote(unpack.string()), "") != 0)
+    {
+        SetState(State::Failed, "Could not unpack the new build.");
+        return;
+    }
+    SetState(State::Working, "Installing...");
+    fs::path stage;
+    for (const auto &e : fs::directory_iterator(unpack, ec))
+        if (e.is_directory() && fs::exists(e.path() / "BO1Zombies", ec))
+            stage = e.path();
+    if (stage.empty() || !Replace(stage / "BO1Zombies", fs::path(g_gameDir) / "BO1Zombies"))
+    {
+        SetState(State::Failed, "Could not install the new build.");
+        return;
+    }
+    fs::create_directories(fs::path(g_gameDir) / "lib", ec);
+    for (const auto &e : fs::directory_iterator(stage / "lib", ec))
+        Replace(e.path(), fs::path(g_gameDir) / "lib" / e.path().filename());
+    if (fs::exists(stage / "Play.command", ec))
+        Replace(stage / "Play.command", fs::path(g_gameDir) / "Play.command");
+#endif
+    {
+        std::ofstream f(fs::path(g_gameDir) / "SOURCE_COMMIT", std::ios::trunc);
+        f << commit << "\n";
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_status.localCommit = commit.substr(0, 7);
+        g_status.behind = 0;
+    }
+    SetState(State::Done, "Updated. Restart the launcher to use the new version.");
+}
+
+void Launch(void (*fn)())
+{
+    if (g_worker.joinable())
+    {
+        {
+            std::lock_guard<std::mutex> lk(g_mx);
+            if (g_status.state == State::Checking || g_status.state == State::Working)
+                return;
+        }
+        g_worker.join();
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_status.lines.clear();
+    }
+    g_worker = std::thread(fn);
+}
+} // namespace
+
+void Init(const std::string &gameDir, const std::string &exePath, const std::string &repoUrl, void (*log)(const char *))
+{
+    g_gameDir = gameDir;
+    g_exePath = exePath;
+    g_repoUrl = repoUrl;
+    g_log = log;
+    // leftovers of the last update (the old game files moved aside while they were running)
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(fs::path(gameDir), ec))
+        if (e.path().extension() == ".old")
+            fs::remove(e.path(), ec);
+    for (const auto &e : fs::directory_iterator(fs::path(gameDir) / "lib", ec))
+        if (e.path().extension() == ".old")
+            fs::remove(e.path(), ec);
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_status.sourceDir = FindSource();
+    g_status.haveSource = HasGit(g_status.sourceDir);
+}
+
+void Shutdown()
+{
+    if (g_worker.joinable())
+        g_worker.join();
+}
+
+void Check()
+{
+    Launch(DoCheck);
+}
+
+void DownloadSource()
+{
+    Launch(DoClone);
+}
+
+void UpdateAndBuild()
+{
+    Launch(DoUpdate);
+}
+
+bool Busy()
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    return g_status.state == State::Checking || g_status.state == State::Working;
+}
+
+Status Get()
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    return g_status;
+}
+
+void Restart()
+{
+#if defined(_WIN32)
+    std::string cmd = "\"" + g_exePath + "\"";
+    STARTUPINFOA si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessA(g_exePath.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_gameDir.c_str(), &si, &pi))
+    {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+#else
+    char *argv[] = { (char *)g_exePath.c_str(), nullptr };
+    pid_t pid = 0;
+    posix_spawn(&pid, g_exePath.c_str(), nullptr, nullptr, argv, environ);
+#endif
+}
+} // namespace bo1l::update

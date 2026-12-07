@@ -5,6 +5,7 @@
 // lists; names are typed with an on-screen keyboard (or a real keyboard). The mouse works everywhere too.
 #include "launcher.h"
 #include "launcher_net.h"
+#include "launcher_update.h"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -1299,17 +1300,62 @@ void DrawSettings()
 }
 
 std::string g_sourceCommit;
+const char *const kDefaultRepo = "https://github.com/minty-hippo/BOZPortable.git";
 
 void DrawUpdates()
 {
     int r = 0;
+    const update::Status st = update::Get();
     SectionTitle("UPDATES");
-    ImGui::TextColored(kDim, "Installed build: %s", g_sourceCommit.empty() ? "unknown" : g_sourceCommit.c_str());
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextColored(kDim, "Pulling the latest source from GitHub and rebuilding on this machine is coming next.");
-    ImGui::PopTextWrapPos();
-    ImGui::Dummy(ImVec2(0, 8.0f * g_scale));
-    ButtonRow(r++, "Check for Updates", false);
+    ImGui::TextColored(kDim, "Installed build: %s", g_sourceCommit.empty() ? "unknown" : g_sourceCommit.substr(0, 7).c_str());
+    ImGui::TextColored(kDim, "Source: %s%s", st.sourceDir.c_str(), st.haveSource ? "" : "  (not downloaded)");
+    if (!st.message.empty())
+    {
+        const bool bad = st.state == update::State::Failed;
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(bad ? ImVec4(1.0f, 0.45f, 0.35f, 1.0f) : kGold, "%s", st.message.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    if (st.state == update::State::UpdateAvailable && !st.changes.empty())
+    {
+        ImGui::TextColored(kDim, "What's new:");
+        ImGui::TextUnformatted(st.changes.c_str());
+    }
+    ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
+    const bool busy = update::Busy();
+    if (ButtonRow(r++, busy ? "Working..." : "Check for Updates", !busy))
+        update::Check();
+    if (!st.haveSource && st.state == update::State::NoSource)
+    {
+        if (ButtonRow(r++, "Download Source from GitHub", !busy))
+            update::DownloadSource();
+    }
+    if (ButtonRow(r++, "Update and Rebuild", !busy && st.state == update::State::UpdateAvailable))
+        OpenConfirm("Download the update and rebuild the game now? This takes a few minutes.",
+                    [] { update::UpdateAndBuild(); });
+    if (st.state == update::State::Done)
+        if (ButtonRow(r++, ">>  Restart Launcher"))
+        {
+            update::Restart();
+            g_running = false;
+        }
+    {
+        // repository (for "Download Source")
+        const std::string repo = g_store.GetGlobal("_repo", kDefaultRepo);
+        if (Row(r++, "Repository", repo.c_str(), !busy))
+            OpenKeyboard("GitHub repository URL", repo, [](const std::string &t) {
+                g_store.SetGlobal("_repo", t);
+                g_store.Save();
+                SetStatus("Restart the launcher to use the new repository.");
+            }, 2, 120);
+    }
+    if (!st.lines.empty())
+    {
+        SectionTitle("LOG");
+        const size_t from = st.lines.size() > 14 ? st.lines.size() - 14 : 0;
+        for (size_t i = from; i < st.lines.size(); ++i)
+            ImGui::TextColored(kDim, "%s", st.lines[i].c_str());
+    }
     g_rowCount = r;
 }
 
@@ -2097,6 +2143,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     ScanMaps(gameDir);
     ScanDisplays();
     net::Init();
+    update::Init(gameDir, exePath, g_store.GetGlobal("_repo", kDefaultRepo), [](const char *l) { Log("%s", l); });
     {
         const std::string last = g_store.GetGlobal("_lastmap", "zombie_theater");
         for (int i = 0; i < kMapCount; ++i)
@@ -2122,7 +2169,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                            { Screen::Profiles, 0, "profiles" },  { Screen::Settings, 0, "settings_graphics" },
                            { Screen::Settings, 1, "settings_display" }, { Screen::Settings, 2, "settings_audio" },
                            { Screen::Settings, 3, "settings_controls" }, { Screen::Updates, 0, "updates" } };
-    int shotIdx = g_selfTestLevel == 4 ? 1000 : 0, shotFrames = 0;
+    int shotIdx = g_selfTestLevel >= 4 ? 1000 : 0, shotFrames = 0;
     bool selfTestMatchStarted = false;
     Uint64 selfTestPhaseAt = 0;
     bool selfTestJoined = false;
@@ -2201,6 +2248,26 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                     shotFrames = 0;
                     ++shotIdx;
                 }
+            }
+            else if (g_selfTestLevel == 5)
+            {
+                // updater: check GitHub and report
+                g_screen = Screen::Updates;
+                g_menuSel = (int)g_screen;
+                if (!selfTestPhaseAt)
+                {
+                    selfTestPhaseAt = SDL_GetTicks();
+                    update::Check();
+                }
+                const update::Status st = update::Get();
+                if (SDL_GetTicks() - selfTestPhaseAt > 1500 && !update::Busy())
+                {
+                    Log("selftest: updater says: %s", st.message.c_str());
+                    SaveScreenshot("updates_checked");
+                    g_running = false;
+                }
+                if (SDL_GetTicks() - selfTestPhaseAt > 120000)
+                    g_running = false;
             }
             else if (g_selfTestLevel == 3)
             {
@@ -2285,6 +2352,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
 
     KillGame();
     net::Shutdown();
+    update::Shutdown();
     {
         int w = 0, h = 0;
         SDL_GetWindowSize(g_window, &w, &h);
