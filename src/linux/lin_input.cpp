@@ -1,3 +1,4 @@
+#include <universal/dvar.h>
 #include "lin_local.h"
 #include "lin_overlay.h"
 
@@ -176,6 +177,13 @@ void Lin_PumpEvents() {
                 }
                 break;
 
+            case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+            case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: {
+                extern void Lin_FullscreenChangedByWindow(bool fullscreen);
+                Lin_FullscreenChangedByWindow(ev.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN);
+                break;
+            }
+
             case SDL_EVENT_WINDOW_FOCUS_LOST:
                 g_windowFocused = false;
                 SDL_ShowCursor();
@@ -334,5 +342,29 @@ void Lin_MouseFrame() {
     if (capture != g_mouseGrabbed) {
         g_mouseGrabbed = capture;
         SDL_SetWindowRelativeMouseMode(g_sdlWindow, capture);
+    }
+}
+
+// Full screen on macOS / Linux: applied to the window right away (Retina window <-> desktop full screen) instead of a
+// renderer restart, and the window's own full-screen button updates the setting.
+void Lin_FullscreenFrame() {
+    if (!g_sdlWindow)
+        return;
+    dvar_s *fs = (dvar_s *)Dvar_FindVar("r_fullscreen");
+    if (!fs)
+        return;
+    if (fs->latched.enabled != fs->current.enabled)
+        Dvar_MakeLatchedValueCurrent(fs);
+    const bool want = fs->current.enabled;
+    const bool is = (SDL_GetWindowFlags(g_sdlWindow) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (want != is)
+        SDL_SetWindowFullscreen(g_sdlWindow, want);
+}
+
+void Lin_FullscreenChangedByWindow(bool fullscreen) {
+    dvar_s *fs = (dvar_s *)Dvar_FindVar("r_fullscreen");
+    if (fs && fs->current.enabled != fullscreen) {
+        Dvar_SetBool(fs, fullscreen);
+        Dvar_MakeLatchedValueCurrent(fs);
     }
 }

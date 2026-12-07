@@ -305,7 +305,8 @@ uint32_t timeEndPeriod(uint32_t uPeriod)   { (void)uPeriod; return 0; }
 extern void Lin_PumpEvents();
 extern void Lin_GamepadsFrame();
 extern void Lin_MouseFrame();
-void __cdecl IN_Frame() { Lin_PumpEvents(); Lin_MouseFrame(); Lin_GamepadsFrame(); }
+extern void Lin_FullscreenFrame();
+void __cdecl IN_Frame() { Lin_PumpEvents(); Lin_FullscreenFrame(); Lin_MouseFrame(); Lin_GamepadsFrame(); }
 void __cdecl IN_SetCursorPos(unsigned int, unsigned int) {}
 void __cdecl IN_ShowSystemCursor(bool) {}
 

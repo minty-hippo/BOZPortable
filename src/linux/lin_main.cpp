@@ -3,6 +3,7 @@ extern "C" {
 }
 #include "lin_local.h"
 #include "lin_lobby.h"
+#include <universal/dvar.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -228,6 +229,11 @@ int main(int argc, char** argv) {
     track_init();
     Com_InitParse();
     Dvar_Init();
+    {
+        // as WinMain registers it: the texture-detail auto setting reads physical memory from this (0 = lowest detail)
+        extern int Lin_SystemMemoryMB();
+        _Dvar_RegisterInt("sys_sysMB", Lin_SystemMemoryMB(), 0x80000000, 0x7FFFFFFF, 0x11u, "Physical memory in the system");
+    }
     InitTiming();
     Sys_Milliseconds();
 

@@ -1,5 +1,8 @@
 #include <portable/ptr32.h>
 #include "compat.h"
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 
 #include <sys/mman.h>
 #include <pthread.h>
@@ -388,6 +391,20 @@ void __cdecl Sys_OpenURL(const char*, int) {}
 void __cdecl Sys_QuitAndStartProcess(const char*) { Sys_Quit(); }
 void __cdecl Sys_UpdateHotkeyBlock() {}
 
+int Lin_SystemMemoryMB() {
+#if defined(__APPLE__)
+    uint64_t bytes = 0;
+    size_t len = sizeof(bytes);
+    if (sysctlbyname("hw.memsize", &bytes, &len, nullptr, 0) == 0 && bytes)
+        return (int)(bytes >> 20);
+#else
+    const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
+    if (pages > 0 && page > 0)
+        return (int)(((uint64_t)pages * (uint64_t)page) >> 20);
+#endif
+    return 8192;
+}
+
 void __cdecl Sys_GetInfo(SysInfo* info) {
     if (!info) return;
     std::memset(info, 0, sizeof(*info));
@@ -396,7 +413,7 @@ void __cdecl Sys_GetInfo(SysInfo* info) {
     long nprocs = sysconf(_SC_NPROCESSORS_ONLN);
     info->logicalCpuCount = (nprocs > 0) ? static_cast<int>(nprocs) : 4;
     info->physicalCpuCount = info->logicalCpuCount;
-    info->sysMB = 4096;
+    info->sysMB = Lin_SystemMemoryMB();
     info->SSE = true;
     std::snprintf(info->gpuDescription, sizeof(info->gpuDescription), "DXVK-Native Vulkan");
     std::snprintf(info->cpuVendor, sizeof(info->cpuVendor), "Authentic");
