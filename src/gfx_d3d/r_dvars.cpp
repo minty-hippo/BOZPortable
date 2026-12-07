@@ -2716,7 +2716,13 @@ void __cdecl R_RegisterDvars()
     // then draws every lit pass of every material once (RB_StandardDrawCommands, SP 0x006D265F -> 0x00737990) and
     // CL_DrawScreen shows PATCH_SHADER_WARMING while the flag is set (SP 0x004075F9).
     if (bo1_zombies && bo1_zombies->current.enabled)
-        r_shaderWarming = _Dvar_RegisterBool("r_shaderWarming", 0, 1u, "shader warming");
+        r_shaderWarming = _Dvar_RegisterBool("r_shaderWarming",
+#ifdef __APPLE__
+            1, // macOS: Metal compiles pipelines on first use; warming them at load avoids the in-game stutter
+#else
+            0,
+#endif
+            1u, "shader warming");
     r_warm_dpvs = _Dvar_RegisterBool("r_warm_dpvs", 0, 0, "shader warming: disable dpvs culling");
     r_warm_bsp = _Dvar_RegisterBool("r_warm_bsp", 0, 0, "shader warming: bsp objects");
     r_warm_static = _Dvar_RegisterBool("r_warm_static", 0, 0, "shader warming: static objects");

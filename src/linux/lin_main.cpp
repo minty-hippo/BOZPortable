@@ -10,6 +10,7 @@ extern "C" {
 #include <cstring>
 #include <string>
 #include <signal.h>
+#include <sys/stat.h>
 
 extern void Com_Init(char* commandLine);
 extern void Com_Frame();
@@ -165,6 +166,17 @@ int main(int argc, char** argv) {
             setenv("SDL_VULKAN_LIBRARY", mvk.c_str(), 0);
     }
     setenv("MVK_CONFIG_LOG_LEVEL", "2", 0); // MoltenVK: errors and warnings to stderr
+    // pipeline caches next to the game: the second run of a map does not compile its shaders again
+    {
+        std::string dir = argv[0];
+        const size_t sl = dir.find_last_of('/');
+        dir = sl == std::string::npos ? std::string(".") : dir.substr(0, sl);
+        const std::string cache = dir + "/cache";
+        mkdir(cache.c_str(), 0755);
+        setenv("DXVK_STATE_CACHE_PATH", cache.c_str(), 0);
+        setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
+        setenv("MVK_CONFIG_PERFORMANCE_TRACKING", "0", 0);
+    }
     {
         // bo1_env.txt next to the game: KEY=VALUE lines set before anything starts (MoltenVK / DXVK tuning, tests)
         std::string exeDir = argv[0];

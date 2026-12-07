@@ -336,6 +336,20 @@ namespace bo1mem
             return false;
         }
         g_arenaBase = (uint8_t *)base;
+#if !defined(_WIN32)
+        if (!g_coversImage)
+        {
+            // The window starts at the arena here, not at the executable image as on Windows. Decompiled code that
+            // reads through a stale or garbage Ptr32 with a small value (e.g. marking the menus of a map that was just
+            // unloaded) lands in the window's first bytes: on Windows that is the image's (readable) header, here it was
+            // unmapped and the game died with a bus error. Map the first 16 MB as read-only zeros and keep them out of
+            // allocation, so such reads see zeros (NULL pointers) as they harmlessly see constant data on Windows.
+            const size_t kLowGuard = 16u << 20;
+            mprotect(g_arenaBase, kLowGuard, PROT_READ);
+            g_free[kLowGuard] = ARENA_BYTES - kLowGuard;
+        }
+        else
+#endif
         g_free[GRANULE] = ARENA_BYTES - GRANULE; // keep the first granule unused so offset 0 never names memory
 
         void *ext = nullptr;
