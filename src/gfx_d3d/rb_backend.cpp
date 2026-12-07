@@ -5291,6 +5291,21 @@ void RB_SwapBuffers()
             hr = dx.windows[dx.targetWindowIndex].swapChain->Present(0, 0, 0, 0, 0);
         if ( bo1Perf )
             RB_BO1PresentEnd(bo1PresentStart);
+        {
+            // frame rate in the log every 600 presented frames (compares the renderers on the same machine)
+            static int s_frames;
+            static int s_startMs;
+            const int nowMs = Sys_Milliseconds();
+            if ( !s_startMs )
+                s_startMs = nowMs;
+            else if ( ++s_frames >= 600 )
+            {
+                Com_Printf(8, "[fps] %.1f fps (%dx%d)\n", s_frames * 1000.0 / (double)(nowMs - s_startMs),
+                           vidConfig.displayWidth, vidConfig.displayHeight);
+                s_frames = 0;
+                s_startMs = nowMs;
+            }
+        }
         // zombies: a headless client's 9Ex swap chain (r_init.cpp) sits on a desktop that is never shown, so every
         // Present reports S_PRESENT_OCCLUDED - a success code; the frame is rendered and the back buffer kept
         if ( hr == S_PRESENT_OCCLUDED && Sys_IsHeadlessClient() )
