@@ -345,6 +345,8 @@ elseif(UNIX)
         -Wno-deprecated-declarations
         -Wno-write-strings
         -Wno-c++11-narrowing
+        -Wno-parentheses               # Apple clang 21 makes some decompiled comparisons errors
+        -Wno-error=parentheses
     )
 
     target_link_directories(BO1Zombies PUBLIC
