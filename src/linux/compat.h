@@ -287,6 +287,16 @@ extern "C" {
 #define ROLL 2
 #endif
 
+// rand(): the engine assumes MSVC's 15-bit range (RAND_MAX 0x7FFF; it scales by 1/32768 in many places, e.g. the
+// view kick when a zombie hits you). macOS / glibc return 31 bits, so those values came out 65536x too large (the camera
+// spun when hit). Give the engine MSVC's range.
+#include <cstdlib>
+inline int bo1_rand15() { return std::rand() & 0x7FFF; }
+namespace std { using ::bo1_rand15; }
+#define rand() bo1_rand15()
+#undef RAND_MAX
+#define RAND_MAX 0x7FFF
+
 // Avoid collision with glibc <stdlib.h> long int random(void) & C++20 <cmath> std::lerp
 #define random   bo1_random
 #define lerp     bo1_lerp
