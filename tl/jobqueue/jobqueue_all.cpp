@@ -19,6 +19,7 @@ void(__cdecl *jqWorkerInitFn)(int);
 HANDLE jqNewJobAdded;
 bool jqStopSignal;
 volatile unsigned int jqPoolLock;
+volatile int g_jqStallReport; // BOZportable: >0 = log the next batches that get put back (stalled jqFlush)
 jqQueue jqGlobalQueue;
 jqWorker jqMainThreadWorker;
 jqWorker *jqTempWorkers;
@@ -1567,6 +1568,16 @@ void __cdecl jqWorkerLoop(jqWorker *Worker, jqBatchGroup *GroupID, bool BreakWhe
                 jqCurBatch = 0;
                 if (!v11)
                 {
+                    if (g_jqStallReport > 0)
+                    {
+                        --g_jqStallReport;
+                        extern void Com_Printf(int channel, const char *fmt, ...);
+                        Com_Printf(16, "[jq]   put back: module %s ret %d cond %p value %u (now %u) group %p\n",
+                                   CurBatch.Module && CurBatch.Module->Name ? (const char *)CurBatch.Module->Name : "?", ret,
+                                   (void *)CurBatch.ConditionalAddress, (unsigned)CurBatch.ConditionalValue,
+                                   CurBatch.ConditionalAddress ? (unsigned)*(volatile _DWORD *)CurBatch.ConditionalAddress : 0u,
+                                   (void *)CurBatch.GroupID);
+                    }
                     _InterlockedExchangeAdd(&jqPool.ThisPtr->group.QueuedBatchCount, 1u);
                     _InterlockedExchangeAdd(&CurBatch.Module->Group.QueuedBatchCount, 1u);
                     _InterlockedExchangeAdd(&jqCurQueue->ThisPtr->QueuedBatchCount, 1u);
@@ -1928,6 +1939,11 @@ void __cdecl jqFlush(jqBatchGroup *GroupID, unsigned __int64 batchCount)
     // buffer (q1c10a crash, lock xadd on input->m_list_island_cur). KB's extra early break
     // (batchCount && *workerBatchCount == 0, always true for a nonzero batchCount since it points at a
     // local zero) and Sleep(0) are not in the SP exe.
+    // BOZportable: a flush that never ends (a hang on "Five" with bots: the main thread spinning here from
+    // R_FinishDecalAndEmissiveDrawSurfs) reports what it is waiting for: the group's counts, and every batch it
+    // pops and has to put back (module, its condition and the value it waits for), once after 3 s and every 5 s.
+    const DWORD flushStart = GetTickCount();
+    DWORD nextReport = flushStart + 3000;
     while (1)
     {
         unsigned int queued = p_group->QueuedBatchCount;
@@ -1936,6 +1952,18 @@ void __cdecl jqFlush(jqBatchGroup *GroupID, unsigned __int64 batchCount)
         if (!(queued + p_group->ExecutingBatchCount) && p_group->BatchCount <= batchCount)
             break;
 
+        const DWORD now = GetTickCount();
+        if (now >= nextReport)
+        {
+            nextReport = now + 5000;
+            g_jqStallReport = 3;
+            extern void Com_Printf(int channel, const char *fmt, ...);
+            Com_Printf(16, "[jq] flush stalled %u ms: group %p queued %d executing %d batches %llu (want <= %llu) pool queued %d executing %d\n",
+                       (unsigned)(now - flushStart), (void *)p_group, (int)p_group->QueuedBatchCount,
+                       (int)p_group->ExecutingBatchCount, (unsigned long long)p_group->BatchCount,
+                       (unsigned long long)batchCount, (int)jqPool.group.QueuedBatchCount,
+                       (int)jqPool.group.ExecutingBatchCount);
+        }
         jqWorkerLoop(jqWorkers, GroupID, true, workerBatchCount);
     }
 }

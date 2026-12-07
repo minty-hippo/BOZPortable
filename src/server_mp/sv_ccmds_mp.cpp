@@ -222,7 +222,7 @@ void __cdecl SV_AddOperatorCommands()
                               Cmd_Argc() >= 4 ? atoi(Cmd_Argv(3)) : -1);
         }, &SV_BotOrder_VAR);
         _Dvar_RegisterInt("bo1_coop_bots", 0, 0, 3, 1u, "Target number of Zombies co-op bots to maintain (0-3)");
-        _Dvar_RegisterInt("bo1_botsactive", 0, 0, 4, 0x8u, "Co-op bots in the match (sent to clients)");
+        _Dvar_RegisterInt("bo1_botsactive", 0, 0, 4, 0x4u, "Co-op bots in the match (sent to clients in the serverinfo)");
         Cmd_AddServerCommandInternal("heartbeat", SV_Heartbeat_f, &SV_Heartbeat_f_VAR_SERVER);
         Cmd_AddCommandInternal("onlykick", Cbuf_AddServerText_f, &SV_Drop_f_VAR);
         Cmd_AddServerCommandInternal("onlykick", SV_Drop_f, &SV_Drop_f_VAR_SERVER);

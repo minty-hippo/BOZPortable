@@ -4475,6 +4475,25 @@ int __cdecl Menus_OpenByName(int localClientNum, UiContext *dc, const char *p)
         p = "main_online";
     }
 
+    // BOZportable: in a match, the pause menu's Options (and any of the retail options / controls / graphics / sound
+    // menus it leads to) opens the portable settings panel instead
+    if ( p && localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS )
+    {
+        const dvar_s *mapname = Dvar_FindVar("mapname");
+        const bool inFrontEnd = !mapname || !mapname->current.string || !mapname->current.string[0]
+            || !I_stricmp(mapname->current.string, "frontend");
+        if ( !inFrontEnd )
+        {
+            Com_Printf(14, "[menu] open %s\n", p);
+            if ( I_stristr(p, "option") || I_stristr(p, "controls") || I_stristr(p, "graphics")
+                 || I_stristr(p, "sound") || I_stristr(p, "settings") )
+            {
+                extern void BO1_OpenNativePortableOptions(int localClientNum);
+                BO1_OpenNativePortableOptions(localClientNum);
+                return 1;
+            }
+        }
+    }
     pMenu = Menus_FindByName(dc, p);
     if ( pMenu )
     {
@@ -11012,6 +11031,12 @@ void __cdecl Menu_PaintAll(int localClientNum, UiContext *dc)
 
 static bool s_nativePortableOpen[MAX_LOCAL_CLIENTS];
 static int s_nativePortableSel[MAX_LOCAL_CLIENTS];
+
+void BO1_OpenNativePortableOptions(int localClientNum)
+{
+    if ( localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS )
+        s_nativePortableOpen[localClientNum] = true;
+}
 
 void BO1_CloseNativePortableOptions(int localClientNum)
 {

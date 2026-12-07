@@ -49,10 +49,16 @@ struct MenuState
 };
 MenuState s_menu[MAX_LOCAL_CLIENTS];
 
+// co-op bots in the match: the server's "bo1_botsactive" serverinfo key (configstring 0)
+int BotCount()
+{
+    const char *info = CL_GetConfigString(0);
+    return info && *info ? atoi(Info_ValueForKey((char *)info, "bo1_botsactive")) : 0;
+}
+
 bool BotsActive()
 {
-    const dvar_s *d = Dvar_FindVar("bo1_botsactive");
-    return d && d->current.integer > 0 && zombiemode && zombiemode->current.enabled;
+    return BotCount() > 0 && zombiemode && zombiemode->current.enabled;
 }
 
 bool IsDowned(const playerState_s *ps)
@@ -94,8 +100,7 @@ void BuildOptions(int lc, MenuState &m)
         if ( info->needsRevive )
             ++downedOthers;
     }
-    const dvar_s *bots = Dvar_FindVar("bo1_botsactive");
-    const int humanOthers = others - (bots ? bots->current.integer : 0);
+    const int humanOthers = others - BotCount();
     m.count = 0;
     auto add = [&](const char *label, int type, int target, int ent) {
         if ( m.count < 8 )

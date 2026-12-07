@@ -3539,7 +3539,7 @@ void __cdecl SV_MaintainZombiesCoopBots()
     if ( activeCount < 4 && SV_GetZombiesCoopBotCount() < targetBots )
         SV_AddZombiesCoopBot_f();
     {
-        // tell every client whether there are bots (the bot prompts and the radial menu); systeminfo replicates it
+        // tell every client whether there are bots (the bot prompts and the radial menu): a serverinfo key
         static dvar_s *s_botsActive;
         if ( !s_botsActive )
             s_botsActive = (dvar_s *)Dvar_FindVar("bo1_botsactive");
