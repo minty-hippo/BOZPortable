@@ -147,12 +147,10 @@ static bool SP_IsFrontendMap()
 // zombies: getnumexpectedplayers (SP 0x005e6b20).
 static void G_f_getnumexpectedplayers()
 {
-    if (!SP_IsFrontendMap() && (Dvar_GetBool("onlinegame") || Dvar_GetBool("systemlink")))
-    {
-        // SP uses max(Party_CountMembers(&g_partyData), 1) here. KB has no party implementation.
-        Scr_Error("getnumexpectedplayers: SP party count is not ported (SP 0x005ae190)", false);
-        return;
-    }
+    // SP uses max(Party_CountMembers(&g_partyData), 1) for online / system-link games. The port has no retail party:
+    // the native lobby's player count (bo1_lobbyplayers, below) or the connected clients stand in for it. (This used
+    // to be a script error, which left Host LAN / Host Online matches without the start-of-game setup: no points,
+    // spawned outside the start room.)
     int count = 0;
     for (int i = 0; i < sv_maxclients->current.integer; ++i)
     {

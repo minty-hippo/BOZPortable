@@ -4459,9 +4459,13 @@ int __cdecl Menus_OpenByName(int localClientNum, UiContext *dc, const char *p)
     // BOZportable (Zombies only): the first time the front end reaches its main menu (Campaign / Multiplayer /
     // Zombies ...), go straight on to the Zombies menu, as the Zombies item does. Back from there returns to the main
     // menu as usual (Settings, Quit).
+    // Later, backing out of the Zombies menu never shows the Campaign / Multiplayer menu either: the Zombies menu stays
+    // and the quit prompt opens over it (Settings are on Y / F2).
     extern bool g_bo1SkipToZombiesMenu;
-    if ( p && g_bo1SkipToZombiesMenu && !I_stricmp(p, "main_text") && Menus_FindByName(dc, "main_online") )
+    bool bo1AskQuit = false;
+    if ( p && !I_stricmp(p, "main_text") && Menus_FindByName(dc, "main_online") && !BO1_DvarOn("bo1_fullfrontend") )
     {
+        bo1AskQuit = !g_bo1SkipToZombiesMenu;
         g_bo1SkipToZombiesMenu = false;
         Dvar_SetBoolByName("blackopsmode", 0);
         Dvar_SetIntByName("spmode", 0);
@@ -4474,6 +4478,12 @@ int __cdecl Menus_OpenByName(int localClientNum, UiContext *dc, const char *p)
     {
         dc->enableSlideAndFadeEffectForMenu = 1;
         Menus_Open(localClientNum, dc, pMenu);
+        if ( bo1AskQuit )
+        {
+            if ( menuDef_t *quit = Menus_FindByName(dc, "quit_popmenu") )
+                Menus_Open(localClientNum, dc, quit);
+            return 1;
+        }
         // back from a match that was started from the lobby: open the lobby again over the Zombies menu
         extern bool BO1_Lobby_TakeReturn();
         if ( !I_stricmp(p, "main_online") && BO1_Lobby_TakeReturn() )

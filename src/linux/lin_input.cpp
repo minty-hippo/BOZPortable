@@ -323,6 +323,11 @@ void Lin_MouseFrame() {
     Lin_GetMouseDelta(&dx, &dy);
     float fx = 0.0f, fy = 0.0f;
     SDL_GetMouseState(&fx, &fy);
+    const float density = SDL_GetWindowPixelDensity(g_sdlWindow); // the game renders in pixels, SDL reports points
+    if (density > 0.0f) {
+        fx *= density;
+        fy *= density;
+    }
     const bool capture = CL_MouseEvent((int)fx, (int)fy, dx, dy) != 0;
     if (capture != g_mouseGrabbed) {
         g_mouseGrabbed = capture;

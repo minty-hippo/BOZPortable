@@ -49,7 +49,7 @@ static bool Lin_CreateWindowMain(const char* title, int width, int height, bool 
         Lin_DestroyWindow();
     }
 
-    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (fullscreen) {
         flags |= SDL_WINDOW_FULLSCREEN;
     }

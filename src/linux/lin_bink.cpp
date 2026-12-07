@@ -464,6 +464,15 @@ void BinkRegisterFrameBuffers(HBINK b, void* fbsetRaw) {
     if (!b || !fbsetRaw) return;
     b->registeredFB    = *static_cast<const BINKFRAMEBUFFERS*>(fbsetRaw);
     b->hasRegisteredFB = true;
+    // Until the first frame is decoded the planes hold zeros, which is bright green in YUV: start them black.
+    const BINKFRAMEBUFFERS& fb = b->registeredFB;
+    for (int i = 0; i < fb.TotalFrames && i < kBinkMaxFrameBuffers; ++i) {
+        const BINKFRAMEPLANESET& f = fb.Frames[i];
+        if (f.YPlane.Buffer)  memset(f.YPlane.Buffer, 0, (size_t)f.YPlane.BufferPitch * fb.YABufferHeight);
+        if (f.cRPlane.Buffer) memset(f.cRPlane.Buffer, 128, (size_t)f.cRPlane.BufferPitch * fb.cRcBBufferHeight);
+        if (f.cBPlane.Buffer) memset(f.cBPlane.Buffer, 128, (size_t)f.cBPlane.BufferPitch * fb.cRcBBufferHeight);
+        if (f.APlane.Buffer)  memset(f.APlane.Buffer, 255, (size_t)f.APlane.BufferPitch * fb.YABufferHeight);
+    }
 }
 
 int32_t BinkCopyToBuffer(HBINK b, void* dest, int32_t pitch, uint32_t height,
