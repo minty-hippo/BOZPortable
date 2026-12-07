@@ -56,6 +56,10 @@ cp "$(brew --prefix molten-vk)"/lib/libMoltenVK.dylib "$STAGE/lib/"
 chmod u+w "$STAGE"/lib/*.dylib
 install_name_tool -id @executable_path/lib/libMoltenVK.dylib "$STAGE/lib/libMoltenVK.dylib"
 [ -f "$STAGE/lib/libSDL3.0.dylib" ] || cp "$(brew --prefix sdl3)"/lib/libSDL3.0.dylib "$STAGE/lib/"
+# one rpath only (a duplicate is fatal for newer dyld)
+while [ "$(otool -l "$STAGE/BO1Zombies" | grep -c 'path @executable_path/lib/')" -gt 1 ]; do
+  install_name_tool -delete_rpath @executable_path/lib/ "$STAGE/BO1Zombies"
+done
 codesign --force -s - "$STAGE"/lib/*.dylib "$STAGE/BO1Zombies"
 [ -d data/main ] && mkdir -p "$STAGE/main" && cp -r data/main/. "$STAGE/main/"
 cp Play.command "$STAGE/" && chmod +x "$STAGE/Play.command" "$STAGE/BO1Zombies"
