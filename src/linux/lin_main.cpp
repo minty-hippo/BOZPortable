@@ -11,6 +11,7 @@ extern "C" {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>
 #include <string>
 #include <signal.h>
 #include <sys/stat.h>
@@ -226,6 +227,10 @@ int main(int argc, char** argv) {
         std::string all;
         for (int i = 1; i < argc; ++i)
             all += std::string(i > 1 ? " " : "") + argv[i];
+        // "+set bo1_renderer metal" (or the launcher's Renderer setting) picks the renderer before the window exists
+        for (int i = 1; i + 1 < argc; ++i)
+            if (!strcasecmp(argv[i], "bo1_renderer"))
+                setenv("BO1_RENDERER", argv[i + 1], 1);
         extern bool BO1_LauncherShouldRun(const char *commandLine);
         extern int BO1_LauncherMain(const char *exePath, const char *gameDir);
         if (BO1_LauncherShouldRun(all.c_str()))
