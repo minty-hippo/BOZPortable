@@ -1,8 +1,7 @@
 name: macOS build
 
 on:
-  push:
-    branches: [main]
+  # manual only: builds run on the Mac itself (tools/macos/build_local.sh, driven by tools/macos/mac_watcher.command)
   workflow_dispatch:
 
 env:
