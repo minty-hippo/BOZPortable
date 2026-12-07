@@ -8,6 +8,7 @@
 #include <universal/dvar.h>
 #include <win32/win_shared.h>
 #include <cstdlib>
+#include <xinput.h>
 #include <qcommon/common.h>
 
 extern const dvar_t *gpad_present;
@@ -39,6 +40,16 @@ void Lin_GamepadsFrame()
     GPad_UpdateAll();
     static const bool s_diag = getenv("BO1_PADDIAG") != nullptr;
     static unsigned s_lastDiag;
+    static unsigned s_lastPortDiag;
+    if (s_diag && Sys_Milliseconds() - s_lastPortDiag > 2000)
+    {
+        s_lastPortDiag = Sys_Milliseconds();
+        extern DWORD WINAPI BO1_XInputGetCapabilities(DWORD index, DWORD flags, XINPUT_CAPABILITIES *caps);
+        XINPUT_CAPABILITIES caps;
+        Com_Printf(14, "[paddiag] pads open %d, port0 caps %d active %d, port1 caps %d active %d, local clients %d\n",
+                   BO1Pad_GetCount(), (int)BO1_XInputGetCapabilities(0, 1, &caps), (int)GPad_IsActive(0),
+                   (int)BO1_XInputGetCapabilities(1, 1, &caps), (int)GPad_IsActive(1), CL_LocalClient_GetActiveCount());
+    }
     const unsigned int time = Sys_Milliseconds();
     for (int port = 0; port < MAX_LOCAL_CLIENTS; ++port)
     {
