@@ -59,6 +59,8 @@ struct PixelVariant
     std::vector<Semantic> provided; // varyings the vertex shader writes
     uint32_t depthSamplers = 0;      // bound texture is a depth format: sampled as depth2d
     uint32_t compareSamplers = 0;    // ... with hardware shadow comparison (D24S8 / D16 shadow maps)
+    bool srgbWrite = false;          // D3DRS_SRGBWRITEENABLE: colour outputs encoded to sRGB (blending then happens on the
+                                     // encoded values, as on D3D9-era hardware)
 };
 
 // translates to an MSL source with entry point "main0". Returns false (and info.error) when it can't.

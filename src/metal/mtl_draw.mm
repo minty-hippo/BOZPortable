@@ -115,7 +115,7 @@ struct DrawCaches
 
     // statistics
     uint64_t skippedNoShader = 0, skippedFailed = 0;
-    uint64_t drawNs = 0;
+    uint64_t drawNs = 0, passes = 0;
     std::atomic<uint64_t> gpuNs{ 0 };
     uint64_t statFrames = 0, statStartNs = 0;
     FILE *errLog = nullptr;
@@ -509,6 +509,7 @@ bool Device::BeginPassInner(bool srgbWrite)
         dc->passSamples = rp.depthAttachment.texture.sampleCount;
     m_enc = [CurrentCommands() renderCommandEncoderWithDescriptor:rp];
     [m_enc setFrontFacingWinding:MTLWindingClockwise];
+    ++dc->passes;
     dc->ResetBound();
     return m_enc != nil;
 }
@@ -773,7 +774,8 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         }
         psTex[k] = t;
     }
-    const uint64_t pfKey = Mix(Mix(Mix(ps.m_hash, vs.m_hash), depthMask), compareMask);
+    const bool srgbWrite = m_rs[D3DRS_SRGBWRITEENABLE] != 0;
+    const uint64_t pfKey = Mix(Mix(Mix(Mix(ps.m_hash, vs.m_hash), depthMask), compareMask), srgbWrite);
     id<MTLFunction> pf;
     {
         auto it = dc->pixelFns.find(pfKey);
@@ -787,10 +789,11 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                 pv.provided = vi.varyings;
                 pv.depthSamplers = depthMask;
                 pv.compareSamplers = compareMask;
+                pv.srgbWrite = srgbWrite;
                 std::string psKey;
                 for (const Semantic &sm : pv.provided)
                     psKey += std::to_string(sm.usage) + "_" + std::to_string(sm.index) + ",";
-                psKey += "|" + std::to_string(depthMask) + "|" + std::to_string(compareMask);
+                psKey += "|" + std::to_string(depthMask) + "|" + std::to_string(compareMask) + (srgbWrite ? "|s" : "");
                 pf = CompileVariant(dc, ps, psKey, true, nullptr, &pv);
             }
             dc->pixelFns[pfKey] = pf;
@@ -803,7 +806,7 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
     }
 
     // the pass, then the pipeline for its formats
-    if (!BeginPass(m_rs[D3DRS_SRGBWRITEENABLE] != 0))
+    if (!BeginPass(false)) // sRGB writes are done in the pixel shader: no pass break when the state flips
         return D3D_OK;
     const bool blend = m_rs[D3DRS_ALPHABLENDENABLE] != 0;
     DWORD srcB = m_rs[D3DRS_SRCBLEND], dstB = m_rs[D3DRS_DESTBLEND];
@@ -1246,8 +1249,9 @@ void Device::FrameStats()
     if (++dc->statFrames < 300)
         return;
     const double secs = (now - dc->statStartNs) / 1e9;
-    Log("%.1f fps; per frame: %.2f ms CPU in draws, %.2f ms GPU; %zu pipelines, %zu layouts", dc->statFrames / secs,
-        dc->drawNs / 1e6 / dc->statFrames, dc->gpuNs.load() / 1e6 / dc->statFrames, dc->pipelines.size(), dc->layouts.size());
+    Log("%.1f fps; per frame: %.2f ms CPU in draws, %.1f render passes; %zu pipelines, %zu layouts", dc->statFrames / secs,
+        dc->drawNs / 1e6 / dc->statFrames, (double)dc->passes / dc->statFrames, dc->pipelines.size(), dc->layouts.size());
+    dc->passes = 0;
     dc->statFrames = 0;
     dc->statStartNs = now;
     dc->drawNs = 0;

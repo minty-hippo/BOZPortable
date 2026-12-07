@@ -554,6 +554,9 @@ class Translator
             return false;
         // alpha test (D3DRS_ALPHATESTENABLE), then the outputs
         s += "    if (du.alphaFunc != 8 && !AlphaPass(du.alphaFunc, oC0.w, du.alphaRef)) discard_fragment();\n";
+        if (v.srgbWrite)
+            for (int k = 0; k < 4; ++k)
+                s += Fmt("    oC%d.xyz = d3dSrgb(oC%d.xyz);\n", k, k);
         s += "    POut out;\n";
         for (int k = 0; k < 4; ++k)
             if (m_info.colorOutputs & (1u << k))
@@ -614,6 +617,7 @@ class Translator
                "static inline float4 d3dRcp(float4 x) { float r = x.x == 0.0 ? FLT_MAX : 1.0 / x.x; return float4(r); }\n"
                "static inline float4 d3dRsq(float4 x) { float a = abs(x.x); float r = a == 0.0 ? FLT_MAX : rsqrt(a); return float4(r); }\n"
                "static inline float4 d3dPow(float4 a, float4 b) { float x = abs(a.x); float r = x == 0.0 ? (b.x == 0.0 ? 1.0 : 0.0) : exp2(b.x * log2(x)); return float4(r); }\n"
+               "static inline float3 d3dSrgb(float3 c) { c = saturate(c); return select(1.055 * powr(c, 1.0 / 2.4) - 0.055, c * 12.92, c <= 0.0031308); }\n"
                "static inline float4 d3dNrm(float4 n) { float l = dot(n.xyz, n.xyz); return l > 0.0 ? n * rsqrt(l) : n; }\n"
                "static inline float4 d3dSinCos(float4 a) { return float4(cos(a.x), sin(a.x), 0.0, 0.0); }\n"
                "static inline float4 d3dLit(float4 s)\n"
