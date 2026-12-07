@@ -185,6 +185,12 @@ void Device::FrameEnd(id<MTLCommandBuffer> cb)
 void Device::FrameAdvance()
 {
     DrawCaches *dc = Caches(m_dc);
+    const uint64_t w0 = SDL_GetTicksNS();
+    struct Acc
+    {
+        uint64_t w0;
+        ~Acc() { g_waitFrameNs += SDL_GetTicksNS() - w0; }
+    } acc{ w0 };
     if (dispatch_semaphore_wait(dc->inFlight, dispatch_time(DISPATCH_TIME_NOW, 2000000000ll)))
     {
         Log("waiting for the GPU (a frame is not finishing)");
@@ -1249,8 +1255,15 @@ void Device::FrameStats()
     if (++dc->statFrames < 300)
         return;
     const double secs = (now - dc->statStartNs) / 1e9;
-    Log("%.1f fps; per frame: %.2f ms CPU in draws, %.1f render passes; %zu pipelines, %zu layouts", dc->statFrames / secs,
-        dc->drawNs / 1e6 / dc->statFrames, (double)dc->passes / dc->statFrames, dc->pipelines.size(), dc->layouts.size());
+    const double nf = (double)dc->statFrames;
+    Log("%.1f fps; per frame: %.2f ms CPU in draws, %.1f passes, %.1f read-backs (%.2f ms), waits: %.2f ms GPU frames, "
+        "%.2f ms drawable; %zu pipelines",
+        nf / secs, dc->drawNs / 1e6 / nf, dc->passes / nf, g_readbacks.load() / nf, g_waitReadbackNs.load() / 1e6 / nf,
+        g_waitFrameNs.load() / 1e6 / nf, g_waitDrawableNs.load() / 1e6 / nf, dc->pipelines.size());
+    g_readbacks = 0;
+    g_waitReadbackNs = 0;
+    g_waitFrameNs = 0;
+    g_waitDrawableNs = 0;
     dc->passes = 0;
     dc->statFrames = 0;
     dc->statStartNs = now;

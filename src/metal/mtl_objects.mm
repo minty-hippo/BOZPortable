@@ -291,7 +291,10 @@ void Surface::ReadBack()
         destinationBytesPerImage:(NSUInteger)pitch * rows];
     [blit endEncoding];
     [cb commit];
+    const uint64_t w0 = SDL_GetTicksNS();
     [cb waitUntilCompleted];
+    g_waitReadbackNs += SDL_GetTicksNS() - w0;
+    ++g_readbacks;
     memcpy(Cpu(), [buf contents], (size_t)pitch * rows);
 }
 

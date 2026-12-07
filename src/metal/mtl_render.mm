@@ -511,7 +511,9 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         if ((int)g_layer.drawableSize.width != w || (int)g_layer.drawableSize.height != h)
             g_layer.drawableSize = CGSizeMake(w, h);
         g_layer.displaySyncEnabled = m_pp.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE;
+        const uint64_t w0 = SDL_GetTicksNS();
         id<CAMetalDrawable> drawable = [g_layer nextDrawable];
+        g_waitDrawableNs += SDL_GetTicksNS() - w0;
         if (!drawable)
             return D3D_OK;
         // the gamma ramp (SetGammaRamp: the game's brightness) is applied here; an identity ramp skips it
