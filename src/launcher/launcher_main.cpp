@@ -6,6 +6,8 @@
 #include "launcher.h"
 #include "launcher_net.h"
 #include "launcher_update.h"
+#include <portable/bo1_import.h>
+#include <mutex>
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -151,11 +153,12 @@ enum class Screen
     Lobby,
     Profiles,
     Settings,
+    Files,
     Updates,
     Quit,
 };
-const char *const kScreenNames[] = { "PLAY", "LOBBY", "PROFILES", "SETTINGS", "UPDATES", "QUIT" };
-constexpr int kScreenCount = 6;
+const char *const kScreenNames[] = { "PLAY", "LOBBY", "PROFILES", "SETTINGS", "GAME FILES", "UPDATES", "QUIT" };
+constexpr int kScreenCount = 7;
 
 Store g_store;
 std::string g_exePath;
@@ -556,8 +559,16 @@ std::string QuoteArg(const std::string &a)
     return out + "\"";
 }
 
+extern bool g_haveCoreFiles;
 bool StartGame(const std::vector<std::string> &matchArgs)
 {
+    if (!g_haveCoreFiles)
+    {
+        SetStatus("Import the game files first (GAME FILES).", 8000);
+        g_screen = Screen::Files;
+        g_menuSel = (int)Screen::Files;
+        return false;
+    }
     std::string err;
     if (!g_store.WriteLaunchCfg(&err))
     {
@@ -1359,6 +1370,120 @@ void DrawUpdates()
     g_rowCount = r;
 }
 
+// ---- game files: check / import the retail Black Ops files (Steam install found automatically, or a folder picked)
+bool g_haveCoreFiles = true;
+std::vector<std::string> g_installs;
+std::mutex g_pickMx;
+std::string g_pickedFolder;
+bool g_pickPending = false, g_pickDone = false;
+
+void SDLCALL OnFolderPicked(void *, const char *const *files, int)
+{
+    std::lock_guard<std::mutex> lk(g_pickMx);
+    g_pickedFolder = files && files[0] ? files[0] : "";
+    g_pickDone = true;
+}
+
+void RescanFiles()
+{
+    g_haveCoreFiles = bo1import::HasCoreFiles(g_store.gameDir);
+    g_installs = bo1import::FindInstalls();
+    ScanMaps(g_store.gameDir);
+}
+
+void StartImport(const std::string &src)
+{
+    if (!bo1import::IsRetailFolder(src))
+    {
+        SetStatus("That folder doesn't have the Black Ops \"main\" and \"zone\" folders.", 8000);
+        return;
+    }
+    Log("import: from %s", src.c_str());
+    bo1import::Start(src, g_store.gameDir);
+}
+
+void DrawFiles()
+{
+    int r = 0;
+    // a folder chosen in the system dialog
+    {
+        std::lock_guard<std::mutex> lk(g_pickMx);
+        if (g_pickDone)
+        {
+            g_pickDone = false;
+            g_pickPending = false;
+            if (!g_pickedFolder.empty())
+                StartImport(g_pickedFolder);
+        }
+    }
+    const bo1import::Status st = bo1import::Get();
+    static bool s_wasRunning;
+    if (s_wasRunning && !st.running)
+    {
+        RescanFiles();
+        Log("import: %s %s", st.ok ? "done" : "failed", st.error.c_str());
+    }
+    s_wasRunning = st.running;
+
+    SectionTitle("GAME FILES");
+    ImGui::PushTextWrapPos(0);
+    if (g_haveCoreFiles)
+    {
+        int maps = 0;
+        for (const MapInfo &m : g_maps)
+            maps += m.installed;
+        ImGui::TextColored(kGold, "The game files are installed (%d of %d Zombies maps).", maps, kMapCount);
+    }
+    else
+        ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f),
+                           "The game needs the files from your copy of Call of Duty: Black Ops. Import them below.");
+    ImGui::TextColored(kDim, "Only the Zombies files are imported. On the same drive they are linked, not copied, so they "
+                             "take no extra space.");
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
+
+    if (st.running)
+    {
+        const float frac = st.totalBytes ? (float)((double)st.doneBytes / (double)st.totalBytes) : 0.0f;
+        ImGui::Text("Importing from %s", st.source.c_str());
+        ImGui::TextColored(kDim, "%d / %d files  (%.1f / %.1f GB)   %s", st.files, st.totalFiles,
+                           st.doneBytes / 1073741824.0, st.totalBytes / 1073741824.0, st.current.c_str());
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float w = ImGui::GetContentRegionAvail().x, h = 10.0f * g_scale;
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 25));
+        dl->AddRectFilled(p, ImVec2(p.x + w * frac, p.y + h), kBorder);
+        ImGui::Dummy(ImVec2(w, h + 6.0f * g_scale));
+        g_rowCount = 0;
+        return;
+    }
+    if (st.finished)
+    {
+        if (st.ok)
+            ImGui::TextColored(kGold, "Imported %d files from %s.", st.totalFiles, st.source.c_str());
+        else
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "Import failed: %s", st.error.c_str());
+    }
+    for (const std::string &inst : g_installs)
+    {
+        const std::string label = std::string(g_haveCoreFiles ? "Re-import from " : "Import from ") + inst;
+        if (ButtonRow(r++, label.c_str()))
+            StartImport(inst);
+    }
+    if (ButtonRow(r++, g_pickPending ? "Waiting for the folder dialog..." : "Choose Black Ops Folder...", !g_pickPending))
+    {
+        g_pickPending = true;
+        SDL_ShowOpenFolderDialog(OnFolderPicked, nullptr, g_window, nullptr, false);
+    }
+    if (ButtonRow(r++, "Check Again"))
+    {
+        RescanFiles();
+        SetStatus(g_haveCoreFiles ? "Game files found." : "Game files still missing.");
+    }
+    ImGui::TextColored(kDim, "Game folder: %s", g_store.gameDir.c_str());
+    g_rowCount = r;
+}
+
 void DrawQuit()
 {
     int r = 0;
@@ -1765,6 +1890,7 @@ void DrawFrame()
     case Screen::Lobby: DrawLobby(); break;
     case Screen::Profiles: DrawProfiles(); break;
     case Screen::Settings: DrawSettings(); break;
+    case Screen::Files: DrawFiles(); break;
     case Screen::Updates: DrawUpdates(); break;
     case Screen::Quit: DrawQuit(); break;
     }
@@ -2143,6 +2269,13 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     ScanMaps(gameDir);
     ScanDisplays();
     net::Init();
+    RescanFiles();
+    if (!g_haveCoreFiles)
+    {
+        g_screen = Screen::Files;
+        g_menuSel = (int)Screen::Files;
+        Log("game files missing: showing GAME FILES");
+    }
     update::Init(gameDir, exePath, g_store.GetGlobal("_repo", kDefaultRepo), [](const char *l) { Log("%s", l); });
     {
         const std::string last = g_store.GetGlobal("_lastmap", "zombie_theater");
@@ -2168,7 +2301,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     const Shot shots[] = { { Screen::Play, 0, "play" },          { Screen::Lobby, 0, "lobby" },
                            { Screen::Profiles, 0, "profiles" },  { Screen::Settings, 0, "settings_graphics" },
                            { Screen::Settings, 1, "settings_display" }, { Screen::Settings, 2, "settings_audio" },
-                           { Screen::Settings, 3, "settings_controls" }, { Screen::Updates, 0, "updates" } };
+                           { Screen::Settings, 3, "settings_controls" }, { Screen::Files, 0, "files" }, { Screen::Updates, 0, "updates" } };
     int shotIdx = g_selfTestLevel >= 4 ? 1000 : 0, shotFrames = 0;
     bool selfTestMatchStarted = false;
     Uint64 selfTestPhaseAt = 0;
@@ -2353,6 +2486,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     KillGame();
     net::Shutdown();
     update::Shutdown();
+    bo1import::Shutdown();
     {
         int w = 0, h = 0;
         SDL_GetWindowSize(g_window, &w, &h);

@@ -2643,10 +2643,8 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
             if ( char *slash = strrchr(gameDir, '\\') )
                 *slash = 0;
         }
-        extern bool BO1_FirstRunSetup(const char *gameDir);
-        if ( !BO1_FirstRunSetup(gameDir) )
-            return 0;
-        // BOZportable launcher: a plain start (no map / connect) opens the launcher; it runs the game as a child
+        // BOZportable launcher: a plain start (no map / connect) opens the launcher; it runs the game as a child and
+        // imports the game files itself (GAME FILES), so the first-run dialogs are only for direct game starts
         extern bool BO1_LauncherShouldRun(const char *commandLine);
         extern int BO1_LauncherMain(const char *exePath, const char *gameDir);
         if ( BO1_LauncherShouldRun(lpCmdLine) )
@@ -2655,6 +2653,9 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
             GetModuleFileNameA(nullptr, exePath, sizeof(exePath));
             return BO1_LauncherMain(exePath, gameDir);
         }
+        extern bool BO1_FirstRunSetup(const char *gameDir);
+        if ( !BO1_FirstRunSetup(gameDir) )
+            return 0;
     }
     Sys_StartHangWatch();
     g_allowMature = 1;

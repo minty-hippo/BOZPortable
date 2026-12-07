@@ -214,10 +214,7 @@ int main(int argc, char** argv) {
         if (gameDir.empty())
             if (const char *base = SDL_GetBasePath())
                 gameDir = base;
-        extern bool BO1_FirstRunSetup(const char *gameDir);
-        if (!BO1_FirstRunSetup(gameDir.c_str()))
-            return EXIT_SUCCESS;
-        // BOZportable launcher: a plain start (no map / connect) opens the launcher; it runs the game as a child
+        // BOZportable launcher (it imports the game files itself; the first-run dialogs are for direct game starts): a plain start (no map / connect) opens the launcher; it runs the game as a child
         std::string all;
         for (int i = 1; i < argc; ++i)
             all += std::string(i > 1 ? " " : "") + argv[i];
@@ -233,6 +230,9 @@ int main(int argc, char** argv) {
                 dir.pop_back();
             return BO1_LauncherMain(exePath, dir.c_str());
         }
+        extern bool BO1_FirstRunSetup(const char *gameDir);
+        if (!BO1_FirstRunSetup(gameDir.c_str()))
+            return EXIT_SUCCESS;
     }
 
     g_startTicks = SDL_GetTicks();

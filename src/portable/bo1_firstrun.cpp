@@ -358,3 +358,131 @@ bool BO1_FirstRunSetup(const char *gameDir)
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return result;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The launcher's "Game Files" screen: the same checks and import, run in the background with progress.
+#include "bo1_import.h"
+#include <mutex>
+#include <thread>
+
+namespace bo1import
+{
+bool HasCoreFiles(const std::string &dir)
+{
+    return ::HasCoreFiles(fs::path(dir));
+}
+
+std::vector<std::string> FindInstalls()
+{
+    std::vector<std::string> out;
+    for (const fs::path &p : CandidateInstalls())
+        out.push_back(p.string());
+    return out;
+}
+
+bool IsRetailFolder(const std::string &dir)
+{
+    return ::HasCoreFiles(fs::path(dir));
+}
+
+static std::mutex s_mx;
+static std::thread s_worker;
+static Status s_status;
+
+Status Get()
+{
+    std::lock_guard<std::mutex> lk(s_mx);
+    return s_status;
+}
+
+bool Busy()
+{
+    std::lock_guard<std::mutex> lk(s_mx);
+    return s_status.running;
+}
+
+void Start(const std::string &source, const std::string &dest)
+{
+    if (Busy())
+        return;
+    if (s_worker.joinable())
+        s_worker.join();
+    {
+        std::lock_guard<std::mutex> lk(s_mx);
+        s_status = Status();
+        s_status.running = true;
+        s_status.source = source;
+    }
+    s_worker = std::thread([source, dest] {
+        const std::vector<Job> jobs = PlanImport(fs::path(source));
+        uint64_t total = 0;
+        for (const Job &j : jobs)
+            total += j.size;
+        {
+            std::lock_guard<std::mutex> lk(s_mx);
+            s_status.totalFiles = (int)jobs.size();
+            s_status.totalBytes = total;
+        }
+        bool ok = !jobs.empty();
+        std::string err = jobs.empty() ? "No Black Ops files found in that folder." : "";
+        uint64_t done = 0;
+        std::error_code ec;
+        int linked = 0;
+        for (size_t i = 0; i < jobs.size() && ok; ++i)
+        {
+            const Job &j = jobs[i];
+            {
+                std::lock_guard<std::mutex> lk(s_mx);
+                s_status.current = j.rel.string();
+            }
+            const fs::path target = fs::path(dest) / j.rel;
+            fs::create_directories(target.parent_path(), ec);
+            // already there with the same size (a re-import): keep it
+            std::error_code e2;
+            if (fs::exists(target, e2) && fs::file_size(target, e2) == j.size && !e2)
+            {
+                done += j.size;
+            }
+            else
+            {
+                fs::remove(target, ec);
+                ec.clear();
+                fs::create_hard_link(j.src, target, ec); // same drive: instant, no extra space
+                if (!ec)
+                    ++linked;
+                else
+                {
+                    ec.clear();
+                    fs::copy_file(j.src, target, fs::copy_options::overwrite_existing, ec);
+                    if (ec)
+                    {
+                        err = j.rel.string() + ": " + ec.message();
+                        ok = false;
+                    }
+                }
+                done += j.size;
+            }
+            std::lock_guard<std::mutex> lk(s_mx);
+            s_status.files = (int)i + 1;
+            s_status.doneBytes = done;
+        }
+        if (ok && !::HasCoreFiles(fs::path(dest)))
+        {
+            ok = false;
+            err = "The import finished but the core files are still missing.";
+        }
+        std::lock_guard<std::mutex> lk(s_mx);
+        s_status.running = false;
+        s_status.finished = true;
+        s_status.ok = ok;
+        s_status.error = err;
+        s_status.linked = linked;
+    });
+}
+
+void Shutdown()
+{
+    if (s_worker.joinable())
+        s_worker.join();
+}
+} // namespace bo1import
