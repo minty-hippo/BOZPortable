@@ -14,6 +14,26 @@
 #include <ucontext.h>
 #endif
 
+#include <setjmp.h>
+
+// Faultable sections (BO1_TryFaultable): a SIGSEGV/SIGBUS inside one returns to it instead of killing the game.
+static thread_local sigjmp_buf *t_faultJmp;
+
+bool BO1_TryFaultable(void (*fn)())
+{
+    sigjmp_buf jb;
+    sigjmp_buf *prev = t_faultJmp;
+    if (sigsetjmp(jb, 1))
+    {
+        t_faultJmp = prev;
+        return false;
+    }
+    t_faultJmp = &jb;
+    fn();
+    t_faultJmp = prev;
+    return true;
+}
+
 namespace
 {
 int s_fd = -1;
@@ -45,6 +65,8 @@ void Frame(int i, void *addr)
 
 void OnCrash(int sig, siginfo_t *si, void *uctx)
 {
+    if ((sig == SIGSEGV || sig == SIGBUS) && t_faultJmp)
+        siglongjmp(*t_faultJmp, 1);
     s_fd = open("bo1_crash.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     char line[512];
     snprintf(line, sizeof(line), "\n[crash] signal %d (%s) at address %p\n", sig, strsignal(sig), si ? si->si_addr : nullptr);

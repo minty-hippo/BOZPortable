@@ -5089,6 +5089,19 @@ void DB_FreeUnusedResources()
                     Com_Printf(16, "[dbdiag] mark %s '%s' (zone %d)\n", asset->type == ASSET_TYPE_MENU ? "menu" : "menulist",
                                DB_GetXAssetName(asset), (int)BYTE1(asset[1].type));
                 varXAsset = asset;
+#if !defined(_WIN32)
+                // Returning to the front end, menus left from the map can hold stale pointers. Windows reads such
+                // garbage harmlessly (it lands in mapped memory); on macOS / Linux it can fault, so a fault while
+                // marking one menu skips that menu instead of ending the game.
+                if ( asset->type == ASSET_TYPE_MENULIST || asset->type == ASSET_TYPE_MENU )
+                {
+                    extern bool BO1_TryFaultable(void (*fn)());
+                    if ( !BO1_TryFaultable(Mark_XAsset) )
+                        Com_Printf(16, "DB_FreeUnusedResources: skipped %s '%s' (stale data)\n",
+                                   asset->type == ASSET_TYPE_MENU ? "menu" : "menu list", DB_GetXAssetName(asset));
+                    continue;
+                }
+#endif
                 Mark_XAsset();
             }
         }
