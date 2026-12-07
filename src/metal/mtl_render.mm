@@ -137,13 +137,15 @@ id<MTLCommandBuffer> Device::CurrentCommands()
     return m_cmd;
 }
 
-void Device::EndPass()
+void Device::EndPass(bool flushClears)
 {
     if (m_enc)
     {
         [m_enc endEncoding];
         m_enc = nil;
     }
+    if (flushClears && m_pend.any)
+        FlushPendingClears();
     if (m_cmd)
     {
         TrackGpu(m_cmd);
@@ -179,6 +181,41 @@ static MTLRenderPassDescriptor *PassFor(Surface *color, Surface *depth)
     return rp;
 }
 
+// pending clears that no pass picked up: encoded as clear-only passes
+void Device::FlushPendingClears()
+{
+    PendingClears p = m_pend;
+    m_pend = PendingClears();
+    if (!p.any)
+        return;
+    @autoreleasepool
+    {
+        for (int a = 0; a < 4; ++a)
+            if (p.color[a] && m_rt[a] && m_rt[a]->Tex())
+            {
+                MTLRenderPassDescriptor *rp = PassFor(m_rt[a], nullptr);
+                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                rp.colorAttachments[0].clearColor = MTLClearColorMake(p.rgba[a][0], p.rgba[a][1], p.rgba[a][2], p.rgba[a][3]);
+                [[CurrentCommands() renderCommandEncoderWithDescriptor:rp] endEncoding];
+            }
+        if ((p.depth || p.stencil) && m_depth && m_depth->Tex())
+        {
+            MTLRenderPassDescriptor *rp = PassFor(nullptr, m_depth);
+            if (p.depth)
+            {
+                rp.depthAttachment.loadAction = MTLLoadActionClear;
+                rp.depthAttachment.clearDepth = p.z;
+            }
+            if (p.stencil && rp.stencilAttachment.texture)
+            {
+                rp.stencilAttachment.loadAction = MTLLoadActionClear;
+                rp.stencilAttachment.clearStencil = p.s;
+            }
+            [[CurrentCommands() renderCommandEncoderWithDescriptor:rp] endEncoding];
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // clears (D3D9: clipped to the viewport, the scissor rect when enabled, and the rects given)
 void Device::ClearTargets(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
@@ -186,7 +223,7 @@ void Device::ClearTargets(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOL
     Surface *rt0 = m_rt[0];
     if (!rt0)
         return;
-    EndPass();
+    EndPass(false);
     ++m_clearsThisFrame;
     RECT area = { (LONG)m_vp.X, (LONG)m_vp.Y, (LONG)(m_vp.X + m_vp.Width), (LONG)(m_vp.Y + m_vp.Height) };
     if (m_rs[D3DRS_SCISSORTESTENABLE])
@@ -198,6 +235,45 @@ void Device::ClearTargets(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOL
     }
     area.right = std::min<LONG>(area.right, (LONG)rt0->m_w);
     area.bottom = std::min<LONG>(area.bottom, (LONG)rt0->m_h);
+    {
+        // a clear of whole targets: deferred into the next pass's load action
+        bool deferrable = !(count && rects) && area.left <= 0 && area.top <= 0 && area.right >= (LONG)rt0->m_w &&
+                          area.bottom >= (LONG)rt0->m_h;
+        if (deferrable && (flags & D3DCLEAR_TARGET))
+            for (int a = 0; a < 4 && deferrable; ++a)
+                if (m_rt[a] && m_rt[a]->Tex())
+                    deferrable = (m_rs[a == 0 ? D3DRS_COLORWRITEENABLE : D3DRS_COLORWRITEENABLE1 + a - 1] & 0xF) == 0xF &&
+                                 m_rt[a]->m_w == rt0->m_w && m_rt[a]->m_h == rt0->m_h;
+        if (deferrable && (flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL)) && m_depth && m_depth->Tex())
+            deferrable = m_depth->m_w == rt0->m_w && m_depth->m_h == rt0->m_h;
+        if (deferrable)
+        {
+            float rgba[4];
+            ColorOf(color, rgba);
+            if (flags & D3DCLEAR_TARGET)
+                for (int a = 0; a < 4; ++a)
+                    if (m_rt[a] && m_rt[a]->Tex())
+                    {
+                        m_pend.color[a] = true;
+                        memcpy(m_pend.rgba[a], rgba, sizeof(rgba));
+                        if (m_rt[a]->m_format == D3DFMT_X8R8G8B8 || m_rt[a]->m_format == D3DFMT_X8B8G8R8)
+                            m_pend.rgba[a][3] = 1.0f;
+                    }
+            if ((flags & D3DCLEAR_ZBUFFER) && m_depth)
+            {
+                m_pend.depth = true;
+                m_pend.z = z;
+            }
+            if ((flags & D3DCLEAR_STENCIL) && m_depth)
+            {
+                m_pend.stencil = true;
+                m_pend.s = stencil & 0xFF;
+            }
+            m_pend.any = true;
+            return;
+        }
+    }
+    FlushPendingClears();
     const DWORD n = (count && rects) ? count : 1;
     for (DWORD i = 0; i < n; ++i)
     {

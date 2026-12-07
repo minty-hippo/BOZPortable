@@ -457,6 +457,12 @@ bool Device::BeginPassInner(bool srgbWrite)
         rp.colorAttachments[a].level = s->m_level;
         rp.colorAttachments[a].slice = s->m_slice;
         rp.colorAttachments[a].loadAction = MTLLoadActionLoad;
+        if (m_pend.color[a])
+        {
+            rp.colorAttachments[a].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[a].clearColor =
+                MTLClearColorMake(m_pend.rgba[a][0], m_pend.rgba[a][1], m_pend.rgba[a][2], m_pend.rgba[a][3]);
+        }
         rp.colorAttachments[a].storeAction = MTLStoreActionStore;
         dc->passColor[a] = t.pixelFormat;
         dc->passD3DColor[a] = s->m_format;
@@ -470,13 +476,15 @@ bool Device::BeginPassInner(bool srgbWrite)
     {
         id<MTLTexture> t = m_depth->Tex();
         rp.depthAttachment.texture = t;
-        rp.depthAttachment.loadAction = MTLLoadActionLoad;
+        rp.depthAttachment.loadAction = m_pend.depth ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.clearDepth = m_pend.z;
         rp.depthAttachment.storeAction = MTLStoreActionStore;
         dc->passDepth = t.pixelFormat;
         if (t.pixelFormat == MTLPixelFormatDepth32Float_Stencil8)
         {
             rp.stencilAttachment.texture = t;
-            rp.stencilAttachment.loadAction = MTLLoadActionLoad;
+            rp.stencilAttachment.loadAction = m_pend.stencil ? MTLLoadActionClear : MTLLoadActionLoad;
+            rp.stencilAttachment.clearStencil = m_pend.s;
             rp.stencilAttachment.storeAction = MTLStoreActionStore;
             dc->passStencil = true;
         }
@@ -487,6 +495,7 @@ bool Device::BeginPassInner(bool srgbWrite)
         return false;
     if (dc->passColor[0] == MTLPixelFormatInvalid && dc->passDepth == MTLPixelFormatInvalid)
         return false;
+    m_pend = PendingClears(); // the pass's load actions did them
     rp.renderTargetWidth = w;
     rp.renderTargetHeight = h;
     dc->passW = w;

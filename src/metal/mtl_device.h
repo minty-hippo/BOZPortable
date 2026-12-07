@@ -145,7 +145,19 @@ class Device final : public IDirect3DDevice9
     void SetRenderTargetInternal(DWORD index, Surface *s);
 
     // rendering (mtl_render.mm)
-    void EndPass();
+    void EndPass(bool flushClears = true);
+    void FlushPendingClears();
+    // full-target clears wait to become the load action of the next pass on those targets (on Apple's tile-based
+    // GPUs a separate clear pass costs a full store + reload of every target)
+    struct PendingClears
+    {
+        bool any = false;
+        bool color[4] = {};
+        float rgba[4][4] = {};
+        bool depth = false, stencil = false;
+        float z = 1.0f;
+        uint32_t s = 0;
+    } m_pend;
     void ClearTargets(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil);
     void ClearSurface(Surface *s, const RECT *r, D3DCOLOR color);
     void BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &dr, bool linear);
