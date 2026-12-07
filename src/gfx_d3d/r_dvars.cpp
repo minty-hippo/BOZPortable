@@ -663,7 +663,13 @@ void __cdecl R_RegisterDvars()
 #else
     r_multiGpu = _Dvar_RegisterBool("r_multiGpu", 0, 1u, "Use multiple GPUs");
 #endif
+    #ifdef __APPLE__
+    // macOS (DXVK on MoltenVK): models drawn from the skinned-vertex cache come out invisible (zombies, view hands),
+    // the per-draw path is correct. Off until the cache upload is fixed there.
+    r_skinCache = _Dvar_RegisterBool("r_skinCache", 0, 0, "Enable cache for vertices of animated models");
+#else
     r_skinCache = _Dvar_RegisterBool("r_skinCache", 1, 0, "Enable cache for vertices of animated models");
+#endif
     r_fastSkin = _Dvar_RegisterBool("r_fastSkin", 0, 1u, "Enable fast model skinning");
     r_smc_enable = _Dvar_RegisterBool("r_smc_enable", 1, 0, "Enable static model cache");
     r_pretess = _Dvar_RegisterBool("r_pretess", 1, 0, "Batch surfaces to reduce primitive count");
