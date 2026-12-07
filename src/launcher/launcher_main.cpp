@@ -4,6 +4,7 @@
 // moves, A selects, B goes back, LB / RB switch tabs, and left / right change the selected setting. Dropdowns open as
 // lists; names are typed with an on-screen keyboard (or a real keyboard). The mouse works everywhere too.
 #include "launcher.h"
+#include "launcher_net.h"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -208,6 +209,7 @@ struct KeyboardPopup
     std::string title;
     std::string text;
     size_t maxLen = 24;
+    int caseMode = 0; // 0 names (capital at word starts), 1 upper case, 2 lower case
     int row = 0, col = 0;
     std::function<void(const std::string &)> onDone;
 };
@@ -520,8 +522,11 @@ void OpenSettingDropdown(const Setting &s)
     };
 }
 
-void OpenKeyboard(const std::string &title, const std::string &initial, std::function<void(const std::string &)> done)
+void OpenKeyboard(const std::string &title, const std::string &initial, std::function<void(const std::string &)> done,
+                  int caseMode = 0, size_t maxLen = 24)
 {
+    g_kbd.caseMode = caseMode;
+    g_kbd.maxLen = maxLen;
     g_kbd.open = true;
     g_kbd.title = title;
     g_kbd.text = initial;
@@ -567,7 +572,8 @@ bool StartGame(const std::vector<std::string> &matchArgs)
         line += (line.empty() ? "" : " ") + QuoteArg(a);
     Log("starting game: %s %s", g_exePath.c_str(), line.c_str());
 #if defined(_WIN32)
-    std::string cmd = QuoteArg(g_exePath) + " " + line;
+    // "allowdupe" first: a second copy of the game (a lobby member on the same PC) skips the single-instance check
+    std::string cmd = QuoteArg(g_exePath) + " allowdupe " + line;
     STARTUPINFOA si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
@@ -599,6 +605,34 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     g_childStarted = SDL_GetTicks();
     SDL_HideWindow(g_window);
     return true;
+}
+
+// a second launcher (self-test of the lobby); not waited for
+void SpawnHelper(const std::vector<std::string> &extra)
+{
+    std::vector<std::string> args = { "+set", "fs_b", g_store.gameDir, "+set", "fs_h", g_store.gameDir };
+    args.insert(args.end(), extra.begin(), extra.end());
+#if defined(_WIN32)
+    std::string cmd = QuoteArg(g_exePath);
+    for (const std::string &a : args)
+        cmd += " " + QuoteArg(a);
+    STARTUPINFOA si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessA(g_exePath.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_store.gameDir.c_str(), &si, &pi))
+    {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+#else
+    std::vector<char *> argv;
+    argv.push_back((char *)g_exePath.c_str());
+    for (std::string &a : args)
+        argv.push_back(a.data());
+    argv.push_back(nullptr);
+    pid_t pid = 0;
+    posix_spawn(&pid, g_exePath.c_str(), nullptr, nullptr, argv.data(), environ);
+#endif
 }
 
 // returns true once the game has exited
@@ -652,6 +686,7 @@ void KillGame()
 void OnGameExited(int code)
 {
     Log("game exited (code %d) after %.0f s", code, (double)(SDL_GetTicks() - g_childStarted) / 1000.0);
+    net::GameExited();
     g_store.ReadBackGameConfig();
     g_store.Save();
     ScanDisplays();
@@ -669,6 +704,30 @@ int JoinedCount()
     return n;
 }
 
+const char *MapLabel(const std::string &ff);
+
+// controllers of the local players (by SDL device path) and the names of players 2..4
+void AddLocalPlayerArgs(std::vector<std::string> &args, int players)
+{
+    std::string padPaths;
+    for (int i = 0; i < players; ++i)
+    {
+        const SDL_JoystickID id = i == 0 ? g_lastPad : g_joined[i];
+        const PadState *p = FindPad(id);
+        const char *path = p ? SDL_GetGamepadPath(p->pad) : nullptr;
+        padPaths += (i ? "|" : "") + std::string(path ? path : "");
+    }
+    args.insert(args.end(), { "+set", "bo1_splitplayers", std::to_string(players), "+set", "bo1_lobbyplayers",
+                              std::to_string(players), "+set", "bo1_padpaths", padPaths });
+    for (int i = 1; i < players; ++i)
+    {
+        const int pi = g_slotProfile[i];
+        const std::string name = pi >= 0 && pi < (int)g_store.profiles.size() ? g_store.profiles[pi].name
+                                                                             : "Player " + std::to_string(i + 1);
+        args.insert(args.end(), { "+set", "bo1_splitname" + std::to_string(i + 1), name });
+    }
+}
+
 void StartMatch()
 {
     const MapInfo &m = g_maps[g_mapIdx];
@@ -680,28 +739,38 @@ void StartMatch()
     const int players = JoinedCount();
     const int bots = std::clamp(g_bots, 0, 4 - players);
     const int maxClients = std::clamp(players + bots, 1, 4);
-    std::string padPaths;
-    for (int i = 0; i < players; ++i)
-    {
-        const SDL_JoystickID id = i == 0 ? g_lastPad : g_joined[i];
-        const PadState *p = FindPad(id);
-        const char *path = p ? SDL_GetGamepadPath(p->pad) : nullptr;
-        padPaths += (i ? "|" : "") + std::string(path ? path : "");
-    }
     std::vector<std::string> args = { "+set", "zombiemode", "1", "+set", "onlinegame", "0", "+set", "systemlink", "0",
-                                      "+set", "bo1_splitplayers", std::to_string(players), "+set", "bo1_lobbyplayers",
-                                      std::to_string(players), "+set", "sv_maxclients", std::to_string(maxClients),
-                                      "+set", "bo1_coop_bots", std::to_string(bots), "+set", "bo1_padpaths", padPaths };
-    for (int i = 1; i < players; ++i)
-    {
-        const int pi = g_slotProfile[i];
-        const std::string name = pi >= 0 && pi < (int)g_store.profiles.size() ? g_store.profiles[pi].name
-                                                                             : "Player " + std::to_string(i + 1);
-        args.insert(args.end(), { "+set", "bo1_splitname" + std::to_string(i + 1), name });
-    }
+                                      "+set", "sv_maxclients", std::to_string(maxClients), "+set", "bo1_coop_bots",
+                                      std::to_string(bots) };
+    AddLocalPlayerArgs(args, players);
     args.insert(args.end(), { "+map", m.ff });
     if (StartGame(args))
         SetStatus(std::string("Starting ") + m.label + "...");
+}
+
+// a lobby match: the host runs a listen server on 127.0.0.1 (the launchers carry the traffic); clients connect to
+// their launcher's tunnel port
+void StartLobbyGame(const net::StartOrder &o)
+{
+    const int players = JoinedCount();
+    std::vector<std::string> args = { "+set", "zombiemode", "1", "+set", "onlinegame", "0", "+set", "systemlink", "1",
+                                      "+set", "net_ip", "127.0.0.1", "+set", "bo1_voiceport", std::to_string(o.voicePort),
+                                      "+set", "bo1_ptt", g_store.Get("_pttbutton") };
+    AddLocalPlayerArgs(args, players);
+    if (o.host)
+    {
+        const int maxClients = std::clamp(o.totalPlayers + o.bots, 1, 4);
+        args.insert(args.end(), { "+set", "net_port", std::to_string(o.gamePort), "+set", "sv_maxclients",
+                                  std::to_string(maxClients), "+set", "bo1_coop_bots", std::to_string(o.bots), "+map",
+                                  o.map });
+    }
+    else
+        args.insert(args.end(), { "+set", "net_port", "3090", "+set", "bo1_launcherconnect", "1", "+connect",
+                                  "127.0.0.1:" + std::to_string(o.proxyPort) });
+    if (StartGame(args))
+        SetStatus(o.host ? std::string("Starting ") + MapLabel(o.map) + "..." : "Joining the match...");
+    else
+        net::GameExited();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -910,18 +979,214 @@ void DrawPlay()
     g_rowCount = r;
 }
 
+const char *MapLabel(const std::string &ff)
+{
+    for (const MapInfo &m : g_maps)
+        if (ff == m.ff)
+            return m.label;
+    return ff.c_str();
+}
+
+std::string BrokerText()
+{
+    std::string b = g_store.GetGlobal("_broker", "");
+    if (b.empty())
+        if (const char *h = getenv("BO1Z_BROKER_HOST"))
+        {
+            b = h;
+            if (const char *p = getenv("BO1Z_BROKER_PORT"))
+                b += std::string(":") + p;
+        }
+    return b;
+}
+
+std::string PttLabel()
+{
+    const Setting *s = FindSetting("_pttbutton");
+    const int i = s ? ComboIndex(*s, g_store.Get("_pttbutton")) : -1;
+    return s && i >= 0 ? s->labels[i] : "View / Back";
+}
+
+Uint64 g_lastLanScan;
+
 void DrawLobby()
 {
     int r = 0;
-    SectionTitle("ONLINE / LAN LOBBY");
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextColored(kDim, "Host a lobby, invite friends with a room code or over LAN, talk with voice chat and ready "
-                             "up before the host starts the match. This part of the launcher is next on the list.");
-    ImGui::PopTextWrapPos();
-    ImGui::Dummy(ImVec2(0, 8.0f * g_scale));
-    ButtonRow(r++, "Host Lobby", false);
-    ButtonRow(r++, "Join with Room Code", false);
-    ButtonRow(r++, "Find LAN Games", false);
+    const net::View v = net::GetView();
+    const bool inLobby = v.phase == net::Phase::Lobby || v.phase == net::Phase::Starting || v.phase == net::Phase::InGame;
+    if (!inLobby && v.phase != net::Phase::Connecting)
+    {
+        SectionTitle("ONLINE / LAN LOBBY");
+        if (v.phase == net::Phase::Failed && !v.error.empty())
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", v.error.c_str());
+        const bool broker = !BrokerText().empty();
+        if (ButtonRow(r++, "Host Online Lobby (Room Code)", broker))
+            net::HostLobby(true, g_maps[g_mapIdx].ff, g_bots);
+        if (ButtonRow(r++, "Host LAN Lobby"))
+            net::HostLobby(false, g_maps[g_mapIdx].ff, g_bots);
+        if (ButtonRow(r++, "Join with Room Code", broker))
+            OpenKeyboard("Room code", "", [](const std::string &t) { net::JoinByCode(t); }, 1, 6);
+        {
+            const std::string b = BrokerText();
+            if (Row(r++, "Room-Code Server", b.empty() ? "Not set" : b.c_str(), true,
+                    "The rendezvous server (rendezvous.py) used for room codes, as host:port. LAN needs none."))
+                OpenKeyboard("Room-code server (host:port)", b, [](const std::string &t) {
+                    g_store.SetGlobal("_broker", t);
+                    g_store.Save();
+                    net::SetBroker(t);
+                }, 2, 64);
+        }
+        SectionTitle("LAN GAMES");
+        if (SDL_GetTicks() - g_lastLanScan > 2000)
+        {
+            g_lastLanScan = SDL_GetTicks();
+            net::ScanLan();
+        }
+        if (v.lan.empty())
+            ImGui::TextColored(kDim, "Looking for lobbies on your network...");
+        for (const net::LanHost &h : v.lan)
+        {
+            const std::string label = h.name + "   " + MapLabel(h.map);
+            const std::string val = std::to_string(h.players) + " / " + std::to_string(h.maxPlayers);
+            if (Row(r++, label.c_str(), val.c_str()))
+                net::JoinLan(h.address);
+        }
+        g_rowCount = r;
+        return;
+    }
+    if (v.phase == net::Phase::Connecting)
+    {
+        SectionTitle("JOINING");
+        ImGui::TextColored(kText, "Connecting to %s ...", v.online ? v.code.c_str() : "the LAN host");
+        ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
+        if (ButtonRow(r++, "Cancel"))
+            net::Leave();
+        g_rowCount = r;
+        return;
+    }
+
+    // in a lobby
+    {
+        ImGui::PushFont(g_fontHead, ImGui::GetStyle().FontSizeBase * 1.6f);
+        if (v.online)
+            ImGui::TextColored(kGold, "ROOM CODE  %s", v.code.c_str());
+        else
+            ImGui::TextColored(kGold, "LAN LOBBY");
+        ImGui::PopFont();
+        const char *phase = v.phase == net::Phase::Starting ? "The host's game is loading..."
+                            : v.phase == net::Phase::InGame ? "Match in progress"
+                                                            : (v.isHost ? "Waiting for players to ready up" : "Waiting for the host");
+        ImGui::TextColored(kDim, "%s   |   %s   |   %d / 4 players", phase, v.transport.c_str(), v.totalPlayers);
+    }
+    const bool host = v.isHost;
+    const bool lobbyPhase = v.phase == net::Phase::Lobby;
+    {
+        const bool sel = g_inContent && g_rowSel == r;
+        if (Row(r, "Map", MapLabel(v.map), host && lobbyPhase) && host)
+        {
+            g_list.open = true;
+            g_list.title = "Map";
+            g_list.items.clear();
+            for (const MapInfo &mm : g_maps)
+                g_list.items.push_back(std::string(mm.label) + (mm.installed ? "" : "  (not installed)"));
+            g_list.sel = g_mapIdx;
+            g_list.onPick = [](int i) {
+                g_mapIdx = i;
+                net::SetMap(g_maps[i].ff);
+            };
+        }
+        if (sel && host && lobbyPhase && (g_act.left || g_act.right))
+        {
+            for (int t = 0; t < kMapCount; ++t)
+            {
+                g_mapIdx = (g_mapIdx + (g_act.right ? 1 : -1) + kMapCount) % kMapCount;
+                if (g_maps[g_mapIdx].installed)
+                    break;
+            }
+            net::SetMap(g_maps[g_mapIdx].ff);
+        }
+        ++r;
+    }
+    {
+        const int maxBots = std::max(0, 4 - v.totalPlayers);
+        const bool sel = g_inContent && g_rowSel == r;
+        const std::string val = std::to_string(v.bots);
+        if ((Row(r, "Co-op Bots", val.c_str(), host && lobbyPhase && maxBots > 0) || (sel && g_act.right)) && host)
+            net::SetBots(v.bots >= maxBots ? 0 : v.bots + 1);
+        else if (sel && g_act.left && host)
+            net::SetBots(v.bots <= 0 ? maxBots : v.bots - 1);
+        ++r;
+    }
+    SectionTitle("PLAYERS");
+    bool allReady = true;
+    for (const net::Member &m : v.members)
+    {
+        if (!m.host && !m.ready)
+            allReady = false;
+        std::string label = m.name;
+        if (m.localPlayers > 1)
+            label += "  (+" + std::to_string(m.localPlayers - 1) + " splitscreen)";
+        if (m.host)
+            label += "   [HOST]";
+        if (m.you)
+            label += "   (you)";
+        std::string val;
+        if (m.talking)
+            val += "((( talking )))   ";
+        if (m.muted)
+            val += "MUTED   ";
+        if (!m.host)
+            val += m.ready ? "READY" : "not ready";
+        if (m.pingMs >= 0 && !m.you && !m.host)
+            val += "   " + std::to_string(m.pingMs) + " ms";
+        if (Row(r++, label.c_str(), val.c_str(), !m.you) && !m.you)
+            net::SetMuted(m.id, !m.muted);
+    }
+    ImGui::TextColored(kDim, "Select a player to mute or unmute them.");
+    ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
+    if (host)
+    {
+        const std::string label = allReady ? ">>  START MATCH" : ">>  START MATCH  (not everyone is ready)";
+        if (ButtonRow(r++, label.c_str(), lobbyPhase))
+        {
+            if (!g_maps[g_mapIdx].installed)
+                SetStatus("That map is not installed.");
+            else
+                net::StartMatch();
+        }
+    }
+    else
+    {
+        bool me = false;
+        for (const net::Member &m : v.members)
+            if (m.you)
+                me = m.ready;
+        if (Row(r++, "Ready", me ? "Yes" : "No", lobbyPhase))
+            net::SetReady(!me);
+    }
+    {
+        // voice
+        const std::string mode = g_store.Get("_voicemode");
+        std::string val = mode == "off" ? "Off" : mode == "open" ? "Open Mic" : "Push to Talk: " + PttLabel();
+        if (!v.hasMic && mode != "off")
+            val = "No microphone found";
+        if (Row(r++, "Voice Chat", val.c_str()))
+        {
+            const Setting *s = FindSetting("_voicemode");
+            if (s)
+                OpenSettingDropdown(*s);
+        }
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        const float x0 = mn.x + (mx.x - mn.x) * 0.25f, x1 = mn.x + (mx.x - mn.x) * 0.5f;
+        const float lvl = std::clamp(std::sqrt(v.micLevel) * 3.0f, 0.0f, 1.0f);
+        const float y = (mn.y + mx.y) * 0.5f - 3.0f * g_scale;
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + 6.0f * g_scale), IM_COL32(255, 255, 255, 25));
+        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * lvl, y + 6.0f * g_scale),
+                          v.micTalking ? IM_COL32(90, 220, 90, 230) : IM_COL32(150, 150, 150, 160));
+    }
+    if (ButtonRow(r++, host ? "Close Lobby" : "Leave Lobby"))
+        OpenConfirm(host ? "Close the lobby for everyone?" : "Leave the lobby?", [] { net::Leave(); });
     g_rowCount = r;
 }
 
@@ -1121,7 +1386,7 @@ void DrawListPopup()
         g_list.open = false;
 }
 
-const char *const kKeyRows[] = { "1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM_. " };
+const char *const kKeyRows[] = { "1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM_.:" };
 
 void DrawKeyboardPopup()
 {
@@ -1212,9 +1477,7 @@ void DrawKeyboardPopup()
             {
                 kx = gx + c * (key + gap);
                 kw = key;
-                label = std::string(1, kKeyRows[rr][c] == ' ' ? '_' : kKeyRows[rr][c]);
-                if (kKeyRows[rr][c] == ' ')
-                    label = "'";
+                label = std::string(1, kKeyRows[rr][c]);
             }
             const float ky = gy + rr * (key + gap);
             ImGui::SetCursorScreenPos(ImVec2(kx, ky));
@@ -1245,7 +1508,8 @@ void DrawKeyboardPopup()
                 else
                 {
                     const char ch = kKeyRows[rr][c];
-                    type(ch == ' ' ? '\'' : (char)(g_kbd.text.empty() || g_kbd.text.back() == ' ' ? ch : tolower(ch)));
+                    const bool wordStart = g_kbd.text.empty() || g_kbd.text.back() == ' ';
+                    type(g_kbd.caseMode == 1 ? ch : g_kbd.caseMode == 2 ? (char)tolower(ch) : wordStart ? ch : (char)tolower(ch));
                 }
             }
         }
@@ -1621,7 +1885,7 @@ void HandleEvent(const SDL_Event &e)
         if (g_kbd.open && e.text.text)
             for (const char *c = e.text.text; *c; ++c)
                 if ((unsigned char)*c >= 32 && (unsigned char)*c < 127 && g_kbd.text.size() < g_kbd.maxLen)
-                    g_kbd.text += *c;
+                    g_kbd.text += g_kbd.caseMode == 1 ? (char)toupper((unsigned char)*c) : *c;
         break;
     default:
         break;
@@ -1691,6 +1955,72 @@ std::string ReadFirstLine(const fs::path &p)
 }
 } // namespace
 
+namespace bo1l::net
+{
+void LogLine(const char *line)
+{
+    Log("%s", line);
+}
+} // namespace bo1l::net
+
+namespace
+{
+// push settings that the lobby thread needs when they change; poll push-to-talk
+void SyncNet()
+{
+    static std::string s_name, s_voice, s_broker;
+    static int s_players = -1;
+    const std::string name = g_store.Active().name;
+    const int players = JoinedCount();
+    if (name != s_name || players != s_players)
+    {
+        s_name = name;
+        s_players = players;
+        net::SetIdentity(name, players);
+    }
+    const std::string voice = g_store.Get("_voicemode") + "|" + g_store.Get("_voicevolume") + "|" + g_store.Get("_micthreshold");
+    if (voice != s_voice)
+    {
+        s_voice = voice;
+        const std::string m = g_store.Get("_voicemode");
+        net::SetVoice(m == "off" ? voice::Mode::Off : m == "open" ? voice::Mode::OpenMic : voice::Mode::PushToTalk,
+                      (float)atof(g_store.Get("_voicevolume").c_str()), (float)atof(g_store.Get("_micthreshold").c_str()));
+    }
+    const std::string broker = BrokerText();
+    if (broker != s_broker)
+    {
+        s_broker = broker;
+        net::SetBroker(broker);
+    }
+    // push-to-talk while the launcher has focus (the game reports it during a match)
+    static bool s_ptt;
+    bool ptt = false;
+    if (!g_childRunning && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS) && !g_kbd.open)
+    {
+        const std::string b = g_store.Get("_pttbutton");
+        if (b == "v" || b == "caps")
+        {
+            const bool *keys = SDL_GetKeyboardState(nullptr);
+            ptt = keys[b == "v" ? SDL_SCANCODE_V : SDL_SCANCODE_CAPSLOCK];
+        }
+        else if (b == "mouse4")
+            ptt = (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_X1MASK) != 0;
+        else if (const PadState *p = FindPad(g_lastPad))
+        {
+            const SDL_GamepadButton btn = b == "dpad_down" ? SDL_GAMEPAD_BUTTON_DPAD_DOWN
+                                          : b == "l3"      ? SDL_GAMEPAD_BUTTON_LEFT_STICK
+                                                           : SDL_GAMEPAD_BUTTON_BACK;
+            ptt = SDL_GetGamepadButton(p->pad, btn);
+        }
+    }
+    if (ptt != s_ptt)
+    {
+        s_ptt = ptt;
+        net::SetPushToTalk(ptt);
+    }
+}
+} // namespace
+
 // ---------------------------------------------------------------------------------------------------------------------
 bool BO1_LauncherShouldRun(const char *cmd)
 {
@@ -1724,11 +2054,14 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     g_store.Load(gameDir);
     std::error_code ec;
     fs::create_directories(g_store.launcherDir, ec);
-    g_log = fopen((fs::path(g_store.launcherDir) / "launcher.log").string().c_str(), "w");
+    g_log = fopen((fs::path(g_store.launcherDir) / (g_selfTestLevel == 4 ? "launcher_selftest_join.log" : "launcher.log"))
+                      .string()
+                      .c_str(),
+                  "w");
     Log("BOZportable launcher: game folder %s, exe %s%s", gameDir, exePath, g_selfTest ? " (self-test)" : "");
     g_sourceCommit = ReadFirstLine(fs::path(gameDir) / "SOURCE_COMMIT");
 
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS))
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS | SDL_INIT_AUDIO))
     {
         Log("SDL_Init failed: %s", SDL_GetError());
         return 1;
@@ -1763,6 +2096,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
 
     ScanMaps(gameDir);
     ScanDisplays();
+    net::Init();
     {
         const std::string last = g_store.GetGlobal("_lastmap", "zombie_theater");
         for (int i = 0; i < kMapCount; ++i)
@@ -1788,8 +2122,10 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                            { Screen::Profiles, 0, "profiles" },  { Screen::Settings, 0, "settings_graphics" },
                            { Screen::Settings, 1, "settings_display" }, { Screen::Settings, 2, "settings_audio" },
                            { Screen::Settings, 3, "settings_controls" }, { Screen::Updates, 0, "updates" } };
-    int shotIdx = 0, shotFrames = 0;
+    int shotIdx = g_selfTestLevel == 4 ? 1000 : 0, shotFrames = 0;
     bool selfTestMatchStarted = false;
+    Uint64 selfTestPhaseAt = 0;
+    bool selfTestJoined = false;
 
     while (g_running)
     {
@@ -1805,6 +2141,12 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                     HandleEvent(e);
             } while (SDL_PollEvent(&e));
         }
+        SyncNet();
+        {
+            net::StartOrder order;
+            if (!g_childRunning && net::TakeStartOrder(&order))
+                StartLobbyGame(order);
+        }
         int code = 0;
         if (PollGame(&code))
         {
@@ -1815,9 +2157,10 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         if (g_childRunning)
         {
             g_act = Actions{};
-            if (g_selfTest && SDL_GetTicks() - g_childStarted > 45000)
+            const Uint64 limit = g_selfTestLevel >= 3 ? 75000 : 45000;
+            if (g_selfTest && SDL_GetTicks() - g_childStarted > limit)
             {
-                Log("selftest: stopping the game after 45 s");
+                Log("selftest: stopping the game after %d s", (int)(limit / 1000));
                 KillGame();
                 g_running = false;
             }
@@ -1859,6 +2202,70 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                     ++shotIdx;
                 }
             }
+            else if (g_selfTestLevel == 3)
+            {
+                // lobby test, host side: host a LAN lobby, start a second launcher that joins it, start when it is
+                // ready; both games then play through the launchers' tunnel
+                const net::View v = net::GetView();
+                g_screen = Screen::Lobby;
+                g_menuSel = (int)g_screen;
+                if (!selfTestPhaseAt)
+                {
+                    selfTestPhaseAt = SDL_GetTicks();
+                    Log("selftest: hosting a LAN lobby and starting a joining launcher");
+                    net::HostLobby(false, "zombie_theater", 0);
+                    SpawnHelper({ "+set", "bo1_launcher_selftest", "4" });
+                }
+                bool ready = false;
+                for (const net::Member &m : v.members)
+                    ready |= !m.host && m.ready;
+                if (ready && !selfTestMatchStarted && v.phase == net::Phase::Lobby)
+                {
+                    selfTestMatchStarted = true;
+                    SaveScreenshot("lobby_host");
+                    Log("selftest: member ready; starting the match");
+                    net::StartMatch();
+                }
+                if (!selfTestMatchStarted && SDL_GetTicks() - selfTestPhaseAt > 60000)
+                {
+                    Log("selftest: nobody joined within 60 s");
+                    g_running = false;
+                }
+                if (selfTestMatchStarted && !g_childRunning && SDL_GetTicks() - selfTestPhaseAt > 200000)
+                    g_running = false;
+            }
+            else if (g_selfTestLevel == 4)
+            {
+                // lobby test, joining side
+                const net::View v = net::GetView();
+                g_screen = Screen::Lobby;
+                g_menuSel = (int)g_screen;
+                if (!selfTestPhaseAt)
+                    selfTestPhaseAt = SDL_GetTicks();
+                if (!selfTestJoined && !v.lan.empty())
+                {
+                    selfTestJoined = true;
+                    Log("selftest: joining %s at %s", v.lan[0].name.c_str(), v.lan[0].address.c_str());
+                    net::JoinLan(v.lan[0].address);
+                }
+                if (v.phase == net::Phase::Lobby && !selfTestMatchStarted)
+                {
+                    bool meReady = false;
+                    for (const net::Member &m : v.members)
+                        meReady |= m.you && m.ready;
+                    if (!meReady)
+                        net::SetReady(true);
+                }
+                if (v.phase == net::Phase::InGame)
+                    selfTestMatchStarted = true;
+                if (v.phase == net::Phase::Failed)
+                {
+                    Log("selftest: join failed: %s", v.error.c_str());
+                    g_running = false;
+                }
+                if (SDL_GetTicks() - selfTestPhaseAt > 150000)
+                    g_running = false;
+            }
             else if (g_selfTestLevel >= 2 && !selfTestMatchStarted)
             {
                 selfTestMatchStarted = true;
@@ -1869,11 +2276,15 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
             }
             else if (g_selfTestLevel < 2)
                 g_running = false;
+            if (g_selfTestLevel >= 3 && selfTestMatchStarted && !g_childRunning && g_childStarted &&
+                SDL_GetTicks() - g_childStarted > 20000)
+                g_running = false;
         }
         SDL_RenderPresent(g_renderer);
     }
 
     KillGame();
+    net::Shutdown();
     {
         int w = 0, h = 0;
         SDL_GetWindowSize(g_window, &w, &h);

@@ -1,0 +1,127 @@
+// BOZportable launcher: lobby networking and voice chat.
+//
+// The launchers talk to each other (LAN discovery, or a room code through the rendezvous server with NAT punching and
+// relay fallback) and form a lobby: members, ready flags, voice. When the host starts, every launcher runs its game;
+// the games talk through the launchers (a local UDP tunnel), so the same path that carries the lobby and voice
+// carries the match, on LAN or online, and no game process needs to know about NAT.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace bo1l
+{
+namespace voice
+{
+enum class Mode
+{
+    Off,
+    PushToTalk,
+    OpenMic,
+};
+enum class Codec : uint8_t
+{
+    Opus = 1,
+    MuLaw = 2,
+};
+bool Init();
+void Shutdown();
+void Configure(Mode mode, float volume, float threshold);
+float MicLevel();
+bool HasMic();
+// reads the microphone; fills encoded 20 ms frames to send (when transmitting)
+bool Capture(bool pttDown, std::vector<std::vector<uint8_t>> &out, Codec *codec, bool *transmitting);
+void Play(int talker, Codec codec, const uint8_t *data, int len);
+void DropTalker(int talker);
+} // namespace voice
+
+namespace net
+{
+enum class Phase
+{
+    Idle,       // not in a lobby
+    Connecting, // looking up a room code / punching / waiting for the host's welcome
+    Lobby,      // in the lobby
+    Starting,   // host: its game is loading
+    InGame,     // the match is running
+    Failed,     // could not join (see error)
+};
+
+struct Member
+{
+    int id = 0;
+    std::string name;
+    bool ready = false;
+    bool talking = false;
+    bool muted = false; // muted by me
+    bool host = false;
+    bool you = false;
+    int localPlayers = 1;
+    int pingMs = -1;
+};
+
+struct LanHost
+{
+    std::string name, map, code, address; // address "ip:port"
+    int players = 0, maxPlayers = 4;
+};
+
+struct View
+{
+    Phase phase = Phase::Idle;
+    bool isHost = false;
+    bool online = false;
+    std::string code;      // room code (online) or "LAN"
+    std::string error;
+    std::string map;       // map fastfile
+    int bots = 0;
+    std::vector<Member> members;
+    std::vector<LanHost> lan;
+    std::string transport; // "direct", "relay", "LAN"
+    bool micTalking = false;
+    float micLevel = 0;
+    bool hasMic = false;
+    int totalPlayers = 0;
+};
+
+// the game to run, handed to the UI when the match starts (host: as soon as Start is pressed; clients: once the
+// host's game is up)
+struct StartOrder
+{
+    bool host = false;
+    std::string map;
+    int bots = 0;
+    int totalPlayers = 1;
+    int gamePort = 0;  // host: the port its game listens on (127.0.0.1)
+    int proxyPort = 0; // client: connect the game to 127.0.0.1:proxyPort
+    int voicePort = 0; // the game reports push-to-talk here
+};
+
+void Init();
+void Shutdown();
+void LogLine(const char *line);
+
+void SetIdentity(const std::string &name, int localPlayers);
+void SetBroker(const std::string &hostPort); // "host:port" or empty
+bool HasBroker();
+void SetVoice(voice::Mode mode, float volume, float threshold);
+void SetPushToTalk(bool down); // from the launcher's own input (lobby)
+
+void HostLobby(bool online, const std::string &map, int bots);
+void JoinByCode(const std::string &code);
+void JoinLan(const std::string &address);
+void Leave();
+void ScanLan();
+
+void SetReady(bool ready);
+void SetMap(const std::string &map); // host
+void SetBots(int bots);              // host
+void SetMuted(int memberId, bool muted);
+void StartMatch();                   // host
+void GameExited();                   // our game process has ended
+
+View GetView();
+bool TakeStartOrder(StartOrder *out);
+} // namespace net
+} // namespace bo1l

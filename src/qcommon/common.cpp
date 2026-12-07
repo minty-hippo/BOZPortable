@@ -3150,6 +3150,13 @@ bool g_bo1SkipToZombiesMenu = true;
 static void Com_LoadFrontEnd_SP()
 {
     g_bo1SkipToZombiesMenu = true;
+    // BOZportable launcher: a game started to join a lobby match connects straight away; loading the front end (a
+    // local server) would cancel that connection
+    if ( BO1_DvarOn("bo1_launcherconnect") )
+    {
+        Com_Printf(16, "Com_LoadFrontEnd: skipped (launcher match client)\n");
+        return;
+    }
     if ( sv_mapname && com_sv_running->current.enabled && Com_IsSPFrontEndLevel(sv_mapname->current.string) )
         return;
 

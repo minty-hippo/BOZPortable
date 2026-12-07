@@ -1,3 +1,4 @@
+#include <portable/bo1_diag.h>
 #include <portable/local_clients.h>
 #include <qcommon/actor_model_state.h>
 #include <cgame_mp/cg_anim_commands.h>
@@ -3991,8 +3992,30 @@ bool g_bo1WasInGame = false; // a match has been reached this run (launcher chil
 
 void CL_CoopPause_Check()
 {
+    extern void BO1_LauncherLinkFrame();
+    BO1_LauncherLinkFrame();
     if ( !g_bo1WasInGame && CL_GetLocalClientConnectionState(0) == CA_ACTIVE )
-        g_bo1WasInGame = true;
+    {
+        // the front end is a local map too: only a real match counts
+        const char *map = Dvar_GetString("mapname");
+        if ( map && *map && I_stricmp(map, "frontend") && I_strnicmp(map, "menu_", 5) )
+            g_bo1WasInGame = true;
+    }
+    {
+        // launcher match client that never got into the match (host gone, connection refused): back to the launcher
+        static unsigned int s_connectSince;
+        if ( !g_bo1WasInGame && BO1_DvarOn("bo1_launcherconnect") )
+        {
+            if ( !s_connectSince )
+                s_connectSince = Sys_Milliseconds();
+            if ( CL_GetLocalClientConnectionState(0) <= CA_DISCONNECTED && Sys_Milliseconds() - s_connectSince > 60000 )
+            {
+                s_connectSince = 0xFFFFFFFF;
+                Com_Printf(14, "launcher: could not join the match; returning to the launcher\n");
+                Cbuf_AddText(0, "quit\n");
+            }
+        }
+    }
     static int s_closedFrames;
     static int s_strayCatcherFrames[MAX_LOCAL_CLIENTS];
     if ( !com_sv_running || !com_sv_running->current.enabled || !zombiemode || !zombiemode->current.enabled
