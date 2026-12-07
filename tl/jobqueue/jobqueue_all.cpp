@@ -1,3 +1,4 @@
+#include <chrono>
 #include "jobqueue_all.h"
 
 #include <Windows.h>
@@ -1942,8 +1943,12 @@ void __cdecl jqFlush(jqBatchGroup *GroupID, unsigned __int64 batchCount)
     // BOZportable: a flush that never ends (a hang on "Five" with bots: the main thread spinning here from
     // R_FinishDecalAndEmissiveDrawSurfs) reports what it is waiting for: the group's counts, and every batch it
     // pops and has to put back (module, its condition and the value it waits for), once after 3 s and every 5 s.
-    const DWORD flushStart = GetTickCount();
-    DWORD nextReport = flushStart + 3000;
+    auto tickMs = []() -> uint32_t {
+        return (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+    const uint32_t flushStart = tickMs();
+    uint32_t nextReport = flushStart + 3000;
     while (1)
     {
         unsigned int queued = p_group->QueuedBatchCount;
@@ -1952,7 +1957,7 @@ void __cdecl jqFlush(jqBatchGroup *GroupID, unsigned __int64 batchCount)
         if (!(queued + p_group->ExecutingBatchCount) && p_group->BatchCount <= batchCount)
             break;
 
-        const DWORD now = GetTickCount();
+        const uint32_t now = tickMs();
         if (now >= nextReport)
         {
             nextReport = now + 5000;
