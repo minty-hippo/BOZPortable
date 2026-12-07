@@ -1,3 +1,4 @@
+#include <atomic>
 #include "com_workercmds.h"
 
 #include <tl/jobqueue/jobqueue_all.h>
@@ -44,6 +45,9 @@ unsigned __int8 *__cdecl jqCommitMemory(jqBatch *batch, unsigned __int8 *input, 
 void __cdecl jqSafeFlush(jqBatchGroup *group, unsigned __int64 batchCount)
 {
     jqFlush(group, batchCount);
+    // Arm64 (Apple Silicon) is weakly ordered: what the workers wrote (skinned vertices, ...) must be visible to this
+    // thread once the flush says they are done. x86 gave this for free.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
 jqWorkerCmd *jqGetWorkercmdParam(jqBatch *batch)

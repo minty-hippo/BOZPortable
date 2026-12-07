@@ -1,3 +1,4 @@
+#include <atomic>
 #include <portable/bo1_diag.h>
 #include "rb_backend.h"
 #include "r_vulkan.h"
@@ -5803,6 +5804,7 @@ void __cdecl RB_UpdateDynamicBuffers(GfxBackEndData *backendData)
     unsigned __int8 *bufferc; // [esp+18h] [ebp-8h]
 
     PROF_SCOPED("RB_UpdateDynamicBuffers");
+    std::atomic_thread_fence(std::memory_order_seq_cst); // arm64: see the skinned vertices the workers wrote
     buffer = (unsigned __int8 *)R_LockVertexBuffer(
                                                                 backendData->skinnedCacheVb->buffer,
                                                                 0,
