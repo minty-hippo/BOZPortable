@@ -953,6 +953,12 @@ void __cdecl R_SetWndParms(GfxWindowParms *wndParms)
     wndParms->fullscreen = Dvar_GetBool("r_fullscreen");
     if ( Sys_IsHeadlessClient() ) // zombies: a headless client never goes fullscreen (that changes the display mode)
         wndParms->fullscreen = 0;
+#ifdef __APPLE__
+    // macOS: the D3D device is always windowed. DXVK's exclusive full screen changes the NSWindow from the render thread,
+    // which AppKit aborts on; full screen is the SDL window's own (desktop) full screen, set on the main thread
+    // (Lin_FullscreenFrame).
+    wndParms->fullscreen = 0;
+#endif
     // borderless: r_fullscreen 0 + r_borderless 1 - the monitor's rect; r_mode, r_customMode and the clamp below are unused
     wndParms->borderless = !wndParms->fullscreen && r_borderless && r_borderless->current.enabled;
     if ( wndParms->borderless )
