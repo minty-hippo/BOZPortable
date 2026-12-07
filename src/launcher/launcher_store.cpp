@@ -225,6 +225,10 @@ const std::vector<Setting> &Settings()
         combo("com_maxfps", "Frame Rate Limit", "Display", G, { "30", "60", "90", "120", "144", "165", "240", "0" },
               { "30", "60", "90", "120", "144", "165", "240", "Unlimited" }, "0");
         slider("r_gamma", "Brightness", "Display", G, 0.5f, 2.0f, 0.05f, "%.2f", "1");
+        slider("safeArea_horizontal", "HUD Safe Zone (Width)", "Display", P, 0.80f, 1.0f, 0.01f, "%.2f", "1",
+               "Brings the in-game HUD in from the left and right screen edges (saved per profile).");
+        slider("safeArea_vertical", "HUD Safe Zone (Height)", "Display", P, 0.80f, 1.0f, 0.01f, "%.2f", "1",
+               "Brings the in-game HUD in from the top and bottom screen edges (saved per profile).");
         combo("_uiscale", "Launcher Scale", "Display", G, { "0.75", "0.9", "1", "1.1", "1.25", "1.5", "1.75", "2" },
               { "75%", "90%", "100%", "110%", "125%", "150%", "175%", "200%" }, "1", nullptr,
               "Size of this launcher's text and controls (on top of the automatic size for your screen).");

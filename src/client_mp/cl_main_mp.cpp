@@ -3457,8 +3457,16 @@ void CL_Splitscreen_UpdateViewports()
     const int count = CL_LocalClient_GetActiveCount();
     const int livingMask = CG_Splitscreen_GetLivingMask(nullptr, nullptr);
     const bool isZombietron = (zombietron && zombietron->current.enabled);
-    if ( count == s_count && livingMask == s_livingMask && s_w == cls.vidConfig.displayWidth && s_h == cls.vidConfig.displayHeight && isZombietron == s_zombietron )
+    // the HUD safe zone too (changed in the settings while playing)
+    static float s_safeH = -1.0f, s_safeV = -1.0f;
+    const dvar_s *sh = Dvar_FindVar("safeArea_horizontal");
+    const dvar_s *sv = Dvar_FindVar("safeArea_vertical");
+    const float safeH = sh ? sh->current.value : 1.0f, safeV = sv ? sv->current.value : 1.0f;
+    if ( count == s_count && livingMask == s_livingMask && s_w == cls.vidConfig.displayWidth && s_h == cls.vidConfig.displayHeight && isZombietron == s_zombietron
+         && safeH == s_safeH && safeV == s_safeV )
         return;
+    s_safeH = safeH;
+    s_safeV = safeV;
     s_count = count;
     s_livingMask = livingMask;
     s_w = cls.vidConfig.displayWidth;
@@ -3476,6 +3484,15 @@ void __cdecl CL_SetupViewport()
 
     displayWidth = cls.vidConfig.displayWidth;
     displayHeight = cls.vidConfig.displayHeight;
+    {
+        static bool s_registered;
+        if ( !s_registered )
+        {
+            s_registered = true;
+            _Dvar_RegisterFloat("safeArea_horizontal", 1.0f, 0.5f, 1.0f, 1u, "HUD safe zone, horizontal (1 = screen edges)");
+            _Dvar_RegisterFloat("safeArea_vertical", 1.0f, 0.5f, 1.0f, 1u, "HUD safe zone, vertical (1 = screen edges)");
+        }
+    }
     if ( cls.rendererStarted )
     {
         ScrPlace_SetupUnsafeViewport(&scrPlaceFullUnsafe, 0, 0, cls.vidConfig.displayWidth, cls.vidConfig.displayHeight);

@@ -1,0 +1,240 @@
+// BOZportable: orders for the Zombies co-op bots.
+//
+// Hold D-pad down (or B on the keyboard) for a radial menu; point the right stick at an order (keyboard: 1-7) and
+// let go to give it to every bot. The orders depend on the moment: revive me while downed, revive teammates while
+// someone is down, hold this window while looking at a barricade. Holding Y while looking at a window (or a door,
+// debris or the power switch) orders the bots straight away; that prompt shows under the hint when bots are in the
+// match. The server side is SV_BotCommand / SV_BotBuyOrder (sv_bot_mp.cpp).
+#include <portable/local_clients.h>
+#include "cg_local_mp.h"
+#include "cg_main_mp.h"
+#include <cgame/cg_local.h>
+#include <client/cl_keys.h>
+#include <client_mp/cl_main_mp.h>
+#include <client_mp/cl_cgame_mp.h>
+#include <client/cl_main.h>
+#include <client/screen_placement.h>
+#include <qcommon/common.h>
+#include <ui/ui_main.h>
+#include <ui/ui_atoms.h>
+#include <ui/keycodes.h>
+#include <win32/win_gamepad.h>
+#include <win32/win_shared.h>
+#include <client/cl_gamepad.h>
+#include <gfx_d3d/r_material.h>
+
+#include <cmath>
+#include <cstring>
+
+bool __cdecl SV_BotCommand(int issuer, int type, int target, int ent);
+
+namespace
+{
+struct Option
+{
+    const char *label;
+    int type, target, ent;
+};
+
+struct MenuState
+{
+    bool open = false;
+    unsigned int heldSince = 0;
+    bool kbHeld = false;
+    int sel = -1;
+    Option opts[8];
+    int count = 0;
+};
+MenuState s_menu[MAX_LOCAL_CLIENTS];
+
+bool BotsActive()
+{
+    const dvar_s *d = Dvar_FindVar("bo1_botsactive");
+    return d && d->current.integer > 0 && zombiemode && zombiemode->current.enabled;
+}
+
+bool IsDowned(const playerState_s *ps)
+{
+    return ps->pm_type >= 6 && ps->pm_type <= 8;
+}
+
+const char *HintText(const cg_s *cg)
+{
+    if ( cg->cursorHintString < 0 )
+        return nullptr;
+    return CL_GetConfigString(cg->cursorHintString + 419);
+}
+
+bool IsBarricadeHint(const char *h)
+{
+    return h && (I_stristr(h, "REBUILD") || I_stristr(h, "BARRIER") || I_stristr(h, "REPAIR"));
+}
+
+bool IsBuyForBotHint(const char *h)
+{
+    return h && !IsBarricadeHint(h)
+        && (I_stristr(h, "DOOR") || I_stristr(h, "DEBRIS") || I_stristr(h, "CLEAR") || I_stristr(h, "OPEN")
+            || I_stristr(h, "POWER"));
+}
+
+void BuildOptions(int lc, MenuState &m)
+{
+    const cg_s *cg = CG_GetLocalClientGlobals(lc);
+    const playerState_s *ps = &cg->predictedPlayerState;
+    const int me = ps->clientNum;
+    int others = 0, downedOthers = 0;
+    for ( int ci = 0; ci < 18; ++ci )
+    {
+        const clientInfo_t *info = &cg->bgs.clientinfo[ci];
+        if ( ci == me || !info->infoValid )
+            continue;
+        ++others;
+        if ( info->needsRevive )
+            ++downedOthers;
+    }
+    const dvar_s *bots = Dvar_FindVar("bo1_botsactive");
+    const int humanOthers = others - (bots ? bots->current.integer : 0);
+    m.count = 0;
+    auto add = [&](const char *label, int type, int target, int ent) {
+        if ( m.count < 8 )
+            m.opts[m.count++] = { label, type, target, ent };
+    };
+    add("Follow Me", 0, -1, -1);
+    add("Defend Me", 1, -1, -1);
+    if ( IsDowned(ps) )
+        add("Revive Me", 2, -1, -1);
+    if ( downedOthers > 0 )
+        add("Revive Teammates", 2, -2, -1);
+    if ( humanOthers > 0 )
+        add("Defend Teammate", 1, -2, -1);
+    add("Repair Barricades Here", 3, -1, -1);
+    const char *hint = (cg->predictedPlayerState.cursorHint && cg->cursorHintTime >= cg->time - 250) ? HintText(cg) : nullptr;
+    if ( IsBarricadeHint(hint) && ps->cursorHintEntIndex > 0 && ps->cursorHintEntIndex < 1022 )
+        add("Hold This Window", 4, -1, ps->cursorHintEntIndex);
+}
+
+void Send(int lc, const Option &o)
+{
+    const cg_s *cg = CG_GetLocalClientGlobals(lc);
+    if ( com_sv_running && com_sv_running->current.enabled )
+        SV_BotCommand(cg->predictedPlayerState.clientNum, o.type, o.target, o.ent);
+    else
+        CL_AddReliableCommand(lc, va("bot_cmd %d %d %d", o.type, o.target, o.ent));
+}
+} // namespace
+
+bool CG_BotMenu_IsOpen(int lc)
+{
+    return lc >= 0 && lc < MAX_LOCAL_CLIENTS && s_menu[lc].open;
+}
+
+// called every input frame for each local player
+void CG_BotMenu_Input(int lc, int padIdx, bool padActive)
+{
+    if ( lc < 0 || lc >= MAX_LOCAL_CLIENTS )
+        return;
+    MenuState &m = s_menu[lc];
+    const unsigned int now = Sys_Milliseconds();
+    const bool padHeld = padActive && GPad_GetButton(padIdx, GPAD_DOWN) > 0.5f;
+    const bool kbHeld = lc == 0 && playerKeys[0].keys['b'].down && !(clientUIActives[0].keyCatchers & 0x11);
+    const bool held = BotsActive() && (padHeld || kbHeld);
+    if ( !held )
+    {
+        if ( m.open && m.sel >= 0 && m.sel < m.count )
+            Send(lc, m.opts[m.sel]);
+        m.open = false;
+        m.heldSince = 0;
+        m.sel = -1;
+        return;
+    }
+    if ( !m.heldSince )
+        m.heldSince = now ? now : 1;
+    if ( !m.open )
+    {
+        if ( now - m.heldSince < 250 )
+            return; // a tap stays a tap (the button's own binding)
+        m.open = true;
+        m.sel = -1;
+    }
+    BuildOptions(lc, m);
+    if ( padHeld )
+    {
+        const float rx = (float)GPad_GetStick(padIdx, GPAD_RX);
+        const float ry = (float)GPad_GetStick(padIdx, GPAD_RY);
+        if ( rx * rx + ry * ry > 0.35f && m.count > 0 )
+        {
+            // slice 0 at the top, clockwise
+            float a = atan2f(rx, ry);
+            if ( a < 0 )
+                a += 6.2831853f;
+            const float slice = 6.2831853f / (float)m.count;
+            m.sel = (int)((a + slice * 0.5f) / slice) % m.count;
+        }
+    }
+    if ( kbHeld )
+        for ( int k = 0; k < m.count && k < 9; ++k )
+            if ( playerKeys[0].keys['1' + k].down )
+                m.sel = k;
+    if ( m.sel >= m.count )
+        m.sel = -1;
+}
+
+void CG_BotMenu_Draw(int lc)
+{
+    if ( !CG_BotMenu_IsOpen(lc) )
+        return;
+    const MenuState &m = s_menu[lc];
+    const ScreenPlacement *scrPlace = &scrPlaceView[lc];
+    Material *white = Material_RegisterHandle("white", 7);
+    Font_s *font = UI_GetFontHandle(scrPlace, 0, 0.30f);
+    const float bg[4] = { 0.03f, 0.04f, 0.06f, 0.75f };
+    const float selBg[4] = { 0.75f, 0.55f, 0.12f, 0.85f };
+    const float gold[4] = { 1.0f, 0.85f, 0.28f, 1.0f };
+    const float white4[4] = { 0.92f, 0.92f, 0.92f, 1.0f };
+    const float dim[4] = { 0.7f, 0.7f, 0.7f, 0.9f };
+    // centre
+    {
+        const char *t = "BOT ORDERS";
+        const float w = (float)UI_TextWidth(t, 0, font, 0.30f);
+        UI_DrawHandlePic(scrPlace, -60.0f, -16.0f, 120.0f, 32.0f, 2, 2, bg, white);
+        UI_DrawText(scrPlace, (char *)t, 0x7FFFFFFF, font, -w * 0.5f, 5.0f, 2, 2, 0.30f, gold, 3);
+    }
+    const float radius = 118.0f;
+    for ( int i = 0; i < m.count; ++i )
+    {
+        const float a = 6.2831853f * (float)i / (float)m.count;
+        const float cx = sinf(a) * radius, cy = -cosf(a) * radius * 0.78f;
+        char label[64];
+        Com_sprintf(label, sizeof(label), "%s", m.opts[i].label);
+        const float w = (float)UI_TextWidth(label, 0, font, 0.27f) + 20.0f;
+        const bool sel = i == m.sel;
+        UI_DrawHandlePic(scrPlace, cx - w * 0.5f, cy - 13.0f, w, 26.0f, 2, 2, sel ? selBg : bg, white);
+        UI_DrawText(scrPlace, label, 0x7FFFFFFF, font, cx - w * 0.5f + 10.0f, cy + 5.0f, 2, 2, 0.27f, sel ? white4 : dim, 3);
+    }
+    {
+        const char *t = "Right stick to choose, release to order  (keyboard: hold B, press 1-7)";
+        const float w = (float)UI_TextWidth(t, 0, font, 0.22f);
+        UI_DrawText(scrPlace, (char *)t, 0x7FFFFFFF, font, -w * 0.5f, radius * 0.78f + 44.0f, 2, 2, 0.22f, dim, 3);
+    }
+}
+
+// under a use hint: what holding Y does with the bots (windows, doors, debris, power)
+void CG_BotMenu_DrawHintLine(int lc, Font_s *font, float fontscale, float y, int horzAlign, int vertAlign,
+                             const float *color, int textStyle)
+{
+    if ( !BotsActive() )
+        return;
+    const cg_s *cg = CG_GetLocalClientGlobals(lc);
+    const char *hint = HintText(cg);
+    const char *line = IsBarricadeHint(hint) ? "Hold [Y]  Bots: hold and repair this window"
+                       : IsBuyForBotHint(hint) ? "Hold [Y]  Send a bot to buy this"
+                                               : nullptr;
+    if ( !line )
+        return;
+    const float scale = fontscale * 0.85f;
+    const float w = (float)UI_TextWidth(line, 0, font, scale);
+    const float h = (float)UI_TextHeight(font, scale);
+    const float col[4] = { 1.0f, 0.85f, 0.28f, color ? color[3] : 1.0f };
+    UI_DrawText(&scrPlaceView[lc], (char *)line, 0x7FFFFFFF, font, -w * 0.5f, y + h * 1.6f, horzAlign, vertAlign, scale,
+                col, textStyle);
+}

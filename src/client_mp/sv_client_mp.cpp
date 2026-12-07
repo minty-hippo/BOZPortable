@@ -67,7 +67,16 @@ static void SV_BotBuy_f(client_t *cl)
         SV_BotBuyOrder((int)(cl - svs.clients), atoi(SV_Cmd_Argv(1)));
 }
 
-ucmd_t ucmds[15] =
+// BOZportable: "bot_cmd <type> <target> <ent>" - a remote player's order for the co-op bots (radial menu)
+static void SV_BotCmd_f(client_t *cl)
+{
+    extern bool __cdecl SV_BotCommand(int issuer, int type, int target, int ent);
+    if ( SV_Cmd_Argc() >= 2 )
+        SV_BotCommand((int)(cl - svs.clients), atoi(SV_Cmd_Argv(1)), SV_Cmd_Argc() >= 3 ? atoi(SV_Cmd_Argv(2)) : -1,
+                      SV_Cmd_Argc() >= 4 ? atoi(SV_Cmd_Argv(3)) : -1);
+}
+
+ucmd_t ucmds[16] =
 {
   { "userinfo", &SV_UpdateUserinfo_f, 0 },
   { "disconnect", &SV_Disconnect_f, 1 },
@@ -83,6 +92,7 @@ ucmd_t ucmds[15] =
   { "unmuteplayer", &SV_UnmutePlayer_f, 0 },
   { "bot_door_vote", &SV_BotDoorVote_f, 0 },
   { "bot_buy", &SV_BotBuy_f, 0 },
+  { "bot_cmd", &SV_BotCmd_f, 0 },
   { NULL, NULL, 0 }
 };
 
@@ -3502,10 +3512,19 @@ void __cdecl SV_MaintainZombiesCoopBots()
     const dvar_s *coopBotsDvar = Dvar_FindVar("bo1_coop_bots");
     if ( !coopBotsDvar || coopBotsDvar->current.integer <= 0 )
         return;
-    if ( !svs.clients || svs.clients[0].header.state != CS_ACTIVE || !svs.clients[0].gentity || svs.clients[0].gentity->health <= 0 )
+    if ( !svs.clients || svs.clients[0].header.state != CS_ACTIVE )
         return;
-    if ( level.clients[0].lastSpawnTime <= 0 || (level.time - level.clients[0].lastSpawnTime) < 1000 )
-        return;
+    // BOZportable: bots join while the level waits for its players (getnumexpectedplayers counts them), so they start
+    // with the humans: start points, start weapons, the start-room spawns and co-op rules (not solo: no solo Quick
+    // Revive, no solo last-stand pistol). Later (a bot left or the target was raised) they join mid-game as before.
+    const bool p0Spawned = level.clients[0].lastSpawnTime > 0;
+    if ( p0Spawned )
+    {
+        if ( !svs.clients[0].gentity || svs.clients[0].gentity->health <= 0 )
+            return;
+        if ( (level.time - level.clients[0].lastSpawnTime) < 1000 )
+            return;
+    }
     if ( svs.time - s_lastBotCheckTime < 500 )
         return;
     s_lastBotCheckTime = svs.time;
@@ -3519,6 +3538,15 @@ void __cdecl SV_MaintainZombiesCoopBots()
     }
     if ( activeCount < 4 && SV_GetZombiesCoopBotCount() < targetBots )
         SV_AddZombiesCoopBot_f();
+    {
+        // tell every client whether there are bots (the bot prompts and the radial menu); systeminfo replicates it
+        static dvar_s *s_botsActive;
+        if ( !s_botsActive )
+            s_botsActive = (dvar_s *)Dvar_FindVar("bo1_botsactive");
+        const int n = SV_GetZombiesCoopBotCount();
+        if ( s_botsActive && s_botsActive->current.integer != n )
+            Dvar_SetInt(s_botsActive, n);
+    }
 }
 
 bool __cdecl SV_IsDemoClient(unsigned int clientNum)

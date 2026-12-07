@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "g_sp_vision.h"
 #include "g_scr_sp_players_x1.h"
 // SP builtin table, lane C: players / session (getplayers, numremoteclients, getnum{connected,expected}players, ...).
@@ -172,19 +173,29 @@ static void G_f_getnumexpectedplayers()
     {
         const dvar_s *lobby = Dvar_FindVar("bo1_lobbyplayers");
         const dvar_s *timeout = Dvar_FindVar("bo1_lobbytimeout");
+        const dvar_s *bots = Dvar_FindVar("bo1_coop_bots");
         static int s_firstAsk = 0;
         if (!s_firstAsk)
             s_firstAsk = Sys_Milliseconds();
         const int waitMs = (timeout ? timeout->current.integer : 90) * 1000;
-        if (lobby && lobby->current.integer > count && Sys_Milliseconds() - s_firstAsk < waitMs)
+        // co-op bots are expected players too: they join while the level waits (SV_MaintainZombiesCoopBots), so the
+        // match starts as co-op with them
+        int want = lobby ? lobby->current.integer : 0;
+        const int botWant = bots ? bots->current.integer : 0;
+        if (botWant > 0)
+        {
+            const int humans = want > 0 ? want : 1;
+            want = humans + std::min(botWant, std::max(0, 4 - humans));
+        }
+        if (want > count && Sys_Milliseconds() - s_firstAsk < waitMs)
         {
             static int s_lastLog;
             if (Sys_Milliseconds() - s_lastLog > 5000)
             {
                 s_lastLog = Sys_Milliseconds();
-                Com_Printf(16, "lobby: %d of %d players in, waiting (up to %d s)\n", count, lobby->current.integer, waitMs / 1000);
+                Com_Printf(16, "lobby: %d of %d players in, waiting (up to %d s)\n", count, want, waitMs / 1000);
             }
-            count = lobby->current.integer;
+            count = want;
         }
     }
     Scr_AddInt(count, SCRIPTINSTANCE_SERVER);

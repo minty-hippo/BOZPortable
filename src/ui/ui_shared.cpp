@@ -11274,6 +11274,8 @@ const PortGeneric kGeneric[] = {
     { 143, "Stick Layout", "gpad_sticksConfig", PK_LIST, 0, 0, 0, kStickLayouts, "bindgpsticksconfigs\n", false },
     { 144, "Gyro Sensitivity", "gpad_gyro_sens", PK_FLOAT, 0.1f, 10.0f, 0.1f, nullptr, nullptr, false },
     { 145, "Invert Gyro", "gpad_gyro_invert", PK_BOOL, 0, 0, 0, nullptr, nullptr, false },
+    { 123, "HUD Safe Zone (Width)", "safeArea_horizontal", PK_FLOAT, 0.80f, 1.0f, 0.01f, nullptr, nullptr, false },
+    { 124, "HUD Safe Zone (Height)", "safeArea_vertical", PK_FLOAT, 0.80f, 1.0f, 0.01f, nullptr, nullptr, false },
 };
 
 struct PortTab { const char *name; std::vector<int> rows; };
@@ -11286,7 +11288,7 @@ const std::vector<PortTab> &PortTabs()
         // no Shader Warming on macOS: compiling every Metal pipeline at once stalls the game for minutes
         { "Graphics", { 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 109, 110, 6, 111 } },
 #endif
-        { "Display", { 120, 20, 21, 121, 122, 7, 22, 19 } },
+        { "Display", { 120, 20, 21, 121, 122, 7, 22, 123, 124, 19 } },
         { "Audio", { 130, 131, 132, 133, 134, 15 } },
         { "Controls", { 140, 141, 142, 143, 11, 12, 13, 14, 144, 145, 23 } },
         { "Game", { 17, 16, 18, 24 } },

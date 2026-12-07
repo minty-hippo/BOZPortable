@@ -213,7 +213,16 @@ void __cdecl SV_AddOperatorCommands()
             const bool accept = Cmd_Argc() >= 2 ? (atoi(Cmd_Argv(1)) != 0) : true;
             SV_BotDoorVote_Cast(Cmd_LocalClientNum(), accept);
         }, &SV_BotDoorVote_VAR);
+        static cmd_function_s SV_BotOrder_VAR;
+        Cmd_AddCommandInternal("bot_order", []() {
+            // bot_order <type> [target] [ent]: as the radial menu, from the console (player 1 gives it)
+            extern bool __cdecl SV_BotCommand(int issuer, int type, int target, int ent);
+            if ( Cmd_Argc() >= 2 )
+                SV_BotCommand(0, atoi(Cmd_Argv(1)), Cmd_Argc() >= 3 ? atoi(Cmd_Argv(2)) : -1,
+                              Cmd_Argc() >= 4 ? atoi(Cmd_Argv(3)) : -1);
+        }, &SV_BotOrder_VAR);
         _Dvar_RegisterInt("bo1_coop_bots", 0, 0, 3, 1u, "Target number of Zombies co-op bots to maintain (0-3)");
+        _Dvar_RegisterInt("bo1_botsactive", 0, 0, 4, 0x8u, "Co-op bots in the match (sent to clients)");
         Cmd_AddServerCommandInternal("heartbeat", SV_Heartbeat_f, &SV_Heartbeat_f_VAR_SERVER);
         Cmd_AddCommandInternal("onlykick", Cbuf_AddServerText_f, &SV_Drop_f_VAR);
         Cmd_AddServerCommandInternal("onlykick", SV_Drop_f, &SV_Drop_f_VAR_SERVER);

@@ -1140,6 +1140,10 @@ void __cdecl CL_GamepadMove(int localClientNum, usercmd_s *cmd)
                         s_ySent[localClientNum] = false;
                     }
                 }
+                {
+                    extern void CG_BotMenu_Input(int lc, int padIdx, bool padActive);
+                    CG_BotMenu_Input(localClientNum, padIdx, padActive);
+                }
                 CG_HandleSpecialStateInput(localClientNum, &cmd->button_bits);
                 if ( player_topDownCamMode && player_topDownCamMode->current.integer >= 2 )
                 {
@@ -1174,10 +1178,12 @@ void __cdecl CL_GamepadMove(int localClientNum, usercmd_s *cmd)
                         aimInput.button_bits.array[i] = 0;
                     aimInput.deltaTime = 0.001 * timeMsec;
                     aimInput.pitch = LocalClientGlobals->viewangles[0];
-                    aimInput.pitchAxis = pitch;
+                    extern bool CG_BotMenu_IsOpen(int lc);
+                    const bool botMenuOpen = CG_BotMenu_IsOpen(localClientNum); // the right stick picks an order
+                    aimInput.pitchAxis = botMenuOpen ? 0.0f : pitch;
                     aimInput.pitchMax = LocalClientGlobals->cgameMaxPitchSpeed * splitSens;
                     aimInput.yaw = LocalClientGlobals->viewangles[1];
-                    aimInput.yawAxis = yaw;
+                    aimInput.yawAxis = botMenuOpen ? 0.0f : yaw;
                     aimInput.yawMax = LocalClientGlobals->cgameMaxYawSpeed * splitSens;
                     aimInput.forwardAxis = forward;
                     aimInput.rightAxis = side;

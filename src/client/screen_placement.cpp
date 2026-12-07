@@ -69,6 +69,21 @@ void __cdecl ScrPlace_SetupFloatViewport(
         scrPlace->realViewableMax,
         scrPlace->virtualViewableMin,
         scrPlace->virtualViewableMax);
+    // BOZportable: the HUD safe zone (retail's safe area setting): safeArea_horizontal / safeArea_vertical bring the
+    // HUD in from the screen edges (1 = at the edges). Elements anchored to the screen edges follow the "tweakable"
+    // area; the per-profile values come from the launcher.
+    float safeH = 1.0f, safeV = 1.0f;
+    {
+        static const dvar_s *s_h, *s_v;
+        if ( !s_h )
+            s_h = Dvar_FindVar("safeArea_horizontal");
+        if ( !s_v )
+            s_v = Dvar_FindVar("safeArea_vertical");
+        if ( s_h )
+            safeH = s_h->current.value < 0.5f ? 0.5f : (s_h->current.value > 1.0f ? 1.0f : s_h->current.value);
+        if ( s_v )
+            safeV = s_v->current.value < 0.5f ? 0.5f : (s_v->current.value > 1.0f ? 1.0f : s_v->current.value);
+    }
     ScrPlace_CalcSafeAreaOffsets(
         viewportX,
         viewportY,
@@ -76,8 +91,8 @@ void __cdecl ScrPlace_SetupFloatViewport(
         viewportHeight,
         viewportWidth / adjustedRealWidth,
         viewportHeight / viewportHeight,
-        1.0,
-        1.0,
+        safeH,
+        safeV,
         scrPlace->realTweakableMin,
         scrPlace->realTweakableMax,
         scrPlace->virtualTweakableMin,

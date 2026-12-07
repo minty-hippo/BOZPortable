@@ -2587,7 +2587,7 @@ void __cdecl ClientEndFrame(gentity_s *ent)
             }
             if ( zombiemode && zombiemode->current.enabled )
             {
-                const bool aliveDowned = client->lastStand
+                const bool aliveDowned = client->lastStand && ent->health > 0
                     && client->sess.sessionState == SESS_STATE_PLAYING
                     && client->ps.pm_type != 5
                     && client->ps.pm_type != 9

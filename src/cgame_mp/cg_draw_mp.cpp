@@ -683,6 +683,11 @@ void __cdecl CG_Draw2DInternal(int localClientNum)
                             }
                         }
                     }
+                    if ( !isScoreboardVisible )
+                    {
+                        extern void CG_BotMenu_Draw(int lc);
+                        CG_BotMenu_Draw(localClientNum);
+                    }
                     if ( zmSpectating )
                     {
                         if ( !isScoreboardVisible )

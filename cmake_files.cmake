@@ -441,6 +441,7 @@ set(SRC_CGAME_MP
 	"${SRC_DIR}/cgame_mp/cg_consolecmds_mp.cpp"
 	"${SRC_DIR}/cgame_mp/cg_consolecmds_mp.h"
 	"${SRC_DIR}/cgame_mp/cg_draw_mp.cpp"
+	"${SRC_DIR}/cgame_mp/cg_botmenu.cpp"
 	"${SRC_DIR}/cgame_mp/cg_draw_mp.h"
 	"${SRC_DIR}/cgame_mp/cg_draw_net_mp.cpp"
 	"${SRC_DIR}/cgame_mp/cg_draw_net_mp.h"

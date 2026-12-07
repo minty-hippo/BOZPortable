@@ -4996,6 +4996,12 @@ void    CG_DrawCursorhint(
                     fontscale,
                     color,
                     textStyle);
+                {
+                    extern void CG_BotMenu_DrawHintLine(int lc, Font_s *font, float fontscale, float y, int horzAlign,
+                                                        int vertAlign, const float *color, int textStyle);
+                    CG_BotMenu_DrawHintLine(localClientNum, font, fontscale, (float)(height * 0.5) + rect->y,
+                                            rect->horzAlign, rect->vertAlign, color, textStyle);
+                }
                 return;
             }
             if (cgameGlob->cursorHintIcon == 6)
