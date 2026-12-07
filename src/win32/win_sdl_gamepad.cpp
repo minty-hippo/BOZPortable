@@ -29,6 +29,10 @@
 #include <client/splitscreen.h>
 #include <string>
 #include <vector>
+
+// online splitscreen (cl_main_pc_mp.cpp): a launcher lobby guest's tunnel ports, and whether player 1 is in the match
+int CL_SplitscreenTunnelPort(int localClientNum);
+bool CL_SplitscreenPlayerOneInMatch();
 #include <cstdlib>
 #include <cmath>
 
@@ -532,8 +536,6 @@ void SplitscreenJoinCheck()
     const dvar_s *svRunning = Dvar_FindVar("sv_running");
     const int wanted = want && want->current.string ? std::atoi(want->current.string) : 0;
     // a launcher lobby guest: player 1 is in the host's match and players 2..N have tunnels of their own
-    extern int CL_SplitscreenTunnelPort(int localClientNum);
-    extern bool CL_SplitscreenPlayerOneInMatch();
     const bool remoteReady = !(svRunning && svRunning->current.enabled) && CL_SplitscreenTunnelPort(1) > 0 &&
                              CL_SplitscreenPlayerOneInMatch();
     if (wanted > 1 && ((svRunning && svRunning->current.enabled) || remoteReady))
