@@ -117,7 +117,12 @@ void Device::FrameEnd(id<MTLCommandBuffer> cb)
 void Device::FrameAdvance()
 {
     DrawCaches *dc = Caches(m_dc);
-    dispatch_semaphore_wait(dc->inFlight, DISPATCH_TIME_FOREVER);
+    if (dispatch_semaphore_wait(dc->inFlight, dispatch_time(DISPATCH_TIME_NOW, 2000000000ll)))
+    {
+        Log("waiting for the GPU (a frame is not finishing)");
+        dispatch_semaphore_wait(dc->inFlight, DISPATCH_TIME_FOREVER);
+        Log("GPU caught up");
+    }
     dc->slot = (dc->slot + 1) % kRingSlots;
     dc->used = 0;
 }
@@ -446,6 +451,8 @@ static id<MTLFunction> CompileVariant(DrawCaches *dc, Shader &sh, const std::str
         LogShaderFailure(dc, sh, pixel ? "pixel" : "vertex", msl, info.error.c_str());
     else
     {
+        static int s_compiles;
+        const uint64_t t0 = SDL_GetTicks();
         MTLCompileOptions *opt = [MTLCompileOptions new];
         opt.fastMathEnabled = YES;
         NSError *err = nil;
@@ -454,6 +461,11 @@ static id<MTLFunction> CompileVariant(DrawCaches *dc, Shader &sh, const std::str
             fn = [lib newFunctionWithName:@"main0"];
         if (!fn)
             LogShaderFailure(dc, sh, pixel ? "pixel" : "vertex", msl, err ? [[err localizedDescription] UTF8String] : "no main0");
+        ++s_compiles;
+        const uint64_t ms = SDL_GetTicks() - t0;
+        if (ms > 200 || s_compiles % 100 == 1)
+            Log("compiled %d shader variants (last: %s %016llx, %llu ms)", s_compiles, pixel ? "ps" : "vs",
+                (unsigned long long)sh.m_hash, (unsigned long long)ms);
     }
     sh.m_variants[key] = fn;
     return fn;

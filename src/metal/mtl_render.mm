@@ -392,7 +392,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     {
         EndPass();
         const uint64_t frame = ++m_frameCounter;
-        if (frame == 1 || frame == 60 || frame % 1800 == 0)
+        if (frame == 1 || frame == 60 || frame % 300 == 0)
         {
             Log("frame %llu: %llu draws, %llu clears", (unsigned long long)frame, (unsigned long long)m_drawsThisFrame,
                 (unsigned long long)m_clearsThisFrame);
@@ -639,7 +639,7 @@ class D3D9 final : public Unknown<IDirect3D9>
 
 IDirect3D9 *CreateD3D9()
 {
-    Log("Direct3D 9 on Metal (stage 1: clears and presents; draws are not issued yet)");
+    Log("Direct3D 9 on Metal");
     return new D3D9();
 }
 } // namespace bo1mtl
