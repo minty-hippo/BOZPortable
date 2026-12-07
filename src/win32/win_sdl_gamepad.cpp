@@ -640,7 +640,8 @@ void Rescan()
             {
                 s_open[s_openCount++] = pad;
                 const char *name = SDL_GetGamepadName(pad);
-                Com_Printf(14, "Game pad connected: %s\n", name ? name : "unknown");
+                const char *path = SDL_GetGamepadPath(pad);
+                Com_Printf(14, "Game pad connected: %s (path %s)\n", name ? name : "unknown", path ? path : "-");
                 if (!s_lobbyActive)
                     MakeActive(pad, false); // a newly connected pad takes over
                 added = true;
@@ -733,7 +734,7 @@ DWORD WINAPI BO1_XInputGetState(DWORD index, XINPUT_STATE *state)
     RunPadScript(); // test script runs whether or not a pad is connected
     SDL_Gamepad *pad = Pad(index);
     // the simulated pad stays connected (all released) for 3 s after its input, so the release is seen too
-    if (!pad && state && index == s_simPort && SDL_GetTicks() < s_simUntil + 3000)
+    if (state && index == s_simPort && s_simUntil && SDL_GetTicks() < s_simUntil + 3000) // overrides a real pad too
     {
         // test hooks with no controller attached: a pad made only of the simulated input
         static DWORD s_simPacket;

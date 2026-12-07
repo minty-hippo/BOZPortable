@@ -4019,6 +4019,20 @@ void CL_CoopPause_Check()
             g_bo1WasInGame = true;
     }
     {
+        // launcher child: the match ended (quit, game over, host left). Close now, before the front end loads and
+        // draws its menus for a moment; the launcher comes back instead.
+        static bool s_leaving;
+        if ( g_bo1WasInGame && !s_leaving && BO1_DvarOn("bo1_launcherchild")
+            && CL_GetLocalClientConnectionState(0) <= CA_DISCONNECTED )
+        {
+            s_leaving = true;
+            Com_Printf(14, "launcher: match over, returning to the launcher\n");
+            extern void BO1_HideGameWindow();
+            BO1_HideGameWindow();
+            Cbuf_AddText(0, "quit\n");
+        }
+    }
+    {
         // launcher match client that never got into the match (host gone, connection refused): back to the launcher
         static unsigned int s_connectSince;
         if ( !g_bo1WasInGame && BO1_DvarOn("bo1_launcherconnect") )

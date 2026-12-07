@@ -566,3 +566,10 @@ bool __cdecl IsNumLockAffectedVK(unsigned int wParam)
     return wParam >= 0x60 && wParam <= 0x69 || wParam == 110;
 }
 
+
+// the launcher child closing after its match: no frames of the front end in between
+void BO1_HideGameWindow()
+{
+    if (g_wv.hWnd)
+        ShowWindow(g_wv.hWnd, SW_HIDE);
+}

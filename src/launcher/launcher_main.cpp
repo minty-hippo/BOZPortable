@@ -564,6 +564,9 @@ std::string QuoteArg(const std::string &a)
 }
 
 extern bool g_haveCoreFiles;
+void ReleasePads();
+void ReacquirePads();
+
 bool StartGame(const std::vector<std::string> &matchArgs)
 {
     if (!g_haveCoreFiles)
@@ -624,6 +627,7 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     g_childRunning = true;
     g_childStarted = SDL_GetTicks();
     SDL_HideWindow(g_window);
+    ReleasePads();
     return true;
 }
 
@@ -706,6 +710,7 @@ void KillGame()
 void OnGameExited(int code)
 {
     Log("game exited (code %d) after %.0f s", code, (double)(SDL_GetTicks() - g_childStarted) / 1000.0);
+    ReacquirePads();
     net::GameExited();
     g_store.ReadBackGameConfig();
     g_store.Save();
@@ -1942,6 +1947,31 @@ void OpenPad(SDL_JoystickID id)
         Log("controller: %s", SDL_GetGamepadName(pad));
         if (!g_lastPad)
             g_lastPad = id;
+    }
+}
+
+// while the game runs the launcher lets go of the controllers: on macOS an open HID controller can be held
+// exclusively by this process, and the game would get no stick or button input
+void ReleasePads()
+{
+    for (auto &p : g_pads)
+        SDL_CloseGamepad(p.pad);
+    g_pads.clear();
+    g_lastPad = 0;
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    Log("controllers released to the game");
+}
+
+void ReacquirePads()
+{
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
+        Log("controllers: %s", SDL_GetError());
+    int n = 0;
+    if (SDL_JoystickID *ids = SDL_GetGamepads(&n))
+    {
+        for (int i = 0; i < n; ++i)
+            OpenPad(ids[i]);
+        SDL_free(ids);
     }
 }
 

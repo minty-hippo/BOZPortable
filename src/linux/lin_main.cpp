@@ -22,6 +22,13 @@ extern void Com_Frame();
 extern void Com_Quit_f();
 
 SDL_Window* g_sdlWindow     = nullptr;
+
+// the launcher child closing after its match: no frames of the front end in between
+void BO1_HideGameWindow()
+{
+    if (g_sdlWindow)
+        SDL_RunOnMainThread([](void *) { if (g_sdlWindow) SDL_HideWindow(g_sdlWindow); }, nullptr, false);
+}
 bool        g_windowFocused = true;
 bool        g_quitRequested = false;
 
