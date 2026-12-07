@@ -217,6 +217,22 @@ int main(int argc, char** argv) {
         extern bool BO1_FirstRunSetup(const char *gameDir);
         if (!BO1_FirstRunSetup(gameDir.c_str()))
             return EXIT_SUCCESS;
+        // BOZportable launcher: a plain start (no map / connect) opens the launcher; it runs the game as a child
+        std::string all;
+        for (int i = 1; i < argc; ++i)
+            all += std::string(i > 1 ? " " : "") + argv[i];
+        extern bool BO1_LauncherShouldRun(const char *commandLine);
+        extern int BO1_LauncherMain(const char *exePath, const char *gameDir);
+        if (BO1_LauncherShouldRun(all.c_str()))
+        {
+            char exePath[4096] = {};
+            if (!realpath(argv[0], exePath))
+                snprintf(exePath, sizeof(exePath), "%s", argv[0]);
+            std::string dir = gameDir;
+            while (dir.size() > 1 && dir.back() == '/')
+                dir.pop_back();
+            return BO1_LauncherMain(exePath, dir.c_str());
+        }
     }
 
     g_startTicks = SDL_GetTicks();

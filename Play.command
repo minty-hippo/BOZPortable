@@ -1,5 +1,5 @@
 #!/bin/sh
-# BO1 Zombies portable (macOS). Double-click to play: the Black Ops front end opens on the Zombies menu.
+# BO1 Zombies portable (macOS). Double-click to play: opens the BOZportable launcher.
 # The first run asks for your Black Ops folder and imports the Zombies files into this folder.
 # ./Play.command zombie_theater  -> straight into Kino der Toten
 cd "$(dirname "$0")" || exit 1

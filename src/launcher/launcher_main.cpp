@@ -1,0 +1,1896 @@
+// BOZportable launcher: window, input, screens and the game process.
+//
+// Drawn with SDL3's 2D renderer and Dear ImGui; no engine code runs here. Controller first: the D-pad / left stick
+// moves, A selects, B goes back, LB / RB switch tabs, and left / right change the selected setting. Dropdowns open as
+// lists; names are typed with an on-screen keyboard (or a real keyboard). The mouse works everywhere too.
+#include "launcher.h"
+
+#include <SDL3/SDL.h>
+#include <imgui.h>
+#include <imgui_impl_sdl3.h>
+#include <imgui_impl_sdlrenderer3.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <string>
+#include <vector>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+#endif
+
+namespace fs = std::filesystem;
+using namespace bo1l;
+
+namespace
+{
+// ---------------------------------------------------------------------------------------------------------------------
+// log
+FILE *g_log;
+void Log(const char *fmt, ...)
+{
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "[launcher] %s\n", buf);
+    if (g_log)
+    {
+        fprintf(g_log, "%s\n", buf);
+        fflush(g_log);
+    }
+}
+
+std::string Lower(std::string s)
+{
+    for (char &c : s)
+        c = (char)tolower((unsigned char)c);
+    return s;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// maps
+struct MapInfo
+{
+    const char *label;
+    const char *ff;
+    bool installed;
+};
+MapInfo g_maps[] = {
+    { "Kino der Toten", "zombie_theater", false },     { "\"Five\"", "zombie_pentagon", false },
+    { "Dead Ops Arcade", "zombietron", false },        { "Ascension", "zombie_cosmodrome", false },
+    { "Call of the Dead", "zombie_coast", false },     { "Shangri-La", "zombie_temple", false },
+    { "Moon", "zombie_moon", false },                  { "Nacht der Untoten", "zombie_cod5_prototype", false },
+    { "Verruckt", "zombie_cod5_asylum", false },       { "Shi No Numa", "zombie_cod5_sumpf", false },
+    { "Der Riese", "zombie_cod5_factory", false },
+};
+constexpr int kMapCount = (int)(sizeof(g_maps) / sizeof(g_maps[0]));
+
+void ScanMaps(const std::string &gameDir)
+{
+    std::vector<std::string> found;
+    std::error_code ec;
+    const fs::path zone = fs::path(gameDir) / "zone";
+    for (auto it = fs::recursive_directory_iterator(zone, ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec))
+        if (it->path().extension() == ".ff")
+            found.push_back(Lower(it->path().stem().string()));
+    for (MapInfo &m : g_maps)
+        m.installed = found.empty() || std::find(found.begin(), found.end(), m.ff) != found.end();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// input: one set of actions per frame from pads, keyboard and (for clicks) ImGui
+struct Actions
+{
+    bool up, down, left, right, accept, back, tabPrev, tabNext, x, y, start;
+    SDL_JoystickID startPad; // which pad pressed Start (splitscreen join)
+    SDL_JoystickID backPad;
+    SDL_JoystickID acceptPad;
+};
+Actions g_act;
+
+struct PadState
+{
+    SDL_Gamepad *pad;
+    SDL_JoystickID id;
+    int heldDir = 0;      // stick direction held: 1 up 2 down 3 left 4 right
+    Uint64 nextRepeat = 0;
+};
+std::vector<PadState> g_pads;
+SDL_JoystickID g_lastPad; // the pad that last navigated: player 1's pad in a match
+
+PadState *FindPad(SDL_JoystickID id)
+{
+    for (PadState &p : g_pads)
+        if (p.id == id)
+            return &p;
+    return nullptr;
+}
+
+void PressDir(int dir)
+{
+    switch (dir)
+    {
+    case 1: g_act.up = true; break;
+    case 2: g_act.down = true; break;
+    case 3: g_act.left = true; break;
+    case 4: g_act.right = true; break;
+    }
+}
+
+// held D-pad / stick / arrow keys repeat
+struct HeldKey
+{
+    int dir = 0;
+    Uint64 next = 0;
+};
+HeldKey g_heldDpad;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// state
+enum class Screen
+{
+    Play,
+    Lobby,
+    Profiles,
+    Settings,
+    Updates,
+    Quit,
+};
+const char *const kScreenNames[] = { "PLAY", "LOBBY", "PROFILES", "SETTINGS", "UPDATES", "QUIT" };
+constexpr int kScreenCount = 6;
+
+Store g_store;
+std::string g_exePath;
+SDL_Window *g_window;
+SDL_Renderer *g_renderer;
+bool g_running = true;
+Screen g_screen = Screen::Play;
+bool g_inContent;      // focus is in the right pane (else the left menu)
+int g_menuSel;
+int g_rowSel;          // selected row in the right pane
+int g_rowCount;        // rows drawn last frame
+int g_settingsTab;
+float g_scale = 1.0f;
+float g_appliedScale = -1.0f;
+ImGuiStyle g_baseStyle;
+ImFont *g_fontBody;
+ImFont *g_fontHead;
+std::string g_status;
+Uint64 g_statusUntil;
+bool g_selfTest;
+int g_selfTestLevel;
+
+// play screen
+int g_mapIdx;
+int g_bots;
+SDL_JoystickID g_joined[4];   // slot 0 is player 1 (any input); 1..3 pads that pressed Start
+int g_slotProfile[4] = { -1, -1, -1, -1 };
+
+// game process
+#if defined(_WIN32)
+HANDLE g_child;
+#else
+pid_t g_child;
+#endif
+bool g_childRunning;
+Uint64 g_childStarted;
+
+// dropdown / keyboard popups
+struct ListPopup
+{
+    bool open = false;
+    std::string title;
+    std::vector<std::string> items;
+    int sel = 0;
+    std::function<void(int)> onPick;
+};
+ListPopup g_list;
+
+struct KeyboardPopup
+{
+    bool open = false;
+    std::string title;
+    std::string text;
+    size_t maxLen = 24;
+    int row = 0, col = 0;
+    std::function<void(const std::string &)> onDone;
+};
+KeyboardPopup g_kbd;
+
+struct ConfirmPopup
+{
+    bool open = false;
+    std::string text;
+    int sel = 1; // 0 yes 1 no
+    std::function<void()> onYes;
+};
+ConfirmPopup g_confirm;
+
+void SetStatus(const std::string &s, int ms = 5000)
+{
+    g_status = s;
+    g_statusUntil = SDL_GetTicks() + (Uint64)ms;
+    Log("status: %s", s.c_str());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// colours (the in-game settings panel's palette)
+const ImVec4 kGold(1.0f, 0.85f, 0.28f, 1.0f);
+const ImVec4 kGoldDim(0.78f, 0.60f, 0.18f, 1.0f);
+const ImVec4 kText(0.92f, 0.92f, 0.92f, 1.0f);
+const ImVec4 kDim(0.60f, 0.60f, 0.60f, 1.0f);
+const ImU32 kPanelBg = IM_COL32(8, 10, 15, 235);
+const ImU32 kSelBg = IM_COL32(191, 140, 31, 90);
+const ImU32 kHoverBg = IM_COL32(191, 140, 31, 40);
+const ImU32 kBorder = IM_COL32(199, 153, 46, 230);
+
+void ApplyTheme()
+{
+    ImGuiStyle &s = ImGui::GetStyle();
+    ImGui::StyleColorsDark(&s);
+    s.WindowRounding = 0;
+    s.FrameRounding = 2;
+    s.PopupRounding = 2;
+    s.ScrollbarRounding = 2;
+    s.GrabRounding = 2;
+    s.WindowBorderSize = 0;
+    s.FrameBorderSize = 0;
+    s.WindowPadding = ImVec2(0, 0);
+    s.FramePadding = ImVec2(10, 6);
+    s.ItemSpacing = ImVec2(10, 4);
+    s.ScrollbarSize = 10;
+    ImVec4 *c = s.Colors;
+    c[ImGuiCol_WindowBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_PopupBg] = ImVec4(0.03f, 0.04f, 0.06f, 0.97f);
+    c[ImGuiCol_Text] = kText;
+    c[ImGuiCol_TextDisabled] = kDim;
+    c[ImGuiCol_FrameBg] = ImVec4(1, 1, 1, 0.06f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.75f, 0.55f, 0.12f, 0.25f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.75f, 0.55f, 0.12f, 0.40f);
+    c[ImGuiCol_SliderGrab] = kGoldDim;
+    c[ImGuiCol_SliderGrabActive] = kGold;
+    c[ImGuiCol_CheckMark] = kGold;
+    c[ImGuiCol_Button] = ImVec4(0.75f, 0.55f, 0.12f, 0.25f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(0.75f, 0.55f, 0.12f, 0.45f);
+    c[ImGuiCol_ButtonActive] = ImVec4(0.75f, 0.55f, 0.12f, 0.65f);
+    c[ImGuiCol_Header] = ImVec4(0.75f, 0.55f, 0.12f, 0.35f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.75f, 0.55f, 0.12f, 0.25f);
+    c[ImGuiCol_HeaderActive] = ImVec4(0.75f, 0.55f, 0.12f, 0.50f);
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.75f, 0.55f, 0.12f, 0.35f);
+    c[ImGuiCol_NavCursor] = ImVec4(0, 0, 0, 0);
+    g_baseStyle = s;
+}
+
+void UpdateScale()
+{
+    int w = 1280, h = 800;
+    SDL_GetWindowSize(g_window, &w, &h);
+    const float user = (float)atof(g_store.GetGlobal("_uiscale", "1").c_str());
+    const float autoScale = std::clamp((float)h / 800.0f, 0.75f, 3.0f);
+    g_scale = std::clamp(autoScale * (user > 0.1f ? user : 1.0f), 0.6f, 4.0f);
+    if (std::fabs(g_scale - g_appliedScale) < 0.001f)
+        return;
+    g_appliedScale = g_scale;
+    ImGuiStyle &s = ImGui::GetStyle();
+    s = g_baseStyle;
+    s.ScaleAllSizes(g_scale);
+    s.FontScaleMain = g_scale;
+    s.FontScaleDpi = SDL_GetWindowDisplayScale(g_window) > 0 ? SDL_GetWindowDisplayScale(g_window) : 1.0f;
+}
+
+ImFont *LoadFirstFont(const std::vector<std::string> &paths)
+{
+    ImGuiIO &io = ImGui::GetIO();
+    for (const std::string &p : paths)
+    {
+        std::error_code ec;
+        if (fs::exists(p, ec))
+            if (ImFont *f = io.Fonts->AddFontFromFileTTF(p.c_str(), 18.0f))
+            {
+                Log("font: %s", p.c_str());
+                return f;
+            }
+    }
+    return nullptr;
+}
+
+void LoadFonts()
+{
+    ImGuiIO &io = ImGui::GetIO();
+#if defined(_WIN32)
+    char windir[MAX_PATH] = "C:\\Windows";
+    GetWindowsDirectoryA(windir, sizeof(windir));
+    const std::string f = std::string(windir) + "\\Fonts\\";
+    g_fontBody = LoadFirstFont({ f + "segoeui.ttf", f + "arial.ttf" });
+    g_fontHead = LoadFirstFont({ f + "bahnschrift.ttf", f + "segoeuib.ttf", f + "arialbd.ttf" });
+#else
+    g_fontBody = LoadFirstFont({ "/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf",
+                                 "/System/Library/Fonts/Helvetica.ttc",
+                                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" });
+    g_fontHead = LoadFirstFont({ "/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf",
+                                 "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" });
+#endif
+    if (!g_fontBody)
+        g_fontBody = io.Fonts->AddFontDefault();
+    if (!g_fontHead)
+        g_fontHead = g_fontBody;
+    io.FontDefault = g_fontBody;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// dynamic setting values (resolutions, monitors)
+std::vector<std::string> g_resValues, g_resLabels, g_monValues, g_monLabels;
+
+void ScanDisplays()
+{
+    g_resValues.clear();
+    g_resLabels.clear();
+    g_monValues.clear();
+    g_monLabels.clear();
+    int count = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&count);
+    for (int i = 0; i < count; ++i)
+    {
+        g_monValues.push_back(std::to_string(i));
+        const char *name = SDL_GetDisplayName(ids[i]);
+        g_monLabels.push_back(std::to_string(i + 1) + ": " + (name ? name : "Display"));
+    }
+    const int monIdx = std::clamp(atoi(g_store.GetGlobal("r_monitor", "0").c_str()), 0, std::max(count - 1, 0));
+    if (count > 0)
+    {
+        int n = 0;
+        SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(ids[monIdx], &n);
+        for (int i = 0; i < n; ++i)
+        {
+            const std::string v = std::to_string(modes[i]->w) + "x" + std::to_string(modes[i]->h);
+            if (std::find(g_resValues.begin(), g_resValues.end(), v) == g_resValues.end())
+            {
+                g_resValues.push_back(v);
+                g_resLabels.push_back(std::to_string(modes[i]->w) + " x " + std::to_string(modes[i]->h));
+            }
+        }
+        SDL_free(modes);
+    }
+    SDL_free(ids);
+    if (g_resValues.empty())
+    {
+        for (const char *m : { "3840x2160", "2560x1440", "1920x1200", "1920x1080", "1600x900", "1280x800", "1280x720" })
+        {
+            g_resValues.push_back(m);
+            g_resLabels.push_back(m);
+        }
+    }
+}
+
+const std::vector<std::string> &ComboValues(const Setting &s)
+{
+    if (!strcmp(s.key, "r_mode"))
+        return g_resValues;
+    if (!strcmp(s.key, "r_monitor"))
+        return g_monValues;
+    return s.values;
+}
+const std::vector<std::string> &ComboLabels(const Setting &s)
+{
+    if (!strcmp(s.key, "r_mode"))
+        return g_resLabels;
+    if (!strcmp(s.key, "r_monitor"))
+        return g_monLabels;
+    return s.labels;
+}
+
+int ComboIndex(const Setting &s, const std::string &v)
+{
+    const auto &vals = ComboValues(s);
+    for (size_t i = 0; i < vals.size(); ++i)
+        if (Lower(vals[i]) == Lower(v))
+            return (int)i;
+    // numbers written as "4.000000" by the game
+    for (size_t i = 0; i < vals.size(); ++i)
+    {
+        char *e1 = nullptr, *e2 = nullptr;
+        const double a = strtod(vals[i].c_str(), &e1), b = strtod(v.c_str(), &e2);
+        if (e1 && !*e1 && e2 && !*e2 && std::fabs(a - b) < 1e-4)
+            return (int)i;
+    }
+    return -1;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// quality presets
+void ApplyPreset(const std::string &p)
+{
+    struct V
+    {
+        const char *k, *low, *med, *high, *ultra;
+    };
+    static const V kVals[] = {
+        { "r_picmip", "3", "2", "1", "0" },          { "r_texFilterAnisoMax", "2", "4", "8", "16" },
+        { "r_aaSamples", "1", "1", "2", "4" },       { "sm_enable", "0", "1", "1", "1" },
+        { "r_glow_allowed", "0", "1", "1", "1" },    { "r_dof_enable", "0", "0", "1", "1" },
+        { "r_specular", "0", "1", "1", "1" },        { "r_distortion", "0", "1", "1", "1" },
+        { "r_zfeather", "0", "0", "1", "1" },        { "r_drawWater", "1", "1", "1", "1" },
+        { "r_gfxopt_dynamic_foliage", "0", "0", "1", "1" }, { "cg_brass", "0", "1", "1", "1" },
+    };
+    for (const V &v : kVals)
+    {
+        const char *val = p == "low" ? v.low : p == "medium" ? v.med : p == "high" ? v.high : p == "ultra" ? v.ultra : nullptr;
+        if (val)
+            g_store.Set(v.k, val);
+    }
+}
+
+void ChangeSetting(const Setting &s, const std::string &v)
+{
+    g_store.Set(s.key, v);
+    if (!strcmp(s.key, "_preset"))
+        ApplyPreset(v);
+    else if (!strcmp(s.tab, "Graphics"))
+        g_store.SetGlobal("_preset", "");
+    if (!strcmp(s.key, "r_monitor"))
+        ScanDisplays();
+    g_store.Save();
+}
+
+std::string ValueLabel(const Setting &s)
+{
+    const std::string v = g_store.Get(s.key);
+    switch (s.kind)
+    {
+    case Kind::Toggle:
+        return atof(v.c_str()) != 0 ? "On" : "Off";
+    case Kind::Slider:
+    {
+        char buf[64];
+        snprintf(buf, sizeof(buf), s.fmt ? s.fmt : "%.2f", atof(v.c_str()));
+        return buf;
+    }
+    case Kind::Combo:
+    {
+        const int i = ComboIndex(s, v);
+        const auto &labels = ComboLabels(s);
+        if (i >= 0 && i < (int)labels.size())
+            return labels[i];
+        return v.empty() ? "Default" : v;
+    }
+    }
+    return v;
+}
+
+void StepSetting(const Setting &s, int dir)
+{
+    const std::string v = g_store.Get(s.key);
+    switch (s.kind)
+    {
+    case Kind::Toggle:
+        ChangeSetting(s, atof(v.c_str()) != 0 ? "0" : "1");
+        break;
+    case Kind::Slider:
+    {
+        float f = (float)atof(v.c_str()) + s.step * (float)dir;
+        f = std::clamp(std::round(f / s.step) * s.step, s.minV, s.maxV);
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%g", f);
+        ChangeSetting(s, buf);
+        break;
+    }
+    case Kind::Combo:
+    {
+        const auto &vals = ComboValues(s);
+        if (vals.empty())
+            break;
+        int i = ComboIndex(s, v);
+        i = i < 0 ? 0 : (i + dir + (int)vals.size()) % (int)vals.size();
+        ChangeSetting(s, vals[i]);
+        break;
+    }
+    }
+}
+
+void OpenSettingDropdown(const Setting &s)
+{
+    g_list.open = true;
+    g_list.title = s.label;
+    g_list.items = ComboLabels(s);
+    g_list.sel = std::max(0, ComboIndex(s, g_store.Get(s.key)));
+    const std::string key = s.key;
+    g_list.onPick = [key](int i) {
+        const Setting *st = FindSetting(key.c_str());
+        if (st && i >= 0 && i < (int)ComboValues(*st).size())
+            ChangeSetting(*st, ComboValues(*st)[i]);
+    };
+}
+
+void OpenKeyboard(const std::string &title, const std::string &initial, std::function<void(const std::string &)> done)
+{
+    g_kbd.open = true;
+    g_kbd.title = title;
+    g_kbd.text = initial;
+    g_kbd.row = g_kbd.col = 0;
+    g_kbd.onDone = std::move(done);
+    SDL_StartTextInput(g_window);
+}
+
+void OpenConfirm(const std::string &text, std::function<void()> yes)
+{
+    g_confirm.open = true;
+    g_confirm.text = text;
+    g_confirm.sel = 1;
+    g_confirm.onYes = std::move(yes);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// game process
+std::string QuoteArg(const std::string &a)
+{
+    if (a.find_first_of(" \t\"") == std::string::npos && !a.empty())
+        return a;
+    std::string out = "\"";
+    for (char c : a)
+        out += c == '"' ? '\'' : c;
+    return out + "\"";
+}
+
+bool StartGame(const std::vector<std::string> &matchArgs)
+{
+    std::string err;
+    if (!g_store.WriteLaunchCfg(&err))
+    {
+        SetStatus(err);
+        return false;
+    }
+    std::vector<std::string> args = { "+set", "bo1_zombies", "1", "+set", "fs_b", g_store.gameDir, "+set", "fs_h",
+                                       g_store.gameDir, "+set", "logfile", "2", "+set", "bo1_launcherchild", "1",
+                                       "+exec", "bo1_launch.cfg" };
+    args.insert(args.end(), matchArgs.begin(), matchArgs.end());
+    std::string line;
+    for (const std::string &a : args)
+        line += (line.empty() ? "" : " ") + QuoteArg(a);
+    Log("starting game: %s %s", g_exePath.c_str(), line.c_str());
+#if defined(_WIN32)
+    std::string cmd = QuoteArg(g_exePath) + " " + line;
+    STARTUPINFOA si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessA(g_exePath.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_store.gameDir.c_str(), &si,
+                        &pi))
+    {
+        SetStatus("Could not start the game (error " + std::to_string(GetLastError()) + ")");
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    g_child = pi.hProcess;
+#else
+    std::vector<char *> argv;
+    argv.push_back((char *)g_exePath.c_str());
+    for (std::string &a : args)
+        argv.push_back(a.data());
+    argv.push_back(nullptr);
+    if (chdir(g_store.gameDir.c_str()) != 0)
+        Log("chdir %s failed", g_store.gameDir.c_str());
+    pid_t pid = 0;
+    if (posix_spawn(&pid, g_exePath.c_str(), nullptr, nullptr, argv.data(), environ) != 0)
+    {
+        SetStatus("Could not start the game");
+        return false;
+    }
+    g_child = pid;
+#endif
+    g_childRunning = true;
+    g_childStarted = SDL_GetTicks();
+    SDL_HideWindow(g_window);
+    return true;
+}
+
+// returns true once the game has exited
+bool PollGame(int *exitCode)
+{
+    if (!g_childRunning)
+        return false;
+#if defined(_WIN32)
+    if (WaitForSingleObject(g_child, 0) != WAIT_OBJECT_0)
+        return false;
+    DWORD code = 0;
+    GetExitCodeProcess(g_child, &code);
+    CloseHandle(g_child);
+    g_child = nullptr;
+    *exitCode = (int)code;
+#else
+    int st = 0;
+    if (waitpid(g_child, &st, WNOHANG) != g_child)
+        return false;
+    *exitCode = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    g_child = 0;
+#endif
+    g_childRunning = false;
+    return true;
+}
+
+void KillGame()
+{
+    if (!g_childRunning)
+        return;
+#if defined(_WIN32)
+    TerminateProcess(g_child, 1);
+    WaitForSingleObject(g_child, 5000);
+    CloseHandle(g_child);
+    g_child = nullptr;
+#else
+    kill(g_child, SIGTERM);
+    for (int i = 0; i < 50; ++i)
+    {
+        if (waitpid(g_child, nullptr, WNOHANG) == g_child)
+            break;
+        SDL_Delay(100);
+        if (i == 30)
+            kill(g_child, SIGKILL);
+    }
+    g_child = 0;
+#endif
+    g_childRunning = false;
+}
+
+void OnGameExited(int code)
+{
+    Log("game exited (code %d) after %.0f s", code, (double)(SDL_GetTicks() - g_childStarted) / 1000.0);
+    g_store.ReadBackGameConfig();
+    g_store.Save();
+    ScanDisplays();
+    SDL_ShowWindow(g_window);
+    SDL_RaiseWindow(g_window);
+    if (code != 0 && SDL_GetTicks() - g_childStarted < 15000)
+        SetStatus("The game closed early (code " + std::to_string(code) + "). See main/console_mp.log.", 10000);
+}
+
+int JoinedCount()
+{
+    int n = 1;
+    while (n < 4 && g_joined[n])
+        ++n;
+    return n;
+}
+
+void StartMatch()
+{
+    const MapInfo &m = g_maps[g_mapIdx];
+    if (!m.installed)
+    {
+        SetStatus("That map is not installed.");
+        return;
+    }
+    const int players = JoinedCount();
+    const int bots = std::clamp(g_bots, 0, 4 - players);
+    const int maxClients = std::clamp(players + bots, 1, 4);
+    std::string padPaths;
+    for (int i = 0; i < players; ++i)
+    {
+        const SDL_JoystickID id = i == 0 ? g_lastPad : g_joined[i];
+        const PadState *p = FindPad(id);
+        const char *path = p ? SDL_GetGamepadPath(p->pad) : nullptr;
+        padPaths += (i ? "|" : "") + std::string(path ? path : "");
+    }
+    std::vector<std::string> args = { "+set", "zombiemode", "1", "+set", "onlinegame", "0", "+set", "systemlink", "0",
+                                      "+set", "bo1_splitplayers", std::to_string(players), "+set", "bo1_lobbyplayers",
+                                      std::to_string(players), "+set", "sv_maxclients", std::to_string(maxClients),
+                                      "+set", "bo1_coop_bots", std::to_string(bots), "+set", "bo1_padpaths", padPaths };
+    for (int i = 1; i < players; ++i)
+    {
+        const int pi = g_slotProfile[i];
+        const std::string name = pi >= 0 && pi < (int)g_store.profiles.size() ? g_store.profiles[pi].name
+                                                                             : "Player " + std::to_string(i + 1);
+        args.insert(args.end(), { "+set", "bo1_splitname" + std::to_string(i + 1), name });
+    }
+    args.insert(args.end(), { "+map", m.ff });
+    if (StartGame(args))
+        SetStatus(std::string("Starting ") + m.label + "...");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// drawing helpers
+ImVec2 g_contentMin, g_contentMax;
+
+// a settings-style row: label left, value right. Returns true if it was activated (A / Enter / click).
+bool Row(int index, const char *label, const char *value, bool enabled = true, const char *help = nullptr)
+{
+    ImGui::PushID(index);
+    const float h = 34.0f * g_scale;
+    const float w = ImGui::GetContentRegionAvail().x;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton("row", ImVec2(w, h));
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered && ImGui::GetIO().MouseDelta.x * ImGui::GetIO().MouseDelta.x + ImGui::GetIO().MouseDelta.y * ImGui::GetIO().MouseDelta.y > 0)
+    {
+        g_rowSel = index;
+        g_inContent = true;
+    }
+    const bool selected = g_inContent && g_rowSel == index;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (selected)
+    {
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), kSelBg);
+        dl->AddRectFilled(p, ImVec2(p.x + 3.0f * g_scale, p.y + h), kBorder);
+        ImGui::SetScrollHereY(0.5f);
+    }
+    else if (hovered)
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), kHoverBg);
+    const float fs = ImGui::GetFontSize();
+    const float ty = p.y + (h - fs) * 0.5f;
+    dl->AddText(ImVec2(p.x + 14.0f * g_scale, ty), ImGui::GetColorU32(enabled ? kText : kDim), label);
+    if (value && *value)
+    {
+        const std::string v = selected && enabled ? std::string("<  ") + value + "  >" : std::string(value);
+        const ImVec2 sz = ImGui::CalcTextSize(v.c_str());
+        dl->AddText(ImVec2(p.x + w - sz.x - 14.0f * g_scale, ty), ImGui::GetColorU32(selected ? kGold : kText), v.c_str());
+    }
+    if (selected && help)
+        g_status = help, g_statusUntil = SDL_GetTicks() + 50;
+    ImGui::PopID();
+    const bool activated = enabled && (clicked || (selected && g_act.accept));
+    if (clicked)
+        g_rowSel = index, g_inContent = true;
+    return activated;
+}
+
+// a full-width button row
+bool ButtonRow(int index, const char *label, bool enabled = true)
+{
+    return Row(index, label, nullptr, enabled);
+}
+
+void SectionTitle(const char *title)
+{
+    ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
+    ImGui::PushFont(g_fontHead, 0.0f);
+    ImGui::TextColored(kGoldDim, "%s", title);
+    ImGui::PopFont();
+}
+
+// draws one setting row and handles left / right / A for it
+void SettingRow(int index, const Setting &s)
+{
+    const std::string val = ValueLabel(s);
+    const bool selected = g_inContent && g_rowSel == index;
+    if (Row(index, s.label, val.c_str(), true, s.help))
+    {
+        if (s.kind == Kind::Combo)
+            OpenSettingDropdown(s);
+        else if (s.kind == Kind::Toggle)
+            StepSetting(s, 1);
+    }
+    if (selected && !g_list.open && !g_kbd.open && !g_confirm.open)
+    {
+        if (g_act.left)
+            StepSetting(s, -1);
+        if (g_act.right)
+            StepSetting(s, 1);
+    }
+    // mouse: slider drag on the value side
+    if (s.kind == Kind::Slider && ImGui::IsItemHovered() && ImGui::IsMouseDown(0))
+    {
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        const float x0 = mn.x + (mx.x - mn.x) * 0.55f;
+        if (ImGui::GetIO().MousePos.x > x0)
+        {
+            const float t = std::clamp((ImGui::GetIO().MousePos.x - x0) / (mx.x - x0 - 14.0f * g_scale), 0.0f, 1.0f);
+            float f = s.minV + t * (s.maxV - s.minV);
+            f = std::round(f / s.step) * s.step;
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%g", f);
+            if (g_store.Get(s.key) != buf)
+                ChangeSetting(s, buf);
+        }
+    }
+    if (s.kind == Kind::Slider)
+    {
+        // slider bar under the value
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        const float t = std::clamp(((float)atof(g_store.Get(s.key).c_str()) - s.minV) / (s.maxV - s.minV), 0.0f, 1.0f);
+        const float x0 = mn.x + (mx.x - mn.x) * 0.55f, x1 = mx.x - 14.0f * g_scale;
+        const float y = mx.y - 6.0f * g_scale;
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + 2.0f * g_scale), IM_COL32(255, 255, 255, 30));
+        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * t, y + 2.0f * g_scale), kBorder);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// screens
+void DrawPlay()
+{
+    int r = 0;
+    SectionTitle("SOLO / LOCAL SPLITSCREEN");
+    {
+        const MapInfo &m = g_maps[g_mapIdx];
+        const std::string v = std::string(m.label) + (m.installed ? "" : "  (not installed)");
+        const bool sel = g_inContent && g_rowSel == r;
+        if (Row(r, "Map", v.c_str()))
+        {
+            g_list.open = true;
+            g_list.title = "Map";
+            g_list.items.clear();
+            for (const MapInfo &mm : g_maps)
+                g_list.items.push_back(std::string(mm.label) + (mm.installed ? "" : "  (not installed)"));
+            g_list.sel = g_mapIdx;
+            g_list.onPick = [](int i) {
+                g_mapIdx = i;
+                g_store.SetGlobal("_lastmap", g_maps[i].ff);
+                g_store.Save();
+            };
+        }
+        if (sel && (g_act.left || g_act.right))
+        {
+            for (int t = 0; t < kMapCount; ++t)
+            {
+                g_mapIdx = (g_mapIdx + (g_act.right ? 1 : -1) + kMapCount) % kMapCount;
+                if (g_maps[g_mapIdx].installed)
+                    break;
+            }
+            g_store.SetGlobal("_lastmap", g_maps[g_mapIdx].ff);
+            g_store.Save();
+        }
+        ++r;
+    }
+    {
+        const int players = JoinedCount();
+        const int maxBots = 4 - players;
+        g_bots = std::clamp(g_bots, 0, maxBots);
+        const std::string v = std::to_string(g_bots);
+        const bool sel = g_inContent && g_rowSel == r;
+        if (Row(r, "Co-op Bots", v.c_str(), maxBots > 0) || (sel && g_act.right))
+            g_bots = g_bots >= maxBots ? 0 : g_bots + 1;
+        else if (sel && g_act.left)
+            g_bots = g_bots <= 0 ? maxBots : g_bots - 1;
+        ++r;
+    }
+    SectionTitle("PLAYERS");
+    for (int slot = 0; slot < 4; ++slot)
+    {
+        std::string label, value;
+        bool enabled = true;
+        if (slot == 0)
+        {
+            label = "1.  " + g_store.Active().name;
+            const PadState *p = FindPad(g_lastPad);
+            value = p ? SDL_GetGamepadName(p->pad) : "Keyboard & Mouse";
+            enabled = false;
+        }
+        else if (g_joined[slot])
+        {
+            const int pi = g_slotProfile[slot];
+            label = std::to_string(slot + 1) + ".  " +
+                    (pi >= 0 && pi < (int)g_store.profiles.size() ? g_store.profiles[pi].name : "Player " + std::to_string(slot + 1));
+            const PadState *p = FindPad(g_joined[slot]);
+            value = p ? SDL_GetGamepadName(p->pad) : "Controller";
+        }
+        else if (slot == JoinedCount())
+        {
+            label = std::to_string(slot + 1) + ".  Press START on another controller to join";
+            enabled = false;
+        }
+        else
+            continue;
+        if (Row(r, label.c_str(), value.c_str(), enabled) && slot > 0)
+        {
+            // pick this player's profile (name)
+            const int s = slot;
+            g_list.open = true;
+            g_list.title = "Profile for player " + std::to_string(slot + 1);
+            g_list.items.clear();
+            g_list.items.push_back("Guest");
+            for (const Profile &p : g_store.profiles)
+                g_list.items.push_back(p.name);
+            g_list.sel = g_slotProfile[slot] + 1;
+            g_list.onPick = [s](int i) { g_slotProfile[s] = i - 1; };
+        }
+        ++r;
+    }
+    ImGui::Dummy(ImVec2(0, 8.0f * g_scale));
+    if (ButtonRow(r, ">>  START MATCH"))
+        StartMatch();
+    ++r;
+    g_rowCount = r;
+}
+
+void DrawLobby()
+{
+    int r = 0;
+    SectionTitle("ONLINE / LAN LOBBY");
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(kDim, "Host a lobby, invite friends with a room code or over LAN, talk with voice chat and ready "
+                             "up before the host starts the match. This part of the launcher is next on the list.");
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 8.0f * g_scale));
+    ButtonRow(r++, "Host Lobby", false);
+    ButtonRow(r++, "Join with Room Code", false);
+    ButtonRow(r++, "Find LAN Games", false);
+    g_rowCount = r;
+}
+
+void DrawProfiles()
+{
+    int r = 0;
+    SectionTitle("PROFILE");
+    {
+        const bool sel = g_inContent && g_rowSel == r;
+        if (Row(r, "Active Profile", g_store.Active().name.c_str()))
+        {
+            g_list.open = true;
+            g_list.title = "Profile";
+            g_list.items.clear();
+            for (const Profile &p : g_store.profiles)
+                g_list.items.push_back(p.name);
+            g_list.sel = g_store.activeProfile;
+            g_list.onPick = [](int i) {
+                g_store.activeProfile = i;
+                g_store.SetGlobal("_profile", g_store.Active().name);
+                g_store.Save();
+            };
+        }
+        if (sel && (g_act.left || g_act.right) && g_store.profiles.size() > 1)
+        {
+            const int n = (int)g_store.profiles.size();
+            g_store.activeProfile = (g_store.activeProfile + (g_act.right ? 1 : -1) + n) % n;
+            g_store.SetGlobal("_profile", g_store.Active().name);
+            g_store.Save();
+        }
+        ++r;
+    }
+    if (ButtonRow(r++, "Rename Profile"))
+        OpenKeyboard("Profile name", g_store.Active().name, [](const std::string &t) {
+            if (g_store.RenameProfile(g_store.activeProfile, t))
+            {
+                g_store.SetGlobal("_profile", g_store.Active().name);
+                g_store.Save();
+            }
+            else
+                SetStatus("That name is empty or already used.");
+        });
+    if (ButtonRow(r++, "New Profile"))
+        OpenKeyboard("New profile name", "", [](const std::string &t) {
+            g_store.activeProfile = g_store.AddProfile(t);
+            g_store.SetGlobal("_profile", g_store.Active().name);
+            g_store.Save();
+            SetStatus("Created profile " + g_store.Active().name);
+        });
+    if (ButtonRow(r++, "Delete Profile", g_store.profiles.size() > 1))
+        OpenConfirm("Delete profile \"" + g_store.Active().name + "\" and its settings?", [] {
+            g_store.RemoveProfile(g_store.activeProfile);
+            g_store.SetGlobal("_profile", g_store.Active().name);
+            g_store.Save();
+        });
+    SectionTitle("CONTROLS FOR THIS PROFILE");
+    ImGui::TextColored(kDim, "Key bindings changed in game are saved to this profile too.");
+    for (const Setting &s : Settings())
+        if (s.scope == Scope::Profile)
+            SettingRow(r++, s);
+    g_rowCount = r;
+}
+
+const char *const kSettingsTabs[] = { "Graphics", "Display", "Audio", "Controls" };
+constexpr int kSettingsTabCount = 4;
+
+void DrawSettings()
+{
+    // tab strip
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    float x = p0.x;
+    const float h = 34.0f * g_scale;
+    for (int t = 0; t < kSettingsTabCount; ++t)
+    {
+        const ImVec2 sz = ImGui::CalcTextSize(kSettingsTabs[t]);
+        const float w = sz.x + 32.0f * g_scale;
+        ImGui::SetCursorScreenPos(ImVec2(x, p0.y));
+        ImGui::PushID(1000 + t);
+        if (ImGui::InvisibleButton("tab", ImVec2(w, h)))
+        {
+            g_settingsTab = t;
+            g_rowSel = 0;
+        }
+        ImGui::PopID();
+        if (t == g_settingsTab)
+            dl->AddRectFilled(ImVec2(x, p0.y), ImVec2(x + w, p0.y + h), IM_COL32(191, 140, 31, 140));
+        dl->AddText(ImVec2(x + 16.0f * g_scale, p0.y + (h - ImGui::GetFontSize()) * 0.5f),
+                    ImGui::GetColorU32(t == g_settingsTab ? kGold : kText), kSettingsTabs[t]);
+        x += w + 4.0f * g_scale;
+    }
+    {
+        const char *hint = "LB / RB";
+        dl->AddText(ImVec2(x + 10.0f * g_scale, p0.y + (h - ImGui::GetFontSize()) * 0.5f), ImGui::GetColorU32(kDim), hint);
+    }
+    ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + h + 6.0f * g_scale));
+    dl->AddRectFilled(ImVec2(p0.x, p0.y + h), ImVec2(g_contentMax.x, p0.y + h + 2.0f * g_scale), kBorder);
+    ImGui::Dummy(ImVec2(0, 4.0f * g_scale));
+
+    ImGui::BeginChild("rows", ImVec2(0, 0), 0, ImGuiWindowFlags_NoNav);
+    int r = 0;
+    const char *tab = kSettingsTabs[g_settingsTab];
+    if (!strcmp(tab, "Controls"))
+        ImGui::TextColored(kDim, "Saved to profile \"%s\".", g_store.Active().name.c_str());
+    for (const Setting &s : Settings())
+        if (!strcmp(s.tab, tab))
+            SettingRow(r++, s);
+    g_rowCount = r;
+    ImGui::EndChild();
+}
+
+std::string g_sourceCommit;
+
+void DrawUpdates()
+{
+    int r = 0;
+    SectionTitle("UPDATES");
+    ImGui::TextColored(kDim, "Installed build: %s", g_sourceCommit.empty() ? "unknown" : g_sourceCommit.c_str());
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(kDim, "Pulling the latest source from GitHub and rebuilding on this machine is coming next.");
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 8.0f * g_scale));
+    ButtonRow(r++, "Check for Updates", false);
+    g_rowCount = r;
+}
+
+void DrawQuit()
+{
+    int r = 0;
+    SectionTitle("QUIT");
+    if (ButtonRow(r++, "Quit to Desktop"))
+        g_running = false;
+    g_rowCount = r;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// popups (drawn over everything; they take the input while open)
+void DrawListPopup()
+{
+    if (!g_list.open)
+        return;
+    const int n = (int)g_list.items.size();
+    if (g_act.up)
+        g_list.sel = (g_list.sel - 1 + n) % std::max(n, 1);
+    if (g_act.down)
+        g_list.sel = (g_list.sel + 1) % std::max(n, 1);
+    ImGuiIO &io = ImGui::GetIO();
+    const float w = std::min(io.DisplaySize.x * 0.6f, 560.0f * g_scale);
+    const float rowH = 32.0f * g_scale;
+    const float h = std::min(io.DisplaySize.y * 0.8f, (60.0f * g_scale) + rowH * (float)n);
+    ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - w) * 0.5f, (io.DisplaySize.y - h) * 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::SetNextWindowFocus();
+    ImGui::Begin("##list", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 wp = ImGui::GetWindowPos();
+    dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h), kPanelBg);
+    dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + 2.0f * g_scale), kBorder);
+    dl->AddRectFilled(ImVec2(wp.x, wp.y + h - 2.0f * g_scale), ImVec2(wp.x + w, wp.y + h), kBorder);
+    ImGui::SetCursorPos(ImVec2(16.0f * g_scale, 12.0f * g_scale));
+    ImGui::PushFont(g_fontHead, 0.0f);
+    ImGui::TextColored(kGold, "%s", g_list.title.c_str());
+    ImGui::PopFont();
+    ImGui::SetCursorPos(ImVec2(8.0f * g_scale, 48.0f * g_scale));
+    ImGui::BeginChild("items", ImVec2(w - 16.0f * g_scale, h - 56.0f * g_scale), 0, ImGuiWindowFlags_NoNav);
+    int picked = -1;
+    for (int i = 0; i < n; ++i)
+    {
+        ImGui::PushID(i);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float iw = ImGui::GetContentRegionAvail().x;
+        if (ImGui::InvisibleButton("it", ImVec2(iw, rowH)))
+            picked = i;
+        if (ImGui::IsItemHovered() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0))
+            g_list.sel = i;
+        if (i == g_list.sel)
+        {
+            ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + iw, p.y + rowH), kSelBg);
+            ImGui::SetScrollHereY(0.5f);
+        }
+        ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + 12.0f * g_scale, p.y + (rowH - ImGui::GetFontSize()) * 0.5f),
+                                            ImGui::GetColorU32(i == g_list.sel ? kGold : kText), g_list.items[i].c_str());
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    ImGui::End();
+    if (g_act.accept)
+        picked = g_list.sel;
+    if (picked >= 0)
+    {
+        g_list.open = false;
+        if (g_list.onPick)
+            g_list.onPick(picked);
+    }
+    else if (g_act.back || (ImGui::IsMouseClicked(0) && !ImGui::IsAnyItemHovered() &&
+                            !ImGui::IsMouseHoveringRect(wp, ImVec2(wp.x + w, wp.y + h))))
+        g_list.open = false;
+}
+
+const char *const kKeyRows[] = { "1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM_. " };
+
+void DrawKeyboardPopup()
+{
+    if (!g_kbd.open)
+        return;
+    auto finish = [](bool ok) {
+        g_kbd.open = false;
+        SDL_StopTextInput(g_window);
+        if (ok && g_kbd.onDone)
+            g_kbd.onDone(g_kbd.text);
+    };
+    const int rows = 4, cols = 10;
+    // the grid plus a bottom row: [Space] [Delete] [Done]
+    if (g_act.up)
+        g_kbd.row = (g_kbd.row - 1 + rows + 1) % (rows + 1);
+    if (g_act.down)
+        g_kbd.row = (g_kbd.row + 1) % (rows + 1);
+    const int rowCols = g_kbd.row == rows ? 3 : cols;
+    if (g_act.left)
+        g_kbd.col = (g_kbd.col - 1 + rowCols) % rowCols;
+    if (g_act.right)
+        g_kbd.col = (g_kbd.col + 1) % rowCols;
+    g_kbd.col = std::min(g_kbd.col, rowCols - 1);
+    auto type = [](char c) {
+        if (g_kbd.text.size() < g_kbd.maxLen)
+            g_kbd.text += c;
+    };
+    auto del = [] {
+        if (!g_kbd.text.empty())
+            g_kbd.text.pop_back();
+    };
+    if (g_act.x)
+        del();
+    if (g_act.y)
+        type(' ');
+    if (g_act.start)
+    {
+        finish(true);
+        return;
+    }
+    if (g_act.back)
+    {
+        finish(false);
+        return;
+    }
+
+    ImGuiIO &io = ImGui::GetIO();
+    const float key = 44.0f * g_scale, gap = 6.0f * g_scale;
+    const float w = cols * key + (cols - 1) * gap + 32.0f * g_scale;
+    const float h = 120.0f * g_scale + (rows + 1) * (key + gap);
+    ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - w) * 0.5f, (io.DisplaySize.y - h) * 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::SetNextWindowFocus();
+    ImGui::Begin("##kbd", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 wp = ImGui::GetWindowPos();
+    dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h), kPanelBg);
+    dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + 2.0f * g_scale), kBorder);
+    ImGui::SetCursorPos(ImVec2(16.0f * g_scale, 12.0f * g_scale));
+    ImGui::PushFont(g_fontHead, 0.0f);
+    ImGui::TextColored(kGold, "%s", g_kbd.title.c_str());
+    ImGui::PopFont();
+    // text field
+    const ImVec2 f0(wp.x + 16.0f * g_scale, wp.y + 48.0f * g_scale);
+    const ImVec2 f1(wp.x + w - 16.0f * g_scale, f0.y + 40.0f * g_scale);
+    dl->AddRectFilled(f0, f1, IM_COL32(255, 255, 255, 18));
+    const bool caret = (SDL_GetTicks() / 500) % 2 == 0;
+    const std::string shown = g_kbd.text + (caret ? "|" : " ");
+    dl->AddText(ImVec2(f0.x + 10.0f * g_scale, f0.y + (40.0f * g_scale - ImGui::GetFontSize()) * 0.5f),
+                ImGui::GetColorU32(kText), shown.c_str());
+    // keys
+    const float gx = wp.x + 16.0f * g_scale, gy = f1.y + 14.0f * g_scale;
+    for (int rr = 0; rr <= rows; ++rr)
+    {
+        const int nc = rr == rows ? 3 : cols;
+        for (int c = 0; c < nc; ++c)
+        {
+            float kx, kw;
+            std::string label;
+            if (rr == rows)
+            {
+                const float bw = (w - 32.0f * g_scale - 2 * gap) / 3.0f;
+                kx = gx + c * (bw + gap);
+                kw = bw;
+                label = c == 0 ? "Space (Y)" : c == 1 ? "Delete (X)" : "Done (Start)";
+            }
+            else
+            {
+                kx = gx + c * (key + gap);
+                kw = key;
+                label = std::string(1, kKeyRows[rr][c] == ' ' ? '_' : kKeyRows[rr][c]);
+                if (kKeyRows[rr][c] == ' ')
+                    label = "'";
+            }
+            const float ky = gy + rr * (key + gap);
+            ImGui::SetCursorScreenPos(ImVec2(kx, ky));
+            ImGui::PushID(rr * 100 + c);
+            const bool clicked = ImGui::InvisibleButton("k", ImVec2(kw, key));
+            ImGui::PopID();
+            const bool sel = g_kbd.row == rr && g_kbd.col == c;
+            dl->AddRectFilled(ImVec2(kx, ky), ImVec2(kx + kw, ky + key),
+                              sel ? IM_COL32(191, 140, 31, 170) : IM_COL32(255, 255, 255, 20), 3.0f * g_scale);
+            const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+            dl->AddText(ImVec2(kx + (kw - ts.x) * 0.5f, ky + (key - ts.y) * 0.5f), ImGui::GetColorU32(sel ? kGold : kText),
+                        label.c_str());
+            if (clicked || (sel && g_act.accept))
+            {
+                if (rr == rows)
+                {
+                    if (c == 0)
+                        type(' ');
+                    else if (c == 1)
+                        del();
+                    else
+                    {
+                        ImGui::End();
+                        finish(true);
+                        return;
+                    }
+                }
+                else
+                {
+                    const char ch = kKeyRows[rr][c];
+                    type(ch == ' ' ? '\'' : (char)(g_kbd.text.empty() || g_kbd.text.back() == ' ' ? ch : tolower(ch)));
+                }
+            }
+        }
+    }
+    ImGui::End();
+}
+
+void DrawConfirmPopup()
+{
+    if (!g_confirm.open)
+        return;
+    if (g_act.left || g_act.right || g_act.up || g_act.down)
+        g_confirm.sel ^= 1;
+    ImGuiIO &io = ImGui::GetIO();
+    const float w = 520.0f * g_scale, h = 150.0f * g_scale;
+    ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - w) * 0.5f, (io.DisplaySize.y - h) * 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::SetNextWindowFocus();
+    ImGui::Begin("##confirm", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 wp = ImGui::GetWindowPos();
+    dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h), kPanelBg);
+    dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + 2.0f * g_scale), kBorder);
+    ImGui::SetCursorPos(ImVec2(20.0f * g_scale, 20.0f * g_scale));
+    ImGui::PushTextWrapPos(w - 20.0f * g_scale);
+    ImGui::TextUnformatted(g_confirm.text.c_str());
+    ImGui::PopTextWrapPos();
+    int picked = -1;
+    for (int b = 0; b < 2; ++b)
+    {
+        const float bw = 140.0f * g_scale, bh = 36.0f * g_scale;
+        const float bx = wp.x + w - (2 - b) * (bw + 12.0f * g_scale) - 8.0f * g_scale, by = wp.y + h - bh - 16.0f * g_scale;
+        ImGui::SetCursorScreenPos(ImVec2(bx, by));
+        ImGui::PushID(b);
+        if (ImGui::InvisibleButton("b", ImVec2(bw, bh)))
+            picked = b;
+        ImGui::PopID();
+        const bool sel = g_confirm.sel == b;
+        dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), sel ? IM_COL32(191, 140, 31, 170) : IM_COL32(255, 255, 255, 20));
+        const char *t = b == 0 ? "Yes" : "No";
+        const ImVec2 ts = ImGui::CalcTextSize(t);
+        dl->AddText(ImVec2(bx + (bw - ts.x) * 0.5f, by + (bh - ts.y) * 0.5f), ImGui::GetColorU32(sel ? kGold : kText), t);
+    }
+    ImGui::End();
+    if (g_act.accept)
+        picked = g_confirm.sel;
+    if (g_act.back)
+        picked = 1;
+    if (picked >= 0)
+    {
+        g_confirm.open = false;
+        if (picked == 0 && g_confirm.onYes)
+            g_confirm.onYes();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// frame
+void DrawFrame()
+{
+    ImGuiIO &io = ImGui::GetIO();
+    const bool popup = g_list.open || g_kbd.open || g_confirm.open;
+    // keep popups' input from also driving the page under them
+    Actions pageAct = g_act;
+    if (popup)
+        pageAct = Actions{};
+    const Actions saved = g_act;
+    g_act = pageAct;
+
+    // menu / content focus
+    if (!popup)
+    {
+        if (!g_inContent)
+        {
+            if (g_act.up)
+                g_menuSel = (g_menuSel - 1 + kScreenCount) % kScreenCount;
+            if (g_act.down)
+                g_menuSel = (g_menuSel + 1) % kScreenCount;
+            if (g_menuSel != (int)g_screen)
+            {
+                g_screen = (Screen)g_menuSel;
+                g_rowSel = 0;
+            }
+            if (g_act.accept || g_act.right)
+            {
+                g_inContent = true;
+                g_rowSel = 0;
+                g_act.accept = g_act.right = false;
+            }
+            if (g_act.back)
+                OpenConfirm("Quit BOZportable?", [] { g_running = false; });
+        }
+        else
+        {
+            if (g_act.up && g_rowCount > 0)
+                g_rowSel = (g_rowSel - 1 + g_rowCount) % g_rowCount;
+            if (g_act.down && g_rowCount > 0)
+                g_rowSel = (g_rowSel + 1) % g_rowCount;
+            if (g_act.back)
+            {
+                g_inContent = false;
+                g_act.back = false;
+            }
+        }
+        if (g_screen == Screen::Settings && (g_act.tabPrev || g_act.tabNext))
+        {
+            g_settingsTab = (g_settingsTab + (g_act.tabNext ? 1 : -1) + kSettingsTabCount) % kSettingsTabCount;
+            g_rowSel = 0;
+            g_inContent = true;
+        }
+        // Start on a pad that has not joined: join as the next local player (Play screen or anywhere)
+        if (saved.start && saved.startPad && saved.startPad != g_lastPad)
+        {
+            bool already = false;
+            for (int s = 1; s < 4; ++s)
+                already |= g_joined[s] == saved.startPad;
+            if (!already && JoinedCount() < 4)
+            {
+                g_joined[JoinedCount()] = saved.startPad;
+                g_screen = Screen::Play;
+                g_menuSel = 0;
+                SetStatus("Player " + std::to_string(JoinedCount()) + " joined.");
+            }
+        }
+        // B on a joined pad (not player 1's) leaves
+        if (saved.back && saved.backPad && saved.backPad != g_lastPad && g_screen == Screen::Play)
+        {
+            for (int s = 1; s < 4; ++s)
+                if (g_joined[s] == saved.backPad)
+                {
+                    for (int k = s; k < 3; ++k)
+                        g_joined[k] = g_joined[k + 1], g_slotProfile[k] = g_slotProfile[k + 1];
+                    g_joined[3] = 0;
+                    g_slotProfile[3] = -1;
+                    SetStatus("Player " + std::to_string(s + 1) + " left.");
+                    g_inContent = true;
+                }
+        }
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::Begin("##root", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                     ImGuiWindowFlags_NoMove);
+    ImDrawList *bg = ImGui::GetWindowDrawList();
+    const ImVec2 ds = io.DisplaySize;
+    bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, IM_COL32(18, 20, 26, 255), IM_COL32(10, 11, 15, 255),
+                                IM_COL32(4, 5, 7, 255), IM_COL32(12, 10, 8, 255));
+    const float margin = 36.0f * g_scale;
+    const float menuW = 300.0f * g_scale;
+
+    // title
+    ImGui::SetCursorPos(ImVec2(margin, margin * 0.8f));
+    ImGui::PushFont(g_fontHead, ImGui::GetStyle().FontSizeBase * 2.2f);
+    ImGui::TextColored(kGold, "BLACK OPS ZOMBIES");
+    ImGui::PopFont();
+    ImGui::SetCursorPosX(margin);
+    ImGui::TextColored(kDim, "PORTABLE   |   Profile: %s", g_store.Active().name.c_str());
+
+    // left menu
+    const float menuTop = margin * 0.8f + 110.0f * g_scale;
+    for (int i = 0; i < kScreenCount; ++i)
+    {
+        const float rh = 46.0f * g_scale;
+        const ImVec2 p(margin, menuTop + i * (rh + 4.0f * g_scale));
+        ImGui::SetCursorScreenPos(p);
+        ImGui::PushID(2000 + i);
+        const bool clicked = ImGui::InvisibleButton("m", ImVec2(menuW, rh));
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::PopID();
+        if (clicked && !popup)
+        {
+            g_menuSel = i;
+            g_screen = (Screen)i;
+            g_inContent = true;
+            g_rowSel = 0;
+        }
+        const bool sel = g_menuSel == i;
+        if (sel)
+        {
+            bg->AddRectFilled(p, ImVec2(p.x + menuW, p.y + rh), g_inContent ? IM_COL32(191, 140, 31, 45) : kSelBg);
+            bg->AddRectFilled(p, ImVec2(p.x + 4.0f * g_scale, p.y + rh), kBorder);
+        }
+        else if (hovered)
+            bg->AddRectFilled(p, ImVec2(p.x + menuW, p.y + rh), kHoverBg);
+        const float fs = ImGui::GetStyle().FontSizeBase * 1.35f * g_scale;
+        bg->AddText(g_fontHead, fs, ImVec2(p.x + 18.0f * g_scale, p.y + (rh - fs) * 0.5f),
+                    ImGui::GetColorU32(sel ? kGold : kText), kScreenNames[i]);
+    }
+
+    // content pane
+    g_contentMin = ImVec2(margin * 2 + menuW, menuTop);
+    g_contentMax = ImVec2(ds.x - margin, ds.y - margin - 30.0f * g_scale);
+    bg->AddRectFilled(ImVec2(g_contentMin.x - 12.0f * g_scale, g_contentMin.y - 12.0f * g_scale),
+                      ImVec2(g_contentMax.x + 12.0f * g_scale, g_contentMax.y + 12.0f * g_scale), kPanelBg);
+    bg->AddRectFilled(ImVec2(g_contentMin.x - 12.0f * g_scale, g_contentMin.y - 12.0f * g_scale),
+                      ImVec2(g_contentMax.x + 12.0f * g_scale, g_contentMin.y - 10.0f * g_scale), kBorder);
+    ImGui::SetCursorScreenPos(g_contentMin);
+    ImGui::BeginChild("content", ImVec2(g_contentMax.x - g_contentMin.x, g_contentMax.y - g_contentMin.y), 0,
+                      ImGuiWindowFlags_NoNav);
+    if (g_rowCount > 0)
+        g_rowSel = std::clamp(g_rowSel, 0, g_rowCount - 1);
+    switch (g_screen)
+    {
+    case Screen::Play: DrawPlay(); break;
+    case Screen::Lobby: DrawLobby(); break;
+    case Screen::Profiles: DrawProfiles(); break;
+    case Screen::Settings: DrawSettings(); break;
+    case Screen::Updates: DrawUpdates(); break;
+    case Screen::Quit: DrawQuit(); break;
+    }
+    ImGui::EndChild();
+
+    // bottom hint / status bar
+    {
+        const float y = ds.y - margin * 0.5f - ImGui::GetFontSize();
+        std::string hint = g_inContent ? "[A] Select    [B] Back    [Left / Right] Change"
+                                       : "[A] Open    [B] Quit    [Up / Down] Move";
+        if (g_screen == Screen::Settings)
+            hint += "    [LB / RB] Tabs";
+        if (g_screen == Screen::Play)
+            hint += "    [START] Join (other controllers)";
+        bg->AddText(ImVec2(margin, y), ImGui::GetColorU32(kDim), hint.c_str());
+        if (SDL_GetTicks() < g_statusUntil && !g_status.empty())
+        {
+            const ImVec2 sz = ImGui::CalcTextSize(g_status.c_str());
+            bg->AddText(ImVec2(ds.x - margin - sz.x, y), ImGui::GetColorU32(kGold), g_status.c_str());
+        }
+    }
+    ImGui::End();
+
+    // popups get the real input
+    g_act = saved;
+    DrawConfirmPopup();
+    DrawListPopup();
+    DrawKeyboardPopup();
+    g_act = Actions{};
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// events
+void OpenPad(SDL_JoystickID id)
+{
+    if (FindPad(id))
+        return;
+    if (SDL_Gamepad *pad = SDL_OpenGamepad(id))
+    {
+        g_pads.push_back({ pad, id });
+        Log("controller: %s", SDL_GetGamepadName(pad));
+        if (!g_lastPad)
+            g_lastPad = id;
+    }
+}
+
+void ClosePad(SDL_JoystickID id)
+{
+    for (size_t i = 0; i < g_pads.size(); ++i)
+        if (g_pads[i].id == id)
+        {
+            SDL_CloseGamepad(g_pads[i].pad);
+            g_pads.erase(g_pads.begin() + (long)i);
+            break;
+        }
+    for (int s = 1; s < 4; ++s)
+        if (g_joined[s] == id)
+        {
+            for (int k = s; k < 3; ++k)
+                g_joined[k] = g_joined[k + 1];
+            g_joined[3] = 0;
+        }
+    if (g_lastPad == id)
+        g_lastPad = g_pads.empty() ? 0 : g_pads.front().id;
+}
+
+void HandleEvent(const SDL_Event &e)
+{
+    switch (e.type)
+    {
+    case SDL_EVENT_QUIT:
+        if (!g_childRunning)
+            g_running = false;
+        break;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (!g_childRunning)
+            g_running = false;
+        break;
+    case SDL_EVENT_GAMEPAD_ADDED:
+        OpenPad(e.gdevice.which);
+        break;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        ClosePad(e.gdevice.which);
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    {
+        const SDL_JoystickID id = e.gbutton.which;
+        // a pad that has joined as player 2..4 only joins / leaves; the rest navigate as player 1
+        bool joinedOther = false;
+        for (int s = 1; s < 4; ++s)
+            joinedOther |= g_joined[s] == id;
+        switch (e.gbutton.button)
+        {
+        case SDL_GAMEPAD_BUTTON_START:
+            g_act.start = true;
+            g_act.startPad = id;
+            break;
+        case SDL_GAMEPAD_BUTTON_EAST:
+            g_act.backPad = id;
+            if (!joinedOther)
+                g_act.back = true;
+            break;
+        default:
+            break;
+        }
+        if (joinedOther)
+            break;
+        g_lastPad = id;
+        switch (e.gbutton.button)
+        {
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: g_act.up = true; g_heldDpad = { 1, SDL_GetTicks() + 400 }; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: g_act.down = true; g_heldDpad = { 2, SDL_GetTicks() + 400 }; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: g_act.left = true; g_heldDpad = { 3, SDL_GetTicks() + 400 }; break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: g_act.right = true; g_heldDpad = { 4, SDL_GetTicks() + 400 }; break;
+        case SDL_GAMEPAD_BUTTON_SOUTH: g_act.accept = true; g_act.acceptPad = id; break;
+        case SDL_GAMEPAD_BUTTON_WEST: g_act.x = true; break;
+        case SDL_GAMEPAD_BUTTON_NORTH: g_act.y = true; break;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: g_act.tabPrev = true; break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: g_act.tabNext = true; break;
+        default: break;
+        }
+        break;
+    }
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (e.gbutton.button >= SDL_GAMEPAD_BUTTON_DPAD_UP && e.gbutton.button <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT)
+            g_heldDpad = {};
+        break;
+    case SDL_EVENT_KEY_DOWN:
+    {
+        const SDL_Keycode k = e.key.key;
+        if (g_kbd.open)
+        {
+            if (k == SDLK_BACKSPACE)
+                g_act.x = true;
+            else if (k == SDLK_RETURN || k == SDLK_KP_ENTER)
+                g_act.start = true;
+            else if (k == SDLK_ESCAPE)
+                g_act.back = true;
+            else if (k == SDLK_UP || k == SDLK_DOWN || k == SDLK_LEFT || k == SDLK_RIGHT)
+                PressDir(k == SDLK_UP ? 1 : k == SDLK_DOWN ? 2 : k == SDLK_LEFT ? 3 : 4);
+            break;
+        }
+        switch (k)
+        {
+        case SDLK_UP: case SDLK_W: g_act.up = true; break;
+        case SDLK_DOWN: case SDLK_S: g_act.down = true; break;
+        case SDLK_LEFT: case SDLK_A: g_act.left = true; break;
+        case SDLK_RIGHT: case SDLK_D: g_act.right = true; break;
+        case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: g_act.accept = true; break;
+        case SDLK_ESCAPE: case SDLK_BACKSPACE: g_act.back = true; break;
+        case SDLK_Q: case SDLK_PAGEUP: g_act.tabPrev = true; break;
+        case SDLK_E: case SDLK_PAGEDOWN: g_act.tabNext = true; break;
+        case SDLK_TAB:
+            if (e.key.mod & SDL_KMOD_SHIFT)
+                g_act.tabPrev = true;
+            else
+                g_act.tabNext = true;
+            break;
+        default: break;
+        }
+        break;
+    }
+    case SDL_EVENT_TEXT_INPUT:
+        if (g_kbd.open && e.text.text)
+            for (const char *c = e.text.text; *c; ++c)
+                if ((unsigned char)*c >= 32 && (unsigned char)*c < 127 && g_kbd.text.size() < g_kbd.maxLen)
+                    g_kbd.text += *c;
+        break;
+    default:
+        break;
+    }
+}
+
+// left stick and held D-pad repeat
+void PollHeld()
+{
+    const Uint64 now = SDL_GetTicks();
+    if (g_heldDpad.dir && now >= g_heldDpad.next)
+    {
+        PressDir(g_heldDpad.dir);
+        g_heldDpad.next = now + 110;
+    }
+    for (PadState &p : g_pads)
+    {
+        bool joinedOther = false;
+        for (int s = 1; s < 4; ++s)
+            joinedOther |= g_joined[s] == p.id;
+        if (joinedOther)
+            continue;
+        const int x = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_LEFTX);
+        const int y = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_LEFTY);
+        int dir = 0;
+        if (std::abs(y) > 20000 && std::abs(y) >= std::abs(x))
+            dir = y < 0 ? 1 : 2;
+        else if (std::abs(x) > 20000)
+            dir = x < 0 ? 3 : 4;
+        if (dir != p.heldDir)
+        {
+            p.heldDir = dir;
+            if (dir)
+            {
+                PressDir(dir);
+                g_lastPad = p.id;
+                p.nextRepeat = now + 400;
+            }
+        }
+        else if (dir && now >= p.nextRepeat)
+        {
+            PressDir(dir);
+            p.nextRepeat = now + 110;
+        }
+    }
+}
+
+void SaveScreenshot(const std::string &name)
+{
+    SDL_Surface *s = SDL_RenderReadPixels(g_renderer, nullptr);
+    if (!s)
+        return;
+    const std::string path = (fs::path(g_store.launcherDir) / ("selftest_" + name + ".bmp")).string();
+    SDL_SaveBMP(s, path.c_str());
+    SDL_DestroySurface(s);
+    Log("selftest: saved %s", path.c_str());
+}
+
+std::string ReadFirstLine(const fs::path &p)
+{
+    std::ifstream f(p);
+    std::string l;
+    std::getline(f, l);
+    while (!l.empty() && (l.back() == '\r' || l.back() == '\n' || l.back() == ' '))
+        l.pop_back();
+    return l;
+}
+} // namespace
+
+// ---------------------------------------------------------------------------------------------------------------------
+bool BO1_LauncherShouldRun(const char *cmd)
+{
+    const std::string c = Lower(cmd ? cmd : "");
+    if (c.find("bo1_launcher_selftest") != std::string::npos)
+        return true;
+    for (const char *k : { "+map", "+devmap", "connect", "bo1_launcherchild", "bo1_headless", "bo1_nolauncher",
+                           "dedicated", "+exec" })
+        if (c.find(k) != std::string::npos)
+            return false;
+    return true;
+}
+
+int BO1_LauncherMain(const char *exePath, const char *gameDir)
+{
+    g_exePath = exePath;
+    std::string cmdLine;
+#if defined(_WIN32)
+    cmdLine = GetCommandLineA();
+#endif
+    if (const char *st = getenv("BO1_LAUNCHER_SELFTEST"))
+        cmdLine += std::string(" bo1_launcher_selftest ") + st;
+    {
+        const size_t at = Lower(cmdLine).find("bo1_launcher_selftest");
+        if (at != std::string::npos)
+        {
+            g_selfTest = true;
+            g_selfTestLevel = std::max(1, atoi(cmdLine.c_str() + at + strlen("bo1_launcher_selftest")));
+        }
+    }
+    g_store.Load(gameDir);
+    std::error_code ec;
+    fs::create_directories(g_store.launcherDir, ec);
+    g_log = fopen((fs::path(g_store.launcherDir) / "launcher.log").string().c_str(), "w");
+    Log("BOZportable launcher: game folder %s, exe %s%s", gameDir, exePath, g_selfTest ? " (self-test)" : "");
+    g_sourceCommit = ReadFirstLine(fs::path(gameDir) / "SOURCE_COMMIT");
+
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS))
+    {
+        Log("SDL_Init failed: %s", SDL_GetError());
+        return 1;
+    }
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+    const int ww = std::max(960, atoi(g_store.GetGlobal("_winw", "1280").c_str()));
+    const int wh = std::max(600, atoi(g_store.GetGlobal("_winh", "800").c_str()));
+    g_window = SDL_CreateWindow("Black Ops Zombies Portable", ww, wh, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!g_window)
+    {
+        Log("SDL_CreateWindow failed: %s", SDL_GetError());
+        return 1;
+    }
+    g_renderer = SDL_CreateRenderer(g_window, nullptr);
+    if (!g_renderer)
+    {
+        Log("SDL_CreateRenderer failed: %s", SDL_GetError());
+        return 1;
+    }
+    SDL_SetRenderVSync(g_renderer, 1);
+    Log("renderer: %s", SDL_GetRendererName(g_renderer));
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.ConfigFlags &= ~(ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad);
+    ApplyTheme();
+    LoadFonts();
+    ImGui_ImplSDL3_InitForSDLRenderer(g_window, g_renderer);
+    ImGui_ImplSDLRenderer3_Init(g_renderer);
+
+    ScanMaps(gameDir);
+    ScanDisplays();
+    {
+        const std::string last = g_store.GetGlobal("_lastmap", "zombie_theater");
+        for (int i = 0; i < kMapCount; ++i)
+            if (last == g_maps[i].ff)
+                g_mapIdx = i;
+    }
+    {
+        int n = 0;
+        SDL_JoystickID *ids = SDL_GetGamepads(&n);
+        for (int i = 0; i < n; ++i)
+            OpenPad(ids[i]);
+        SDL_free(ids);
+    }
+
+    // self-test: show every screen and tab, save a picture of each, then optionally start a match
+    struct Shot
+    {
+        Screen screen;
+        int tab;
+        const char *name;
+    };
+    const Shot shots[] = { { Screen::Play, 0, "play" },          { Screen::Lobby, 0, "lobby" },
+                           { Screen::Profiles, 0, "profiles" },  { Screen::Settings, 0, "settings_graphics" },
+                           { Screen::Settings, 1, "settings_display" }, { Screen::Settings, 2, "settings_audio" },
+                           { Screen::Settings, 3, "settings_controls" }, { Screen::Updates, 0, "updates" } };
+    int shotIdx = 0, shotFrames = 0;
+    bool selfTestMatchStarted = false;
+
+    while (g_running)
+    {
+        SDL_Event e;
+        const bool hidden = g_childRunning;
+        if (hidden ? SDL_WaitEventTimeout(&e, 100) : SDL_PollEvent(&e))
+        {
+            do
+            {
+                if (!hidden)
+                    ImGui_ImplSDL3_ProcessEvent(&e);
+                if (!hidden || e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED)
+                    HandleEvent(e);
+            } while (SDL_PollEvent(&e));
+        }
+        int code = 0;
+        if (PollGame(&code))
+        {
+            OnGameExited(code);
+            if (g_selfTest)
+                g_running = false;
+        }
+        if (g_childRunning)
+        {
+            g_act = Actions{};
+            if (g_selfTest && SDL_GetTicks() - g_childStarted > 45000)
+            {
+                Log("selftest: stopping the game after 45 s");
+                KillGame();
+                g_running = false;
+            }
+            continue;
+        }
+        PollHeld();
+
+        if (g_selfTest)
+        {
+            g_act = Actions{};
+            if (shotIdx < (int)(sizeof(shots) / sizeof(shots[0])))
+            {
+                g_screen = shots[shotIdx].screen;
+                g_menuSel = (int)g_screen;
+                g_settingsTab = shots[shotIdx].tab;
+                g_inContent = true;
+                g_rowSel = 1;
+            }
+        }
+
+        UpdateScale();
+        ImGui_ImplSDLRenderer3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+        DrawFrame();
+        ImGui::Render();
+        SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
+        SDL_RenderClear(g_renderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g_renderer);
+
+        if (g_selfTest)
+        {
+            if (shotIdx < (int)(sizeof(shots) / sizeof(shots[0])))
+            {
+                if (++shotFrames == 20)
+                {
+                    SaveScreenshot(shots[shotIdx].name);
+                    shotFrames = 0;
+                    ++shotIdx;
+                }
+            }
+            else if (g_selfTestLevel >= 2 && !selfTestMatchStarted)
+            {
+                selfTestMatchStarted = true;
+                Log("selftest: starting a solo match");
+                StartMatch();
+                if (!g_childRunning)
+                    g_running = false;
+            }
+            else if (g_selfTestLevel < 2)
+                g_running = false;
+        }
+        SDL_RenderPresent(g_renderer);
+    }
+
+    KillGame();
+    {
+        int w = 0, h = 0;
+        SDL_GetWindowSize(g_window, &w, &h);
+        if (w > 0 && h > 0)
+        {
+            g_store.SetGlobal("_winw", std::to_string(w));
+            g_store.SetGlobal("_winh", std::to_string(h));
+        }
+        g_store.Save();
+    }
+    ImGui_ImplSDLRenderer3_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
+    ImGui::DestroyContext();
+    SDL_DestroyRenderer(g_renderer);
+    SDL_DestroyWindow(g_window);
+    Log("launcher closed");
+    if (g_log)
+        fclose(g_log);
+    return 0;
+}

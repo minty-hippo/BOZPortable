@@ -2658,6 +2658,22 @@ int __cdecl UI_SetActiveMenu(int localClientNum, uiMenuCommand_t menu)
             result = 1;
             break;
         case UIMENU_MAIN:
+            {
+                // BOZportable launcher: the game was started by the launcher for one match; leaving that match
+                // (quit, game over) closes the game, and the launcher comes back, instead of the retail front end
+                extern bool g_bo1WasInGame;
+                if ( g_bo1WasInGame && Dvar_GetBool("bo1_launcherchild") )
+                {
+                    static bool s_quitQueued;
+                    if ( !s_quitQueued )
+                    {
+                        s_quitQueued = true;
+                        Com_Printf(14, "launcher: match over, returning to the launcher\n");
+                        Cbuf_AddText(0, "quit\n");
+                    }
+                    return 1;
+                }
+            }
             Key_SetCatcher(localClientNum, 16);
             Menus_OpenByName(localClientNum, &uiInfo->uiDC, "main");
             buf = Dvar_GetString("com_errorMessage");

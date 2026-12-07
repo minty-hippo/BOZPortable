@@ -2646,6 +2646,15 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
         extern bool BO1_FirstRunSetup(const char *gameDir);
         if ( !BO1_FirstRunSetup(gameDir) )
             return 0;
+        // BOZportable launcher: a plain start (no map / connect) opens the launcher; it runs the game as a child
+        extern bool BO1_LauncherShouldRun(const char *commandLine);
+        extern int BO1_LauncherMain(const char *exePath, const char *gameDir);
+        if ( BO1_LauncherShouldRun(lpCmdLine) )
+        {
+            char exePath[MAX_PATH] = {};
+            GetModuleFileNameA(nullptr, exePath, sizeof(exePath));
+            return BO1_LauncherMain(exePath, gameDir);
+        }
     }
     Sys_StartHangWatch();
     g_allowMature = 1;

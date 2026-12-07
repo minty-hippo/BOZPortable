@@ -458,8 +458,56 @@ int PlayerForPad(SDL_JoystickID id)
     return -1;
 }
 
+// BOZportable launcher: "bo1_padpaths p1|p2|p3|p4" names each local player's controller by its SDL device path
+// (joystick ids differ between the launcher and the game process). Applied once the pads are open.
+void ApplyLauncherPadPaths()
+{
+    static bool s_done;
+    static Uint64 s_giveUpAt;
+    if (s_done)
+        return;
+    const dvar_s *d = Dvar_FindVar("bo1_padpaths");
+    if (!d || !d->current.string || !d->current.string[0])
+    {
+        s_done = true;
+        return;
+    }
+    if (!s_giveUpAt)
+        s_giveUpAt = SDL_GetTicks() + 10000;
+    std::string list = (const char *)d->current.string;
+    int matched = 0, wanted = 0;
+    size_t start = 0;
+    for (int lc = 0; lc < MAX_LOCAL_CLIENTS && start <= list.size(); ++lc)
+    {
+        const size_t bar = list.find('|', start);
+        const std::string path = list.substr(start, bar == std::string::npos ? std::string::npos : bar - start);
+        start = bar == std::string::npos ? list.size() + 1 : bar + 1;
+        if (path.empty())
+            continue;
+        ++wanted;
+        for (int i = 0; i < s_openCount; ++i)
+        {
+            const char *p = SDL_GetGamepadPath(s_open[i]);
+            if (p && path == p)
+            {
+                const SDL_JoystickID id = SDL_GetGamepadID(s_open[i]);
+                if (s_assigned[lc] != id)
+                    Com_Printf(14, "input: launcher gave %s to player %d\n", SDL_GetGamepadName(s_open[i]), lc + 1);
+                s_assigned[lc] = id;
+                s_explicitAssign[lc] = true;
+                if (lc == 0)
+                    MakeActive(s_open[i], false);
+                ++matched;
+            }
+        }
+    }
+    if (matched >= wanted || SDL_GetTicks() > s_giveUpAt)
+        s_done = true;
+}
+
 void SplitscreenJoinCheck()
 {
+    ApplyLauncherPadPaths();
     // player 1 keeps the pad it was using when the screen first split
     // A player's pad is kept while its join is in flight (the join command runs a frame or more later; clearing
     // here then left players 2-3 without a pad - only player 1's controller worked) and dropped once that player

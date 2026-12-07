@@ -3987,8 +3987,12 @@ static int CL_CoopPause_OpenMenusFor(int localClientNum)
 // It is also the watchdog for the "menu gone but still paused" state: a menu closed by its own script (close self)
 // can leave the menu key catcher (0x10) set with nothing open, and a late "coop_pause 1" can re-set cl_paused after
 // the unpause. On the host, with no menu open for a few frames, both are cleared and the game resumes.
+bool g_bo1WasInGame = false; // a match has been reached this run (launcher child: back to the launcher after it)
+
 void CL_CoopPause_Check()
 {
+    if ( !g_bo1WasInGame && CL_GetLocalClientConnectionState(0) == CA_ACTIVE )
+        g_bo1WasInGame = true;
     static int s_closedFrames;
     static int s_strayCatcherFrames[MAX_LOCAL_CLIENTS];
     if ( !com_sv_running || !com_sv_running->current.enabled || !zombiemode || !zombiemode->current.enabled

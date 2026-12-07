@@ -1,7 +1,7 @@
 @echo off
 rem BO1 Zombies portable.
-rem   Play.bat                 -> starts the game: the Black Ops front end opens on the Zombies menu
-rem                               (Solo, Online lobby, settings with Y). First run imports your game files.
+rem   Play.bat                 -> opens the BOZportable launcher (profiles, settings, play, lobby)
+rem                               First run imports your game files.
 rem   Play.bat zombie_theater  -> straight into Kino der Toten (any zombie_* map or zombietron)
 set "GAME=%~dp0build\win-x64"
 if not exist "%GAME%\BO1Zombies.exe" set "GAME=%~dp0build\Release"

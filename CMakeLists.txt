@@ -150,6 +150,8 @@ elseif(WIN32 AND BO1Z_64BIT)
         "${IMGUI_DIR}/imgui_widgets.cpp"
         "${IMGUI_DIR}/backends/imgui_impl_win32.cpp"
         "${IMGUI_DIR}/backends/imgui_impl_dx9.cpp"
+        "${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp"          # launcher
+        "${IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp"  # launcher
     )
 
     find_package(Vulkan QUIET)
@@ -281,6 +283,7 @@ elseif(UNIX)
         "${IMGUI_DIR}/imgui_widgets.cpp"
         "${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp"
         "${IMGUI_DIR}/backends/imgui_impl_dx9.cpp"
+        "${IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp"  # launcher
     )
 
     if(NOT BO1Z_64BIT)

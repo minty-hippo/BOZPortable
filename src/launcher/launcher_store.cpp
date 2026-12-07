@@ -1,0 +1,525 @@
+// BOZportable launcher: settings table, profiles and the files they live in.
+//
+//   <game>/launcher/launcher.ini          global settings ([global] key=value) and the active profile
+//   <game>/launcher/profiles/<name>.ini   one per profile: its controls settings and key binds
+//   <game>/main/bo1_launch.cfg            written before each match, exec'd by the game (+exec bo1_launch.cfg)
+//
+// Only settings the player has set (or that the game saved) are written, so anything left alone keeps the game's own
+// default. After a match the launcher reads players/config.cfg back, so a change made in the in-game menu sticks.
+#include "launcher.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+namespace fs = std::filesystem;
+
+namespace bo1l
+{
+namespace
+{
+[[maybe_unused]] std::vector<std::string> Range(int from, int to, int step = 1)
+{
+    std::vector<std::string> v;
+    for (int i = from; i <= to; i += step)
+        v.push_back(std::to_string(i));
+    return v;
+}
+
+std::string Trim(const std::string &s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace((unsigned char)s[a]))
+        ++a;
+    while (b > a && std::isspace((unsigned char)s[b - 1]))
+        --b;
+    return s.substr(a, b - a);
+}
+
+std::string Lower(std::string s)
+{
+    for (char &c : s)
+        c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
+void SetKV(std::vector<std::pair<std::string, std::string>> &kv, const std::string &k, const std::string &v)
+{
+    for (auto &p : kv)
+        if (!strcmp(Lower(p.first).c_str(), Lower(k).c_str()))
+        {
+            p.second = v;
+            return;
+        }
+    kv.emplace_back(k, v);
+}
+
+const std::string *GetKV(const std::vector<std::pair<std::string, std::string>> &kv, const std::string &k)
+{
+    for (auto &p : kv)
+        if (!strcmp(Lower(p.first).c_str(), Lower(k).c_str()))
+            return &p.second;
+    return nullptr;
+}
+
+// minimal ini: [section] headers, key=value lines; lines in [binds] are kept verbatim
+struct Ini
+{
+    std::vector<std::pair<std::string, std::string>> values;
+    std::vector<std::string> binds;
+};
+
+Ini ReadIni(const fs::path &path)
+{
+    Ini ini;
+    std::ifstream f(path);
+    std::string line, section;
+    while (std::getline(f, line))
+    {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        const std::string t = Trim(line);
+        if (t.empty() || t[0] == ';' || t[0] == '#')
+            continue;
+        if (t[0] == '[')
+        {
+            section = Lower(t.substr(1, t.find(']') - 1));
+            continue;
+        }
+        if (section == "binds")
+        {
+            ini.binds.push_back(t);
+            continue;
+        }
+        const size_t eq = t.find('=');
+        if (eq == std::string::npos)
+            continue;
+        ini.values.emplace_back(Trim(t.substr(0, eq)), Trim(t.substr(eq + 1)));
+    }
+    return ini;
+}
+
+bool WriteText(const fs::path &path, const std::string &text)
+{
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    const fs::path tmp = path.string() + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f)
+            return false;
+        f << text;
+        if (!f)
+            return false;
+    }
+    fs::rename(tmp, path, ec);
+    if (ec)
+    {
+        fs::remove(path, ec);
+        fs::rename(tmp, path, ec);
+    }
+    return !ec;
+}
+
+std::string QuoteCfg(const std::string &v)
+{
+    std::string out = "\"";
+    for (char c : v)
+        if (c != '"' && c != '\n' && c != '\r' && c != ';')
+            out += c;
+    return out + "\"";
+}
+
+// "seta r_picmip "1"" -> key r_picmip, value 1
+bool ParseSeta(const std::string &line, std::string *key, std::string *value)
+{
+    std::istringstream in(line);
+    std::string cmd;
+    in >> cmd;
+    if (Lower(cmd) != "seta" && Lower(cmd) != "set")
+        return false;
+    in >> *key;
+    std::string rest;
+    std::getline(in, rest);
+    rest = Trim(rest);
+    if (rest.size() >= 2 && rest.front() == '"')
+    {
+        const size_t end = rest.find('"', 1);
+        rest = rest.substr(1, end == std::string::npos ? std::string::npos : end - 1);
+    }
+    *value = rest;
+    return !key->empty();
+}
+} // namespace
+
+const std::vector<Setting> &Settings()
+{
+    static const std::vector<Setting> s = [] {
+        std::vector<Setting> v;
+        auto toggle = [&](const char *key, const char *label, const char *tab, Scope scope, const char *def,
+                          const char *help = nullptr) {
+            v.push_back({ key, label, tab, scope, Kind::Toggle, 0, 1, 1, nullptr, {}, {}, def, nullptr, help });
+        };
+        auto slider = [&](const char *key, const char *label, const char *tab, Scope scope, float mn, float mx,
+                          float st, const char *fmt, const char *def, const char *help = nullptr) {
+            v.push_back({ key, label, tab, scope, Kind::Slider, mn, mx, st, fmt, {}, {}, def, nullptr, help });
+        };
+        auto combo = [&](const char *key, const char *label, const char *tab, Scope scope,
+                         std::vector<std::string> values, std::vector<std::string> labels, const char *def,
+                         const char *after = nullptr, const char *help = nullptr) {
+            v.push_back({ key, label, tab, scope, Kind::Combo, 0, 0, 0, nullptr, std::move(values), std::move(labels),
+                          def, after, help });
+        };
+        const Scope G = Scope::Global, P = Scope::Profile;
+
+        // ---- Graphics
+        combo("_preset", "Quality Preset", "Graphics", G, { "", "low", "medium", "high", "ultra" },
+              { "Custom", "Low", "Medium", "High", "Ultra" }, "", nullptr,
+              "Sets the options below at once; change any of them afterwards to fine-tune.");
+#if defined(_WIN32)
+        combo("r_backend", "Renderer", "Graphics", G, { "0", "1" }, { "Direct3D 9", "Vulkan" }, "1");
+        combo("r_vk_upscale", "Upscaling / AA (Vulkan)", "Graphics", G, Range(0, 12),
+              { "Off", "XeSS (Custom)", "XeSS Native AA", "XeSS Ultra Quality", "XeSS Quality", "XeSS Balanced",
+                "XeSS Performance", "FSR (Custom)", "FSR Native AA", "FSR Ultra Quality", "FSR Quality",
+                "FSR Balanced", "FSR Performance" },
+              "0");
+        slider("r_vk_renderScale", "Render Scale (Vulkan)", "Graphics", G, 0.5f, 2.0f, 0.05f, "%.2fx", "1");
+        toggle("r_vk_dynRes", "Dynamic Resolution (Vulkan)", "Graphics", G, "0");
+        combo("r_vk_dynResTargetFps", "Dynamic Resolution Target", "Graphics", G,
+              { "30", "45", "60", "75", "90", "120", "144" },
+              { "30 FPS", "45 FPS", "60 FPS", "75 FPS", "90 FPS", "120 FPS", "144 FPS" }, "60");
+        slider("r_vk_sharpness", "Upscaler Sharpness", "Graphics", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.5");
+#endif
+        combo("r_picmip", "Texture Quality", "Graphics", G, { "0", "1", "2", "3" }, { "Extra", "High", "Normal", "Low" },
+              "0", "seta r_picmip_manual \"1\"\nseta r_picmip_bump \"$v\"\nseta r_picmip_spec \"$v\"\n");
+        combo("r_texFilterAnisoMax", "Anisotropic Filtering", "Graphics", G, { "1", "2", "4", "8", "16" },
+              { "Off", "2x", "4x", "8x", "16x" }, "16");
+        combo("r_aaSamples", "Anti-Aliasing (MSAA)", "Graphics", G, { "1", "2", "4", "8" }, { "Off", "2x", "4x", "8x" },
+              "1");
+        toggle("sm_enable", "Dynamic Shadows", "Graphics", G, "1");
+        toggle("r_glow_allowed", "Bloom / Glow", "Graphics", G, "1");
+        toggle("r_dof_enable", "Depth of Field", "Graphics", G, "1");
+        toggle("r_specular", "Specular Lighting", "Graphics", G, "1");
+        toggle("r_distortion", "Distortion Effects", "Graphics", G, "1");
+        toggle("r_zfeather", "Soft Particles", "Graphics", G, "1");
+        toggle("r_drawWater", "Water", "Graphics", G, "1");
+        toggle("r_gfxopt_dynamic_foliage", "Dynamic Foliage", "Graphics", G, "1");
+        toggle("cg_brass", "Shell Casings", "Graphics", G, "1");
+#if defined(_WIN32)
+        toggle("r_shaderWarming", "Shader Warming (less stutter)", "Graphics", G, "0",
+               "Compiles shaders while the map loads: a longer load, fewer hitches in play.");
+#endif
+
+        // ---- Display (r_mode and r_monitor values are filled from the system at run time)
+        combo("_displaymode", "Display Mode", "Display", G, { "windowed", "borderless", "fullscreen" },
+              { "Windowed", "Borderless Window", "Fullscreen" }, "borderless");
+        combo("r_mode", "Resolution", "Display", G, {}, {}, "");
+        combo("r_monitor", "Monitor", "Display", G, {}, {}, "0");
+        combo("r_aspectRatio", "Aspect Ratio", "Display", G, { "auto", "standard", "wide 16:10", "wide 16:9" },
+              { "Automatic", "4:3", "16:10", "16:9" }, "auto");
+        toggle("r_vsync", "VSync", "Display", G, "1");
+        combo("com_maxfps", "Frame Rate Limit", "Display", G, { "30", "60", "90", "120", "144", "165", "240", "0" },
+              { "30", "60", "90", "120", "144", "165", "240", "Unlimited" }, "0");
+        slider("r_gamma", "Brightness", "Display", G, 0.5f, 2.0f, 0.05f, "%.2f", "1");
+        combo("_uiscale", "Launcher Scale", "Display", G, { "0.75", "0.9", "1", "1.1", "1.25", "1.5", "1.75", "2" },
+              { "75%", "90%", "100%", "110%", "125%", "150%", "175%", "200%" }, "1", nullptr,
+              "Size of this launcher's text and controls (on top of the automatic size for your screen).");
+
+        // ---- Audio
+        slider("snd_menu_master", "Master Volume", "Audio", G, 0, 1, 0.05f, "%.2f", "1");
+        slider("snd_menu_music", "Music Volume", "Audio", G, 0, 1, 0.05f, "%.2f", "1");
+        slider("snd_menu_sfx", "Effects Volume", "Audio", G, 0, 1, 0.05f, "%.2f", "1");
+        slider("snd_menu_voice", "Dialogue Volume", "Audio", G, 0, 1, 0.05f, "%.2f", "1");
+        slider("snd_menu_cinematic", "Cinematic Volume", "Audio", G, 0, 1, 0.05f, "%.2f", "1");
+        combo("_voicemode", "Voice Chat", "Audio", G, { "off", "ptt", "open" }, { "Off", "Push to Talk", "Open Mic" },
+              "ptt");
+        slider("_voicevolume", "Voice Chat Volume", "Audio", G, 0, 1, 0.05f, "%.2f", "1");
+        slider("_micthreshold", "Open Mic Sensitivity", "Audio", G, 0, 1, 0.05f, "%.2f", "0.3");
+
+        // ---- Controls (per profile)
+        slider("sensitivity", "Mouse Sensitivity", "Controls", P, 0.5f, 30.0f, 0.5f, "%.1f", "5");
+        toggle("input_invertPitch", "Invert Look", "Controls", P, "0");
+        slider("input_viewSensitivity", "Stick Sensitivity", "Controls", P, 0.25f, 3.0f, 0.05f, "%.2f", "1");
+        combo("gpad_sticksConfig", "Stick Layout", "Controls", P,
+              { "thumbstick_default", "thumbstick_southpaw", "thumbstick_legacy", "thumbstick_legacysouthpaw" },
+              { "Default", "Southpaw", "Legacy", "Legacy Southpaw" }, "thumbstick_default", "bindgpsticksconfigs\n");
+        combo("gpad_aimassist", "Aim Assist", "Controls", P, { "0", "1", "2" }, { "Off", "Slowdown", "Console Default" },
+              "2");
+        toggle("gpad_rumble", "Controller Vibration", "Controls", P, "1");
+        slider("gpad_stick_deadzone_min", "Stick Deadzone", "Controls", P, 0.0f, 0.5f, 0.01f, "%.2f", "0.2");
+        combo("gpad_gyro", "Gyro Aiming", "Controls", P, { "0", "1", "2" }, { "Off", "Always On", "While Aiming" }, "0");
+        slider("gpad_gyro_sens", "Gyro Sensitivity", "Controls", P, 0.1f, 10.0f, 0.1f, "%.1f", "1");
+        toggle("gpad_gyro_invert", "Invert Gyro", "Controls", P, "0");
+        slider("cg_fov", "Field of View", "Controls", P, 65.0f, 120.0f, 1.0f, "%.0f", "65");
+        combo("_pttbutton", "Push-to-Talk Button", "Controls", P, { "back", "dpad_down", "l3", "v", "caps", "mouse4" },
+              { "Controller: View / Back", "Controller: D-Pad Down", "Controller: Left Stick Click", "Keyboard: V",
+                "Keyboard: Caps Lock", "Mouse: Button 4" },
+              "back");
+        return v;
+    }();
+    return s;
+}
+
+const Setting *FindSetting(const char *key)
+{
+    for (const Setting &s : Settings())
+        if (!strcmp(Lower(s.key).c_str(), Lower(key).c_str()))
+            return &s;
+    return nullptr;
+}
+
+std::string SanitizeName(const std::string &name)
+{
+    std::string out;
+    for (char c : name)
+    {
+        if (std::isalnum((unsigned char)c) || c == ' ' || c == '_' || c == '-' || c == '.')
+            out += c;
+        if (out.size() >= 24)
+            break;
+    }
+    return Trim(out);
+}
+
+void Store::Load(const std::string &dir)
+{
+    gameDir = dir;
+    launcherDir = (fs::path(dir) / "launcher").string();
+    global.clear();
+    profiles.clear();
+    const Ini main = ReadIni(fs::path(launcherDir) / "launcher.ini");
+    global = main.values;
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(fs::path(launcherDir) / "profiles", ec))
+    {
+        if (e.path().extension() != ".ini")
+            continue;
+        const Ini ini = ReadIni(e.path());
+        Profile p;
+        p.name = e.path().stem().string();
+        if (const std::string *n = GetKV(ini.values, "_name"))
+            p.name = *n;
+        for (const auto &kv : ini.values)
+            if (kv.first != "_name")
+                p.values.push_back(kv);
+        p.binds = ini.binds;
+        profiles.push_back(std::move(p));
+    }
+    std::sort(profiles.begin(), profiles.end(),
+              [](const Profile &a, const Profile &b) { return Lower(a.name) < Lower(b.name); });
+    if (profiles.empty())
+    {
+        Profile p;
+        p.name = "Player";
+        profiles.push_back(p);
+    }
+    activeProfile = 0;
+    const std::string want = GetGlobal("_profile");
+    for (size_t i = 0; i < profiles.size(); ++i)
+        if (profiles[i].name == want)
+            activeProfile = (int)i;
+}
+
+void Store::Save() const
+{
+    std::string text = "; BOZportable launcher settings\n[global]\n";
+    for (const auto &kv : global)
+        text += kv.first + "=" + kv.second + "\n";
+    WriteText(fs::path(launcherDir) / "launcher.ini", text);
+    std::error_code ec;
+    // profiles: one file each; remove files of deleted / renamed profiles
+    std::vector<fs::path> keep;
+    for (const Profile &p : profiles)
+    {
+        std::string t = "; BOZportable profile\n[profile]\n_name=" + p.name + "\n";
+        for (const auto &kv : p.values)
+            t += kv.first + "=" + kv.second + "\n";
+        if (!p.binds.empty())
+        {
+            t += "[binds]\n";
+            for (const std::string &b : p.binds)
+                t += b + "\n";
+        }
+        const fs::path path = fs::path(launcherDir) / "profiles" / (SanitizeName(p.name) + ".ini");
+        WriteText(path, t);
+        keep.push_back(path);
+    }
+    for (const auto &e : fs::directory_iterator(fs::path(launcherDir) / "profiles", ec))
+        if (e.path().extension() == ".ini" && std::find(keep.begin(), keep.end(), e.path()) == keep.end())
+            fs::remove(e.path(), ec);
+}
+
+std::string Store::GetGlobal(const char *key, const char *def) const
+{
+    const std::string *v = GetKV(global, key);
+    return v ? *v : std::string(def);
+}
+
+void Store::SetGlobal(const char *key, const std::string &v)
+{
+    SetKV(global, key, v);
+}
+
+Profile &Store::Active()
+{
+    activeProfile = std::clamp(activeProfile, 0, (int)profiles.size() - 1);
+    return profiles[activeProfile];
+}
+
+std::string Store::Get(const char *key) const
+{
+    const Setting *s = FindSetting(key);
+    if (s && s->scope == Scope::Profile && !profiles.empty())
+    {
+        const Profile &p = profiles[std::clamp(activeProfile, 0, (int)profiles.size() - 1)];
+        if (const std::string *v = GetKV(p.values, key))
+            return *v;
+        return s->def ? s->def : "";
+    }
+    return GetGlobal(key, s && s->def ? s->def : "");
+}
+
+void Store::Set(const char *key, const std::string &v)
+{
+    const Setting *s = FindSetting(key);
+    if (s && s->scope == Scope::Profile)
+        SetKV(Active().values, key, v);
+    else
+        SetGlobal(key, v);
+}
+
+int Store::AddProfile(const std::string &name)
+{
+    std::string n = SanitizeName(name);
+    if (n.empty())
+        n = "Player";
+    std::string unique = n;
+    for (int i = 2;; ++i)
+    {
+        bool clash = false;
+        for (const Profile &p : profiles)
+            clash |= Lower(p.name) == Lower(unique);
+        if (!clash)
+            break;
+        unique = n + " " + std::to_string(i);
+    }
+    Profile p;
+    p.name = unique;
+    profiles.push_back(p);
+    return (int)profiles.size() - 1;
+}
+
+void Store::RemoveProfile(int idx)
+{
+    if (profiles.size() <= 1 || idx < 0 || idx >= (int)profiles.size())
+        return;
+    profiles.erase(profiles.begin() + idx);
+    activeProfile = std::clamp(activeProfile, 0, (int)profiles.size() - 1);
+}
+
+bool Store::RenameProfile(int idx, const std::string &name)
+{
+    const std::string n = SanitizeName(name);
+    if (n.empty() || idx < 0 || idx >= (int)profiles.size())
+        return false;
+    for (size_t i = 0; i < profiles.size(); ++i)
+        if ((int)i != idx && Lower(profiles[i].name) == Lower(n))
+            return false;
+    profiles[idx].name = n;
+    return true;
+}
+
+bool Store::WriteLaunchCfg(std::string *error) const
+{
+    std::string t = "// written by the BOZportable launcher before each match\n";
+    auto emit = [&](const Setting &s, const std::string &v) {
+        if (s.key[0] == '_')
+            return;
+        t += "seta " + std::string(s.key) + " " + QuoteCfg(v) + "\n";
+        if (s.after)
+        {
+            std::string a = s.after;
+            for (size_t p; (p = a.find("$v")) != std::string::npos;)
+                a.replace(p, 2, v);
+            t += a;
+            if (!a.empty() && a.back() != '\n')
+                t += "\n";
+        }
+    };
+    const Profile &prof = profiles[std::clamp(activeProfile, 0, (int)profiles.size() - 1)];
+    // binds first (unbindall resets them), then the settings: a stick layout re-binds the sticks after
+    if (!prof.binds.empty())
+    {
+        t += "unbindall\n";
+        for (const std::string &b : prof.binds)
+            t += b + "\n";
+    }
+    for (const Setting &s : Settings())
+    {
+        const std::string *v = s.scope == Scope::Profile ? GetKV(prof.values, s.key) : GetKV(global, s.key);
+        if (v && !v->empty())
+            emit(s, *v);
+    }
+    const std::string mode = GetGlobal("_displaymode", "");
+    if (mode == "windowed")
+        t += "seta r_fullscreen \"0\"\nseta r_borderless \"0\"\n";
+    else if (mode == "borderless")
+        t += "seta r_fullscreen \"0\"\nseta r_borderless \"1\"\n";
+    else if (mode == "fullscreen")
+        t += "seta r_fullscreen \"1\"\nseta r_borderless \"0\"\n";
+    t += "seta name " + QuoteCfg(prof.name) + "\n";
+    const fs::path path = fs::path(gameDir) / "main" / "bo1_launch.cfg";
+    if (!WriteText(path, t))
+    {
+        if (error)
+            *error = "Could not write " + path.string();
+        return false;
+    }
+    return true;
+}
+
+void Store::ReadBackGameConfig()
+{
+    std::ifstream f(fs::path(gameDir) / "players" / "config.cfg");
+    if (!f)
+        return;
+    Profile &prof = Active();
+    std::vector<std::string> binds;
+    std::string line, key, value;
+    bool fullscreen = false, borderless = false, sawMode = false;
+    while (std::getline(f, line))
+    {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        const std::string t = Trim(line);
+        const std::string lt = Lower(t);
+        if (!lt.compare(0, 5, "bind ") || !lt.compare(0, 6, "bind2 ") || !lt.compare(0, 7, "bindgp ")
+            || !lt.compare(0, 8, "bindaxis"))
+        {
+            binds.push_back(t);
+            continue;
+        }
+        if (!ParseSeta(t, &key, &value))
+            continue;
+        if (Lower(key) == "r_fullscreen")
+            fullscreen = value == "1", sawMode = true;
+        else if (Lower(key) == "r_borderless")
+            borderless = value == "1", sawMode = true;
+        const Setting *s = FindSetting(key.c_str());
+        if (!s || s->key[0] == '_')
+            continue;
+        if (s->scope == Scope::Profile)
+            SetKV(prof.values, s->key, value);
+        else
+            SetKV(global, s->key, value);
+    }
+    if (!binds.empty())
+        prof.binds = binds;
+    if (sawMode)
+        SetGlobal("_displaymode", fullscreen ? "fullscreen" : (borderless ? "borderless" : "windowed"));
+}
+} // namespace bo1l
