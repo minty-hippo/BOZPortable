@@ -798,8 +798,10 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
 
         // constants
         DriverUniforms du = {};
-        du.halfPixel[0] = m_vp.Width ? -1.0f / (float)m_vp.Width : 0.0f;
-        du.halfPixel[1] = m_vp.Height ? 1.0f / (float)m_vp.Height : 0.0f;
+        // D3D9 puts pixel centres on integer coordinates, Metal on half-integers: geometry moves half a pixel right
+        // and down so each pixel samples what it did under D3D9 (else every downsample of the bloom chain drifts)
+        du.halfPixel[0] = m_vp.Width ? 1.0f / (float)m_vp.Width : 0.0f;
+        du.halfPixel[1] = m_vp.Height ? -1.0f / (float)m_vp.Height : 0.0f;
         du.alphaFunc = m_rs[D3DRS_ALPHATESTENABLE] ? (int)m_rs[D3DRS_ALPHAFUNC] : 8;
         du.alphaRef = (m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
         [e setVertexBytes:&du length:sizeof(du) atIndex:kBufDriver];

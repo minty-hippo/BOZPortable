@@ -474,6 +474,11 @@ static char R_TakeHeadlessClientScreenshot(char *filename, int format)
     {
         step = "D3DXSaveSurfaceToFile";
         FS_BuildOSPath(fs_gamedir, 0, filename, ospath);
+#ifndef _WIN32
+        for ( char *c = ospath; *c; ++c )
+            if ( *c == '\\' )
+                *c = '/'; // the save shim opens the path as given
+#endif
         if ( !FS_CreatePath(ospath) )
             hr = D3DXSaveSurfaceToFileA(ospath, (D3DXIMAGE_FILEFORMAT)format, copy, 0, 0);
     }

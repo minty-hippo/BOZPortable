@@ -2,6 +2,7 @@
 #include <portable/local_clients.h>
 #include "cl_gamepad.h"
 #include <win32/win_shared.h>
+#include <win32/win_gamepad.h>
 #include <qcommon/cmd.h>
 #include <universal/dvar.h>
 #include <universal/q_shared.h>
@@ -1017,6 +1018,19 @@ void CL_Splitscreen_CopyControls(int localClientNum)
 // from its controls menu) could press buttons but neither move nor look. Run the configured layouts once in that case.
 void CL_GamepadEnsureBindings()
 {
+    // a config saved before a controller was ever used has gpad_enabled 0 (retail's "Enable Gamepad" option): the
+    // buttons still worked (they are plain key events) but CL_GamepadMove skipped the sticks, so the player could not
+    // move or look. A connected controller turns it on (once per run: the option can still turn it off again).
+    static bool s_enabled;
+    if ( !s_enabled )
+    {
+        s_enabled = true;
+        if ( gpad_enabled && !gpad_enabled->current.enabled )
+        {
+            Com_Printf(14, "game pad: controller connected, enabling gamepad input (gpad_enabled 1)\n");
+            Dvar_SetBool((dvar_s *)gpad_enabled, true);
+        }
+    }
     static int s_tries;
     static int s_next;
     if (s_tries >= 5 || Sys_Milliseconds() < s_next)
