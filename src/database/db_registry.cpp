@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "db_registry.h"
 #include <universal/profile.h>
 #include <clientscript/cscr_parsetree.h>
@@ -5083,6 +5084,10 @@ void DB_FreeUnusedResources()
             asset = &g_assetEntryPool[j].entry.asset;
             if ( LOBYTE(asset[1].type) )
             {
+                static const bool s_dbDiag = getenv("BO1_DBDIAG") != nullptr;
+                if ( s_dbDiag && (asset->type == ASSET_TYPE_MENULIST || asset->type == ASSET_TYPE_MENU) )
+                    Com_Printf(16, "[dbdiag] mark %s '%s' (zone %d)\n", asset->type == ASSET_TYPE_MENU ? "menu" : "menulist",
+                               DB_GetXAssetName(asset), (int)BYTE1(asset[1].type));
                 varXAsset = asset;
                 Mark_XAsset();
             }

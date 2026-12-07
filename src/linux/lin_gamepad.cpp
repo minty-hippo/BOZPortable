@@ -8,6 +8,7 @@
 #include <universal/dvar.h>
 #include <win32/win_shared.h>
 #include <cstdlib>
+#include <qcommon/common.h>
 
 extern const dvar_t *gpad_present;
 
@@ -36,6 +37,8 @@ void Lin_GamepadsFrame()
     }
     bool present = false;
     GPad_UpdateAll();
+    static const bool s_diag = getenv("BO1_PADDIAG") != nullptr;
+    static unsigned s_lastDiag;
     const unsigned int time = Sys_Milliseconds();
     for (int port = 0; port < MAX_LOCAL_CLIENTS; ++port)
     {
@@ -57,10 +60,17 @@ void Lin_GamepadsFrame()
         const int big = 65535 / 2;
         if (abs(lx) > big || abs(ly) > big || abs(rx) > big || abs(ry) > big || lt > big || rt > big)
             BO1Pad_NoteInput(true);
+        if (s_diag && Sys_Milliseconds() - s_lastDiag > 1000)
+        {
+            s_lastDiag = Sys_Milliseconds();
+            Com_Printf(14, "[paddiag] port %d active, lx %d ly %d rt %d A %.0f\n", port, lx, ly, rt, GPad_GetButton(port, GPAD_A));
+        }
         for (const auto &b : kButtons)
         {
             if (GPad_IsButtonPressed(port, b.button))
             {
+                if (s_diag)
+                    Com_Printf(14, "[paddiag] port %d button %d -> key %d\n", port, (int)b.button, b.key);
                 BO1Pad_NoteInput(true);
                 CL_GamepadButtonEventForPort(port, b.key, 1, time, b.button);
             }
