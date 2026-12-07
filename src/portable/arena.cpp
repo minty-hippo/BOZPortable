@@ -286,6 +286,41 @@ namespace bo1mem
             const int kHints = 16;
             const uintptr_t kHintAlign = 0x10000000;
 #endif
+#ifdef __APPLE__
+            // Walk the address map after the image and take the first free gap that fits the arena inside the window.
+            {
+                mach_vm_address_t a = imgEnd;
+                uintptr_t prevEnd = imgEnd;
+                int logged = 0;
+                for (int guard = 0; guard < 4096 && !base; ++guard)
+                {
+                    mach_vm_size_t sz = 0;
+                    vm_region_basic_info_data_64_t info;
+                    mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+                    mach_port_t obj = MACH_PORT_NULL;
+                    const kern_return_t kr = mach_vm_region(mach_task_self(), &a, &sz, VM_REGION_BASIC_INFO_64,
+                                                            (vm_region_info_t)&info, &cnt, &obj);
+                    const uintptr_t gapEnd = kr == KERN_SUCCESS ? (uintptr_t)a : (uintptr_t)-1;
+                    const uintptr_t start = RoundUp(prevEnd, kHintAlign);
+                    if (start + ARENA_BYTES - imgStart > WINDOW_SIZE)
+                    {
+                        fprintf(stderr, "[arena] no gap after the image within the window (reached %p)\n", (void *)start);
+                        break;
+                    }
+                    if (gapEnd > start && gapEnd - start >= ARENA_BYTES)
+                    {
+                        if (ReserveAt(start, ARENA_BYTES, &base))
+                            g_coversImage = true;
+                        else if (logged++ < 4)
+                            fprintf(stderr, "[arena] gap at %p refused\n", (void *)start);
+                    }
+                    if (kr != KERN_SUCCESS)
+                        break;
+                    prevEnd = (uintptr_t)(a + sz);
+                    a += sz;
+                }
+            }
+#endif
             for (int i = 0; i < kHints && !base; ++i)
             {
                 const uintptr_t hint = (RoundUp(imgEnd, kHintAlign) + (uintptr_t)i * kHintStep);
