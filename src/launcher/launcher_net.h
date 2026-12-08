@@ -83,6 +83,8 @@ struct View
     bool isHost = false;
     bool online = false;
     std::string code;      // room code (online) or "LAN"
+    std::string localCode; // host: room code encoding local/campus IP:port
+    std::string localAddr; // host: local/campus IP:port (e.g. 10.x.x.x:3080)
     std::string error;
     std::string map;       // map fastfile
     int bots = 0;

@@ -1369,7 +1369,7 @@ void Tick()
                           : g_addrMode ? "No answer from the host at " + AddrText(host.addr) +
                                              ". Their launcher shows whether their router opened a port; if not, the "
                                              "host has to forward UDP port " + std::to_string(ntohs(host.addr.sin_port)) +
-                                             " to their computer."
+                                             " (or on a campus/LAN network, join using the host's Campus/LAN Code or IP)."
                                        : "No answer for that room code.";
                 g_phase = Phase::Failed;
             }
@@ -1561,6 +1561,18 @@ void Publish()
         l.you = !l.system && l.from == (g_isHost ? 0 : g_myId);
     v.hostWarn = g_hostWarn;
     v.code = g_code;
+    if (g_isHost && g_sock != INVALID_SOCKET)
+    {
+        const std::vector<std::string> lan = LocalAddresses();
+        const uint16_t port = (uint16_t)LocalPort(g_sock);
+        in_addr a{};
+        if (!lan.empty() && port > 0 && inet_pton(AF_INET, lan[0].c_str(), &a) == 1)
+        {
+            v.localAddr = lan[0] + ":" + std::to_string(port);
+            if (g_online)
+                v.localCode = nat::EncodeCode(a.s_addr, port, g_joinKey);
+        }
+    }
     v.error = g_error;
     v.map = g_map;
     v.bots = g_bots;
@@ -1744,7 +1756,31 @@ void HostLobby(bool online, const std::string &map, int bots)
 void JoinByCode(const std::string &code)
 {
     Queue([code] {
-        // an address code (the host's public address: no server needed), else a rendezvous server's short code
+        // an address code (the host's public address: no server needed), direct IP[:port], or a rendezvous short code
+        if (code.find('.') != std::string::npos)
+        {
+            std::string trimmed = code;
+            while (!trimmed.empty() && isspace((unsigned char)trimmed.front())) trimmed.erase(trimmed.begin());
+            while (!trimmed.empty() && isspace((unsigned char)trimmed.back())) trimmed.pop_back();
+            std::string ip = trimmed;
+            int port = 3080;
+            if (const size_t col = trimmed.rfind(':'); col != std::string::npos)
+            {
+                ip = trimmed.substr(0, col);
+                const int p = atoi(trimmed.substr(col + 1).c_str());
+                if (p > 0 && p <= 65535)
+                    port = p;
+            }
+            sockaddr_in direct{};
+            direct.sin_family = AF_INET;
+            direct.sin_port = htons((uint16_t)port);
+            if (inet_pton(AF_INET, ip.c_str(), &direct.sin_addr) == 1)
+            {
+                DoJoin(direct, ip + ":" + std::to_string(port), false);
+                Log("lobby: joining direct IP %s:%d", ip.c_str(), port);
+                return;
+            }
+        }
         sockaddr_in addr{};
         uint32_t key = 0;
         if (nat::DecodeCode(code, &addr, &key))

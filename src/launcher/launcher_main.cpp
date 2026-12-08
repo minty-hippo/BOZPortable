@@ -1061,12 +1061,17 @@ void DrawLobby()
     {
         SectionTitle("ONLINE / LAN LOBBY");
         if (v.phase == net::Phase::Failed && !v.error.empty())
+        {
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", v.error.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::Dummy(ImVec2(0, 4.0f * g_scale));
+        }
         if (ButtonRow(r++, "Host Online Lobby (Room Code)"))
             net::HostLobby(true, g_maps[g_mapIdx].ff, g_bots);
         if (ButtonRow(r++, "Host LAN Lobby"))
             net::HostLobby(false, g_maps[g_mapIdx].ff, g_bots);
-        if (ButtonRow(r++, "Join with Room Code"))
+        if (ButtonRow(r++, "Join with Room Code or IP"))
         {
             // a code on the clipboard (a friend pasted it into a message) is filled in
             std::string initial;
@@ -1079,7 +1084,7 @@ void DrawLobby()
                 if (c.size() < 40 && (bo1l::nat::DecodeCode(c, &a, &key) || bo1l::nat::NormalizeCode(c).size() == 6))
                     initial = bo1l::nat::NormalizeCode(c);
             }
-            OpenKeyboard("Room code", initial, [](const std::string &t) { net::JoinByCode(t); }, 1, 16);
+            OpenKeyboard("Room code or Host IP:port", initial, [](const std::string &t) { net::JoinByCode(t); }, 2, 32);
         }
         {
             const std::string b = BrokerText();
@@ -1137,6 +1142,10 @@ void DrawLobby()
         else
             ImGui::TextColored(kGold, "LAN LOBBY");
         ImGui::PopFont();
+        if (v.isHost && !v.localCode.empty() && !hide)
+            ImGui::TextColored(kDim, "Campus / LAN Code: %s   (%s)", v.localCode.c_str(), v.localAddr.c_str());
+        else if (v.isHost && !v.localAddr.empty() && !hide)
+            ImGui::TextColored(kDim, "Local / Campus IP: %s", v.localAddr.c_str());
         if (v.isHost && !v.hostStatus.empty())
         {
             ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX());
@@ -2061,8 +2070,22 @@ void DrawFrame()
         bg->AddText(ImVec2(margin, y), ImGui::GetColorU32(kDim), hint.c_str());
         if (SDL_GetTicks() < g_statusUntil && !g_status.empty())
         {
-            const ImVec2 sz = ImGui::CalcTextSize(g_status.c_str());
-            bg->AddText(ImVec2(ds.x - margin - sz.x, y), ImGui::GetColorU32(kGold), g_status.c_str());
+            const ImVec2 hintSz = ImGui::CalcTextSize(hint.c_str());
+            const float minX = margin + hintSz.x + 24.0f * g_scale;
+            const float availW = (ds.x - margin) - minX;
+            if (availW > 80.0f)
+            {
+                std::string st = g_status;
+                ImVec2 sz = ImGui::CalcTextSize(st.c_str());
+                if (sz.x > availW)
+                {
+                    while (st.size() > 4 && ImGui::CalcTextSize((st + "...").c_str()).x > availW)
+                        st.pop_back();
+                    st += "...";
+                    sz = ImGui::CalcTextSize(st.c_str());
+                }
+                bg->AddText(ImVec2(ds.x - margin - sz.x, y), ImGui::GetColorU32(kGold), st.c_str());
+            }
         }
     }
     ImGui::End();
