@@ -806,6 +806,16 @@ void __cdecl SV_ConnectionlessPacket(netadr_t from, msg_t *msg)
     {
         Com_Printf(15, "SV packet %s : %s\n", NET_AdrToString(from), c);
     }
+    else if ( from.type == NA_IP )
+    {
+        // BOZportable: the first connectionless packets from the network (the launcher's probe and tunnelled players)
+        static int s_logged;
+        if ( s_logged < 24 )
+        {
+            ++s_logged;
+            Com_Printf(15, "server: '%s' from %s\n", c, NET_AdrToString(from));
+        }
+    }
 
     if (!I_stricmp(c, "v"))
     {

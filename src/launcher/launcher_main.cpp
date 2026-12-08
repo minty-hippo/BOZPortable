@@ -32,6 +32,7 @@
 #else
 #include <signal.h>
 #include <spawn.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern char **environ;
@@ -618,7 +619,15 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     if (chdir(g_store.gameDir.c_str()) != 0)
         Log("chdir %s failed", g_store.gameDir.c_str());
     pid_t pid = 0;
-    if (posix_spawn(&pid, g_exePath.c_str(), nullptr, nullptr, argv.data(), environ) != 0)
+    // the game's own output (its network layer reports there) goes to launcher/game_output.log
+    posix_spawn_file_actions_t io;
+    posix_spawn_file_actions_init(&io);
+    const std::string outPath = (fs::path(g_store.launcherDir) / "game_output.log").string();
+    posix_spawn_file_actions_addopen(&io, 1, outPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    posix_spawn_file_actions_adddup2(&io, 1, 2);
+    const int spawned = posix_spawn(&pid, g_exePath.c_str(), &io, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&io);
+    if (spawned != 0)
     {
         SetStatus("Could not start the game");
         return false;
@@ -2570,6 +2579,27 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                     selfTestPhaseAt = SDL_GetTicks();
                 }
                 else if (selfTestMatchStarted && SDL_GetTicks() - selfTestPhaseAt > 2500)
+                    g_running = false;
+            }
+            else if (g_selfTestLevel == 7)
+            {
+                // host-only lobby test: host a LAN lobby, start the match alone; the lobby must find our game's port
+                // ("our game answers on port ...") as it does for a match with joiners
+                const net::View v = net::GetView();
+                g_screen = Screen::Lobby;
+                g_menuSel = (int)g_screen;
+                if (!selfTestPhaseAt)
+                {
+                    selfTestPhaseAt = SDL_GetTicks();
+                    Log("selftest: hosting a LAN lobby and starting the match alone");
+                    net::HostLobby(false, "zombie_theater", 0);
+                }
+                if (!selfTestMatchStarted && v.phase == net::Phase::Lobby && SDL_GetTicks() - selfTestPhaseAt > 3000)
+                {
+                    selfTestMatchStarted = true;
+                    net::StartMatch();
+                }
+                if (selfTestMatchStarted && !g_childRunning && SDL_GetTicks() - selfTestPhaseAt > 15000)
                     g_running = false;
             }
             else if (g_selfTestLevel == 3)

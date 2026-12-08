@@ -98,6 +98,7 @@ void NET_Init() {
         g_ipSocket = Lin_OpenUDPSocket(nullptr, static_cast<uint16_t>(kDefaultPort + offset));
         if (g_ipSocket != INVALID_SOCKET) {
             fprintf(stdout, "[NET] Bound UDP socket on port %u\n", kDefaultPort + offset);
+            fflush(stdout);
 
             const char* brokerHost    = getenv("BO1Z_BROKER_HOST");
             const char* brokerPortStr = getenv("BO1Z_BROKER_PORT");
@@ -194,6 +195,16 @@ static bool Lin_GetRawPacket(netadr_t* net_from, void* data, int maxLen, int* ou
         }
 
         // 3. Direct BO1 packet
+        {
+            static int s_logged;
+            if (s_logged < 16) {
+                ++s_logged;
+                char ip[INET_ADDRSTRLEN]{};
+                inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
+                fprintf(stdout, "[NET] packet %d bytes from %s:%u\n", static_cast<int>(ret), ip, ntohs(from.sin_port));
+                fflush(stdout);
+            }
+        }
         Lin_LobbyNoteDirectTraffic(from);
         if (net_from) SockadrToNetadr(&from, net_from);
         if (outLen)   *outLen = static_cast<int>(ret);
