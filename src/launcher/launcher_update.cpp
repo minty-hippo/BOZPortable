@@ -195,16 +195,18 @@ void DoCheck()
         return;
     }
     out.clear();
+    // "@{u}" is quoted: the git that ships for Windows expands braces in unquoted arguments (@{u} became @u, and the
+    // update check always failed)
     Run("git rev-parse --short HEAD", src, &out);
     const std::string local = Trim(out);
     out.clear();
-    Run("git rev-parse --short @{u}", src, &out);
+    Run("git rev-parse --short \"@{u}\"", src, &out);
     const std::string remote = Trim(out);
     out.clear();
-    Run("git rev-list --count HEAD..@{u}", src, &out);
+    Run("git rev-list --count \"HEAD..@{u}\"", src, &out);
     const int behind = atoi(Trim(out).c_str());
     out.clear();
-    Run("git log \"--format=%h  %s\" -n 8 HEAD..@{u}", src, &out);
+    Run("git log \"--format=%h  %s\" -n 8 \"HEAD..@{u}\"", src, &out);
     {
         std::lock_guard<std::mutex> lk(g_mx);
         g_status.localCommit = local;

@@ -4037,12 +4037,30 @@ void CL_CoopPause_Check()
     }
     {
         // launcher match client that never got into the match (host gone, connection refused): back to the launcher
-        static unsigned int s_connectSince;
+        static unsigned int s_connectSince, s_lastConnect;
         if ( !g_bo1WasInGame && BO1_DvarOn("bo1_launcherconnect") )
         {
+            const unsigned int now = Sys_Milliseconds();
             if ( !s_connectSince )
-                s_connectSince = Sys_Milliseconds();
-            if ( CL_GetLocalClientConnectionState(0) <= CA_DISCONNECTED && Sys_Milliseconds() - s_connectSince > 60000 )
+                s_connectSince = now;
+            // connect from here, once startup is over: a +connect on the command line runs during startup and the rest
+            // of startup drops it (the game sat disconnected and never sent the host a packet). Retry while we are
+            // disconnected: the host's game may still be loading.
+            if ( s_connectSince != 0xFFFFFFFF && CL_GetLocalClientConnectionState(0) <= CA_DISCONNECTED
+                && now - s_connectSince > 1500 && (!s_lastConnect || now - s_lastConnect > 6000) )
+            {
+                s_lastConnect = now;
+                char port[16] = "3074";
+                if ( const dvar_s *ports = Dvar_FindVar("bo1_tunnelports"); ports && ports->current.string && *ports->current.string )
+                {
+                    I_strncpyz(port, ports->current.string, sizeof(port));
+                    if ( char *bar = strchr(port, '|') )
+                        *bar = 0;
+                }
+                Com_Printf(14, "launcher: connecting to the match through tunnel port %s\n", port);
+                Cbuf_AddText(0, va("connect 127.0.0.1:%s\n", port));
+            }
+            if ( CL_GetLocalClientConnectionState(0) <= CA_DISCONNECTED && now - s_connectSince > 120000 )
             {
                 s_connectSince = 0xFFFFFFFF;
                 Com_Printf(14, "launcher: could not join the match; returning to the launcher\n");

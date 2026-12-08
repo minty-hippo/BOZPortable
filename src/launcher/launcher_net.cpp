@@ -960,9 +960,12 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
             ms.push_back(mm);
         }
         g_remoteMembers = ms;
-        if (g_hostPhase == "ingame" && prev != "ingame" && !g_clientGameRunning)
+        const bool up = g_hostPhase == "starting" || g_hostPhase == "ingame";
+        const bool wasUp = prev == "starting" || prev == "ingame";
+        if (up && !wasUp && !g_clientGameRunning)
         {
-            // the host's game is up: start ours, each local player connected through a tunnel of its own
+            // the host is starting its game: start ours at the same time (our game connects once it has started, and
+            // keeps trying until the host's match answers), each local player through a tunnel of its own
             CloseProxies();
             StartOrder o;
             for (int i = 0; i < g_localPlayers && i < 4; ++i)
@@ -979,7 +982,7 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
             g_phase = Phase::InGame;
             std::lock_guard<std::mutex> lk(g_mx);
             g_orders.push_back(o);
-            Log("lobby: host's match is up; starting our game (proxy port %d)", o.proxyPort);
+            Log("lobby: the host is starting the match; starting our game (proxy port %d)", o.proxyPort);
         }
         if (g_hostPhase == "lobby" && prev != "lobby")
             g_ready = false;

@@ -281,7 +281,7 @@ void __cdecl CL_Connect(serverInfo_t *server)
     clc->serverAddress = server->adr;
     if ( !clc->serverAddress.port )
         clc->serverAddress.port = BigShort(3074);
-    v2 = BigShort(clc->serverAddress.port);
+    v2 = (unsigned short)BigShort(clc->serverAddress.port);
     Com_Printf(
         0,
         "%s resolved to %i.%i.%i.%i:%i\n",
@@ -559,7 +559,7 @@ void __cdecl CL_Connect_f()
         {
             if ( !clc->serverAddress.port )
                 clc->serverAddress.port = BigShort(3074);
-            v1 = BigShort(clc->serverAddress.port);
+            v1 = (unsigned short)BigShort(clc->serverAddress.port);
             Com_Printf(
                 0,
                 "%s resolved to %i.%i.%i.%i:%i\n",
