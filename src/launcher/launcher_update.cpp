@@ -313,15 +313,23 @@ void DoUpdate()
     const std::string remoteRef = "refs/remotes/origin/" + branch;
     std::string changed;
     Run("git status --porcelain --untracked-files=no", src, &changed);
+    // files whose only difference is line endings (an editor or a copy that wrote CRLF) are not real changes: the
+    // checkout below rewrites them
+    bool eolOnly = false;
     if (!Trim(changed).empty())
     {
-        SetState(State::Failed, "The source folder has local changes (" + src + "): commit or discard them, then update.");
-        return;
+        eolOnly = Run("git diff --quiet --ignore-cr-at-eol HEAD", src) == 0;
+        if (!eolOnly)
+        {
+            SetState(State::Failed, "The source folder has local changes (" + src + "): commit or discard them, then update.");
+            return;
+        }
+        AddLine("local differences are line endings only; replacing them");
     }
     // move the checkout to the channel's branch as GitHub has it: a plain fast-forward, a switch of channel, or history
     // that was rewritten on GitHub
     if (Run("git fetch --quiet origin +refs/heads/" + branch + ":" + remoteRef, src) != 0 ||
-        Run("git checkout --quiet -B " + branch + " " + remoteRef, src) != 0)
+        Run(std::string("git checkout --quiet ") + (eolOnly ? "--force " : "") + "-B " + branch + " " + remoteRef, src) != 0)
     {
         SetState(State::Failed, "Could not download the '" + branch + "' branch. See the log below.");
         return;
