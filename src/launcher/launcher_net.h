@@ -79,6 +79,8 @@ struct View
     std::vector<Member> members;
     std::vector<LanHost> lan;
     std::string transport; // "direct", "relay", "LAN"
+    std::string hostStatus; // host of an online lobby: whether friends can reach us (router port, address)
+    bool hostWarn = false;  // ... and whether that is a problem
     bool micTalking = false;
     float micLevel = 0;
     bool hasMic = false;

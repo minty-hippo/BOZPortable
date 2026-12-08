@@ -1052,17 +1052,18 @@ void DrawLobby()
         SectionTitle("ONLINE / LAN LOBBY");
         if (v.phase == net::Phase::Failed && !v.error.empty())
             ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", v.error.c_str());
-        const bool broker = !BrokerText().empty();
-        if (ButtonRow(r++, "Host Online Lobby (Room Code)", broker))
+        if (ButtonRow(r++, "Host Online Lobby (Room Code)"))
             net::HostLobby(true, g_maps[g_mapIdx].ff, g_bots);
         if (ButtonRow(r++, "Host LAN Lobby"))
             net::HostLobby(false, g_maps[g_mapIdx].ff, g_bots);
-        if (ButtonRow(r++, "Join with Room Code", broker))
-            OpenKeyboard("Room code", "", [](const std::string &t) { net::JoinByCode(t); }, 1, 6);
+        if (ButtonRow(r++, "Join with Room Code"))
+            OpenKeyboard("Room code", "", [](const std::string &t) { net::JoinByCode(t); }, 1, 11);
         {
             const std::string b = BrokerText();
-            if (Row(r++, "Room-Code Server", b.empty() ? "Not set" : b.c_str(), true,
-                    "The rendezvous server (rendezvous.py) used for room codes, as host:port. LAN needs none."))
+            if (Row(r++, "Room-Code Server (optional)", b.empty() ? "None (direct)" : b.c_str(), true,
+                    "Not needed: the launcher opens a port on your router and the room code is your address. "
+                    "A rendezvous server (rendezvous.py, host:port) gives short codes and relays players whose "
+                    "routers cannot open a port."))
                 OpenKeyboard("Room-code server (host:port)", b, [](const std::string &t) {
                     g_store.SetGlobal("_broker", t);
                     g_store.Save();
@@ -1102,10 +1103,16 @@ void DrawLobby()
     {
         ImGui::PushFont(g_fontHead, ImGui::GetStyle().FontSizeBase * 1.6f);
         if (v.online)
-            ImGui::TextColored(kGold, "ROOM CODE  %s", v.code.c_str());
+            ImGui::TextColored(kGold, "ROOM CODE  %s", v.code.empty() ? "..." : v.code.c_str());
         else
             ImGui::TextColored(kGold, "LAN LOBBY");
         ImGui::PopFont();
+        if (v.isHost && !v.hostStatus.empty())
+        {
+            ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX());
+            ImGui::TextColored(v.hostWarn ? ImVec4(1.0f, 0.65f, 0.3f, 1.0f) : kDim, "%s", v.hostStatus.c_str());
+            ImGui::PopTextWrapPos();
+        }
         const char *phase = v.phase == net::Phase::Starting ? "The host's game is loading..."
                             : v.phase == net::Phase::InGame ? "Match in progress"
                                                             : (v.isHost ? "Waiting for players to ready up" : "Waiting for the host");
@@ -2455,6 +2462,32 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                 if (SDL_GetTicks() - selfTestPhaseAt > 120000)
                     g_running = false;
             }
+            else if (g_selfTestLevel == 6)
+            {
+                // online hosting without a server: open the router port, find our address, show the room code,
+                // then leave (the port forward is removed)
+                const net::View v = net::GetView();
+                g_screen = Screen::Lobby;
+                g_menuSel = (int)g_screen;
+                if (!selfTestPhaseAt)
+                {
+                    selfTestPhaseAt = SDL_GetTicks();
+                    net::SetBroker(""); // this run only: the serverless path
+                    net::HostLobby(true, "zombie_theater", 0);
+                    Log("selftest: hosting an online lobby without a room-code server");
+                }
+                if (!selfTestMatchStarted && (!v.code.empty() || SDL_GetTicks() - selfTestPhaseAt > 20000))
+                {
+                    selfTestMatchStarted = true;
+                    selfTestJoined = false;
+                    Log("selftest: room code %s; %s", v.code.empty() ? "(none)" : v.code.c_str(), v.hostStatus.c_str());
+                    SaveScreenshot("online_host");
+                    net::Leave();
+                    selfTestPhaseAt = SDL_GetTicks();
+                }
+                else if (selfTestMatchStarted && SDL_GetTicks() - selfTestPhaseAt > 2500)
+                    g_running = false;
+            }
             else if (g_selfTestLevel == 3)
             {
                 // lobby test, host side: host a LAN lobby, start a second launcher that joins it, start when it is
@@ -2529,7 +2562,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
             }
             else if (g_selfTestLevel < 2)
                 g_running = false;
-            if (g_selfTestLevel >= 3 && selfTestMatchStarted && !g_childRunning && g_childStarted &&
+            if (g_selfTestLevel >= 3 && g_selfTestLevel != 6 && selfTestMatchStarted && !g_childRunning && g_childStarted &&
                 SDL_GetTicks() - g_childStarted > 20000)
                 g_running = false;
         }

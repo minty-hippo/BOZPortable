@@ -14,6 +14,7 @@
 // and its relay ("...BO1ZRLY\0" + IPv4 + port + payload) when a direct path cannot be punched. REG and FIND carry
 // the sender's LAN addresses, and PEER passes them on, so players behind the same router reach each other directly.
 #include "launcher_net.h"
+#include "launcher_nat.h"
 
 #include <portable/net_compat.h>
 #include <SDL3/SDL.h>
@@ -134,6 +135,19 @@ bool g_gameUp = false;
 Uint64 g_nextProbe = 0;
 // client game
 bool g_clientGameRunning = false;
+
+void Queue(std::function<void()> fn); // runs fn on the network thread
+
+// online hosting without a server (launcher_nat.h): the room code is our public address
+bool g_addrMode = false;              // host / client: the code is an address code (no rendezvous server)
+std::vector<sockaddr_in> g_stunServers;
+uint8_t g_stunTx[12] = {};
+sockaddr_in g_stunMapped{};
+bool g_stunHave = false;
+Uint64 g_nextStun = 0, g_codeSince = 0;
+std::string g_hostStatus;             // what the host should know about being reachable
+bool g_hostWarn = false;
+Uint64 g_nextLanProbe = 0;
 
 // room codes
 std::string g_joinToken; // client: identifies this join on every path it is sent on
@@ -461,8 +475,14 @@ bool EnsureSocket(bool host)
 
 void ResetLobby()
 {
-    if (g_isHost && g_online && !g_code.empty())
+    if (g_isHost && g_online && !g_code.empty() && !g_addrMode)
         SendBroker("UNREG|" + g_code); // the room code stops working at once (not after the server's 45 s)
+    if (g_isHost && g_online)
+        nat::StopMapping(); // the router forward goes with the lobby
+    g_addrMode = false;
+    g_stunHave = false;
+    g_hostStatus.clear();
+    g_hostWarn = false;
     for (Peer &p : g_peers)
     {
         CloseGameSocks(p);
@@ -695,6 +715,14 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
             h.maxPlayers = atoi(f[3].c_str());
             h.code = f[4];
             h.address = AddrText(from);
+            if (g_phase == Phase::Connecting && g_online && !g_peers.empty() &&
+                nat::NormalizeCode(h.code) == nat::NormalizeCode(g_code) && !SameAddr(g_peers[0].addr, from))
+            {
+                Log("lobby: the host is on our network (%s)", h.address.c_str());
+                g_peers[0].addr = from;
+                g_peers[0].relayed = false;
+                g_nextJoinSend = 0;
+            }
             g_lanSeen[h.address] = SDL_GetTicks();
             bool found = false;
             for (LanHost &e : g_lan)
@@ -882,12 +910,6 @@ void DoHost(bool online, const std::string &map, int bots)
 {
     ResetLobby();
     g_error.clear();
-    if (online && !g_hasBroker)
-    {
-        g_error = "Set a room-code server first (Settings > Network).";
-        g_phase = Phase::Failed;
-        return;
-    }
     if (!EnsureSocket(true))
     {
         g_error = "Could not open a network port.";
@@ -896,16 +918,33 @@ void DoHost(bool online, const std::string &map, int bots)
     }
     g_isHost = true;
     g_online = online;
-    g_code = online ? GenerateCode() : "LAN";
+    // with a rendezvous server: a short code it hands out; without one the code is our public address, ready once
+    // the router has been asked to forward our port and STUN has told us the address
+    g_addrMode = online && !g_hasBroker;
+    g_code = !online ? "LAN" : g_addrMode ? "" : GenerateCode();
+    if (online)
+    {
+        nat::StartMapping((uint16_t)LocalPort(g_sock));
+        g_hostStatus = "Opening a port on your router and finding your internet address...";
+        g_hostWarn = false;
+        g_stunHave = false;
+        g_codeSince = SDL_GetTicks();
+        g_nextStun = 0;
+        if (g_stunServers.empty())
+            std::thread([] {
+                auto servers = nat::ResolveStunServers();
+                Queue([servers] { g_stunServers = servers; });
+            }).detach();
+    }
     g_map = map;
     g_bots = bots;
     g_phase = Phase::Lobby;
     g_nextReg = 0;
     EnterLobbyVoice();
-    Log("lobby: hosting %s lobby %s on %s", online ? "online" : "LAN", g_code.c_str(), map.c_str());
+    Log("lobby: hosting %s lobby %s on %s", online ? "online" : "LAN", g_code.empty() ? "(code once our address is known)" : g_code.c_str(), map.c_str());
 }
 
-void DoJoin(const sockaddr_in &host, const std::string &code)
+void DoJoin(const sockaddr_in &host, const std::string &code, bool addressCode = false)
 {
     ResetLobby();
     g_error.clear();
@@ -929,7 +968,18 @@ void DoJoin(const sockaddr_in &host, const std::string &code)
     g_code = code.empty() ? "LAN" : code;
     g_nextJoinSend = 0;
     g_joinDeadline = SDL_GetTicks() + (code.empty() ? 6000 : 8000);
-    if (!code.empty())
+    if (addressCode)
+    {
+        // the code is the host's address: knock on it (opens our NAT towards it), and ask the LAN in case the host is
+        // on our network (its public address may not loop back through the router)
+        g_addrMode = true;
+        g_punchLeft = 40;
+        g_nextPunch = 0;
+        g_punchStart = SDL_GetTicks();
+        g_nextLanProbe = 0;
+        g_joinDeadline = SDL_GetTicks() + 10000;
+    }
+    else if (!code.empty())
     {
         g_peers[0].addr = sockaddr_in{}; // unknown until the rendezvous answers (FIND is sent from Tick, repeated)
         g_nextFind = 0;
@@ -956,6 +1006,79 @@ void SendJoin(const sockaddr_in &to)
     SendRawMsg(to, 'J', JoinText());
 }
 
+// host: STUN (from the lobby socket, so the mapping it reports is the one friends will use), the router forward,
+// and, without a rendezvous server, the room code made from them
+bool PrivateIp(uint32_t ipNet)
+{
+    const uint32_t h = ntohl(ipNet);
+    return (h >> 24) == 10 || (h >> 20) == 0xAC1 || (h >> 16) == 0xC0A8 || (h >> 22) == (100u << 2 | 1u) ||
+           (h >> 24) == 127 || h == 0;
+}
+
+void HostAddressTick(Uint64 now)
+{
+    if (!g_stunServers.empty() && now >= g_nextStun)
+    {
+        // until we know our address: twice a second; then every 20 s (keeps the NAT mapping open)
+        g_nextStun = now + (g_stunHave ? 20000 : 500);
+        uint8_t req[20];
+        nat::BuildStunRequest(req, g_stunTx);
+        for (const sockaddr_in &sv : g_stunServers)
+            SendTo(g_sock, sv, req, sizeof(req));
+    }
+    if (!g_addrMode || !g_code.empty())
+        return;
+    const nat::Mapping m = nat::GetMapping();
+    const bool timedOut = now - g_codeSince > 8000;
+    if (!(m.done && (g_stunHave || timedOut)) && !(m.mapped && m.externalIp && !PrivateIp(m.externalIp)))
+        return;
+    uint32_t ip = 0;
+    uint16_t port = 0;
+    if (m.mapped)
+    {
+        ip = m.externalIp && !PrivateIp(m.externalIp) ? m.externalIp : (g_stunHave ? g_stunMapped.sin_addr.s_addr : 0);
+        port = m.externalPort;
+        if (m.externalIp && PrivateIp(m.externalIp))
+        {
+            // our router forwarded the port, but it is itself behind another router (or the provider's NAT)
+            g_hostStatus = "Your router opened a port, but it sits behind another router or your provider's NAT: "
+                           "friends outside your network may not reach you.";
+            g_hostWarn = true;
+            if (g_stunHave)
+                port = ntohs(g_stunMapped.sin_port);
+        }
+        else
+        {
+            g_hostStatus = "Router port opened (" + m.method + "). Friends can join with this code.";
+            g_hostWarn = false;
+        }
+    }
+    else if (g_stunHave)
+    {
+        ip = g_stunMapped.sin_addr.s_addr;
+        port = ntohs(g_stunMapped.sin_port);
+        g_hostStatus = "Your router did not open a port (" + m.note + "). Friends on other networks may not reach you: "
+                       "forward UDP port " + std::to_string(LocalPort(g_sock)) + " to this computer, or turn on UPnP.";
+        g_hostWarn = true;
+    }
+    if (!ip || !port)
+    {
+        if (timedOut)
+        {
+            g_hostStatus = "Could not find your internet address (offline?). LAN players can still join.";
+            g_hostWarn = true;
+            g_code = "OFFLINE";
+        }
+        return;
+    }
+    g_code = nat::EncodeCode(ip, port);
+    sockaddr_in pub{};
+    pub.sin_family = AF_INET;
+    pub.sin_addr.s_addr = ip;
+    pub.sin_port = htons(port);
+    Log("lobby: online at %s, room code %s", AddrText(pub).c_str(), g_code.c_str());
+}
+
 // ---- the loop
 void Tick()
 {
@@ -966,7 +1089,9 @@ void Tick()
                 g_lan.end());
     if (g_isHost)
     {
-        if (g_online && now >= g_nextReg)
+        if (g_online)
+            HostAddressTick(now);
+        if (g_online && !g_addrMode && now >= g_nextReg)
         {
             g_nextReg = now + 10000;
             SendBroker("REG|" + g_code + "|" + Clean(g_name) + "|" + g_map + "|" + LocalCandidates());
@@ -1029,6 +1154,20 @@ void Tick()
                 ++g_findTries;
                 SendBroker("FIND|" + g_code + "|" + LocalCandidates());
             }
+            if (g_addrMode && now >= g_nextLanProbe)
+            {
+                g_nextLanProbe = now + 1000;
+                for (int port = kLobbyPortFirst; port <= kLobbyPortLast; ++port)
+                {
+                    sockaddr_in b{};
+                    b.sin_family = AF_INET;
+                    b.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+                    b.sin_port = htons((uint16_t)port);
+                    SendRawMsg(b, 'D', "");
+                    b.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                    SendRawMsg(b, 'D', "");
+                }
+            }
             if (host.addr.sin_port != 0)
             {
                 if (g_punchLeft > 0 && now >= g_nextPunch)
@@ -1059,7 +1198,12 @@ void Tick()
             }
             if (now > g_joinDeadline)
             {
-                g_error = g_online ? "No answer for that room code." : "The LAN host did not answer.";
+                g_error = !g_online ? "The LAN host did not answer."
+                          : g_addrMode ? "No answer from the host at " + AddrText(host.addr) +
+                                             ". Their launcher shows whether their router opened a port; if not, the "
+                                             "host has to forward UDP port " + std::to_string(ntohs(host.addr.sin_port)) +
+                                             " to their computer."
+                                       : "No answer for that room code.";
                 g_phase = Phase::Failed;
             }
         }
@@ -1130,6 +1274,18 @@ void Receive()
                                     reinterpret_cast<sockaddr *>(&from), &fl);
         if (n <= 0)
             break;
+        if (nat::IsStun(buf, n))
+        {
+            sockaddr_in mapped{};
+            if (nat::ParseStunResponse(buf, n, g_stunTx, &mapped))
+            {
+                if (!g_stunHave || !SameAddr(mapped, g_stunMapped))
+                    Log("lobby: STUN says we are %s", AddrText(mapped).c_str());
+                g_stunMapped = mapped;
+                g_stunHave = true;
+            }
+            continue;
+        }
         const uint8_t *d = buf;
         int len = n;
         bool viaRelay = false;
@@ -1231,6 +1387,8 @@ void Publish()
     v.phase = g_phase;
     v.isHost = g_isHost;
     v.online = g_online;
+    v.hostStatus = g_hostStatus;
+    v.hostWarn = g_hostWarn;
     v.code = g_code;
     v.error = g_error;
     v.map = g_map;
@@ -1415,18 +1573,32 @@ void HostLobby(bool online, const std::string &map, int bots)
 void JoinByCode(const std::string &code)
 {
     Queue([code] {
-        std::string c;
-        for (char ch : code)
-            if (ch != ' ')
-                c += (char)toupper((unsigned char)ch);
-        if (!g_hasBroker)
+        // an address code (the host's public address: no server needed), else a rendezvous server's short code
+        sockaddr_in addr{};
+        if (nat::DecodeCode(code, &addr))
+        {
+            const std::string n = nat::NormalizeCode(code);
+            DoJoin(addr, n.substr(0, 5) + "-" + n.substr(5), true);
+            Log("lobby: joining %s (%s)", n.c_str(), AddrText(addr).c_str());
+            return;
+        }
+        const std::string c = nat::NormalizeCode(code);
+        if (c.size() != 6)
         {
             ResetLobby();
-            g_error = "Set a room-code server first (Settings > Network).";
+            g_error = "That is not a room code (codes look like ABCDE-FGHJK).";
             g_phase = Phase::Failed;
             return;
         }
-        DoJoin(sockaddr_in{}, c);
+        if (!g_hasBroker)
+        {
+            ResetLobby();
+            g_error = "That is a short code from a room-code server: set the host's server in Room-Code Server first.";
+            g_phase = Phase::Failed;
+            return;
+        }
+        sockaddr_in none{};
+        DoJoin(none, c);
     });
 }
 
