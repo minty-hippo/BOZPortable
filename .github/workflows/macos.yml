@@ -8,7 +8,7 @@ env:
   DXVK_TAG: "v2.6.1"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-macos:
@@ -85,11 +85,3 @@ jobs:
           name: BO1Zombies-Portable-macOS-${{ matrix.arch }}.zip
           path: BO1Zombies-Portable-macOS-${{ matrix.arch }}.zip
           archive: false
-      - name: Publish latest build to the macos-latest branch (one commit, replaced every run)
-        if: success() && github.ref == 'refs/heads/main'
-        run: |
-          mkdir /tmp/pub && cp BO1Zombies-Portable-macOS-${{ matrix.arch }}.zip /tmp/pub/
-          echo "${{ github.sha }}" > /tmp/pub/SOURCE_COMMIT
-          cd /tmp/pub && git init -q -b macos-latest && git add -A
-          git -c user.name=ci -c user.email=ci@localhost commit -qm "macOS build of ${{ github.sha }}"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" macos-latest
