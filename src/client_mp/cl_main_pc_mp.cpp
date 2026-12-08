@@ -489,6 +489,8 @@ void __cdecl CL_SplitscreenLeaveToBot(int localClientNum)
     {
         if ( SV_ConvertClientToBot(clc->clientNum) )
             CL_SetLocalClientConnectionState(localClientNum, CA_DISCONNECTED);
+        else
+            CL_AddReliableCommand(localClientNum, "leave_to_bot");
     }
     extern void CL_Splitscreen_ReleaseGamepad(int localClientNum);
     CL_Disconnect(localClientNum, true);

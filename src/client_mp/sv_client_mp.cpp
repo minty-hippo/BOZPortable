@@ -76,10 +76,20 @@ static void SV_BotCmd_f(client_t *cl)
                       SV_Cmd_Argc() >= 4 ? atoi(SV_Cmd_Argv(3)) : -1);
 }
 
-ucmd_t ucmds[16] =
+bool __cdecl SV_ConvertClientToBot(int clientNum);
+static void __cdecl SV_LeaveToBot_f(client_t *cl)
+{
+    const int clientNum = (int)(cl - svs.clients);
+    if ( clientNum <= 0 || clientNum >= com_maxclients->current.integer || clientNum >= 64 )
+        return;
+    SV_ConvertClientToBot(clientNum);
+}
+
+ucmd_t ucmds[17] =
 {
   { "userinfo", &SV_UpdateUserinfo_f, 0 },
   { "disconnect", &SV_Disconnect_f, 1 },
+  { "leave_to_bot", &SV_LeaveToBot_f, 0 },
   { "cp", &SV_VerifyIwds_f, 0 },
   { "vdr", &SV_ResetPureClient_f, 0 },
   { "download", &SV_BeginDownload_f, 0 },
@@ -2301,6 +2311,8 @@ void __cdecl SV_Disconnect_f(client_t *cl)
     {
         __debugbreak();
     }
+    if ( cl->bIsTestClient )
+        return;
     SV_DropClient(cl, "EXE_DISCONNECTED", 1, 1);
 }
 

@@ -535,9 +535,8 @@ void SplitscreenJoinCheck()
     const dvar_s *want = Dvar_FindVar("bo1_splitplayers");
     const dvar_s *svRunning = Dvar_FindVar("sv_running");
     const int wanted = want && want->current.string ? std::atoi(want->current.string) : 0;
-    // a launcher lobby guest: player 1 is in the host's match and players 2..N have tunnels of their own
-    const bool remoteReady = !(svRunning && svRunning->current.enabled) && CL_SplitscreenTunnelPort(1) > 0 &&
-                             CL_SplitscreenPlayerOneInMatch();
+    // a launcher lobby guest or LAN/direct-IP client: player 1 is in the host's match
+    const bool remoteReady = !(svRunning && svRunning->current.enabled) && CL_SplitscreenPlayerOneInMatch();
     if (wanted > 1 && ((svRunning && svRunning->current.enabled) || remoteReady))
     {
         for (int lc = 1; lc < wanted && lc < MAX_LOCAL_CLIENTS; ++lc)
@@ -568,7 +567,8 @@ void SplitscreenJoinCheck()
         for (int lc = 0; lc < MAX_LOCAL_CLIENTS; ++lc)
             s_autoJoined[lc] = false;
     }
-    for (int i = 0; i < s_openCount && i < 8 && !s_lobbyActive; ++i)
+    const bool matchRunning = (svRunning && svRunning->current.enabled) || CL_SplitscreenPlayerOneInMatch();
+    for (int i = 0; i < s_openCount && i < 8 && !s_lobbyActive && matchRunning; ++i)
     {
         const bool down = SDL_GetGamepadButton(s_open[i], SDL_GAMEPAD_BUTTON_START);
         const bool pressed = down && !s_startWasDown[i];
