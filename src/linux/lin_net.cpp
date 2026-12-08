@@ -1,6 +1,7 @@
 #include "compat.h"
 #include <SDL3/SDL.h>
 #include "lin_lobby.h"
+#include <portable/ptr32.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -124,11 +125,14 @@ void NET_Shutdown() {
     }
 }
 
+// the engine's msg_t (src/qcommon/msg_mp.h): its buffer pointers are 32-bit arena handles in the 64-bit build. With plain
+// pointers here every field after 'data' was read at the wrong offset (maxsize read 0), so Sys_GetPacket returned nothing
+// and a macOS / Linux host never saw a packet from the network: no LAN or online player could join it.
 struct msg_t {
     int overflowed;
     int readOnly;
-    unsigned char* data;
-    unsigned char* splitData;
+    Ptr32<unsigned char> data;
+    Ptr32<unsigned char> splitData;
     int maxsize;
     int cursize;
     int splitSize;
@@ -222,8 +226,9 @@ static bool Lin_GetRawPacket(netadr_t* net_from, void* data, int maxLen, int* ou
 
 int Sys_GetPacket(netadr_t* net_from, msg_t* net_message) {
     if (!net_message || !net_message->data || net_message->maxsize <= 0) return 0;
+    static_assert(sizeof(msg_t) == 0x30, "msg_t must match src/qcommon/msg_mp.h");
     int outLen = 0;
-    if (!Lin_GetRawPacket(net_from, net_message->data, net_message->maxsize, &outLen)) {
+    if (!Lin_GetRawPacket(net_from, net_message->data.get(), net_message->maxsize, &outLen)) {
         return 0;
     }
     net_message->cursize = outLen;
