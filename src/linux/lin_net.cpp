@@ -162,6 +162,14 @@ char Sys_SendPacket(unsigned int length, unsigned char* data, netadr_t to) {
 }
 
 static bool Lin_GetRawPacket(netadr_t* net_from, void* data, int maxLen, int* outLen) {
+    {
+        static bool s_polled;
+        if (!s_polled) {
+            s_polled = true;
+            fprintf(stdout, "[NET] first packet poll (socket %d)\n", g_ipSocket);
+            fflush(stdout);
+        }
+    }
     if (g_ipSocket == INVALID_SOCKET) return false;
 
     while (true) {

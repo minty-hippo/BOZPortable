@@ -1438,6 +1438,12 @@ void SV_RunEventLoop()
     Sys_ResetServerNetworkCompletedEvent();
     if ( sv.allowNetPackets )
     {
+        static bool s_noted;
+        if ( !s_noted )
+        {
+            s_noted = true;
+            Com_Printf(15, "server: reading network packets\n");
+        }
         PROF_SCOPED("SERVER: msg recv");
         SV_IncServerThreadOwnsGame();
         Com_ServerPacketEvent();
