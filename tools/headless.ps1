@@ -115,8 +115,15 @@ if ($gameArgs.Count) {
     if ($value) { $logGame = $value }
 }
 $log = Join-Path (Join-Path $H $logGame) 'console_mp.log'
-$steamGame = 'C:\Program Files (x86)\Steam\steamapps\common\Call of Duty Black Ops'   # READ ONLY: only listed
-$symbolizer = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x86\llvm-symbolizer.exe'
+# the retail install (READ ONLY: only listed): BO1_GAME_DIR, else Steam's default folder
+$steamGame = if ($env:BO1_GAME_DIR) { $env:BO1_GAME_DIR } else { 'C:\Program Files (x86)\Steam\steamapps\common\Call of Duty Black Ops' }
+# llvm-symbolizer: LLVM_SYMBOLIZER, else whichever Visual Studio / LLVM install has one
+$symbolizer = $env:LLVM_SYMBOLIZER
+if (-not $symbolizer) {
+    $symbolizer = @(Get-ChildItem -Path 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x86\llvm-symbolizer.exe',
+                                     'C:\Program Files\LLVM\bin\llvm-symbolizer.exe' -ErrorAction SilentlyContinue |
+                    Select-Object -First 1 -ExpandProperty FullName)[0]
+}
 
 if (-not (Test-Path (Join-Path $R 'BO1Zombies.exe'))) { throw "not built: $(Join-Path $R 'BO1Zombies.exe')" }
 # One run per run folder (its main\ log and players\ config are shared) and at most -MaxSlots runs machine-wide. Named

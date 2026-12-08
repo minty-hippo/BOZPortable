@@ -1197,6 +1197,65 @@ static void Scr_ModPatchSource(scriptInstance_t inst, const char *extFilename, c
     }
 }
 
+// mod: the retail maps/_zombiemode_ffotd.gsc (every zombie map's "fix for the day" hook) gets the mods' calls added in
+// memory, so the repository carries no copy of the retail script: with fs_mods, each function ends by running the stacked
+// mods' hooks (maps\_modstack::run); with fs_game mods/zinfo alone, main_end starts the zinfo counter.
+static int Scr_FindFunctionEnd(const char *src, int len, const char *name)
+{
+    const char *p = strstr(src, name);
+    if ( !p )
+        return -1;
+    const char *open = strchr(p, '{');
+    if ( !open )
+        return -1;
+    int depth = 0;
+    for ( const char *q = open; q < src + len; ++q )
+    {
+        if ( *q == '{' )
+            ++depth;
+        else if ( *q == '}' && --depth == 0 )
+            return (int)(q - src);
+    }
+    return -1;
+}
+
+static char *Scr_ModPatchFfotd(const char *extFilename, char *src, int *len)
+{
+    if ( I_stricmp(extFilename, "maps/_zombiemode_ffotd.gsc") || !FS_ModsActive() )
+        return src;
+    const char *startCall = "";
+    const char *endCall = "";
+    if ( FS_ModStackActive() )
+    {
+        startCall = "\tmaps\\_modstack::run( \"_zombiemode_ffotd::main_start\" );\n";
+        endCall = "\tmaps\\_modstack::run( \"_zombiemode_ffotd::main_end\" );\n";
+    }
+    else if ( fs_gameDirVar && strstr(fs_gameDirVar->current.string, "zinfo") )
+    {
+        endCall = "\tlevel thread maps\\zinfo\\_zinfo::main( \"1\" );\n";
+    }
+    else
+        return src;
+    const int at1 = Scr_FindFunctionEnd(src, *len, "main_start()");
+    const int at2 = Scr_FindFunctionEnd(src, *len, "main_end()");
+    if ( at1 < 0 || at2 < 0 || at2 < at1 )
+    {
+        Com_PrintWarning(24, "fs_mods: maps/_zombiemode_ffotd.gsc has an unexpected layout; mod hooks not added\n");
+        return src;
+    }
+    const int l1 = (int)strlen(startCall), l2 = (int)strlen(endCall);
+    char *out = (char *)PTR32_DECODE(Hunk_AllocateTempMemoryHigh(*len + l1 + l2 + 1, "Scr_ReadFile"));
+    memcpy(out, src, at1);
+    memcpy(out + at1, startCall, l1);
+    memcpy(out + at1 + l1, src + at1, at2 - at1);
+    memcpy(out + at2 + l1, endCall, l2);
+    memcpy(out + at2 + l1 + l2, src + at2, *len - at2);
+    *len += l1 + l2;
+    out[*len] = 0;
+    Com_Printf(24, "fs_mods: mod hooks added to maps/_zombiemode_ffotd.gsc\n");
+    return out;
+}
+
 char *__cdecl Scr_ReadFile_LoadObj(
     scriptInstance_t inst,
     const char *filename,
@@ -1321,6 +1380,7 @@ char *__cdecl Scr_ReadFile_FastFile(
                 __debugbreak();
             }
             Scr_ModPatchSource(inst, extFilename, sourceBuf, len); // mod (L43) bo1_mod_scriptperf (own buffer)
+            sourceBuf = Scr_ModPatchFfotd(extFilename, sourceBuf, &len);
         }
         Scr_AddSourceBufferInternal(inst, extFilename, codePos, sourceBuf, len, 1, archive);
         return sourceBuf;

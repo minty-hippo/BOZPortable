@@ -10,7 +10,7 @@
 //   left  = level.zombie_total (retail: zombies of this round not spawned yet) + alive = what is left this round.
 // Sent to every player with SetClientDvars (a reliable server command, so remote clients get it too) twice a second
 // while the numbers change, and again every 5 s. Dvar zinfo 0/1 turns it off/on while playing (default: the caller's).
-// Started by mods/zinfo's hook: maps/_zombiemode_ffotd.gsc (fs_game mods/zinfo) or maps/zinfo/_hooks.gsc (fs_mods).
+// Started by mods/zinfo's hook: the retail maps/_zombiemode_ffotd.gsc with the call the engine adds (fs_game mods/zinfo) or maps/zinfo/_hooks.gsc (fs_mods).
 
 main( default_on )
 {

@@ -1,5 +1,5 @@
 // ZINFO MOD - not part of the original game. With +set fs_mods "... zinfo" (mods/_stack/maps/_modstack.gsc): the Tab
-// zombie counter on every map, as mods/zinfo/maps/_zombiemode_ffotd.gsc does with +set fs_game mods/zinfo.
+// zombie counter on every map, as the engine does with +set fs_game mods/zinfo (it adds the call to the retail maps/_zombiemode_ffotd.gsc as it loads).
 
 register()
 {

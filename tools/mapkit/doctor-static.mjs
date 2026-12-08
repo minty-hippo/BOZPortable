@@ -94,7 +94,7 @@ export function validateSchema(layout) {
 
 // Fastfile strings are a presence catalog, not proof that a typed asset loaded successfully.
 // Purchases and load diagnostics remain mandatory live checks. No Steam files are written.
-export function loadCatalog(zoneRoot = 'C:/Program Files (x86)/Steam/steamapps/common/Call of Duty Black Ops/zone') {
+export function loadCatalog(zoneRoot = process.env.BO1_ZONE_DIR || 'C:/Program Files (x86)/Steam/steamapps/common/Call of Duty Black Ops/zone') {
   const strings = new Set(), materials = new Set(), sources = [];
   for (const name of ['common_zombie', 'zombie_pentagon']) {
     const file = fs.readdirSync(zoneRoot).map(d => path.join(zoneRoot, d, `${name}.ff`)).find(f => fs.existsSync(f));

@@ -4,7 +4,7 @@
 // Several mods at once: +set fs_mods "mapkit horde zinfo" puts mods/mapkit, mods/horde, mods/zinfo on the search path in
 // that order (a later mod's plain file wins over an earlier one's). The retail "fix for the day" hooks that every mod
 // wants to ship (maps\zombie_pentagon_ffotd.gsc, maps\_zombiemode_ffotd.gsc) would shadow each other, so mods/_stack ships
-// them (retail body + one run() line) and each mod registers what it wants run there instead, in its own file:
+// them (maps\zombie_pentagon_ffotd.gsc here; the retail maps\_zombiemode_ffotd.gsc gets its run() lines from the engine as it loads, src/clientscript/cscr_parser.cpp Scr_ModPatchFfotd) and each mod registers what it wants run there instead, in its own file:
 //
 //   mods/<name>/maps/<name>/_hooks.gsc
 //   register()

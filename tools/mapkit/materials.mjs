@@ -8,7 +8,7 @@ import path from 'node:path';
 
 const map = process.argv[2] || 'zombie_pentagon';
 const filter = new RegExp(process.argv[3] || '.', 'i');
-const zoneRoot = 'C:/Program Files (x86)/Steam/steamapps/common/Call of Duty Black Ops/zone';
+const zoneRoot = process.env.BO1_ZONE_DIR || 'C:/Program Files (x86)/Steam/steamapps/common/Call of Duty Black Ops/zone'; // BO1_ZONE_DIR: another install
 let file = null;
 for (const dir of fs.readdirSync(zoneRoot)) {
     const p = path.join(zoneRoot, dir, map + '.ff');
