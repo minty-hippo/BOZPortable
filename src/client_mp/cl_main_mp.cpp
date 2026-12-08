@@ -4046,7 +4046,10 @@ void CL_CoopPause_Check()
             // connect from here, once startup is over: a +connect on the command line runs during startup and the rest
             // of startup drops it (the game sat disconnected and never sent the host a packet). Retry while we are
             // disconnected: the host's game may still be loading.
-            if ( s_connectSince != 0xFFFFFFFF && CL_GetLocalClientConnectionState(0) <= CA_DISCONNECTED
+            const char *curMap = Dvar_GetString("mapname");
+            const bool onFrontend = curMap && (!I_stricmp(curMap, "frontend") || !I_strnicmp(curMap, "menu_", 5));
+            const connstate_t cs0 = CL_GetLocalClientConnectionState(0);
+            if ( s_connectSince != 0xFFFFFFFF && (cs0 <= CA_DISCONNECTED || (onFrontend && cs0 == CA_ACTIVE))
                 && now - s_connectSince > 1500 && (!s_lastConnect || now - s_lastConnect > 6000) )
             {
                 s_lastConnect = now;

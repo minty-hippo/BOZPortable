@@ -175,8 +175,10 @@ static void G_f_getnumexpectedplayers()
         const dvar_s *timeout = Dvar_FindVar("bo1_lobbytimeout");
         const dvar_s *bots = Dvar_FindVar("bo1_coop_bots");
         static int s_firstAsk = 0;
-        if (!s_firstAsk)
+        static int s_lastLevelTime = 0;
+        if (!s_firstAsk || level.time < s_lastLevelTime)
             s_firstAsk = Sys_Milliseconds();
+        s_lastLevelTime = level.time;
         const int waitMs = (timeout ? timeout->current.integer : 90) * 1000;
         // co-op bots are expected players too: they join while the level waits (SV_MaintainZombiesCoopBots), so the
         // match starts as co-op with them
@@ -196,6 +198,18 @@ static void G_f_getnumexpectedplayers()
                 Com_Printf(16, "lobby: %d of %d players in, waiting (up to %d s)\n", count, want, waitMs / 1000);
             }
             count = want;
+        }
+        else if (Sys_Milliseconds() - s_firstAsk >= waitMs)
+        {
+            // If a remote client stalled mid-load past bo1_lobbytimeout, don't hold the host on a black screen forever.
+            int activeCount = 0;
+            for (int i = 0; i < sv_maxclients->current.integer; ++i)
+            {
+                if (svs.clients[i].header.state == CS_ACTIVE && svs.clients[i].connectState == 10)
+                    ++activeCount;
+            }
+            if (activeCount > 0 && count > activeCount)
+                count = activeCount;
         }
     }
     Scr_AddInt(count, SCRIPTINSTANCE_SERVER);
