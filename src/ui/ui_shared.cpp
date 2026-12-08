@@ -1099,6 +1099,9 @@ void __cdecl Menus_ShowByName(const UiContext *dc, const char *windowName)
 
 void __cdecl Menus_CloseByName(int localClientNum, UiContext *dc, const char *p)
 {
+    extern bool BO1_ShouldKeepPausedMenuOpen(int localClientNum, const menuDef_t *menu, const char *name);
+    if ( BO1_ShouldKeepPausedMenuOpen(localClientNum, nullptr, p) )
+        return;
     menuDef_t *menu; // [esp+0h] [ebp-4h]
 
     menu = Menus_FindByName(dc, p);
@@ -1428,6 +1431,9 @@ void __cdecl Menus_ClearFlagsOnClose(int localClientNum, UiContext *dc, menuDef_
 
 void __cdecl Menus_CloseImmediateByName(int localClientNum, UiContext *dc, const char *p)
 {
+    extern bool BO1_ShouldKeepPausedMenuOpen(int localClientNum, const menuDef_t *menu, const char *name);
+    if ( BO1_ShouldKeepPausedMenuOpen(localClientNum, nullptr, p) )
+        return;
     menuDef_t *menu; // [esp+0h] [ebp-4h]
 
     menu = Menus_FindByName(dc, p);
@@ -4462,6 +4468,26 @@ void __cdecl Menu_LoseFocusDueToOpen(int localClientNum, UiContext *dc, menuDef_
     }
 }
 
+static bool BO1_TryOpenPortableOptions(int localClientNum, const char *p)
+{
+    if ( !p || localClientNum < 0 || localClientNum >= MAX_LOCAL_CLIENTS )
+        return false;
+    const dvar_s *mapname = Dvar_FindVar("mapname");
+    const bool inFrontEnd = !mapname || !mapname->current.string || !mapname->current.string[0]
+        || !I_stricmp(mapname->current.string, "frontend") || !I_strnicmp(mapname->current.string, "menu_", 5);
+    if ( inFrontEnd )
+        return false;
+    Com_Printf(14, "[menu] open %s\n", p);
+    if ( I_stristr(p, "option") || I_stristr(p, "controls") || I_stristr(p, "graphics")
+         || I_stristr(p, "sound") || I_stristr(p, "settings") )
+    {
+        extern void BO1_OpenNativePortableOptions(int localClientNum);
+        BO1_OpenNativePortableOptions(localClientNum);
+        return true;
+    }
+    return false;
+}
+
 int __cdecl Menus_OpenByName(int localClientNum, UiContext *dc, const char *p)
 {
     menuDef_t *pMenu; // [esp+0h] [ebp-4h]
@@ -4485,23 +4511,8 @@ int __cdecl Menus_OpenByName(int localClientNum, UiContext *dc, const char *p)
 
     // BOZportable: in a match, the pause menu's Options (and any of the retail options / controls / graphics / sound
     // menus it leads to) opens the portable settings panel instead
-    if ( p && localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS )
-    {
-        const dvar_s *mapname = Dvar_FindVar("mapname");
-        const bool inFrontEnd = !mapname || !mapname->current.string || !mapname->current.string[0]
-            || !I_stricmp(mapname->current.string, "frontend");
-        if ( !inFrontEnd )
-        {
-            Com_Printf(14, "[menu] open %s\n", p);
-            if ( I_stristr(p, "option") || I_stristr(p, "controls") || I_stristr(p, "graphics")
-                 || I_stristr(p, "sound") || I_stristr(p, "settings") )
-            {
-                extern void BO1_OpenNativePortableOptions(int localClientNum);
-                BO1_OpenNativePortableOptions(localClientNum);
-                return 1;
-            }
-        }
-    }
+    if ( BO1_TryOpenPortableOptions(localClientNum, p) )
+        return 1;
     pMenu = Menus_FindByName(dc, p);
     if ( pMenu )
     {
@@ -4538,6 +4549,8 @@ int __cdecl Menus_OpenImmediateByName(int localClientNum, UiContext *dc, const c
 {
     menuDef_t *pMenu; // [esp+0h] [ebp-4h]
 
+    if ( BO1_TryOpenPortableOptions(localClientNum, p) )
+        return 1;
     pMenu = Menus_FindByName(dc, p);
     if ( pMenu )
     {
@@ -11050,14 +11063,46 @@ bool BO1_ShouldKeepPausedMenuOpen(int localClientNum, const menuDef_t *menu, con
     return menuName && !I_stricmp(menuName, "pausedmenu");
 }
 
+static void BO1_EnsurePausedMenuOpen(int localClientNum)
+{
+    if ( localClientNum < 0 || localClientNum >= MAX_LOCAL_CLIENTS )
+        return;
+    UiContext *dc = &UI_GetInfo(localClientNum)->uiDC;
+    menuDef_t *pause = Menus_FindByName(dc, "pausedmenu");
+    if ( !pause )
+        return;
+    // Cancel any in-flight close slide/fade from an earlier "close self" in the same script.
+    Window_RemoveDynamicFlags(dc->contextIndex, &pause->window, 0x42000);
+    pause->slideTimeCounter = 0;
+    pause->fadeTimeCounter = 0;
+    if ( !Menus_MenuIsInStack(dc, pause) )
+    {
+        Com_Printf(14, "[menu] settings: keeping the pause menu open under the settings panel\n");
+        UI_Pause(localClientNum, 1);
+        const int savedSlide = dc->enableSlideAndFadeEffectForMenu;
+        dc->enableSlideAndFadeEffectForMenu = 0;
+        Menus_Open(localClientNum, dc, pause);
+        dc->enableSlideAndFadeEffectForMenu = savedSlide;
+    }
+    else if ( !Window_IsVisible(dc->contextIndex, &pause->window) || !Window_HasFocus(dc->contextIndex, &pause->window) )
+    {
+        for ( int i = dc->openMenuCount - 1; i >= 0; --i )
+            Menu_LoseFocusDueToOpen(localClientNum, dc, dc->menuStack[i].menu);
+        Menus_SetupOpenMenu(localClientNum, dc, pause);
+        UI_Pause(localClientNum, 1);
+    }
+}
+
 void BO1_OpenNativePortableOptions(int localClientNum)
 {
     if ( localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS )
     {
         s_nativePortableOpen[localClientNum] = true;
-        // the pause menu's Options item closes the pause menu around its "open": the settings panel lives on the
-        // pause menu, so it is put back (for the next few frames, whichever order the item's script runs in)
+        // the pause menu's Options item closes the pause menu around its "open": keep/restore pausedmenu
+        // synchronously right now (so UI_KeyEvent doesn't see !Menu_GetFocused and force UIMENU_NONE), and
+        // preserve it for the next few frames regardless of close/open script order.
         s_nativePortableKeepPause[localClientNum] = 10;
+        BO1_EnsurePausedMenuOpen(localClientNum);
     }
 }
 
@@ -11067,16 +11112,7 @@ void BO1_NativePortableOptionsFrame(int localClientNum)
     if ( localClientNum < 0 || localClientNum >= MAX_LOCAL_CLIENTS || s_nativePortableKeepPause[localClientNum] <= 0 )
         return;
     --s_nativePortableKeepPause[localClientNum];
-    UiContext *dc = &UI_GetInfo(localClientNum)->uiDC;
-    menuDef_t *pause = Menus_FindByName(dc, "pausedmenu");
-    if ( !pause )
-        return;
-    if ( !Menus_MenuIsInStack(dc, pause) )
-    {
-        Com_Printf(14, "[menu] settings: keeping the pause menu open under the settings panel\n");
-        UI_Pause(localClientNum, 1);
-        Menus_OpenByName(localClientNum, dc, "pausedmenu");
-    }
+    BO1_EnsurePausedMenuOpen(localClientNum);
     s_nativePortableOpen[localClientNum] = true;
 }
 
@@ -11492,6 +11528,8 @@ bool BO1_HandleNativePortableOptionsKey(int localClientNum, int key, int down)
     if ( key == 4 || key == 168 ) // BUTTON_Y or F2 while paused
     {
         s_nativePortableOpen[localClientNum] = !s_nativePortableOpen[localClientNum];
+        if ( !s_nativePortableOpen[localClientNum] )
+            s_nativePortableKeepPause[localClientNum] = 0;
         return true;
     }
     if ( !s_nativePortableOpen[localClientNum] )
@@ -11543,6 +11581,7 @@ bool BO1_HandleNativePortableOptionsKey(int localClientNum, int key, int down)
     if ( key == 2 || key == 27 ) // BUTTON_B / ESC closes panel back to pausedmenu
     {
         s_nativePortableOpen[localClientNum] = false;
+        s_nativePortableKeepPause[localClientNum] = 0;
         return true;
     }
     return true;
