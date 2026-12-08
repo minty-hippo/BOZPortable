@@ -1455,6 +1455,19 @@ void DrawUpdates()
     }
     ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
     const bool busy = update::Busy();
+    {
+        // update channel: main (tested) or experimental (newest, less tested); switching checks right away
+        const bool experimental = update::Channel() == "experimental";
+        if (Row(r++, "Update Channel", experimental ? "Experimental" : "Main", !busy,
+                "Main: tested builds. Experimental: the newest changes first; they may break things."))
+        {
+            const std::string next = experimental ? "main" : "experimental";
+            g_store.SetGlobal("_channel", next);
+            g_store.Save();
+            update::SetChannel(next);
+            update::Check();
+        }
+    }
     if (ButtonRow(r++, busy ? "Working..." : "Check for Updates", !busy))
         update::Check();
     if (!st.haveSource && st.state == update::State::NoSource)
@@ -2425,6 +2438,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         Log("game files missing: showing GAME FILES");
     }
     update::Init(gameDir, exePath, g_store.GetGlobal("_repo", kDefaultRepo), [](const char *l) { Log("%s", l); });
+    update::SetChannel(g_store.GetGlobal("_channel", "main"));
     Log("startup: updater ready");
     {
         const std::string last = g_store.GetGlobal("_lastmap", "zombie_theater");

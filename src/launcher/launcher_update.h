@@ -26,10 +26,14 @@ struct Status
     bool haveSource = false;
     std::string localCommit, remoteCommit, changes;
     int behind = 0;
+    std::string branch; // the channel's branch these numbers are for
     std::vector<std::string> lines; // command output
 };
 
 void Init(const std::string &gameDir, const std::string &exePath, const std::string &repoUrl, void (*log)(const char *));
+// the branch updates come from: "main" (tested builds) or "experimental" (the newest changes, less tested)
+void SetChannel(const std::string &branch);
+std::string Channel();
 void Shutdown();
 void Check();
 void DownloadSource();

@@ -129,6 +129,14 @@ int Run(const std::string &cmd, const std::string &cwd, std::string *output = nu
 #endif
 }
 
+std::string g_branch = "main";
+
+std::string Branch()
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    return g_branch;
+}
+
 std::string Quote(const std::string &s)
 {
 #if defined(_WIN32)
@@ -189,29 +197,36 @@ void DoCheck()
         SetState(State::NoSource, "No copy of the source yet. Download it to update from GitHub.");
         return;
     }
-    if (Run("git fetch --quiet origin", src) != 0)
+    // the channel's branch, fetched by name (also when this checkout was made from another branch)
+    const std::string branch = Branch();
+    const std::string remoteRef = "refs/remotes/origin/" + branch;
+    if (Run("git fetch --quiet origin +refs/heads/" + branch + ":" + remoteRef, src) != 0)
     {
-        SetState(State::Failed, "Could not reach GitHub. Check your connection and that git is signed in to GitHub.");
+        SetState(State::Failed, "Could not reach GitHub (or it has no '" + branch + "' branch). Check your connection.");
         return;
     }
-    out.clear();
-    // "@{u}" is quoted: the git that ships for Windows expands braces in unquoted arguments (@{u} became @u, and the
-    // update check always failed)
     Run("git rev-parse --short HEAD", src, &out);
     const std::string local = Trim(out);
     out.clear();
-    Run("git rev-parse --short \"@{u}\"", src, &out);
+    Run("git rev-parse --short " + remoteRef, src, &out);
     const std::string remote = Trim(out);
     out.clear();
-    Run("git rev-list --count \"HEAD..@{u}\"", src, &out);
-    const int behind = atoi(Trim(out).c_str());
+    Run("git rev-list --count HEAD.." + remoteRef, src, &out);
+    int behind = atoi(Trim(out).c_str());
     out.clear();
-    Run("git log \"--format=%h  %s\" -n 8 \"HEAD..@{u}\"", src, &out);
+    Run("git log \"--format=%h  %s\" -n 8 HEAD.." + remoteRef, src, &out);
+    // a different commit that is not simply newer (another channel, or history GitHub rewrote) is an update too
+    if (behind == 0 && !local.empty() && local != remote)
+    {
+        behind = 1;
+        out = "Switches this copy to the '" + branch + "' branch as GitHub has it (" + remote + ").";
+    }
     {
         std::lock_guard<std::mutex> lk(g_mx);
         g_status.localCommit = local;
         g_status.remoteCommit = remote;
         g_status.behind = behind;
+        g_status.branch = branch;
         g_status.changes = Trim(out);
     }
     if (behind > 0)
@@ -224,10 +239,9 @@ void DoClone()
 {
     const std::string src = (fs::path(g_gameDir) / "source").string();
     SetState(State::Working, "Downloading the source from GitHub...");
-    if (Run("git clone " + Quote(g_repoUrl) + " " + Quote(src), g_gameDir) != 0)
+    if (Run("git clone --branch " + Branch() + " " + Quote(g_repoUrl) + " " + Quote(src), g_gameDir) != 0)
     {
-        SetState(State::Failed, "Could not download the source. The repository is private: sign git in to GitHub "
-                                "(Git Credential Manager, GitHub Desktop or 'gh auth login').");
+        SetState(State::Failed, "Could not download the source from " + g_repoUrl + ". Check your connection.");
         return;
     }
     DoCheck();
@@ -272,11 +286,24 @@ void DoUpdate()
         return;
     }
     SetState(State::Working, "Downloading the update...");
-    if (Run("git pull --ff-only", src) != 0)
+    const std::string branch = Branch();
+    const std::string remoteRef = "refs/remotes/origin/" + branch;
+    std::string changed;
+    Run("git status --porcelain --untracked-files=no", src, &changed);
+    if (!Trim(changed).empty())
     {
-        SetState(State::Failed, "git pull failed (local changes in " + src + "?).");
+        SetState(State::Failed, "The source folder has local changes (" + src + "): commit or discard them, then update.");
         return;
     }
+    // move the checkout to the channel's branch as GitHub has it: a plain fast-forward, a switch of channel, or history
+    // that was rewritten on GitHub
+    if (Run("git fetch --quiet origin +refs/heads/" + branch + ":" + remoteRef, src) != 0 ||
+        Run("git checkout --quiet -B " + branch + " " + remoteRef, src) != 0)
+    {
+        SetState(State::Failed, "Could not download the '" + branch + "' branch. See the log below.");
+        return;
+    }
+    Run("git branch --quiet --set-upstream-to=origin/" + branch + " " + branch, src);
     std::string out;
     Run("git rev-parse HEAD", src, &out);
     const std::string commit = Trim(out);
@@ -400,6 +427,17 @@ void Init(const std::string &gameDir, const std::string &exePath, const std::str
     std::lock_guard<std::mutex> lk(g_mx);
     g_status.sourceDir = FindSource();
     g_status.haveSource = HasGit(g_status.sourceDir);
+}
+
+void SetChannel(const std::string &branch)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_branch = branch.empty() ? "main" : branch;
+}
+
+std::string Channel()
+{
+    return Branch();
 }
 
 void Shutdown()
