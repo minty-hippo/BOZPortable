@@ -1012,7 +1012,7 @@ void __cdecl SV_DirectConnect(netadr_t from)
         {
             endIndex = sv_maxclients->current.integer;
         }
-        if ( from.type == NA_LOOPBACK && from.port > 0 && zombiemode && zombiemode->current.enabled )
+        if ( from.type != NA_BOT && zombiemode && zombiemode->current.enabled )
         {
             int botSlot = -1;
             for ( int k = 0; k < com_maxclients->current.integer && k < 64; ++k )

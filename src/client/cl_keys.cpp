@@ -779,7 +779,7 @@ bool __cdecl Field_CharEvent(int localClientNum, const ScreenPlacement *scrPlace
             if ( edit->cursor > 0 )
             {
                 memmove(
-                    (unsigned __int8 *)&edit->fixedSize + edit->cursor + 3,
+                    (unsigned __int8 *)&edit->buffer[edit->cursor - 1],
                     (unsigned __int8 *)&edit->buffer[edit->cursor],
                     len + 1 - edit->cursor);
                 --edit->cursor;

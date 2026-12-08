@@ -2182,7 +2182,7 @@ void HandleEvent(const SDL_Event &e)
         const SDL_Keycode k = e.key.key;
         if (g_kbd.open)
         {
-            if (k == SDLK_BACKSPACE)
+            if (k == SDLK_BACKSPACE || k == SDLK_DELETE)
                 g_act.x = true;
             else if (k == SDLK_RETURN || k == SDLK_KP_ENTER)
                 g_act.start = true;

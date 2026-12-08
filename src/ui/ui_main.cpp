@@ -1764,6 +1764,8 @@ void __cdecl UI_Pause(int localClientNum, int b)
     }
     else
     {
+        extern void BO1_CloseNativePortableOptions(int localClientNum);
+        BO1_CloseNativePortableOptions(localClientNum);
         Key_RemoveCatcher(localClientNum, -17);
         Key_ClearStates(localClientNum);
         if ( com_sv_running && com_sv_running->current.enabled && zombiemode && zombiemode->current.enabled )

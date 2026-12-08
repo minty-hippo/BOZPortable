@@ -198,6 +198,9 @@ void Lin_PumpEvents() {
                 if (key != 0) {
                     const int isDown = (ev.type == SDL_EVENT_KEY_DOWN) ? 1 : 0;
                     Sys_QueEvent(now, SE_KEY, key, isDown, 0, nullptr);
+                    if (isDown && key == 127) {
+                        Sys_QueEvent(now, SE_CHAR, 8, 0, 0, nullptr);
+                    }
                 }
                 break;
             }

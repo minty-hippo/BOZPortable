@@ -2040,13 +2040,18 @@ void __cdecl Script_Close(int localClientNum, UiContext *dc, itemDef_s *item, co
 
     if ( String_Parse(args, name, 1024) )
     {
+        extern bool BO1_ShouldKeepPausedMenuOpen(int localClientNum, const menuDef_t *menu, const char *name);
         if ( !strcmp(name, "self") )
         {
+            if ( BO1_ShouldKeepPausedMenuOpen(localClientNum, item->parent, nullptr) )
+                return;
             dc->enableSlideAndFadeEffectForMenu = 1;
             Menus_Close(localClientNum, dc, item->parent);
         }
         else
         {
+            if ( BO1_ShouldKeepPausedMenuOpen(localClientNum, nullptr, name) )
+                return;
             Menus_CloseByName(localClientNum, dc, name);
         }
     }
@@ -2058,8 +2063,11 @@ void __cdecl Script_CloseImmediate(int localClientNum, UiContext *dc, itemDef_s 
 
     if ( String_Parse(args, name, 1024) )
     {
+        extern bool BO1_ShouldKeepPausedMenuOpen(int localClientNum, const menuDef_t *menu, const char *name);
         if ( !strcmp(name, "self") )
         {
+            if ( BO1_ShouldKeepPausedMenuOpen(localClientNum, item->parent, nullptr) )
+                return;
             dc->enableSlideAndFadeEffectForMenu = 0;
             Menus_Close(localClientNum, dc, item->parent);
         }
@@ -11034,6 +11042,14 @@ static int s_nativePortableSel[MAX_LOCAL_CLIENTS];
 
 static int s_nativePortableKeepPause[MAX_LOCAL_CLIENTS];
 
+bool BO1_ShouldKeepPausedMenuOpen(int localClientNum, const menuDef_t *menu, const char *name)
+{
+    if ( localClientNum < 0 || localClientNum >= MAX_LOCAL_CLIENTS || s_nativePortableKeepPause[localClientNum] <= 0 )
+        return false;
+    const char *menuName = menu && menu->window.name ? (const char *)menu->window.name : name;
+    return menuName && !I_stricmp(menuName, "pausedmenu");
+}
+
 void BO1_OpenNativePortableOptions(int localClientNum)
 {
     if ( localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS )
@@ -11058,6 +11074,7 @@ void BO1_NativePortableOptionsFrame(int localClientNum)
     if ( !Menus_MenuIsInStack(dc, pause) )
     {
         Com_Printf(14, "[menu] settings: keeping the pause menu open under the settings panel\n");
+        UI_Pause(localClientNum, 1);
         Menus_OpenByName(localClientNum, dc, "pausedmenu");
     }
     s_nativePortableOpen[localClientNum] = true;
@@ -11066,9 +11083,18 @@ void BO1_NativePortableOptionsFrame(int localClientNum)
 void BO1_CloseNativePortableOptions(int localClientNum)
 {
     if ( localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS )
-        s_nativePortableOpen[localClientNum] = false;
+    {
+        if ( s_nativePortableKeepPause[localClientNum] <= 0 )
+            s_nativePortableOpen[localClientNum] = false;
+    }
     else
-        for ( int i = 0; i < MAX_LOCAL_CLIENTS; ++i ) s_nativePortableOpen[i] = false;
+    {
+        for ( int i = 0; i < MAX_LOCAL_CLIENTS; ++i )
+        {
+            s_nativePortableKeepPause[i] = 0;
+            s_nativePortableOpen[i] = false;
+        }
+    }
 }
 
 static bool BO1_IsInPausedMenu(UiContext *dc)

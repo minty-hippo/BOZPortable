@@ -4115,6 +4115,8 @@ void CL_CoopPause_Check()
             Com_Printf(14, "[pause] paused with no menu open (sv %d cl %d): resuming\n", (int)SV_IsCoopPaused(),
                        cl_paused ? cl_paused->current.integer : -1);
         cl_pausedByPlayer = 0;
+        extern void BO1_CloseNativePortableOptions(int localClientNum);
+        BO1_CloseNativePortableOptions(-1);
         SV_SetCoopPaused(false);
         CL_PauseGame(false);
     }
