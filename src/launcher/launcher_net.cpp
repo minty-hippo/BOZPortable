@@ -968,7 +968,7 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
             // keeps trying until the host's match answers), each local player through a tunnel of its own
             CloseProxies();
             StartOrder o;
-            for (int i = 0; i < g_localPlayers && i < 4; ++i)
+            for (int i = 0; i < 4; ++i)
             {
                 g_proxy[i] = OpenUdp(INADDR_LOOPBACK, 0, false);
                 o.proxyPorts[i] = g_proxy[i] != INVALID_SOCKET ? LocalPort(g_proxy[i]) : 0;
