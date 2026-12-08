@@ -1207,9 +1207,18 @@ void HostAddressTick(Uint64 now)
     {
         ip = g_stunMapped.sin_addr.s_addr;
         port = ntohs(g_stunMapped.sin_port);
-        g_hostStatus = "Your router did not open a port (" + m.note + "). Friends on other networks may not reach you: "
-                       "forward UDP port " + std::to_string(LocalPort(g_sock)) + " to this computer, or turn on UPnP.";
-        g_hostWarn = true;
+        if (g_hasBroker)
+        {
+            g_hostStatus = "Using relay server (router UPnP/NAT-PMP unavailable — normal on campus or restricted networks).";
+            g_hostWarn = false;
+        }
+        else
+        {
+            g_hostStatus = "Restricted/Campus NAT (" + m.note + "): players on your campus/LAN can join via Join LAN Game "
+                           "or this code. For friends outside your network, set a Relay Server (Settings -> Network) or forward UDP port " +
+                           std::to_string(LocalPort(g_sock)) + ".";
+            g_hostWarn = true;
+        }
     }
     if (!ip || !port)
     {

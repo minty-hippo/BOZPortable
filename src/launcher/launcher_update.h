@@ -27,6 +27,8 @@ struct Status
     std::string localCommit, remoteCommit, changes;
     int behind = 0;
     std::string branch; // the channel's branch these numbers are for
+    float progress = 0.0f; // 0..1 for active / completed operations
+    std::string progressLabel;
     std::vector<std::string> lines; // command output
 };
 

@@ -38,11 +38,17 @@ std::thread g_worker;
 std::string g_gameDir, g_exePath, g_repoUrl;
 void (*g_log)(const char *) = nullptr;
 
-void SetState(State s, const std::string &msg)
+void SetState(State s, const std::string &msg, float progress = -1.0f, const std::string &progressLabel = {})
 {
     std::lock_guard<std::mutex> lk(g_mx);
     g_status.state = s;
     g_status.message = msg;
+    if (progress >= 0.0f)
+        g_status.progress = progress;
+    if (!progressLabel.empty())
+        g_status.progressLabel = progressLabel;
+    else if (s != State::Working && s != State::Checking)
+        g_status.progressLabel.clear();
 }
 
 void AddLine(const std::string &line)
@@ -50,6 +56,22 @@ void AddLine(const std::string &line)
     if (g_log)
         g_log(("update: " + line).c_str());
     std::lock_guard<std::mutex> lk(g_mx);
+    // Parse Ninja step progress "[cur/total]" during builds
+    if (g_status.state == State::Working && !line.empty() && line[0] == '[')
+    {
+        const size_t slash = line.find('/');
+        const size_t close = line.find(']');
+        if (slash != std::string::npos && close != std::string::npos && slash > 1 && close > slash + 1 && close < 20)
+        {
+            const int cur = atoi(line.substr(1, slash - 1).c_str());
+            const int tot = atoi(line.substr(slash + 1, close - slash - 1).c_str());
+            if (cur > 0 && tot > 0 && cur <= tot)
+            {
+                g_status.progress = 0.25f + 0.65f * (static_cast<float>(cur) / static_cast<float>(tot));
+                g_status.progressLabel = "Building (" + std::to_string(cur) + "/" + std::to_string(tot) + ")";
+            }
+        }
+    }
     g_status.lines.push_back(line);
     if (g_status.lines.size() > 200)
         g_status.lines.erase(g_status.lines.begin(), g_status.lines.begin() + 50);
@@ -179,7 +201,7 @@ bool HasGit(const std::string &dir)
 
 void DoCheck()
 {
-    SetState(State::Checking, "Checking GitHub for updates...");
+    SetState(State::Checking, "Checking GitHub for updates...", 0.35f, "Checking GitHub...");
     std::string src = FindSource();
     {
         std::lock_guard<std::mutex> lk(g_mx);
@@ -238,12 +260,13 @@ void DoCheck()
 void DoClone()
 {
     const std::string src = (fs::path(g_gameDir) / "source").string();
-    SetState(State::Working, "Downloading the source from GitHub...");
+    SetState(State::Working, "Downloading the source from GitHub...", 0.25f, "Cloning repository...");
     if (Run("git clone --branch " + Branch() + " " + Quote(g_repoUrl) + " " + Quote(src), g_gameDir) != 0)
     {
-        SetState(State::Failed, "Could not download the source from " + g_repoUrl + ". Check your connection.");
+        SetState(State::Failed, "Could not download the source from " + g_repoUrl + ". Check your connection.", 0.0f);
         return;
     }
+    SetState(State::Working, "Checking downloaded source...", 0.90f, "Verifying checkout...");
     DoCheck();
 }
 
@@ -285,7 +308,7 @@ void DoUpdate()
         SetState(State::Failed, "No source checkout found.");
         return;
     }
-    SetState(State::Working, "Downloading the update...");
+    SetState(State::Working, "Downloading the update...", 0.10f, "Fetching from GitHub...");
     const std::string branch = Branch();
     const std::string remoteRef = "refs/remotes/origin/" + branch;
     std::string changed;
@@ -307,7 +330,7 @@ void DoUpdate()
     std::string out;
     Run("git rev-parse HEAD", src, &out);
     const std::string commit = Trim(out);
-    SetState(State::Working, "Building (this takes a few minutes)...");
+    SetState(State::Working, "Building (this takes a few minutes)...", 0.25f, "Configuring & building...");
     std::error_code ec;
 #if defined(_WIN32)
     {
@@ -333,7 +356,7 @@ void DoUpdate()
         SetState(State::Failed, "The build did not produce BO1Zombies.exe.");
         return;
     }
-    SetState(State::Working, "Installing...");
+    SetState(State::Working, "Installing...", 0.92f, "Installing update...");
     if (!fs::equivalent(built, fs::path(g_gameDir), ec))
     {
         for (const auto &e : fs::directory_iterator(built, ec))
@@ -363,7 +386,7 @@ void DoUpdate()
         SetState(State::Failed, "Could not unpack the new build.");
         return;
     }
-    SetState(State::Working, "Installing...");
+    SetState(State::Working, "Installing...", 0.92f, "Installing update...");
     fs::path stage;
     for (const auto &e : fs::directory_iterator(unpack, ec))
         if (e.is_directory() && fs::exists(e.path() / "BO1Zombies", ec))
@@ -388,7 +411,7 @@ void DoUpdate()
         g_status.localCommit = commit.substr(0, 7);
         g_status.behind = 0;
     }
-    SetState(State::Done, "Updated. Restart the launcher to use the new version.");
+    SetState(State::Done, "Updated. Restart the launcher to use the new version.", 1.0f, "Complete");
 }
 
 void Launch(void (*fn)())

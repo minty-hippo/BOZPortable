@@ -238,15 +238,15 @@ void SetStatus(const std::string &s, int ms = 5000)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// colours (the in-game settings panel's palette)
+// colours (subdued darker red Zombies theme with white text & yellow highlighting)
 const ImVec4 kGold(1.0f, 0.85f, 0.28f, 1.0f);
-const ImVec4 kGoldDim(0.78f, 0.60f, 0.18f, 1.0f);
-const ImVec4 kText(0.92f, 0.92f, 0.92f, 1.0f);
-const ImVec4 kDim(0.60f, 0.60f, 0.60f, 1.0f);
-const ImU32 kPanelBg = IM_COL32(8, 10, 15, 235);
-const ImU32 kSelBg = IM_COL32(191, 140, 31, 90);
-const ImU32 kHoverBg = IM_COL32(191, 140, 31, 40);
-const ImU32 kBorder = IM_COL32(199, 153, 46, 230);
+const ImVec4 kGoldDim(0.82f, 0.64f, 0.20f, 1.0f);
+const ImVec4 kText(0.95f, 0.94f, 0.94f, 1.0f);
+const ImVec4 kDim(0.72f, 0.62f, 0.62f, 1.0f);
+const ImU32 kPanelBg = IM_COL32(22, 8, 10, 238);
+const ImU32 kSelBg = IM_COL32(132, 26, 30, 115);
+const ImU32 kHoverBg = IM_COL32(110, 22, 26, 60);
+const ImU32 kBorder = IM_COL32(199, 153, 46, 235);
 
 void ApplyTheme()
 {
@@ -266,23 +266,23 @@ void ApplyTheme()
     ImVec4 *c = s.Colors;
     c[ImGuiCol_WindowBg] = ImVec4(0, 0, 0, 0);
     c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_PopupBg] = ImVec4(0.03f, 0.04f, 0.06f, 0.97f);
+    c[ImGuiCol_PopupBg] = ImVec4(0.10f, 0.03f, 0.04f, 0.97f);
     c[ImGuiCol_Text] = kText;
     c[ImGuiCol_TextDisabled] = kDim;
-    c[ImGuiCol_FrameBg] = ImVec4(1, 1, 1, 0.06f);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(0.75f, 0.55f, 0.12f, 0.25f);
+    c[ImGuiCol_FrameBg] = ImVec4(0.45f, 0.10f, 0.12f, 0.24f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.65f, 0.16f, 0.18f, 0.35f);
     c[ImGuiCol_FrameBgActive] = ImVec4(0.75f, 0.55f, 0.12f, 0.40f);
     c[ImGuiCol_SliderGrab] = kGoldDim;
     c[ImGuiCol_SliderGrabActive] = kGold;
     c[ImGuiCol_CheckMark] = kGold;
-    c[ImGuiCol_Button] = ImVec4(0.75f, 0.55f, 0.12f, 0.25f);
-    c[ImGuiCol_ButtonHovered] = ImVec4(0.75f, 0.55f, 0.12f, 0.45f);
+    c[ImGuiCol_Button] = ImVec4(0.50f, 0.11f, 0.13f, 0.38f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(0.75f, 0.55f, 0.12f, 0.42f);
     c[ImGuiCol_ButtonActive] = ImVec4(0.75f, 0.55f, 0.12f, 0.65f);
-    c[ImGuiCol_Header] = ImVec4(0.75f, 0.55f, 0.12f, 0.35f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(0.75f, 0.55f, 0.12f, 0.25f);
+    c[ImGuiCol_Header] = ImVec4(0.55f, 0.12f, 0.14f, 0.42f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.75f, 0.55f, 0.12f, 0.28f);
     c[ImGuiCol_HeaderActive] = ImVec4(0.75f, 0.55f, 0.12f, 0.50f);
-    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.75f, 0.55f, 0.12f, 0.35f);
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0.08f, 0.02f, 0.03f, 0.40f);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.55f, 0.14f, 0.16f, 0.55f);
     c[ImGuiCol_NavCursor] = ImVec4(0, 0, 0, 0);
     g_baseStyle = s;
 }
@@ -1453,8 +1453,24 @@ void DrawUpdates()
         ImGui::TextColored(kDim, "What's new:");
         ImGui::TextUnformatted(st.changes.c_str());
     }
-    ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
     const bool busy = update::Busy();
+    if (busy || st.state == update::State::Done)
+    {
+        const float frac = std::clamp(st.progress, 0.0f, 1.0f);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float w = std::max(120.0f, ImGui::GetContentRegionAvail().x - 12.0f * g_scale);
+        const float h = 14.0f * g_scale;
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(45, 14, 17, 220), 2.0f);
+        dl->AddRectFilled(p, ImVec2(p.x + w * frac, p.y + h), kBorder, 2.0f);
+        ImGui::Dummy(ImVec2(w, h + 4.0f * g_scale));
+        const int pct = static_cast<int>(frac * 100.0f + 0.5f);
+        if (!st.progressLabel.empty())
+            ImGui::TextColored(kGold, "%s  (%d%%)", st.progressLabel.c_str(), pct);
+        else
+            ImGui::TextColored(kGold, "%d%%", pct);
+    }
+    ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
     {
         // update channel: main (tested) or experimental (newest, less tested); switching checks right away
         const bool experimental = update::Channel() == "experimental";
@@ -1962,21 +1978,21 @@ void DrawFrame()
                      ImGuiWindowFlags_NoMove);
     ImDrawList *bg = ImGui::GetWindowDrawList();
     const ImVec2 ds = io.DisplaySize;
-    bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, IM_COL32(18, 20, 26, 255), IM_COL32(10, 11, 15, 255),
-                                IM_COL32(4, 5, 7, 255), IM_COL32(12, 10, 8, 255));
-    const float margin = 36.0f * g_scale;
-    const float menuW = 300.0f * g_scale;
+    bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, IM_COL32(34, 10, 13, 255), IM_COL32(20, 6, 8, 255),
+                                IM_COL32(10, 3, 4, 255), IM_COL32(26, 8, 10, 255));
+    const float margin = 28.0f * g_scale;
+    const float menuW = 285.0f * g_scale;
 
     // title
-    ImGui::SetCursorPos(ImVec2(margin, margin * 0.8f));
-    ImGui::PushFont(g_fontHead, ImGui::GetStyle().FontSizeBase * 2.2f);
+    ImGui::SetCursorPos(ImVec2(margin, margin * 0.7f));
+    ImGui::PushFont(g_fontHead, ImGui::GetStyle().FontSizeBase * 2.1f);
     ImGui::TextColored(kGold, "BLACK OPS ZOMBIES");
     ImGui::PopFont();
     ImGui::SetCursorPosX(margin);
     ImGui::TextColored(kDim, "PORTABLE   |   Profile: %s", g_store.Active().name.c_str());
 
     // left menu
-    const float menuTop = margin * 0.8f + 110.0f * g_scale;
+    const float menuTop = margin * 0.7f + 96.0f * g_scale;
     for (int i = 0; i < kScreenCount; ++i)
     {
         const float rh = 46.0f * g_scale;
@@ -1996,7 +2012,7 @@ void DrawFrame()
         const bool sel = g_menuSel == i;
         if (sel)
         {
-            bg->AddRectFilled(p, ImVec2(p.x + menuW, p.y + rh), g_inContent ? IM_COL32(191, 140, 31, 45) : kSelBg);
+            bg->AddRectFilled(p, ImVec2(p.x + menuW, p.y + rh), g_inContent ? IM_COL32(110, 22, 26, 70) : kSelBg);
             bg->AddRectFilled(p, ImVec2(p.x + 4.0f * g_scale, p.y + rh), kBorder);
         }
         else if (hovered)
@@ -2008,12 +2024,13 @@ void DrawFrame()
 
     // content pane
     g_contentMin = ImVec2(margin * 2 + menuW, menuTop);
-    g_contentMax = ImVec2(ds.x - margin, ds.y - margin - 30.0f * g_scale);
+    g_contentMax = ImVec2(ds.x - margin, ds.y - margin - 26.0f * g_scale);
     bg->AddRectFilled(ImVec2(g_contentMin.x - 12.0f * g_scale, g_contentMin.y - 12.0f * g_scale),
                       ImVec2(g_contentMax.x + 12.0f * g_scale, g_contentMax.y + 12.0f * g_scale), kPanelBg);
     bg->AddRectFilled(ImVec2(g_contentMin.x - 12.0f * g_scale, g_contentMin.y - 12.0f * g_scale),
                       ImVec2(g_contentMax.x + 12.0f * g_scale, g_contentMin.y - 10.0f * g_scale), kBorder);
     ImGui::SetCursorScreenPos(g_contentMin);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.0f * g_scale, 4.0f * g_scale));
     ImGui::BeginChild("content", ImVec2(g_contentMax.x - g_contentMin.x, g_contentMax.y - g_contentMin.y), 0,
                       ImGuiWindowFlags_NoNav);
     if (g_rowCount > 0)
@@ -2028,7 +2045,9 @@ void DrawFrame()
     case Screen::Updates: DrawUpdates(); break;
     case Screen::Quit: DrawQuit(); break;
     }
+    ImGui::Dummy(ImVec2(0, 10.0f * g_scale));
     ImGui::EndChild();
+    ImGui::PopStyleVar();
 
     // bottom hint / status bar
     {
@@ -2398,13 +2417,25 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         return 1;
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    const int ww = std::max(960, atoi(g_store.GetGlobal("_winw", "1280").c_str()));
-    const int wh = std::max(600, atoi(g_store.GetGlobal("_winh", "800").c_str()));
+    int ww = std::max(960, atoi(g_store.GetGlobal("_winw", "1280").c_str()));
+    int wh = std::max(600, atoi(g_store.GetGlobal("_winh", "760").c_str()));
+    SDL_Rect usable{};
+    if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) && usable.w > 0 && usable.h > 0)
+    {
+        ww = std::min(ww, std::max(640, usable.w - 32));
+        wh = std::min(wh, std::max(480, usable.h - 56));
+    }
     g_window = SDL_CreateWindow("Black Ops Zombies Portable", ww, wh, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!g_window)
     {
         Log("SDL_CreateWindow failed: %s", SDL_GetError());
         return 1;
+    }
+    if (usable.w > 0 && usable.h > 0)
+    {
+        const int wx = usable.x + std::max(16, (usable.w - ww) / 2);
+        const int wy = usable.y + std::max(36, (usable.h - wh) / 2);
+        SDL_SetWindowPosition(g_window, wx, wy);
     }
     g_renderer = SDL_CreateRenderer(g_window, nullptr);
     if (!g_renderer)
