@@ -1,4 +1,5 @@
 #include "r_rope_render.h"
+#include <algorithm>
 #include "fxprimitives.h"
 #include <xanim/xanim.h>
 #include "r_drawsurf.h"
@@ -115,10 +116,13 @@ void __cdecl R_Rope_GenerateVerts_Internal(
     viewOrg[1] = cmd->vieworg[1];
     viewOrg[2] = cmd->vieworg[2];
 
-    for ( int vropeIter = 0; vropeIter != ropeInfo->ropeCount; ++vropeIter )
+    const int ropeCount = std::clamp(ropeInfo->ropeCount, 0, 96);
+    for ( int vropeIter = 0; vropeIter < ropeCount; ++vropeIter )
     {
         const VisualRope *vrope = &ropeInfo->ropes[vropeIter];
         if ( ((1 << sceneIndex) & vrope->visibilityFlags) == 0 )
+            continue;
+        if ( !vrope->material || !vrope->segmentVerts || !vrope->lightingHandle )
             continue;
 
         float beginRadius = vrope->beginRadius;

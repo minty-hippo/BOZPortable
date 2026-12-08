@@ -60,6 +60,8 @@
 #include <client/client.h>
 #include <gfx_d3d/r_scene.h>
 #include <gfx_d3d/r_workercmds_common.h>
+#include <gfx_d3d/r_workercmds.h>
+#include <universal/com_workercmds.h>
 #include <gfx_d3d/r_rendercmds.h>
 
 // BOZportable splitscreen: [active count - 1][active index] -> viewport fraction of the screen. Two players split
@@ -4434,6 +4436,8 @@ int CG_DrawActiveFrame(
         __debugbreak();
     }
     cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+    // Wait for any in-flight FX/rope worker from an earlier view before clearing g_ropeInfo.
+    R_WaitForFXUpdateWorkerCmds();
     R_ClearScene(localClientNum);
     FX_BeginUpdate(localClientNum);
     R_Rope_ClearAll();
@@ -4815,10 +4819,15 @@ int CG_DrawActiveFrame(
         FX_MarkUpdateClientTime(localClientNum, cgameGlob->frametime);
     }
 
+    const bool skipDOASubordinateRender = (zombietron && zombietron->current.enabled && localClientNum > 0)
+                                          || CG_Splitscreen_ShouldSkipViewport(localClientNum);
+
     {
         PROF_SCOPED("remaining fx");
+        // Populate g_ropeInfo BEFORE queueing fx_update_remaining_ppuWorkerCmd (which reads it on worker threads).
+        if ( !skipDOASubordinateRender )
+            Rope_Render(localClientNum);
         R_UpdateRemainingEffects(&fxUpdateCmd);
-        Rope_Render(localClientNum);
     }
     {
         PROF_SCOPED("aim assist");
@@ -4843,8 +4852,6 @@ int CG_DrawActiveFrame(
     CG_UpdateTransportedFX(cgameGlob); // zombies: SP 0x00793ef0 (never enabled in MP: only ']' sets it)
     CG_UpdateGenericFilter(cgameGlob);
 
-    const bool skipDOASubordinateRender = (zombietron && zombietron->current.enabled && localClientNum > 0)
-                                          || CG_Splitscreen_ShouldSkipViewport(localClientNum);
     if ( !skipDOASubordinateRender )
     {
         PROF_SCOPED("draw 2D");
@@ -4864,7 +4871,16 @@ int CG_DrawActiveFrame(
     
     CG_ValidateWeaponSelect(cgameGlob);
     if ( !skipDOASubordinateRender )
+    {
         CG_DrawActive(localClientNum);
+    }
+    else
+    {
+        // Skipped viewports don't enter R_RenderScene; still drain the FX workers they launched so they don't race
+        // with subsequent splitscreen views or RB_Draw3D().
+        R_WaitForFXUpdateWorkerCmds();
+        Sys_WaitWorkerCmdInternal(&fx_drawWorkerCmd);
+    }
     CG_CheckBattleChatter();
     iassert(bgs == &cgameGlob->bgs);
     bgs = NULL;

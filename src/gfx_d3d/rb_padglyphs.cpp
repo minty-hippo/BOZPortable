@@ -178,6 +178,7 @@ void DrawAtlas(uint8_t *bits, int pitch)
     }
 }
 
+IDirect3DDevice9 *s_dev;
 IDirect3DTexture9 *s_tex;
 bool s_failed;
 GfxImage s_image;
@@ -188,6 +189,15 @@ int s_cloneCount;
 
 bool EnsureTexture()
 {
+    if (s_dev != dx.device)
+    {
+        if (s_tex)
+            s_tex->Release();
+        s_tex = nullptr;
+        s_dev = dx.device;
+        s_failed = false;
+        s_cloneCount = 0;
+    }
     if (s_tex)
         return true;
     if (s_failed || !dx.device)

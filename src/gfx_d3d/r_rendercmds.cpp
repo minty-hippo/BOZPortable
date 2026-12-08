@@ -2226,6 +2226,7 @@ void __cdecl R_EndFrame()
 {
     if ( rg.registered )
     {
+        R_WaitFrontendWorkerCmds();
         CL_UpdateDebugClientData();
         CL_FlushDebugClientData();
         R_TransferDebugGlobals(&frontEndDataOut->debugGlobals);

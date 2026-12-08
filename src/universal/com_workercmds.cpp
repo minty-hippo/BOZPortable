@@ -165,6 +165,10 @@ bool __cdecl R_FinishedFrontendWorkerCmds()
         return 0;
     if ( jqPoll(&fx_update_remainingModule.Group) )
         return 0;
+    if ( jqPoll(&fx_update_remaining_ppuModule.Group) )
+        return 0;
+    if ( jqPoll(&r_model_lightingModule.Group) )
+        return 0;
     if ( jqPoll(&r_dpvs_staticModule.Group) )
         return 0;
     if ( jqPoll(&r_dpvs_sceneentModule.Group) )
@@ -199,6 +203,8 @@ void __cdecl R_WaitFrontendWorkerCmds()
     Sys_WaitWorkerCmdInternal(&fx_update_spotWorkerCmd);
     Sys_WaitWorkerCmdInternal(&fx_updateWorkerCmd);
     Sys_WaitWorkerCmdInternal(&fx_update_remainingWorkerCmd);
+    Sys_WaitWorkerCmdInternal(&fx_update_remaining_ppuWorkerCmd);
+    Sys_WaitWorkerCmdInternal(&r_model_lightingWorkerCmd);
     Sys_WaitWorkerCmdInternal(&r_dpvs_staticWorkerCmd);
     Sys_WaitWorkerCmdInternal(&r_dpvs_sceneentWorkerCmd);
     Sys_WaitWorkerCmdInternal(&r_dpvs_dynmodelWorkerCmd);

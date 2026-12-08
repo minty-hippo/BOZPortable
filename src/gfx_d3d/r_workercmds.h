@@ -36,6 +36,8 @@ int __cdecl r_skin_cached_staticmodelCallback(jqBatch *batch);
 extern jqModule fx_update_spotModule;
 extern jqModule fx_updateModule;
 extern jqModule fx_update_remainingModule;
+extern jqModule fx_update_remaining_ppuModule;
+extern jqModule r_model_lightingModule;
 extern jqModule r_dpvs_staticModule;
 extern jqModule r_dpvs_sceneentModule;
 extern jqModule r_dpvs_dynmodelModule;

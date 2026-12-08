@@ -20,6 +20,7 @@
 #define XINPUT_DEVSUBTYPE_GAMEPAD 0x01
 #endif
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 
 #include <universal/dvar.h>
@@ -937,7 +938,32 @@ BO1PadStyle BO1Pad_Style()
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
         return BO1PAD_STYLE_NINTENDO;
     default:
+    {
+        const Uint16 vendor = SDL_GetGamepadVendor(s_pad);
+        if (vendor == 0x054C) // Sony
+            return BO1PAD_STYLE_PLAYSTATION;
+        if (vendor == 0x057E) // Nintendo
+            return BO1PAD_STYLE_NINTENDO;
+        if (const char *name = SDL_GetGamepadName(s_pad))
+        {
+            auto has = [name](const char *sub) {
+                for (const char *p = name; *p; ++p)
+                {
+                    size_t k = 0;
+                    while (sub[k] && p[k] && (std::tolower((unsigned char)p[k]) == std::tolower((unsigned char)sub[k])))
+                        ++k;
+                    if (!sub[k])
+                        return true;
+                }
+                return false;
+            };
+            if (has("dualsense") || has("dualshock") || has("playstation") || has("ps5") || has("ps4") || has("ps3"))
+                return BO1PAD_STYLE_PLAYSTATION;
+            if (has("nintendo") || has("switch") || has("joy-con"))
+                return BO1PAD_STYLE_NINTENDO;
+        }
         return BO1PAD_STYLE_XBOX;
+    }
     }
 }
 

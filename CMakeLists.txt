@@ -277,6 +277,7 @@ elseif(UNIX)
         "${SRC_DIR}/linux/lin_macos.cpp"
         "${SRC_DIR}/win32/win_gamepad.cpp"       # shared controller code (SDL3 backed), see lin_gamepad.cpp
         "${SRC_DIR}/win32/win_sdl_gamepad.cpp"
+        "${SRC_DIR}/gfx_d3d/rb_padglyphs.cpp"
         "${SRC_DIR}/win32/win_stream.cpp"
         "${IMGUI_DIR}/imgui.cpp"
         "${IMGUI_DIR}/imgui_draw.cpp"

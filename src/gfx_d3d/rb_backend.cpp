@@ -2,9 +2,7 @@
 #include <portable/bo1_diag.h>
 #include "rb_backend.h"
 #include "r_vulkan.h"
-#if defined(_WIN32)
 const Material *RB_PadGlyphSubst(const Material *fontMaterial, unsigned letter, float *s0, float *t0, float *s1, float *t1); // rb_padglyphs.cpp
-#endif
 #if defined(__LINUX__) || defined(_WIN64)
 #include <linux/lin_overlay.h>
 #endif
@@ -3267,7 +3265,6 @@ void __cdecl DrawText2D(
                         }
                         glyph = R_GetCharacterGlyph(font, letter);
                         const Material *glyphMaterial = material; // BOZportable: pad glyphs per controller family
-#if defined(_WIN32)
                         Glyph padGlyph;
                         {
                             float ps0, pt0, ps1, pt1;
@@ -3282,7 +3279,6 @@ void __cdecl DrawText2D(
                                 glyphMaterial = padMaterial;
                             }
                         }
-#endif
                         if ( letter == origLetter )
                         {
                             decayOffset = 0.0f;

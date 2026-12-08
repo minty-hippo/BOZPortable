@@ -11634,7 +11634,10 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     {
         const float bg[4] = { 0.04f, 0.05f, 0.07f, 0.80f };
         const float gold[4] = { 1.0f, 0.82f, 0.25f, 0.95f };
-        const char *hint = "[Y / F2] Settings";
+        const BO1PadStyle padStyle = BO1Pad_Style();
+        const char *hint = padStyle == BO1PAD_STYLE_PLAYSTATION ? "[Triangle / F2] Settings"
+                         : padStyle == BO1PAD_STYLE_NINTENDO ? "[X / F2] Settings"
+                                                             : "[Y / F2] Settings";
         const float hw = (float)UI_TextWidth(hint, 0, font, 0.24f);
         UI_DrawHandlePic(scrPlace, -hw * 0.5f - 10.0f, -26.0f, hw + 20.0f, 18.0f, 2, 3, bg, whiteMat);
         UI_DrawText(scrPlace, (char *)hint, 0x7FFFFFFF, font, -hw * 0.5f, -12.0f, 2, 3, 0.24f, gold, 3);
@@ -11727,7 +11730,9 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
         Com_sprintf(rows[23].val, 48, kbm > 0 ? "Player %d" : "None", kbm);
         rows[24].label = "Mods (restart to apply)";
         extern int BO1_Mods_EnabledCount();
-        Com_sprintf(rows[24].val, 48, "%d enabled  [A]", BO1_Mods_EnabledCount());
+        const BO1PadStyle padStyleMods = BO1Pad_Style();
+        const char *modsBtn = padStyleMods == BO1PAD_STYLE_PLAYSTATION ? "X" : (padStyleMods == BO1PAD_STYLE_NINTENDO ? "B" : "A");
+        Com_sprintf(rows[24].val, 48, "%d enabled  [%s]", BO1_Mods_EnabledCount(), modsBtn);
     }
 
     const std::vector<PortTab> &tabs = PortTabs();
@@ -11796,7 +11801,12 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
         const float vw = (float)UI_TextWidth(valStr, 0, font, 0.225f);
         UI_DrawText(scrPlace, (char *)valStr, 0x7FFFFFFF, font, x0 + panelW - 14.0f - vw, ry, 2, 2, 0.225f, col, 3);
     }
-    const char *footer = "LB / RB / Q / E: Tab   |   D-Pad / Arrows: Adjust   |   B / Esc: Back   |   * = Apply Video";
+    const BO1PadStyle padStyleFooter = BO1Pad_Style();
+    const char *footer = padStyleFooter == BO1PAD_STYLE_PLAYSTATION
+        ? "L1 / R1 / Q / E: Tab   |   D-Pad / Arrows: Adjust   |   Circle / Esc: Back   |   * = Apply Video"
+        : (padStyleFooter == BO1PAD_STYLE_NINTENDO
+            ? "L / R / Q / E: Tab   |   D-Pad / Arrows: Adjust   |   A / Esc: Back   |   * = Apply Video"
+            : "LB / RB / Q / E: Tab   |   D-Pad / Arrows: Adjust   |   B / Esc: Back   |   * = Apply Video");
     UI_DrawText(scrPlace, (char *)footer, 0x7FFFFFFF, font, x0 + 14.0f, y0 + panelH - 6.0f, 2, 2, 0.19f, whiteCol, 3);
 }
 
