@@ -367,6 +367,7 @@ class Query : public Unknown<IDirect3DQuery9>
         : m_dev(dev), m_type(type), m_frameCounter(frameCounter)
     {
     }
+    ~Query() override;
     HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9 **pp) override
     {
         *pp = m_dev;
@@ -381,6 +382,8 @@ class Query : public Unknown<IDirect3DQuery9>
     D3DQUERYTYPE m_type;
     std::atomic<uint64_t> *m_frameCounter;
     uint64_t m_issuedFrame = 0;
+    std::shared_ptr<OcclusionState> m_occ;
+    uint64_t m_seq = 0;
 };
 
 class StateBlock : public Unknown<IDirect3DStateBlock9>

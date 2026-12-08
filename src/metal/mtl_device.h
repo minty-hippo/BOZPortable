@@ -141,6 +141,20 @@ class Device final : public IDirect3DDevice9
     void CommitCommands(bool wait = false);
     id<MTLCommandBuffer> BeginWork(bool *oneShot);
     void EndWork(id<MTLCommandBuffer> cb, bool oneShot, size_t stagedBytes);
+    void SetOcclusion(const std::shared_ptr<OcclusionState> &occ, uint64_t seq)
+    {
+        m_activeOcc = occ;
+        m_activeOccSeq = seq;
+    }
+    void ClearOcclusion(uint64_t seq)
+    {
+        if (m_activeOccSeq == seq)
+        {
+            m_activeOcc.reset();
+            m_activeOccSeq = 0;
+        }
+    }
+    bool HasOpenCmd(id<MTLCommandBuffer> cb) const { return m_cmd == cb; }
 
   private:
     friend class SwapChain;
@@ -232,6 +246,9 @@ class Device final : public IDirect3DDevice9
     id<MTLRenderCommandEncoder> m_enc = nil;
     size_t m_pendingUploadBytes = 0;
     uint64_t m_drawsThisFrame = 0, m_clearsThisFrame = 0;
+    std::shared_ptr<OcclusionState> m_activeOcc;
+    uint64_t m_activeOccSeq = 0;
+    std::atomic<uint64_t> m_renderTid{ 0 };
 
     // per-draw state dirty flags (cleared as cached objects are validated in Draw)
     bool m_dirtyLayout = true;

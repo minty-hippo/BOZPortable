@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <pthread.h>
 #include <string>
 #include <unordered_map>
 
@@ -44,7 +45,11 @@ struct LayoutEntry
 
 struct DrawCaches
 {
+    static const int kVisSlots = 4096;
     id<MTLBuffer> ring[kRingSlots];
+    id<MTLBuffer> visBuf[kRingSlots];
+    NSUInteger visUsed = 0;
+    std::vector<std::weak_ptr<OcclusionState>> visSlotQueries[kRingSlots];
     int slot = 0;
     size_t used = 0;
     uint64_t frame = 0;
@@ -104,6 +109,8 @@ struct DrawCaches
         bool duSet;
         uint64_t vsConstGen, psConstGen, vsIbGen, psIbGen;
         int vsConstCount, psConstCount;
+        bool visActive;
+        uint64_t visSeq;
     } b;
     void ResetBound()
     {
@@ -129,6 +136,8 @@ struct DrawCaches
         b.duSet = false;
         b.vsConstGen = b.psConstGen = b.vsIbGen = b.psIbGen = 0;
         b.vsConstCount = b.psConstCount = 0;
+        b.visActive = false;
+        b.visSeq = 0;
     }
 
     // statistics
@@ -180,7 +189,12 @@ static DrawCaches *Caches(DrawCaches *&dc)
         return dc;
     dc = new DrawCaches();
     for (int k = 0; k < kRingSlots; ++k)
+    {
         dc->ring[k] = [g_device newBufferWithLength:kRingSize options:MTLResourceStorageModeShared];
+        dc->visBuf[k] = [g_device newBufferWithLength:DrawCaches::kVisSlots * sizeof(uint64_t)
+                                              options:MTLResourceStorageModeShared];
+        memset([dc->visBuf[k] contents], 0, DrawCaches::kVisSlots * sizeof(uint64_t));
+    }
     dc->inFlight = dispatch_semaphore_create(kRingSlots - 1);
     auto dummy = [](MTLTextureType type, MTLPixelFormat fmt) {
         MTLTextureDescriptor *td = [MTLTextureDescriptor new];
@@ -314,6 +328,32 @@ void Device::FrameAdvance()
     }
     dc->slot = (dc->slot + 1) % kRingSlots;
     dc->used = 0;
+    dc->visUsed = 0;
+    for (auto &wp : dc->visSlotQueries[dc->slot])
+    {
+        if (auto st = wp.lock())
+        {
+            uint64_t add = 0;
+            auto &sp = st->spans;
+            for (size_t i = 0; i < sp.size();)
+            {
+                if (sp[i].slot == dc->slot)
+                {
+                    if ([sp[i].cb status] == MTLCommandBufferStatusCompleted)
+                        add += *(const uint64_t *)((const uint8_t *)[sp[i].buf contents] + sp[i].off);
+                    sp[i] = sp.back();
+                    sp.pop_back();
+                }
+                else
+                {
+                    ++i;
+                }
+            }
+            st->resolved += add;
+        }
+    }
+    dc->visSlotQueries[dc->slot].clear();
+    memset([dc->visBuf[dc->slot] contents], 0, DrawCaches::kVisSlots * sizeof(uint64_t));
     ++dc->frame;
 }
 
@@ -556,6 +596,9 @@ bool Device::BeginPass(bool srgbWrite, bool wantDepth)
 
 bool Device::BeginPassInner(bool srgbWrite, bool wantDepth)
 {
+    uint64_t tid = 0;
+    pthread_threadid_np(nullptr, &tid);
+    m_renderTid.store(tid, std::memory_order_release);
     DrawCaches *dc = Caches(m_dc);
     if (m_enc && dc->passSrgb == srgbWrite && (!wantDepth || dc->passDepth != MTLPixelFormatInvalid))
         return true;
@@ -725,6 +768,7 @@ bool Device::BeginPassInner(bool srgbWrite, bool wantDepth)
             dc->passSamples = rp.colorAttachments[a].texture.sampleCount;
     if (rp.depthAttachment.texture && !rp.colorAttachments[0].texture)
         dc->passSamples = rp.depthAttachment.texture.sampleCount;
+    rp.visibilityResultBuffer = dc->visBuf[dc->slot];
     m_enc = [CurrentCommands() renderCommandEncoderWithDescriptor:rp];
     [m_enc setFrontFacingWinding:MTLWindingClockwise];
     ++dc->passes;
@@ -1467,6 +1511,35 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
     default: mpt = MTLPrimitiveTypeTriangle; break;
     }
 
+    if (m_activeOcc)
+    {
+        if (!b.visActive || b.visSeq != m_activeOccSeq)
+        {
+            const NSUInteger slotIdx = dc->visUsed;
+            if (slotIdx < DrawCaches::kVisSlots)
+            {
+                dc->visUsed = slotIdx + 1;
+                const NSUInteger visOff = slotIdx * sizeof(uint64_t);
+                id<MTLBuffer> vbuf = dc->visBuf[dc->slot];
+                m_activeOcc->spans.push_back({ vbuf, visOff, CurrentCommands(), dc->slot });
+                dc->visSlotQueries[dc->slot].push_back(m_activeOcc);
+                [e setVisibilityResultMode:MTLVisibilityResultModeCounting offset:visOff];
+            }
+            else
+            {
+                [e setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+            }
+            b.visActive = true;
+            b.visSeq = m_activeOccSeq;
+        }
+    }
+    else if (b.visActive)
+    {
+        [e setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+        b.visActive = false;
+        b.visSeq = 0;
+    }
+
     if (!indexed)
     {
         if (type == D3DPT_TRIANGLEFAN)
@@ -1615,5 +1688,22 @@ void Device::LogDrawStats()
     if (m_dc && (m_dc->skippedNoShader || m_dc->skippedFailed))
         Log("draws skipped so far: %llu without shaders, %llu with shaders that failed; %zu pipelines",
             (unsigned long long)m_dc->skippedNoShader, (unsigned long long)m_dc->skippedFailed, m_dc->pipelines.size());
+}
+
+void DeviceSetOcclusion(IDirect3DDevice9 *dev, const std::shared_ptr<OcclusionState> &occ, uint64_t seq)
+{
+    if (dev)
+        static_cast<Device *>(dev)->SetOcclusion(occ, seq);
+}
+
+void DeviceClearOcclusion(IDirect3DDevice9 *dev, uint64_t seq)
+{
+    if (dev)
+        static_cast<Device *>(dev)->ClearOcclusion(seq);
+}
+
+bool DeviceHasOpenCmd(IDirect3DDevice9 *dev, id<MTLCommandBuffer> cb)
+{
+    return dev && cb && static_cast<Device *>(dev)->HasOpenCmd(cb);
 }
 } // namespace bo1mtl

@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -53,6 +54,22 @@ extern std::atomic<uint64_t> g_frameIndex, g_completedFrame;
 id<MTLCommandBuffer> DeviceBeginWork(IDirect3DDevice9 *dev, bool *oneShot);
 void DeviceEndWork(IDirect3DDevice9 *dev, id<MTLCommandBuffer> cb, bool oneShot, size_t stagedBytes);
 void DeviceFlushWork(IDirect3DDevice9 *dev, bool wait);
+
+struct OcclusionSpan
+{
+    id<MTLBuffer> buf = nil;
+    NSUInteger off = 0;
+    id<MTLCommandBuffer> cb = nil;
+    int slot = 0;
+};
+struct OcclusionState
+{
+    std::vector<OcclusionSpan> spans;
+    uint64_t resolved = 0;
+};
+void DeviceSetOcclusion(IDirect3DDevice9 *dev, const std::shared_ptr<OcclusionState> &occ, uint64_t seq);
+void DeviceClearOcclusion(IDirect3DDevice9 *dev, uint64_t seq);
+bool DeviceHasOpenCmd(IDirect3DDevice9 *dev, id<MTLCommandBuffer> cb);
 
 // a COM object: reference counted, deleted at zero
 template <class Iface> class Unknown : public Iface

@@ -261,6 +261,8 @@ void Surface::EnsureOwnTexture(bool renderTarget, bool depth)
         m_tex = NewTexture(MTLTextureType2D, m_format, m_w, m_h, 1, 1, renderTarget, depth, SampleCount(m_ms));
 }
 
+static std::mutex g_texGenMx;
+
 static std::unordered_map<const void *, uint64_t> &TexGenMap()
 {
     static std::unordered_map<const void *, uint64_t> m;
@@ -271,6 +273,7 @@ uint64_t Surface::TexWriteGen(id<MTLTexture> t)
 {
     if (!t)
         return 0;
+    std::lock_guard<std::mutex> lk(g_texGenMx);
     auto &m = TexGenMap();
     auto it = m.find((__bridge void *)t);
     return it == m.end() ? 0 : it->second;
@@ -278,8 +281,10 @@ uint64_t Surface::TexWriteGen(id<MTLTexture> t)
 
 void Surface::BumpTexWriteGen(id<MTLTexture> t)
 {
-    if (t)
-        ++TexGenMap()[(__bridge void *)t];
+    if (!t)
+        return;
+    std::lock_guard<std::mutex> lk(g_texGenMx);
+    ++TexGenMap()[(__bridge void *)t];
 }
 
 void Surface::MarkWritten()
@@ -765,9 +770,31 @@ HRESULT STDMETHODCALLTYPE VertexDecl::GetDeclaration(D3DVERTEXELEMENT9 *e, UINT 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// queries: answered from the GPU's progress (event) or plausibly (occlusion: visible)
+// queries: answered from the GPU's progress (event) or hardware visibility buffer (occlusion)
+Query::~Query()
+{
+    if (m_type == D3DQUERYTYPE_OCCLUSION && m_seq)
+        DeviceClearOcclusion(m_dev, m_seq);
+}
+
 HRESULT STDMETHODCALLTYPE Query::Issue(DWORD flags)
 {
+    if (m_type == D3DQUERYTYPE_OCCLUSION)
+    {
+        if (flags & D3DISSUE_BEGIN)
+        {
+            static std::atomic<uint64_t> s_occSeq{ 1 };
+            m_occ = std::make_shared<OcclusionState>();
+            m_seq = s_occSeq.fetch_add(1, std::memory_order_relaxed);
+            DeviceSetOcclusion(m_dev, m_occ, m_seq);
+        }
+        if (flags & D3DISSUE_END)
+        {
+            m_issuedFrame = m_frameCounter ? m_frameCounter->load() : 0;
+            DeviceClearOcclusion(m_dev, m_seq);
+        }
+        return D3D_OK;
+    }
     if (flags & D3DISSUE_END)
         m_issuedFrame = m_frameCounter ? m_frameCounter->load() : 0;
     return D3D_OK;
@@ -786,15 +813,43 @@ DWORD STDMETHODCALLTYPE Query::GetDataSize()
     }
 }
 
-HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD)
+HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD flags)
 {
+    if (m_type == D3DQUERYTYPE_OCCLUSION)
+    {
+        if (!m_occ)
+        {
+            if (data && size >= sizeof(DWORD))
+                *(DWORD *)data = 0;
+            return S_OK;
+        }
+        for (const auto &sp : m_occ->spans)
+        {
+            if (DeviceHasOpenCmd(m_dev, sp.cb))
+            {
+                if (flags & D3DGETDATA_FLUSH)
+                    DeviceFlushWork(m_dev, false);
+                return S_FALSE;
+            }
+            if ([sp.cb status] < MTLCommandBufferStatusCompleted)
+                return S_FALSE;
+        }
+        uint64_t sum = m_occ->resolved;
+        for (const auto &sp : m_occ->spans)
+        {
+            if ([sp.cb status] == MTLCommandBufferStatusCompleted)
+                sum += *(const uint64_t *)((const uint8_t *)[sp.buf contents] + sp.off);
+        }
+        if (data && size >= sizeof(DWORD))
+            *(DWORD *)data = sum > 0xFFFFFFFFull ? 0xFFFFFFFFu : (DWORD)sum;
+        return S_OK;
+    }
     const DWORD need = GetDataSize();
     if (data && size >= need)
     {
         switch (m_type)
         {
         case D3DQUERYTYPE_EVENT: *(WINBOOL_ *)data = TRUE; break;
-        case D3DQUERYTYPE_OCCLUSION: *(DWORD *)data = 1000; break;
         case D3DQUERYTYPE_TIMESTAMP: *(UINT64 *)data = SDL_GetTicksNS(); break;
         case D3DQUERYTYPE_TIMESTAMPDISJOINT: *(WINBOOL_ *)data = FALSE; break;
         case D3DQUERYTYPE_TIMESTAMPFREQ: *(UINT64 *)data = 1000000000ull; break;

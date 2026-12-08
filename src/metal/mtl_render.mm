@@ -5,10 +5,17 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <pthread.h>
 #include <string>
 
 namespace bo1mtl
 {
+static inline uint64_t CurrentTid()
+{
+    uint64_t tid = 0;
+    pthread_threadid_np(nullptr, &tid);
+    return tid;
+}
 // ---------------------------------------------------------------------------------------------------------------------
 // built-in shaders: a full-target quad that clears (colour) or copies a texture
 static const char *kUtilSource = R"MSL(
@@ -152,7 +159,7 @@ id<MTLCommandBuffer> Device::CurrentCommands()
 
 id<MTLCommandBuffer> Device::BeginWork(bool *oneShot)
 {
-    if (HasPendingWork())
+    if (HasPendingWork() && CurrentTid() == m_renderTid.load(std::memory_order_acquire))
     {
         EndPass(false);
         FlushPendingClears();
@@ -384,6 +391,7 @@ void Device::FlushPendingDepthClear()
 // clears (D3D9: clipped to the viewport, the scissor rect when enabled, and the rects given)
 void Device::ClearTargets(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
 {
+    m_renderTid.store(CurrentTid(), std::memory_order_release);
     Surface *rt0 = m_rt[0];
     if (!rt0)
         return;
@@ -754,6 +762,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     } ptimer{ pt0 };
     @autoreleasepool
     {
+        m_renderTid.store(CurrentTid(), std::memory_order_release);
         EndPass();
         const uint64_t frame = ++m_frameCounter;
         if (frame == 1 || frame == 60 || frame % 300 == 0)

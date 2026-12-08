@@ -457,6 +457,7 @@ void __cdecl R_IssueRenderCommands(unsigned int type)
         R_UpdateSkinCacheUsage();
         R_UnlockSkinnedCache();
         Sys_WaitRenderer();
+        RB_UpdateDynamicBuffers(frontEndDataOut);
         RB_BeginFrame(frontEndDataOut);
         RB_Draw3D();
         RB_CallExecuteRenderCommands();

@@ -375,7 +375,6 @@ void __cdecl Sys_AckDebugSocket() {}
 
 // Content, Stream, Workers, Misc
 int __cdecl Content_GetAvailableContentPacks() { return 0; }
-char __cdecl Stream_Init() { return 1; }
 bool __cdecl PC_StartWithNoSounds() { return false; }
 #include <tl/jobqueue/jobqueue_all.h>
 #include <universal/com_workercmds.h>

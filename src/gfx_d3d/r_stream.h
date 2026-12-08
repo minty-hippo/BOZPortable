@@ -103,7 +103,7 @@ struct StreamFrontendGlob
 // "sortedImages + 2 bytes" forms above); those fields are no longer used.
 // mod: sized for the bo1_mod_zones image pool (POOLSIZE_IMAGE_MOD 7168, db_registry.cpp), whose slots run past 4224.
 // Without bo1_mod_zones the loops still cover the retail 4224 parts (s_streamImageParts) and nothing else changes.
-#define STREAM_MAX_IMAGE_PARTS 4224
+#define STREAM_MAX_IMAGE_PARTS 4608 // matches POOLSIZE_IMAGE (db_registry.cpp)
 #define STREAM_MAX_IMAGE_PARTS_MOD 8192 // mod: = POOLSIZE_IMAGE_MOD (db_registry.cpp; L62: 7168 -> 8192)
 struct StreamImageParts
 {

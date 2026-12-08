@@ -2804,6 +2804,10 @@ void __cdecl SND_Init()
         SND_AsyncInit();
         Sys_SetSndInitializedEvent();
     }
+    else
+    {
+        Sys_SetSndInitializedEvent();
+    }
 }
 
 void SND_InitGroups()

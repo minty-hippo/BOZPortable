@@ -334,7 +334,10 @@ class Translator
                     if (in.op >= OP_M4x4 && in.op <= OP_M3x2 && &p == &in.src[1])
                         hi = n + (in.op == OP_M4x4 || in.op == OP_M3x4 ? 3 : in.op == OP_M3x2 ? 1 : 2);
                     if (p.relative())
+                    {
                         hi = maxF;
+                        m_usesRelConst = true;
+                    }
                     if (hi > m_info.maxConstF)
                         m_info.maxConstF = std::min(hi, maxF);
                 }
@@ -417,6 +420,8 @@ class Translator
         if (m_info.writesPointSize)
             s += "    float psize [[point_size]];\n";
         s += "};\n";
+        if (m_usesRelConst)
+            s += RelConstFn();
         s += anyInput ? "vertex VOut main0(VIn in [[stage_in]], " : "vertex VOut main0(";
         s += ConstParams();
         s += SamplerParams(true);
@@ -518,6 +523,8 @@ class Translator
         if (!m_info.colorOutputs && !m_info.writesDepth)
             s += "    float4 c0 [[color(0)]];\n";
         s += "};\n";
+        if (m_usesRelConst)
+            s += RelConstFn();
         s += pinCount ? "fragment POut main0(PIn in [[stage_in]], " : "fragment POut main0(";
         s += ConstParams();
         if (m_usesVFace)
@@ -657,6 +664,21 @@ class Translator
         return s;
     }
 
+    std::string RelConstFn() const
+    {
+        if (m_defF.empty())
+            return {};
+        std::string s = Fmt("static inline float4 d3dConstF(%s, int i)\n{\n    switch (i)\n    {\n",
+                            m_info.maxConstF >= 0 ? "constant float4 *cf" : "int");
+        for (auto &kv : m_defF)
+            s += Fmt("    case %d: return float4(%s, %s, %s, %s);\n", kv.first, FloatLit(kv.second.imm[0]).c_str(),
+                     FloatLit(kv.second.imm[1]).c_str(), FloatLit(kv.second.imm[2]).c_str(),
+                     FloatLit(kv.second.imm[3]).c_str());
+        s += m_info.maxConstF >= 0 ? "    default: return cf[i];\n    }\n}\n"
+                                   : "    default: return float4(0.0);\n    }\n}\n";
+        return s;
+    }
+
     std::string Locals() const
     {
         std::string s;
@@ -737,7 +759,13 @@ class Translator
             if (!p.relative() && m_defF.count(idx))
                 return Fmt("cd%d", idx);
             if (p.relative())
-                return Fmt("cf[clamp(%d%s, 0, %d)]", idx, RelIndex(p).c_str(), m_p.pixel ? 223 : 255);
+            {
+                const int cap = m_p.pixel ? 223 : 255;
+                if (!m_defF.empty())
+                    return Fmt("d3dConstF(%s, clamp(%d%s, 0, %d))", m_info.maxConstF >= 0 ? "cf" : "0", idx,
+                               RelIndex(p).c_str(), cap);
+                return Fmt("cf[clamp(%d%s, 0, %d)]", idx, RelIndex(p).c_str(), cap);
+            }
             return Fmt("cf[%d]", idx);
         }
         case REG_ADDR: return m_p.pixel ? Fmt("t%d", n) : std::string(asDst ? "a0" : "float4(a0)");
@@ -1082,7 +1110,8 @@ class Translator
     std::map<int, std::pair<size_t, size_t>> m_labels;
     std::vector<int> m_loopStack;
     int m_maxTemp = -1, m_maxInput = -1, m_maxOut = -1, m_loopId = 0;
-    bool m_usesA0 = false, m_usesAL = false, m_usesP0 = false, m_usesVPos = false, m_usesVFace = false;
+    bool m_usesA0 = false, m_usesAL = false, m_usesP0 = false, m_usesVPos = false, m_usesVFace = false,
+         m_usesRelConst = false;
     uint32_t m_depthSamplers = 0, m_compareSamplers = 0;
 };
 } // namespace
