@@ -1850,6 +1850,7 @@ process_configString:
     UI_Gametype_Custom_WriteClientData(&msg);
     MSG_WriteByte(&msg, svc_EOF);
 
+    Com_Printf(15, "coop_net: SV_SendClientGameState %s state=%d seq=%d bytes=%d\n", client->name, client->header.state, client->header.netchan.outgoingSequence, msg.cursize);
     Com_DPrintf(15, "Sending %i bytes in gamestate to client: %i\n", msg.cursize, client - svs.clients);
 
     if ( Demo_IsRecording() && clientNum == Demo_GetDemoClientIndex() )
@@ -1884,6 +1885,7 @@ void __cdecl SV_ClientEnterWorld(client_t *client, usercmd_s *cmd)
     gentity_s *ent; // [esp+Ch] [ebp-8h]
     unsigned int clientNum; // [esp+10h] [ebp-4h]
 
+    Com_Printf(15, "coop_net: SV_ClientEnterWorld %s clientNum=%u\n", client->name, (unsigned int)(client - svs.clients));
     Com_DPrintf(15, "Going from CS_CLIENTLOADING to CS_ACTIVE for %s\n", client->name);
     client->header.state = CS_ACTIVE;
     clientNum = client - svs.clients;
@@ -2568,7 +2570,7 @@ void __cdecl SV_UserinfoChanged(client_t *cl)
     }
     else
     {
-        cl->rate = 5000;
+        cl->rate = 25000;
     }
 
     val = Info_ValueForKey(cl->userinfo, "snaps");
@@ -3130,6 +3132,14 @@ void __cdecl SV_ExecuteClientMessage(client_t *cl, msg_t *msg)
         }
         if ( SV_ProcessClientCommands(cl, &msgCompressed, 1, &c) && cl->messageAcknowledge > cl->gamestateMessageNum )
         {
+            Com_Printf(
+                15,
+                "coop_net: dropped gamestate for %s clServerId=%d svServerId=%d msgAck=%d gsMsg=%d\n",
+                cl->name,
+                cl->serverId,
+                sv_serverId_value,
+                cl->messageAcknowledge,
+                cl->gamestateMessageNum);
             Com_DPrintf(15, "%s : dropped gamestate, resending\n", cl->name);
             Com_Printf(
                 15,

@@ -497,6 +497,7 @@ void __cdecl CL_ParseGamestate(int localClientNum, msg_t *msg)
         DB_SyncXAssets();
 
     CL_ServerIdChanged(localClientNum);
+    Com_Printf(14, "coop_net: CL_ParseGamestate lc=%d map=%s serverId=%d clientNum=%d\n", localClientNum, mapname, cls.serverId, clc->clientNum);
     CL_SystemInfoChanged(localClientNum);
 
     cls.doVidRestart |= fs_gameDirVar->modified;
@@ -614,6 +615,7 @@ void __cdecl CL_ParseServerMessage(int localClientNum, msg_t *msg)
     {
         if (msgCompressed.overflowed)
         {
+            Com_PrintError(14, "coop_net: CL_ParseServerMessage compressed overflow (cur=%d read=%d)\n", msg->cursize, msg->readcount);
             MSG_Discard(msg);
             return;
         }

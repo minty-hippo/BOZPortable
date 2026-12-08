@@ -703,7 +703,10 @@ int __cdecl Netchan_Process(netchan_t *chan, msg_t *msg)
                 return 0;
         }
         if ( chan->fragmentLength > msg->maxsize )
+        {
+            Com_PrintError(16, "coop_net: Netchan_Process fragmentLength %d > maxsize %d\n", chan->fragmentLength, msg->maxsize);
             return 0;
+        }
         *(int *)msg->data = sequence;
         memcpy(msg->data + 4, chan->fragmentBuffer, chan->fragmentLength);
         msg->cursize = chan->fragmentLength + 4;

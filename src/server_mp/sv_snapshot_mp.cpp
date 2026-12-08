@@ -3468,12 +3468,24 @@ void __cdecl SV_SendClientMessages()
                 ++numclients;
                 if (c->header.netchan.unsentFragments)
                 {
-                    if (c->header.netchan.remoteAddress.type == NA_LOOPBACK)
+                    const bool fastTransfer = c->header.netchan.remoteAddress.type == NA_LOOPBACK
+                        || Sys_IsLANAddress(c->header.netchan.remoteAddress)
+                        || c->header.state < CS_ACTIVE;
+                    if (fastTransfer)
                         c->nextSnapshotTime = svs.time - 1;
                     else
                         c->nextSnapshotTime = 50 * c->header.netchan.lowest_send_count + svs.time + SV_WindowedRateMsec(c);
                     c->lastSnapshotTime = svs.time;
-                    SV_Netchan_TransmitNextFragment(c, &c->header.netchan);
+                    const int burstMax = (c->header.state < CS_ACTIVE && c->header.netchan.lowest_send_count == 0) ? 4 : 1;
+                    for (int fragBurst = 0; fragBurst < burstMax && c->header.netchan.unsentFragments; ++fragBurst)
+                    {
+                        const int prevLowest = c->header.netchan.lowest_send_count;
+                        SV_Netchan_TransmitNextFragment(c, &c->header.netchan);
+                        if (!c->header.netchan.unsentFragments && c->header.state < CS_ACTIVE)
+                            Com_Printf(15, "coop_net: gamestate fragments complete for %s (seq %d)\n", c->name, c->header.netchan.outgoingSequence);
+                        if (c->header.netchan.lowest_send_count != prevLowest)
+                            break;
+                    }
                     lastClientSent = clientNum;
                 }
                 else
