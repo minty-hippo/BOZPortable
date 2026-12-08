@@ -2090,8 +2090,9 @@ void DrawFrame()
     }
     ImGui::End();
 
-    // popups get the real input
-    g_act = saved;
+    // popups get the real input only if a popup was already open at the start of the frame, so a button
+    // press that just opened a popup doesn't immediately confirm/cancel it on the same frame
+    g_act = popup ? saved : Actions{};
     DrawConfirmPopup();
     DrawListPopup();
     DrawKeyboardPopup();
