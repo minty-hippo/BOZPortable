@@ -33,8 +33,10 @@ size_t BuildStunRequest(uint8_t out[20], uint8_t txid[12]);
 bool IsStun(const uint8_t *d, int n);
 bool ParseStunResponse(const uint8_t *d, int n, const uint8_t txid[12], sockaddr_in *mapped);
 
-// room codes that are a public IPv4 address and port: "XXXXX-XXXXX"
-std::string EncodeCode(uint32_t ipNetOrder, uint16_t port);
-bool DecodeCode(const std::string &code, sockaddr_in *out); // false: not an address code
+// room codes: a public IPv4 address and port plus the lobby's 20-bit join key, "XXXXX-XXXXX-XXXX". The key is what
+// keeps strangers out: the host turns away joins that do not carry it, so knowing (or scanning for) the address is
+// not enough to get in.
+std::string EncodeCode(uint32_t ipNetOrder, uint16_t port, uint32_t key);
+bool DecodeCode(const std::string &code, sockaddr_in *out, uint32_t *key); // false: not an address code
 std::string NormalizeCode(const std::string &code);         // upper case, no spaces / dashes
 } // namespace bo1l::nat

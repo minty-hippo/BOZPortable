@@ -5,6 +5,7 @@
 // lists; names are typed with an on-screen keyboard (or a real keyboard). The mouse works everywhere too.
 #include "launcher.h"
 #include "launcher_net.h"
+#include "launcher_nat.h"
 #include "launcher_update.h"
 #include <portable/bo1_import.h>
 #include <mutex>
@@ -1057,7 +1058,20 @@ void DrawLobby()
         if (ButtonRow(r++, "Host LAN Lobby"))
             net::HostLobby(false, g_maps[g_mapIdx].ff, g_bots);
         if (ButtonRow(r++, "Join with Room Code"))
-            OpenKeyboard("Room code", "", [](const std::string &t) { net::JoinByCode(t); }, 1, 11);
+        {
+            // a code on the clipboard (a friend pasted it into a message) is filled in
+            std::string initial;
+            if (char *clip = SDL_GetClipboardText())
+            {
+                sockaddr_in a{};
+                uint32_t key = 0;
+                const std::string c = clip;
+                SDL_free(clip);
+                if (c.size() < 40 && (bo1l::nat::DecodeCode(c, &a, &key) || bo1l::nat::NormalizeCode(c).size() == 6))
+                    initial = bo1l::nat::NormalizeCode(c);
+            }
+            OpenKeyboard("Room code", initial, [](const std::string &t) { net::JoinByCode(t); }, 1, 16);
+        }
         {
             const std::string b = BrokerText();
             if (Row(r++, "Room-Code Server (optional)", b.empty() ? "None (direct)" : b.c_str(), true,
@@ -1102,8 +1116,15 @@ void DrawLobby()
     // in a lobby
     {
         ImGui::PushFont(g_fontHead, ImGui::GetStyle().FontSizeBase * 1.6f);
+        // the code holds the host's internet address: "Hide Room Code" (for streaming) masks it on screen
+        const bool hide = g_store.GetGlobal("_hidecode", "0") == "1";
+        std::string shown = v.code.empty() ? "..." : v.code;
+        if (hide && !v.code.empty())
+            for (char &c : shown)
+                if (c != '-')
+                    c = '*';
         if (v.online)
-            ImGui::TextColored(kGold, "ROOM CODE  %s", v.code.empty() ? "..." : v.code.c_str());
+            ImGui::TextColored(kGold, "ROOM CODE  %s", shown.c_str());
         else
             ImGui::TextColored(kGold, "LAN LOBBY");
         ImGui::PopFont();
@@ -1180,9 +1201,31 @@ void DrawLobby()
         if (m.pingMs >= 0 && !m.you && !m.host)
             val += "   " + std::to_string(m.pingMs) + " ms";
         if (Row(r++, label.c_str(), val.c_str(), !m.you) && !m.you)
-            net::SetMuted(m.id, !m.muted);
+        {
+            // what can be done to this player: mute (anyone), remove / block (the host)
+            const int id = m.id;
+            const bool muted = m.muted;
+            g_list.open = true;
+            g_list.title = m.name;
+            g_list.items = { muted ? "Unmute" : "Mute" };
+            if (host && !m.host)
+            {
+                g_list.items.push_back("Remove from Lobby");
+                g_list.items.push_back("Remove and Block");
+            }
+            g_list.items.push_back("Cancel");
+            g_list.sel = 0;
+            g_list.onPick = [id, muted, host](int i) {
+                if (i == 0)
+                    net::SetMuted(id, !muted);
+                else if (host && i == 1)
+                    net::Kick(id, false);
+                else if (host && i == 2)
+                    net::Kick(id, true);
+            };
+        }
     }
-    ImGui::TextColored(kDim, "Select a player to mute or unmute them.");
+    ImGui::TextColored(kDim, host ? "Select a player to mute, remove or block them." : "Select a player to mute or unmute them.");
     ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
     if (host)
     {
@@ -1224,6 +1267,47 @@ void DrawLobby()
         dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + 6.0f * g_scale), IM_COL32(255, 255, 255, 25));
         dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * lvl, y + 6.0f * g_scale),
                           v.micTalking ? IM_COL32(90, 220, 90, 230) : IM_COL32(150, 150, 150, 160));
+    }
+    if (v.online && !v.code.empty() && v.code != "OFFLINE")
+    {
+        if (ButtonRow(r++, "Copy Room Code"))
+            SDL_SetClipboardText(v.code.c_str());
+        const bool hide = g_store.GetGlobal("_hidecode", "0") == "1";
+        if (Row(r++, "Hide Room Code", hide ? "On" : "Off", true,
+                "Masks the code on screen (it contains the host's internet address): for streaming or recording."))
+        {
+            g_store.SetGlobal("_hidecode", hide ? "0" : "1");
+            g_store.Save();
+        }
+    }
+    if (host && lobbyPhase)
+    {
+        if (Row(r++, "New Players", v.locked ? "Not allowed" : "Allowed", true,
+                "Lock the lobby once everyone is in: anyone else who tries the code is turned away."))
+            net::SetLocked(!v.locked);
+    }
+    {
+        // lobby chat (the host passes every line to everyone)
+        SectionTitle("CHAT");
+        const size_t first = v.chat.size() > 8 ? v.chat.size() - 8 : 0;
+        if (v.chat.empty())
+            ImGui::TextColored(kDim, "No messages yet.");
+        ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX());
+        for (size_t i = first; i < v.chat.size(); ++i)
+        {
+            const net::ChatLine &l = v.chat[i];
+            if (l.system)
+                ImGui::TextColored(kDim, "%s", l.text.c_str());
+            else
+            {
+                ImGui::TextColored(l.you ? kGoldDim : kGold, "%s:", l.name.c_str());
+                ImGui::SameLine();
+                ImGui::TextColored(kText, "%s", l.text.c_str());
+            }
+        }
+        ImGui::PopTextWrapPos();
+        if (ButtonRow(r++, "Send a Message..."))
+            OpenKeyboard("Message", "", [](const std::string &t) { net::SendChat(t); }, 0, 120);
     }
     if (ButtonRow(r++, host ? "Close Lobby" : "Leave Lobby"))
         OpenConfirm(host ? "Close the lobby for everyone?" : "Leave the lobby?", [] { net::Leave(); });

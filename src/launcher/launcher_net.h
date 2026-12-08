@@ -61,6 +61,16 @@ struct Member
     int pingMs = -1;
 };
 
+struct ChatLine
+{
+    int from = 0;       // member id (0 = host), -1 = a notice from the lobby (joins, leaves, removals)
+    std::string name;
+    std::string text;
+    bool system = false;
+    bool you = false;   // sent by us
+    uint64_t at = 0;    // SDL_GetTicks when it arrived
+};
+
 struct LanHost
 {
     std::string name, map, code, address; // address "ip:port"
@@ -81,6 +91,8 @@ struct View
     std::string transport; // "direct", "relay", "LAN"
     std::string hostStatus; // host of an online lobby: whether friends can reach us (router port, address)
     bool hostWarn = false;  // ... and whether that is a problem
+    bool locked = false;    // host: new players are turned away
+    std::vector<ChatLine> chat;
     bool micTalking = false;
     float micLevel = 0;
     bool hasMic = false;
@@ -121,6 +133,9 @@ void SetReady(bool ready);
 void SetMap(const std::string &map); // host
 void SetBots(int bots);              // host
 void SetMuted(int memberId, bool muted);
+void SendChat(const std::string &text);
+void Kick(int memberId, bool block); // host: remove a member (block: for the rest of this lobby)
+void SetLocked(bool locked);         // host: turn new players away
 void StartMatch();                   // host
 void GameExited();                   // our game process has ended
 

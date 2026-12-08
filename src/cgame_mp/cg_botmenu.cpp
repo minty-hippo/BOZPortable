@@ -151,6 +151,10 @@ void CG_BotMenu_Input(int lc, int padIdx, bool padActive)
             const char *cur = Key_GetBinding(0, 'h', 0);
             if ( !cur || !*cur )
                 Key_SetBinding(0, 'h', "+botorder", 0);
+            // T opens the chat box (the default binding; older config files can be missing it)
+            const char *chat = Key_GetBinding(0, 't', 0);
+            if ( !chat || !*chat )
+                Key_SetBinding(0, 't', "chatmodepublic", 0);
         }
     }
     const bool padHeld = padActive && GPad_GetButton(padIdx, GPAD_DOWN) > 0.5f;

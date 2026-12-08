@@ -7,6 +7,8 @@
 //   S          lobby state from the host ("phase|map|bots|members"; member = "id,name,ready,lp,ping,talking,host")
 //   R          ready flag (1 byte)                          K / k keepalive and its echo (ping)
 //   L          leave                                        C lobby closed by the host
+//   T          chat: client -> host "text"; host -> everyone "member id|name|text" (id -1: a notice from the lobby)
+//   X          host -> client: you were removed from the lobby
 //   G          game traffic tunnelled between a client's game and the host's game: [local player 0..3][packet]
 //              (each local player of a client has its own tunnel, so the host's game sees them as separate clients)
 //   V          voice from a client to the host ([codec][data]); v voice from the host ([talker][codec][data])
@@ -53,7 +55,7 @@ constexpr char kRelayPrefix[] = "\xFF\xFF\xFF\xFF" "BO1ZRLY\0";
 constexpr int kRelayPrefixLen = 12;
 constexpr int kRelayHeaderLen = 18;
 constexpr int kLobbyPortFirst = 3080, kLobbyPortLast = 3083;
-constexpr int kVersion = 2; // 2: per-player game tunnels
+constexpr int kVersion = 3; // 2: per-player game tunnels; 3: join keys, chat, kicks
 constexpr int kTimeoutMs = 9000;
 
 // ---- shared with the UI thread (g_mx)
@@ -109,6 +111,9 @@ struct Peer
     Uint64 lastRecv = 0;
     int id = 0;
     std::string token; // the join's token: the same player reaching us on another path (LAN / public / relay)
+    std::deque<Uint64> chatTimes;  // host: when this member last chatted (flood limit)
+    Uint64 voiceWindow = 0;        // host: voice packets in the current second (flood limit)
+    int voicePackets = 0;
     std::string name;
     bool ready = false;
     int localPlayers = 1;
@@ -137,6 +142,14 @@ Uint64 g_nextProbe = 0;
 bool g_clientGameRunning = false;
 
 void Queue(std::function<void()> fn); // runs fn on the network thread
+
+// security and chat
+uint32_t g_joinKey = 0;               // host: the key in our room code; client: the key from the code we were given
+bool g_locked = false;                // host: no new players
+std::vector<std::string> g_bannedTokens;
+std::vector<sockaddr_in> g_bannedAddrs;
+std::map<uint64_t, std::pair<Uint64, int>> g_joinRate; // host: join attempts per source address (window start, count)
+std::vector<ChatLine> g_chat;
 
 // online hosting without a server (launcher_nat.h): the room code is our public address
 bool g_addrMode = false;              // host / client: the code is an address code (no rendezvous server)
@@ -316,6 +329,36 @@ std::string Clean(const std::string &s)
     return o.substr(0, 24);
 }
 
+// chat text: printable, one line, at most 120 bytes
+std::string CleanChat(const std::string &s)
+{
+    std::string o;
+    for (char c : s)
+        if ((unsigned char)c >= 32 && c != 127)
+            o += c;
+    while (!o.empty() && o.back() == ' ')
+        o.pop_back();
+    return o.substr(0, 120);
+}
+
+void AddChat(int from, const std::string &name, const std::string &text)
+{
+    ChatLine l;
+    l.from = from;
+    l.name = name;
+    l.text = text;
+    l.system = from < 0;
+    l.at = SDL_GetTicks();
+    g_chat.push_back(l);
+    if (g_chat.size() > 60)
+        g_chat.erase(g_chat.begin());
+}
+
+uint64_t AddrKey(const sockaddr_in &a)
+{
+    return ((uint64_t)a.sin_addr.s_addr << 16) | a.sin_port;
+}
+
 std::vector<std::string> Split(const std::string &s, char sep)
 {
     std::vector<std::string> out;
@@ -480,6 +523,11 @@ void ResetLobby()
     if (g_isHost && g_online)
         nat::StopMapping(); // the router forward goes with the lobby
     g_addrMode = false;
+    g_locked = false;
+    g_bannedTokens.clear();
+    g_bannedAddrs.clear();
+    g_joinRate.clear();
+    g_chat.clear();
     g_stunHave = false;
     g_hostStatus.clear();
     g_hostWarn = false;
@@ -543,6 +591,27 @@ void BroadcastState()
         SendText(p, 'S', s);
 }
 
+// host: a line in everyone's chat (joins, leaves, removals) and ours
+void Notice(const std::string &text)
+{
+    AddChat(-1, "", text);
+    for (Peer &p : g_peers)
+        SendText(p, 'T', "-1||" + text);
+}
+
+void HostChat(Peer *from, const std::string &raw)
+{
+    const std::string text = CleanChat(raw);
+    if (text.empty())
+        return;
+    const int id = from ? from->id : 0;
+    const std::string name = from ? from->name : Clean(g_name);
+    AddChat(id, name, text);
+    const std::string line = std::to_string(id) + "|" + name + "|" + text;
+    for (Peer &p : g_peers)
+        SendText(p, 'T', line);
+}
+
 void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t *d, int n)
 {
     const std::string text(reinterpret_cast<const char *>(d), (size_t)n);
@@ -580,6 +649,37 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
         {
             SendText(tmp, 'F', "The host runs a different launcher version.");
             break;
+        }
+        if (!p)
+        {
+            // flood limit: a joining launcher sends a few joins a second while it connects; more than that from one
+            // address is not a launcher
+            auto &rate = g_joinRate[AddrKey(from)];
+            const Uint64 now = SDL_GetTicks();
+            if (now - rate.first > 5000)
+                rate = { now, 0 };
+            if (++rate.second > 25)
+                break;
+            const std::string token = f.size() > 3 ? f[3] : "";
+            bool banned = !token.empty() && std::find(g_bannedTokens.begin(), g_bannedTokens.end(), token) != g_bannedTokens.end();
+            for (const sockaddr_in &b : g_bannedAddrs)
+                banned |= b.sin_addr.s_addr == from.sin_addr.s_addr;
+            if (banned)
+            {
+                SendText(tmp, 'F', "The host has removed you from this lobby.");
+                break;
+            }
+            // an online lobby without a rendezvous server: only someone given the whole room code knows the key
+            if (g_addrMode && (f.size() < 5 || (uint32_t)strtoul(f[4].c_str(), nullptr, 10) != g_joinKey))
+            {
+                SendText(tmp, 'F', "Wrong room code.");
+                break;
+            }
+            if (g_locked && !std::any_of(g_peers.begin(), g_peers.end(), [&](const Peer &q) { return q.token == token; }))
+            {
+                SendText(tmp, 'F', "The host is not letting new players in.");
+                break;
+            }
         }
         if (!p && f.size() > 3 && !f[3].empty())
         {
@@ -625,8 +725,12 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
             p = &g_peers.back();
             Log("lobby: %s joined from %s%s", f.size() > 1 ? f[1].c_str() : "?", AddrText(from).c_str(),
                 viaRelay ? " (relay)" : "");
+            p->name = f.size() > 1 ? Clean(f[1]) : "Player";
+            if (p->name.empty())
+                p->name = "Player";
+            Notice(p->name + " joined");
         }
-        p->name = f.size() > 1 ? Clean(f[1]) : "Player";
+        p->name = f.size() > 1 && !Clean(f[1]).empty() ? Clean(f[1]) : "Player";
         p->localPlayers = lp;
         SendText(*p, 'W', std::to_string(p->id));
         g_bots = std::min(g_bots, std::max(0, 4 - TotalPlayers()));
@@ -651,9 +755,22 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
                 p->pingMs = (int)ping;
             }
             break;
+        case 'T':
+        {
+            // flood limit: 4 lines per 5 seconds
+            const Uint64 now = SDL_GetTicks();
+            while (!p->chatTimes.empty() && now - p->chatTimes.front() > 5000)
+                p->chatTimes.pop_front();
+            if (p->chatTimes.size() >= 4)
+                break;
+            p->chatTimes.push_back(now);
+            HostChat(p, std::string(reinterpret_cast<const char *>(d), (size_t)n));
+            break;
+        }
         case 'L':
         {
             Log("lobby: %s left", p->name.c_str());
+            Notice(p->name + " left");
             CloseGameSocks(*p);
             voice::DropTalker(p->id);
             const int id = p->id;
@@ -681,6 +798,17 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
             }
             break;
         case 'V':
+        {
+            // flood limit: Opus sends 50 packets a second; more than 100 is not a launcher
+            const Uint64 now = SDL_GetTicks();
+            if (now - p->voiceWindow > 1000)
+            {
+                p->voiceWindow = now;
+                p->voicePackets = 0;
+            }
+            if (++p->voicePackets > 100)
+                break;
+        }
             if (n > 1)
             {
                 p->talkingUntil = SDL_GetTicks() + 300;
@@ -769,6 +897,23 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
         break;
     case 'F':
         g_error = text.empty() ? "The host refused to let you join." : text;
+        g_phase = Phase::Failed;
+        break;
+    case 'T':
+    {
+        const size_t a = text.find('|'), b = a == std::string::npos ? a : text.find('|', a + 1);
+        if (b == std::string::npos)
+            break;
+        AddChat(atoi(text.substr(0, a).c_str()), Clean(text.substr(a + 1, b - a - 1)), CleanChat(text.substr(b + 1)));
+        break;
+    }
+    case 'X':
+        g_error = "The host removed you from the lobby.";
+        {
+            const std::string err = g_error;
+            ResetLobby();
+            g_error = err;
+        }
         g_phase = Phase::Failed;
         break;
     case 'C':
@@ -921,6 +1066,7 @@ void DoHost(bool online, const std::string &map, int bots)
     // with a rendezvous server: a short code it hands out; without one the code is our public address, ready once
     // the router has been asked to forward our port and STUN has told us the address
     g_addrMode = online && !g_hasBroker;
+    g_joinKey = (uint32_t)std::random_device{}() & 0xFFFFFu;
     g_code = !online ? "LAN" : g_addrMode ? "" : GenerateCode();
     if (online)
     {
@@ -990,7 +1136,8 @@ void DoJoin(const sockaddr_in &host, const std::string &code, bool addressCode =
 
 std::string JoinText()
 {
-    return std::to_string(kVersion) + "|" + Clean(g_name) + "|" + std::to_string(g_localPlayers) + "|" + g_joinToken;
+    return std::to_string(kVersion) + "|" + Clean(g_name) + "|" + std::to_string(g_localPlayers) + "|" + g_joinToken + "|" +
+           std::to_string(g_joinKey);
 }
 
 void SendJoin()
@@ -1065,13 +1212,19 @@ void HostAddressTick(Uint64 now)
     {
         if (timedOut)
         {
-            g_hostStatus = "Could not find your internet address (offline?). LAN players can still join.";
+            // no internet address: a code for our address on this network still works for players on it
+            g_hostStatus = "Could not find your internet address (offline?). Only players on your network can join.";
             g_hostWarn = true;
-            g_code = "OFFLINE";
+            const std::vector<std::string> lan = LocalAddresses();
+            in_addr a{};
+            if (!lan.empty() && inet_pton(AF_INET, lan[0].c_str(), &a) == 1)
+                g_code = nat::EncodeCode(a.s_addr, LocalPort(g_sock), g_joinKey);
+            else
+                g_code = "OFFLINE";
         }
         return;
     }
-    g_code = nat::EncodeCode(ip, port);
+    g_code = nat::EncodeCode(ip, port, g_joinKey);
     sockaddr_in pub{};
     pub.sin_family = AF_INET;
     pub.sin_addr.s_addr = ip;
@@ -1101,9 +1254,11 @@ void Tick()
             if (now - it->lastRecv > (Uint64)kTimeoutMs)
             {
                 Log("lobby: %s timed out", it->name.c_str());
+                const std::string gone = it->name;
                 CloseGameSocks(*it);
                 voice::DropTalker(it->id);
                 it = g_peers.erase(it);
+                Notice(gone + " lost connection");
             }
             else
                 ++it;
@@ -1388,6 +1543,10 @@ void Publish()
     v.isHost = g_isHost;
     v.online = g_online;
     v.hostStatus = g_hostStatus;
+    v.locked = g_locked;
+    v.chat = g_chat;
+    for (ChatLine &l : v.chat)
+        l.you = !l.system && l.from == (g_isHost ? 0 : g_myId);
     v.hostWarn = g_hostWarn;
     v.code = g_code;
     v.error = g_error;
@@ -1575,18 +1734,27 @@ void JoinByCode(const std::string &code)
     Queue([code] {
         // an address code (the host's public address: no server needed), else a rendezvous server's short code
         sockaddr_in addr{};
-        if (nat::DecodeCode(code, &addr))
+        uint32_t key = 0;
+        if (nat::DecodeCode(code, &addr, &key))
         {
             const std::string n = nat::NormalizeCode(code);
-            DoJoin(addr, n.substr(0, 5) + "-" + n.substr(5), true);
+            DoJoin(addr, n.substr(0, 5) + "-" + n.substr(5, 5) + "-" + n.substr(10), true);
+            g_joinKey = key; // DoJoin reset the lobby: the key goes in after it
             Log("lobby: joining %s (%s)", n.c_str(), AddrText(addr).c_str());
             return;
         }
         const std::string c = nat::NormalizeCode(code);
+        if (c.size() == 10)
+        {
+            ResetLobby();
+            g_error = "That room code is from an older launcher: ask the host to update.";
+            g_phase = Phase::Failed;
+            return;
+        }
         if (c.size() != 6)
         {
             ResetLobby();
-            g_error = "That is not a room code (codes look like ABCDE-FGHJK).";
+            g_error = "That is not a room code (codes look like ABCDE-FGHJK-MNPQ).";
             g_phase = Phase::Failed;
             return;
         }
@@ -1680,6 +1848,55 @@ void SetBots(int bots)
             g_bots = std::clamp(bots, 0, std::max(0, 4 - TotalPlayers()));
             BroadcastState();
         }
+    });
+}
+
+void SendChat(const std::string &text)
+{
+    Queue([text] {
+        const std::string t = CleanChat(text);
+        if (t.empty())
+            return;
+        if (g_isHost && (g_phase == Phase::Lobby || g_phase == Phase::Starting || g_phase == Phase::InGame))
+            HostChat(nullptr, t);
+        else if (!g_isHost && !g_peers.empty() && g_phase != Phase::Connecting && g_phase != Phase::Failed)
+            SendText(g_peers[0], 'T', t);
+    });
+}
+
+void Kick(int memberId, bool block)
+{
+    Queue([memberId, block] {
+        if (!g_isHost)
+            return;
+        Peer *p = PeerById(memberId);
+        if (!p)
+            return;
+        SendText(*p, 'X', "");
+        if (block)
+        {
+            if (!p->token.empty())
+                g_bannedTokens.push_back(p->token);
+            g_bannedAddrs.push_back(p->addr);
+        }
+        const std::string name = p->name;
+        Log("lobby: removed %s%s", name.c_str(), block ? " (blocked)" : "");
+        CloseGameSocks(*p);
+        voice::DropTalker(p->id);
+        g_peers.erase(std::remove_if(g_peers.begin(), g_peers.end(), [memberId](const Peer &q) { return q.id == memberId; }),
+                      g_peers.end());
+        Notice(name + (block ? " was removed and blocked" : " was removed"));
+        BroadcastState();
+    });
+}
+
+void SetLocked(bool locked)
+{
+    Queue([locked] {
+        if (!g_isHost || g_locked == locked)
+            return;
+        g_locked = locked;
+        Notice(locked ? "The host closed the lobby to new players" : "The host opened the lobby to new players");
     });
 }
 

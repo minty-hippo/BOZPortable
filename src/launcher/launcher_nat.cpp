@@ -615,34 +615,44 @@ std::string NormalizeCode(const std::string &code)
     return out;
 }
 
-std::string EncodeCode(uint32_t ipNetOrder, uint16_t port)
+std::string EncodeCode(uint32_t ipNetOrder, uint16_t port, uint32_t key)
 {
-    const uint64_t v = Mix48(((uint64_t)ntohl(ipNetOrder) << 16) | port, false);
-    std::string s(10, '0');
+    // the scrambled address (48 bits) in 10 characters, then the join key (20 bits) in 4
+    const uint64_t addr = Mix48(((uint64_t)ntohl(ipNetOrder) << 16) | port, false);
+    // the key is folded with the address so it does not read as a separate, constant-looking group
+    const uint32_t k = (key ^ (uint32_t)(addr * 0x9E3779B1u >> 12)) & 0xFFFFFu;
+    std::string s(14, '0');
     for (int i = 9; i >= 0; --i)
-        s[(size_t)i] = kAlphabet[(v >> ((9 - i) * 5)) & 31];
-    return s.substr(0, 5) + "-" + s.substr(5);
+        s[(size_t)i] = kAlphabet[(addr >> ((9 - i) * 5)) & 31];
+    for (int i = 3; i >= 0; --i)
+        s[(size_t)(10 + i)] = kAlphabet[(k >> ((3 - i) * 5)) & 31];
+    return s.substr(0, 5) + "-" + s.substr(5, 5) + "-" + s.substr(10);
 }
 
-bool DecodeCode(const std::string &code, sockaddr_in *out)
+bool DecodeCode(const std::string &code, sockaddr_in *out, uint32_t *key)
 {
     const std::string s = NormalizeCode(code);
-    if (s.size() != 10)
+    if (s.size() != 14)
         return false;
-    uint64_t v = 0;
-    for (char c : s)
+    uint64_t addr = 0;
+    uint32_t k = 0;
+    for (size_t i = 0; i < 14; ++i)
     {
-        const char *p = strchr(kAlphabet, c);
+        const char *p = strchr(kAlphabet, s[i]);
         if (!p || !*p)
             return false;
-        v = (v << 5) | (uint64_t)(p - kAlphabet);
+        if (i < 10)
+            addr = (addr << 5) | (uint64_t)(p - kAlphabet);
+        else
+            k = (k << 5) | (uint32_t)(p - kAlphabet);
     }
-    if (v >> 48)
+    if (addr >> 48)
         return false;
-    v = Mix48(v, true);
+    *key = (k ^ (uint32_t)(addr * 0x9E3779B1u >> 12)) & 0xFFFFFu;
+    addr = Mix48(addr, true);
     out->sin_family = AF_INET;
-    out->sin_addr.s_addr = htonl((uint32_t)(v >> 16));
-    out->sin_port = htons((uint16_t)(v & 0xFFFF));
+    out->sin_addr.s_addr = htonl((uint32_t)(addr >> 16));
+    out->sin_port = htons((uint16_t)(addr & 0xFFFF));
     return out->sin_port != 0 && out->sin_addr.s_addr != 0;
 }
 } // namespace bo1l::nat
