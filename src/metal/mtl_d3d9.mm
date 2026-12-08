@@ -88,6 +88,8 @@ const FormatInfo &GetFormat(D3DFORMAT f)
         { (D3DFORMAT)MAKEFOURCC('D', 'F', '2', '4'), { MTLPixelFormatDepth32Float_Stencil8, 4, 1, true, true } },
         { (D3DFORMAT)MAKEFOURCC('D', 'F', '1', '6'), { MTLPixelFormatDepth32Float_Stencil8, 4, 1, true, true } },
         { (D3DFORMAT)MAKEFOURCC('N', 'U', 'L', 'L'), { MTLPixelFormatInvalid, 0, 1, false, false } },
+        { (D3DFORMAT)MAKEFOURCC('R', 'E', 'S', 'Z'), { MTLPixelFormatInvalid, 0, 1, false, false } },
+        { (D3DFORMAT)MAKEFOURCC('S', 'S', 'A', 'A'), { MTLPixelFormatInvalid, 0, 1, false, false } },
     };
     for (const auto &e : kTable)
         if (e.d3d == f)
@@ -97,7 +99,8 @@ const FormatInfo &GetFormat(D3DFORMAT f)
 
 bool FormatSupported(D3DFORMAT f)
 {
-    return GetFormat(f).mtl != MTLPixelFormatInvalid || f == (D3DFORMAT)MAKEFOURCC('N', 'U', 'L', 'L');
+    return GetFormat(f).mtl != MTLPixelFormatInvalid || f == (D3DFORMAT)MAKEFOURCC('N', 'U', 'L', 'L') ||
+           f == (D3DFORMAT)MAKEFOURCC('R', 'E', 'S', 'Z') || f == (D3DFORMAT)MAKEFOURCC('S', 'S', 'A', 'A');
 }
 
 uint32_t RowPitch(D3DFORMAT f, uint32_t width)

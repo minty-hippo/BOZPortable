@@ -74,6 +74,7 @@ Device::Device(IDirect3D9 *d3d, HWND window, DWORD behavior, const D3DPRESENT_PA
     m_rs[D3DRS_FILLMODE] = D3DFILL_SOLID;
     m_rs[D3DRS_SHADEMODE] = D3DSHADE_GOURAUD;
     m_rs[D3DRS_MULTISAMPLEMASK] = 0xFFFFFFFF;
+    m_rs[D3DRS_POINTSIZE] = 0x3F800000u; // 1.0f
     for (auto &st : m_ss)
     {
         st.fill(0);
@@ -91,7 +92,7 @@ Device::Device(IDirect3D9 *d3d, HWND window, DWORD behavior, const D3DPRESENT_PA
 
 Device::~Device()
 {
-    EndPass();
+    CommitCommands(true);
     DestroyDrawCaches();
     SetRenderTargetInternal(0, nullptr);
     if (m_depth)
@@ -252,9 +253,10 @@ HRESULT STDMETHODCALLTYPE Device::Reset(D3DPRESENT_PARAMETERS *pp)
     if (!pp)
         return D3DERR_INVALIDCALL;
     std::lock_guard<std::mutex> lk(g_frameMx);
-    EndPass();
+    CommitCommands(true);
     m_pp = *pp;
     CreateBackBuffer();
+    ResetDirty();
     if (pp->BackBufferWidth == 0)
         pp->BackBufferWidth = m_pp.BackBufferWidth;
     if (pp->BackBufferHeight == 0)
@@ -381,7 +383,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateOffscreenPlainSurface(UINT w, UINT h, D3
 }
 
 // copies between surfaces (GPU blits where both live on the GPU; CPU copies otherwise)
-static void CopySurface(Surface *src, const RECT *sr, Surface *dst, const POINT *dp)
+void Device::CopySurface(Surface *src, const RECT *sr, Surface *dst, const POINT *dp)
 {
     RECT r = sr ? *sr : RECT{ 0, 0, (LONG)src->m_w, (LONG)src->m_h };
     POINT p = dp ? *dp : POINT{ 0, 0 };
@@ -389,14 +391,103 @@ static void CopySurface(Surface *src, const RECT *sr, Surface *dst, const POINT 
     const LONG h = std::min<LONG>(r.bottom - r.top, (LONG)dst->m_h - p.y);
     if (w <= 0 || h <= 0)
         return;
-    id<MTLTexture> st = src->Resolved(), dt = dst->Tex();
-    const bool srcResolved = st && st != src->Tex();
+    EndPass(false);
+    FlushPendingClears();
+    id<MTLTexture> rawSrc = src->Tex(), dt = dst->Tex();
     if (dt && dt.sampleCount > 1)
         return; // copies into multisampled surfaces: not supported
+    // direct MSAA resolve when resolving a full multisampled surface into a matching single-sample target
+    if (rawSrc && rawSrc.sampleCount > 1 && dt && !GetFormat(src->m_format).depth &&
+        src->m_pool != D3DPOOL_SYSTEMMEM && dst->m_pool != D3DPOOL_SYSTEMMEM &&
+        rawSrc.pixelFormat == dt.pixelFormat &&
+        r.left == 0 && r.top == 0 && p.x == 0 && p.y == 0 &&
+        w == (LONG)src->m_w && h == (LONG)src->m_h && dst->m_w == src->m_w && dst->m_h == src->m_h)
+    {
+        // Fast path 1: identical unmodified resolve already cached on src -> skip or blit 1x->1x
+        if (src->m_lastResolveDstTex && src->m_lastResolveSrcGen == src->m_writeGen &&
+            Surface::TexWriteGen(src->m_lastResolveDstTex) == src->m_lastResolveDstGen &&
+            src->m_lastResolveDstTex.pixelFormat == dt.pixelFormat)
+        {
+            extern void RecordMsaaPredColor(DrawCaches *dc, id<MTLTexture> tex, UINT level, UINT slice);
+            RecordMsaaPredColor(m_dc, dt, dst->m_level, dst->m_slice);
+            if (src->m_lastResolveDstTex == dt && dst->m_slice == src->m_lastResolveDstSlice &&
+                dst->m_level == src->m_lastResolveDstLevel)
+                return;
+            id<MTLBlitCommandEncoder> blit = [CurrentCommands() blitCommandEncoder];
+            [blit copyFromTexture:src->m_lastResolveDstTex
+                      sourceSlice:src->m_lastResolveDstSlice
+                      sourceLevel:src->m_lastResolveDstLevel
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(w, h, 1)
+                        toTexture:dt
+                 destinationSlice:dst->m_slice
+                 destinationLevel:dst->m_level
+                destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [blit endEncoding];
+            dst->MarkWritten();
+            return;
+        }
+        // Fast path 2: dense MSAA pass already resolved in tile memory into src->m_tileResolve -> blit 1x->1x
+        if (src->m_tileResolve && src->m_tileResolveGen == src->m_writeGen && src->m_tileResolve.pixelFormat == dt.pixelFormat)
+        {
+            extern void RecordMsaaPredColor(DrawCaches *dc, id<MTLTexture> tex, UINT level, UINT slice);
+            RecordMsaaPredColor(m_dc, dt, dst->m_level, dst->m_slice);
+            id<MTLBlitCommandEncoder> blit = [CurrentCommands() blitCommandEncoder];
+            [blit copyFromTexture:src->m_tileResolve
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(w, h, 1)
+                        toTexture:dt
+                 destinationSlice:dst->m_slice
+                 destinationLevel:dst->m_level
+                destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [blit endEncoding];
+            dst->MarkWritten();
+            src->m_lastResolveDstTex = dt;
+            src->m_lastResolveSrcGen = src->m_writeGen;
+            src->m_lastResolveDstGen = Surface::TexWriteGen(dt);
+            src->m_lastResolveDstLevel = dst->m_level;
+            src->m_lastResolveDstSlice = dst->m_slice;
+            return;
+        }
+        // Fast path 3: compute MSAA resolve directly into dst (reads 4x MSAA once, zero 4x re-store)
+        if (dst->m_level == 0 && dst->m_slice == 0 && (dt.usage & MTLTextureUsageShaderWrite) &&
+            ComputeResolve(rawSrc, dt))
+        {
+            extern void RecordMsaaPredColor(DrawCaches *dc, id<MTLTexture> tex, UINT level, UINT slice);
+            RecordMsaaPredColor(m_dc, dt, 0, 0);
+            dst->MarkWritten();
+            src->m_lastResolveDstTex = dt;
+            src->m_lastResolveSrcGen = src->m_writeGen;
+            src->m_lastResolveDstGen = Surface::TexWriteGen(dt);
+            src->m_lastResolveDstLevel = 0;
+            src->m_lastResolveDstSlice = 0;
+            return;
+        }
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = rawSrc;
+        rp.colorAttachments[0].level = src->m_level;
+        rp.colorAttachments[0].slice = src->m_slice;
+        rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStoreAndMultisampleResolve;
+        rp.colorAttachments[0].resolveTexture = dt;
+        rp.colorAttachments[0].resolveLevel = dst->m_level;
+        rp.colorAttachments[0].resolveSlice = dst->m_slice;
+        [[CurrentCommands() renderCommandEncoderWithDescriptor:rp] endEncoding];
+        dst->MarkWritten();
+        src->m_lastResolveDstTex = dt;
+        src->m_lastResolveSrcGen = src->m_writeGen;
+        src->m_lastResolveDstGen = Surface::TexWriteGen(dt);
+        src->m_lastResolveDstLevel = dst->m_level;
+        src->m_lastResolveDstSlice = dst->m_slice;
+        return;
+    }
+    id<MTLTexture> st = src->Resolved();
+    const bool srcResolved = st && st != rawSrc;
     if (st && dt && src->m_pool != D3DPOOL_SYSTEMMEM && dst->m_pool != D3DPOOL_SYSTEMMEM && st.pixelFormat == dt.pixelFormat)
     {
-        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        id<MTLBlitCommandEncoder> blit = [CurrentCommands() blitCommandEncoder];
         [blit copyFromTexture:st
                   sourceSlice:srcResolved ? 0 : src->m_slice
                   sourceLevel:srcResolved ? 0 : src->m_level
@@ -407,7 +498,7 @@ static void CopySurface(Surface *src, const RECT *sr, Surface *dst, const POINT 
              destinationLevel:dst->m_level
             destinationOrigin:MTLOriginMake(p.x, p.y, 0)];
         [blit endEncoding];
-        [cb commit];
+        dst->MarkWritten();
         return;
     }
     // CPU side (system memory surfaces): copy rows, then upload if the destination lives on the GPU
@@ -420,7 +511,10 @@ static void CopySurface(Surface *src, const RECT *sr, Surface *dst, const POINT 
         memcpy(d + (size_t)((p.y + y) / bd) * dst->Pitch() + (size_t)(p.x / bd) * bpb,
                s + (size_t)((r.top + y) / bd) * src->Pitch() + (size_t)(r.left / bd) * bpb, (size_t)((w + bd - 1) / bd) * bpb);
     if (dt && dst->m_pool != D3DPOOL_SYSTEMMEM)
-        UploadLevel(dt, dst->m_format, dst->m_level, dst->m_slice, dst->m_w, dst->m_h, 1, d, dst->Pitch(), 0, nullptr);
+    {
+        dst->MarkWritten();
+        UploadLevel(this, dt, dst->m_format, dst->m_level, dst->m_slice, dst->m_w, dst->m_h, 1, d, dst->Pitch(), 0, nullptr);
+    }
 }
 
 HRESULT STDMETHODCALLTYPE Device::UpdateSurface(IDirect3DSurface9 *src, const RECT *sr, IDirect3DSurface9 *dst, const POINT *dp)
@@ -515,8 +609,14 @@ HRESULT STDMETHODCALLTYPE Device::SetRenderTarget(DWORD index, IDirect3DSurface9
     if (index >= 4 || (index == 0 && !s))
         return D3DERR_INVALIDCALL;
     if (m_rt[index] != (Surface *)s)
-        EndPass();
-    SetRenderTargetInternal(index, (Surface *)s);
+    {
+        EndPass(false);
+        Surface *ns = (Surface *)s;
+        if (m_pend.color[index] && m_pend.colorSurf[index] != ns && ns && ns->Tex())
+            FlushPendingColorClear(index);
+        SetRenderTargetInternal(index, ns);
+        m_dirtyPipe = true;
+    }
     if (index == 0 && s)
     {
         Surface *rt = (Surface *)s;
@@ -537,13 +637,17 @@ HRESULT STDMETHODCALLTYPE Device::GetRenderTarget(DWORD index, IDirect3DSurface9
 }
 HRESULT STDMETHODCALLTYPE Device::SetDepthStencilSurface(IDirect3DSurface9 *s)
 {
-    if (m_depth != (Surface *)s)
-        EndPass();
+    if (m_depth == (Surface *)s)
+        return D3D_OK;
+    EndPass(false);
+    if ((m_pend.depth || m_pend.stencil) && m_pend.depthSurf != (Surface *)s)
+        FlushPendingDepthClear();
     if (s)
         s->AddRef();
     if (m_depth)
         m_depth->Release();
     m_depth = (Surface *)s;
+    m_dirtyPipe = m_dirtyDss = true;
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::GetDepthStencilSurface(IDirect3DSurface9 **pp)
@@ -645,8 +749,53 @@ HRESULT STDMETHODCALLTYPE Device::GetClipPlane(DWORD i, float *p)
 
 HRESULT STDMETHODCALLTYPE Device::SetRenderState(D3DRENDERSTATETYPE s, DWORD v)
 {
-    if ((UINT)s < m_rs.size())
+    if ((UINT)s < m_rs.size() && m_rs[s] != v)
+    {
         m_rs[s] = v;
+        switch (s)
+        {
+        case D3DRS_ZENABLE:
+        case D3DRS_ZWRITEENABLE:
+        case D3DRS_ZFUNC:
+        case D3DRS_STENCILENABLE:
+        case D3DRS_TWOSIDEDSTENCILMODE:
+        case D3DRS_STENCILFUNC:
+        case D3DRS_STENCILFAIL:
+        case D3DRS_STENCILZFAIL:
+        case D3DRS_STENCILPASS:
+        case D3DRS_STENCILMASK:
+        case D3DRS_STENCILWRITEMASK:
+        case D3DRS_CCW_STENCILFUNC:
+        case D3DRS_CCW_STENCILFAIL:
+        case D3DRS_CCW_STENCILZFAIL:
+        case D3DRS_CCW_STENCILPASS:
+            m_dirtyDss = true;
+            break;
+        case D3DRS_SRGBWRITEENABLE:
+        case D3DRS_ALPHATESTENABLE:
+        case D3DRS_ALPHAFUNC:
+            m_dirtyPf = true;
+            m_dirtyPipe = true;
+            break;
+        case D3DRS_ALPHABLENDENABLE:
+        case D3DRS_SRCBLEND:
+        case D3DRS_DESTBLEND:
+        case D3DRS_BLENDOP:
+        case D3DRS_SEPARATEALPHABLENDENABLE:
+        case D3DRS_SRCBLENDALPHA:
+        case D3DRS_DESTBLENDALPHA:
+        case D3DRS_BLENDOPALPHA:
+        case D3DRS_COLORWRITEENABLE:
+        case D3DRS_COLORWRITEENABLE1:
+        case D3DRS_COLORWRITEENABLE2:
+        case D3DRS_COLORWRITEENABLE3:
+        case D3DRS_ADAPTIVETESS_Y:
+            m_dirtyPipe = true;
+            break;
+        default:
+            break;
+        }
+    }
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::GetRenderState(D3DRENDERSTATETYPE s, DWORD *v)
@@ -706,11 +855,15 @@ HRESULT STDMETHODCALLTYPE Device::SetTexture(DWORD stage, IDirect3DBaseTexture9 
     const int i = SamplerSlot(stage);
     if (i < 0)
         return D3DERR_INVALIDCALL;
+    if (m_tex[i] == t)
+        return D3D_OK;
     if (t)
         t->AddRef();
     if (m_tex[i])
         m_tex[i]->Release();
     m_tex[i] = t;
+    if (i < 16)
+        m_dirtyTexMask |= 1u << i;
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::GetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD *v)
@@ -736,7 +889,13 @@ HRESULT STDMETHODCALLTYPE Device::SetSamplerState(DWORD stage, D3DSAMPLERSTATETY
     const int i = SamplerSlot(stage);
     if (i < 0 || (UINT)t >= m_ss[0].size())
         return D3DERR_INVALIDCALL;
+    if (m_ss[i][t] == v)
+        return D3D_OK;
     m_ss[i][t] = v;
+    if (t == D3DSAMP_SRGBTEXTURE && i < 16)
+        m_dirtyTexMask |= 1u << i;
+    else
+        m_dirtySamplers |= 1u << i;
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::ValidateDevice(DWORD *passes)
@@ -813,8 +972,7 @@ HRESULT STDMETHODCALLTYPE Device::DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT co
 HRESULT STDMETHODCALLTYPE Device::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE type, UINT minIndex, UINT numVerts, UINT count,
                                                         const void *indices, D3DFORMAT ifmt, const void *verts, UINT stride)
 {
-    (void)minIndex;
-    return Draw(type, 0, count, true, 0, 0, stride, verts, numVerts, indices, ifmt);
+    return Draw(type, 0, count, true, 0, 0, stride, verts, minIndex + numVerts, indices, ifmt);
 }
 HRESULT STDMETHODCALLTYPE Device::ProcessVertices(UINT, UINT, UINT, IDirect3DVertexBuffer9 *, IDirect3DVertexDeclaration9 *, DWORD)
 {
@@ -831,12 +989,20 @@ HRESULT STDMETHODCALLTYPE Device::CreateVertexDeclaration(const D3DVERTEXELEMENT
 }
 HRESULT STDMETHODCALLTYPE Device::SetVertexDeclaration(IDirect3DVertexDeclaration9 *d)
 {
-    if (d)
-        d->AddRef();
-    if (m_decl)
-        m_decl->Release();
-    m_decl = d;
-    m_fvf = 0;
+    if (m_decl != d)
+    {
+        if (d)
+            d->AddRef();
+        if (m_decl)
+            m_decl->Release();
+        m_decl = d;
+        m_dirtyLayout = m_dirtyPipe = true;
+    }
+    if (m_fvf != 0)
+    {
+        m_fvf = 0;
+        m_dirtyLayout = m_dirtyPipe = true;
+    }
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::GetVertexDeclaration(IDirect3DVertexDeclaration9 **pp)
@@ -850,7 +1016,11 @@ HRESULT STDMETHODCALLTYPE Device::GetVertexDeclaration(IDirect3DVertexDeclaratio
 }
 HRESULT STDMETHODCALLTYPE Device::SetFVF(DWORD fvf)
 {
-    m_fvf = fvf;
+    if (m_fvf != fvf)
+    {
+        m_fvf = fvf;
+        m_dirtyLayout = m_dirtyPipe = true;
+    }
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::GetFVF(DWORD *fvf)
@@ -868,11 +1038,14 @@ HRESULT STDMETHODCALLTYPE Device::CreateVertexShader(const DWORD *fn, IDirect3DV
 }
 HRESULT STDMETHODCALLTYPE Device::SetVertexShader(IDirect3DVertexShader9 *s)
 {
+    if (m_vs == s)
+        return D3D_OK;
     if (s)
         s->AddRef();
     if (m_vs)
         m_vs->Release();
     m_vs = s;
+    m_dirtyLayout = m_dirtyPf = m_dirtyPipe = true;
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::GetVertexShader(IDirect3DVertexShader9 **pp)
@@ -935,10 +1108,15 @@ HRESULT STDMETHODCALLTYPE Device::SetStreamSource(UINT i, IDirect3DVertexBuffer9
 {
     if (i >= 16)
         return D3DERR_INVALIDCALL;
-    if (vb)
-        vb->AddRef();
-    if (m_streams[i].vb)
-        m_streams[i].vb->Release();
+    if ((m_streams[i].vb != nullptr) != (vb != nullptr) || m_streams[i].stride != stride)
+        m_dirtyLayout = m_dirtyPipe = true;
+    if (m_streams[i].vb != vb)
+    {
+        if (vb)
+            vb->AddRef();
+        if (m_streams[i].vb)
+            m_streams[i].vb->Release();
+    }
     m_streams[i] = { vb, offset, stride, m_streams[i].freq };
     return D3D_OK;
 }
@@ -959,7 +1137,11 @@ HRESULT STDMETHODCALLTYPE Device::SetStreamSourceFreq(UINT i, UINT freq)
 {
     if (i >= 16)
         return D3DERR_INVALIDCALL;
-    m_streams[i].freq = freq;
+    if (m_streams[i].freq != freq)
+    {
+        m_streams[i].freq = freq;
+        m_dirtyLayout = m_dirtyPipe = true;
+    }
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::GetStreamSourceFreq(UINT i, UINT *freq)
@@ -971,6 +1153,8 @@ HRESULT STDMETHODCALLTYPE Device::GetStreamSourceFreq(UINT i, UINT *freq)
 }
 HRESULT STDMETHODCALLTYPE Device::SetIndices(IDirect3DIndexBuffer9 *ib)
 {
+    if (m_ib == ib)
+        return D3D_OK;
     if (ib)
         ib->AddRef();
     if (m_ib)
@@ -996,11 +1180,14 @@ HRESULT STDMETHODCALLTYPE Device::CreatePixelShader(const DWORD *fn, IDirect3DPi
 }
 HRESULT STDMETHODCALLTYPE Device::SetPixelShader(IDirect3DPixelShader9 *s)
 {
+    if (m_ps == s)
+        return D3D_OK;
     if (s)
         s->AddRef();
     if (m_ps)
         m_ps->Release();
     m_ps = s;
+    m_dirtyPf = m_dirtyPipe = true;
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::GetPixelShader(IDirect3DPixelShader9 **pp)

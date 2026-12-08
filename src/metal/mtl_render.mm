@@ -36,6 +36,19 @@ fragment float4 gamma_fs(VOut i [[stage_in]], texture2d<float> t [[texture(0)]],
     uint3 ix = uint3(c.rgb * 255.0 + 0.5);
     return float4(ramp[ix.r], ramp[256 + ix.g], ramp[512 + ix.b], 1.0);
 }
+kernel void resolve_cs(texture2d_ms<float, access::read> src [[texture(0)]],
+                       texture2d<float, access::write> dst [[texture(1)]],
+                       uint2 gid [[thread_position_in_grid]])
+{
+    const uint w = dst.get_width(), h = dst.get_height();
+    if (gid.x >= w || gid.y >= h)
+        return;
+    const uint n = src.get_num_samples();
+    float4 c = float4(0.0);
+    for (uint s = 0; s < n; ++s)
+        c += src.read(gid, s);
+    dst.write(c / float(n), gid);
+}
 )MSL";
 
 struct QuadArgs
@@ -48,6 +61,7 @@ struct QuadArgs
 
 static id<MTLLibrary> s_utilLib;
 static std::map<std::string, id<MTLRenderPipelineState>> s_utilPipes;
+static id<MTLComputePipelineState> s_resolvePipe;
 static id<MTLSamplerState> s_linearClamp, s_pointClamp;
 
 static bool UtilInit()
@@ -128,13 +142,74 @@ static bool HasStencil(MTLPixelFormat f)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// command buffers: one per run of work between passes. Ending a pass commits it, so blits, uploads and read-backs
-// that follow see everything drawn before them (they go on later command buffers of the same queue).
+// command buffers: one per frame across passes, blits, clears and resolves, committed on Present or explicit wait.
 id<MTLCommandBuffer> Device::CurrentCommands()
 {
     if (!m_cmd)
         m_cmd = [g_queue commandBuffer];
     return m_cmd;
+}
+
+id<MTLCommandBuffer> Device::BeginWork(bool *oneShot)
+{
+    if (HasPendingWork())
+    {
+        EndPass(false);
+        FlushPendingClears();
+        *oneShot = false;
+        return CurrentCommands();
+    }
+    *oneShot = true;
+    return [g_queue commandBuffer];
+}
+
+void Device::EndWork(id<MTLCommandBuffer> cb, bool oneShot, size_t stagedBytes)
+{
+    if (oneShot)
+    {
+        [cb commit];
+        return;
+    }
+    m_pendingUploadBytes += stagedBytes;
+    if (m_pendingUploadBytes >= (32u << 20))
+        CommitCommands(false);
+}
+
+void Device::CommitCommands(bool wait)
+{
+    EndPass(true);
+    if (m_cmd)
+    {
+        id<MTLCommandBuffer> cb = m_cmd;
+        m_cmd = nil;
+        m_pendingUploadBytes = 0;
+        TrackGpu(cb);
+        [cb commit];
+        if (wait)
+            [cb waitUntilCompleted];
+    }
+}
+
+id<MTLCommandBuffer> DeviceBeginWork(IDirect3DDevice9 *dev, bool *oneShot)
+{
+    if (dev)
+        return static_cast<Device *>(dev)->BeginWork(oneShot);
+    *oneShot = true;
+    return [g_queue commandBuffer];
+}
+
+void DeviceEndWork(IDirect3DDevice9 *dev, id<MTLCommandBuffer> cb, bool oneShot, size_t stagedBytes)
+{
+    if (dev)
+        static_cast<Device *>(dev)->EndWork(cb, oneShot, stagedBytes);
+    else if (oneShot)
+        [cb commit];
+}
+
+void DeviceFlushWork(IDirect3DDevice9 *dev, bool wait)
+{
+    if (dev)
+        static_cast<Device *>(dev)->CommitCommands(wait);
 }
 
 void Device::EndPass(bool flushClears)
@@ -147,17 +222,13 @@ void Device::EndPass(bool flushClears)
     } timer{ t0 };
     if (m_enc)
     {
+        extern void RecordMsaaPassEnd(DrawCaches *dc, Surface *depth);
+        RecordMsaaPassEnd(m_dc, m_depth);
         [m_enc endEncoding];
         m_enc = nil;
     }
     if (flushClears && m_pend.any)
         FlushPendingClears();
-    if (m_cmd)
-    {
-        TrackGpu(m_cmd);
-        [m_cmd commit];
-        m_cmd = nil;
-    }
 }
 
 static MTLRenderPassDescriptor *PassFor(Surface *color, Surface *depth)
@@ -165,6 +236,7 @@ static MTLRenderPassDescriptor *PassFor(Surface *color, Surface *depth)
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     if (color)
     {
+        color->MarkWritten();
         rp.colorAttachments[0].texture = color->Tex();
         rp.colorAttachments[0].level = color->m_level;
         rp.colorAttachments[0].slice = color->m_slice;
@@ -173,6 +245,8 @@ static MTLRenderPassDescriptor *PassFor(Surface *color, Surface *depth)
     }
     if (depth && depth->Tex())
     {
+        depth->MarkWritten();
+        ++depth->m_depthWriteGen;
         id<MTLTexture> t = depth->Tex();
         rp.depthAttachment.texture = t;
         rp.depthAttachment.loadAction = MTLLoadActionLoad;
@@ -187,7 +261,7 @@ static MTLRenderPassDescriptor *PassFor(Surface *color, Surface *depth)
     return rp;
 }
 
-// pending clears that no pass picked up: encoded as clear-only passes
+// pending clears that no pass picked up: encoded as a clear-only pass
 void Device::FlushPendingClears()
 {
     PendingClears p = m_pend;
@@ -197,16 +271,45 @@ void Device::FlushPendingClears()
     @autoreleasepool
     {
         for (int a = 0; a < 4; ++a)
-            if (p.color[a] && m_rt[a] && m_rt[a]->Tex())
+            if (p.color[a] && p.colorSurf[a] && p.colorSurf[a]->Tex())
             {
-                MTLRenderPassDescriptor *rp = PassFor(m_rt[a], nullptr);
+                p.colorSurf[a]->MarkWritten();
+                id<MTLTexture> t = p.colorSurf[a]->Tex();
+                MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                rp.colorAttachments[0].texture = t;
+                rp.colorAttachments[0].level = p.colorSurf[a]->m_level;
+                rp.colorAttachments[0].slice = p.colorSurf[a]->m_slice;
                 rp.colorAttachments[0].loadAction = MTLLoadActionClear;
                 rp.colorAttachments[0].clearColor = MTLClearColorMake(p.rgba[a][0], p.rgba[a][1], p.rgba[a][2], p.rgba[a][3]);
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                // combine depth clear when sizes & sampleCounts match
+                if ((p.depth || p.stencil) && p.depthSurf && p.depthSurf->Tex() &&
+                    p.depthSurf->Tex().width == std::max<NSUInteger>(1, t.width >> p.colorSurf[a]->m_level) &&
+                    p.depthSurf->Tex().height == std::max<NSUInteger>(1, t.height >> p.colorSurf[a]->m_level) &&
+                    p.depthSurf->Tex().sampleCount == t.sampleCount)
+                {
+                    p.depthSurf->MarkWritten();
+                    if (p.depth)
+                        ++p.depthSurf->m_depthWriteGen;
+                    id<MTLTexture> dt = p.depthSurf->Tex();
+                    rp.depthAttachment.texture = dt;
+                    rp.depthAttachment.loadAction = p.depth ? MTLLoadActionClear : MTLLoadActionLoad;
+                    rp.depthAttachment.clearDepth = p.z;
+                    rp.depthAttachment.storeAction = MTLStoreActionStore;
+                    if (HasStencil(dt.pixelFormat))
+                    {
+                        rp.stencilAttachment.texture = dt;
+                        rp.stencilAttachment.loadAction = p.stencil ? MTLLoadActionClear : MTLLoadActionLoad;
+                        rp.stencilAttachment.clearStencil = p.s;
+                        rp.stencilAttachment.storeAction = MTLStoreActionStore;
+                    }
+                    p.depth = p.stencil = false;
+                }
                 [[CurrentCommands() renderCommandEncoderWithDescriptor:rp] endEncoding];
             }
-        if ((p.depth || p.stencil) && m_depth && m_depth->Tex())
+        if ((p.depth || p.stencil) && p.depthSurf && p.depthSurf->Tex())
         {
-            MTLRenderPassDescriptor *rp = PassFor(nullptr, m_depth);
+            MTLRenderPassDescriptor *rp = PassFor(nullptr, p.depthSurf);
             if (p.depth)
             {
                 rp.depthAttachment.loadAction = MTLLoadActionClear;
@@ -220,6 +323,61 @@ void Device::FlushPendingClears()
             [[CurrentCommands() renderCommandEncoderWithDescriptor:rp] endEncoding];
         }
     }
+    for (int a = 0; a < 4; ++a)
+        if (p.colorSurf[a])
+            p.colorSurf[a]->Release();
+    if (p.depthSurf)
+        p.depthSurf->Release();
+}
+
+void Device::FlushPendingColorClear(DWORD index)
+{
+    if (index >= 4 || !m_pend.color[index])
+        return;
+    Surface *s = m_pend.colorSurf[index];
+    m_pend.color[index] = false;
+    m_pend.colorSurf[index] = nullptr;
+    m_pend.RecomputeAny();
+    if (s && s->Tex())
+    {
+        MTLRenderPassDescriptor *rp = PassFor(s, nullptr);
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].clearColor =
+            MTLClearColorMake(m_pend.rgba[index][0], m_pend.rgba[index][1], m_pend.rgba[index][2], m_pend.rgba[index][3]);
+        [[CurrentCommands() renderCommandEncoderWithDescriptor:rp] endEncoding];
+    }
+    if (s)
+        s->Release();
+}
+
+void Device::FlushPendingDepthClear()
+{
+    if (!m_pend.depth && !m_pend.stencil)
+        return;
+    Surface *s = m_pend.depthSurf;
+    const bool d = m_pend.depth, st = m_pend.stencil;
+    const float z = m_pend.z;
+    const uint32_t sv = m_pend.s;
+    m_pend.depth = m_pend.stencil = false;
+    m_pend.depthSurf = nullptr;
+    m_pend.RecomputeAny();
+    if (s && s->Tex())
+    {
+        MTLRenderPassDescriptor *rp = PassFor(nullptr, s);
+        if (d)
+        {
+            rp.depthAttachment.loadAction = MTLLoadActionClear;
+            rp.depthAttachment.clearDepth = z;
+        }
+        if (st && rp.stencilAttachment.texture)
+        {
+            rp.stencilAttachment.loadAction = MTLLoadActionClear;
+            rp.stencilAttachment.clearStencil = sv;
+        }
+        [[CurrentCommands() renderCommandEncoderWithDescriptor:rp] endEncoding];
+    }
+    if (s)
+        s->Release();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -260,22 +418,43 @@ void Device::ClearTargets(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOL
                 for (int a = 0; a < 4; ++a)
                     if (m_rt[a] && m_rt[a]->Tex())
                     {
+                        if (m_pend.color[a] && m_pend.colorSurf[a] != m_rt[a])
+                            FlushPendingColorClear((DWORD)a);
                         m_pend.color[a] = true;
+                        if (m_pend.colorSurf[a] != m_rt[a])
+                        {
+                            if (m_pend.colorSurf[a])
+                                m_pend.colorSurf[a]->Release();
+                            m_pend.colorSurf[a] = m_rt[a];
+                            m_pend.colorSurf[a]->AddRef();
+                        }
                         memcpy(m_pend.rgba[a], rgba, sizeof(rgba));
                         if (m_rt[a]->m_format == D3DFMT_X8R8G8B8 || m_rt[a]->m_format == D3DFMT_X8B8G8R8)
                             m_pend.rgba[a][3] = 1.0f;
                     }
-            if ((flags & D3DCLEAR_ZBUFFER) && m_depth)
+            if ((flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL)) && m_depth)
             {
-                m_pend.depth = true;
-                m_pend.z = z;
+                if ((m_pend.depth || m_pend.stencil) && m_pend.depthSurf != m_depth)
+                    FlushPendingDepthClear();
+                if (m_pend.depthSurf != m_depth)
+                {
+                    if (m_pend.depthSurf)
+                        m_pend.depthSurf->Release();
+                    m_pend.depthSurf = m_depth;
+                    m_pend.depthSurf->AddRef();
+                }
+                if (flags & D3DCLEAR_ZBUFFER)
+                {
+                    m_pend.depth = true;
+                    m_pend.z = z;
+                }
+                if (flags & D3DCLEAR_STENCIL)
+                {
+                    m_pend.stencil = true;
+                    m_pend.s = stencil & 0xFF;
+                }
             }
-            if ((flags & D3DCLEAR_STENCIL) && m_depth)
-            {
-                m_pend.stencil = true;
-                m_pend.s = stencil & 0xFF;
-            }
-            m_pend.any = true;
+            m_pend.RecomputeAny();
             return;
         }
     }
@@ -387,7 +566,6 @@ void Device::ClearTargets(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOL
             [e endEncoding];
         }
     }
-    EndPass();
 }
 
 void Device::ClearSurface(Surface *s, const RECT *r, D3DCOLOR color)
@@ -431,7 +609,88 @@ void Device::ClearSurface(Surface *s, const RECT *r, D3DCOLOR color)
             [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         }
     [e endEncoding];
-    EndPass();
+}
+
+// compute MSAA resolve: reads each sample once and writes directly to a 1x target without re-storing MSAA
+bool Device::ComputeResolve(id<MTLTexture> src, id<MTLTexture> dst)
+{
+    if (!src || !dst || !(src.usage & MTLTextureUsageShaderRead) || !(dst.usage & MTLTextureUsageShaderWrite))
+        return false;
+    if (!UtilInit())
+        return false;
+    if (!s_resolvePipe)
+    {
+        id<MTLFunction> fn = [s_utilLib newFunctionWithName:@"resolve_cs"];
+        if (!fn)
+            return false;
+        NSError *err = nil;
+        s_resolvePipe = [g_device newComputePipelineStateWithFunction:fn error:&err];
+        if (!s_resolvePipe)
+            return false;
+    }
+    id<MTLComputeCommandEncoder> ce = [CurrentCommands() computeCommandEncoder];
+    [ce setComputePipelineState:s_resolvePipe];
+    [ce setTexture:src atIndex:0];
+    [ce setTexture:dst atIndex:1];
+    const MTLSize tg = MTLSizeMake(16, 16, 1);
+    const MTLSize grid = MTLSizeMake((dst.width + 15) / 16, (dst.height + 15) / 16, 1);
+    [ce dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+    [ce endEncoding];
+    return true;
+}
+
+// RESZ depth resolve: copies/resolves the current depth surface into a bound INTZ texture
+void Device::ResolveDepth(Surface *src, id<MTLTexture> dst)
+{
+    if (!src || !src->Tex() || !dst)
+        return;
+    EndPass(false);
+    FlushPendingClears();
+    id<MTLTexture> st = src->Tex();
+    if (st.width != dst.width || st.height != dst.height || st.pixelFormat != dst.pixelFormat)
+        return;
+    extern void RecordMsaaPredDepth(DrawCaches *dc, id<MTLTexture> tex);
+    RecordMsaaPredDepth(m_dc, dst);
+    // Skip if depth has not been written since we last resolved into this exact INTZ texture
+    if (src->m_lastResolveDstTex == dst && src->m_lastResolveSrcGen == src->m_depthWriteGen &&
+        Surface::TexWriteGen(dst) == src->m_lastResolveDstGen)
+        return;
+    if (st.sampleCount <= 1)
+    {
+        id<MTLBlitCommandEncoder> blit = [CurrentCommands() blitCommandEncoder];
+        [blit copyFromTexture:st
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(st.width, st.height, 1)
+                    toTexture:dst
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [blit endEncoding];
+        Surface::BumpTexWriteGen(dst);
+        src->m_lastResolveDstTex = dst;
+        src->m_lastResolveSrcGen = src->m_depthWriteGen;
+        src->m_lastResolveDstGen = Surface::TexWriteGen(dst);
+        return;
+    }
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.depthAttachment.texture = st;
+    rp.depthAttachment.loadAction = MTLLoadActionLoad;
+    rp.depthAttachment.storeAction = MTLStoreActionStoreAndMultisampleResolve;
+    rp.depthAttachment.resolveTexture = dst;
+    rp.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
+    if (HasStencil(st.pixelFormat))
+    {
+        rp.stencilAttachment.texture = st;
+        rp.stencilAttachment.loadAction = MTLLoadActionLoad;
+        rp.stencilAttachment.storeAction = MTLStoreActionStore;
+    }
+    [[CurrentCommands() renderCommandEncoderWithDescriptor:rp] endEncoding];
+    Surface::BumpTexWriteGen(dst);
+    src->m_lastResolveDstTex = dst;
+    src->m_lastResolveSrcGen = src->m_depthWriteGen;
+    src->m_lastResolveDstGen = Surface::TexWriteGen(dst);
 }
 
 // scaled copy between GPU surfaces: a textured quad into the destination rect
@@ -450,7 +709,8 @@ void Device::BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &
         once = true;
         return;
     }
-    id<MTLRenderPipelineState> ps = UtilPipe("tex_fs", dt.pixelFormat, MTLPixelFormatInvalid, 0xF);
+    const uint32_t wm = (dst->m_format == D3DFMT_X8R8G8B8 || dst->m_format == D3DFMT_X8B8G8R8) ? 0x7u : 0xFu;
+    id<MTLRenderPipelineState> ps = UtilPipe("tex_fs", dt.pixelFormat, MTLPixelFormatInvalid, wm);
     if (!ps)
         return;
     const float lw = (float)std::max<NSUInteger>(1, st.width >> srcLevel);
@@ -476,7 +736,6 @@ void Device::BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &
     [e setFragmentSamplerState:linear ? s_linearClamp : s_pointClamp atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [e endEncoding];
-    EndPass();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -505,75 +764,144 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         }
         m_drawsThisFrame = m_clearsThisFrame = 0;
         FrameStats();
-        // the ring buffer slot of this frame is released when its last command buffer completes
-        struct FrameGuard
+        id<CAMetalDrawable> drawable = nil;
+        if (g_layer && m_backBuffer && m_backBuffer->Tex())
         {
-            Device *d;
-            ~FrameGuard()
+            int w = (int)m_pp.BackBufferWidth, h = (int)m_pp.BackBufferHeight;
+            if (m_window)
+                SDL_GetWindowSizeInPixels(m_window, &w, &h);
+            if (w > 0 && h > 0)
             {
-                id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-                d->FrameEnd(cb);
-                [cb commit];
-                d->FrameAdvance();
+                if ((int)g_layer.drawableSize.width != w || (int)g_layer.drawableSize.height != h)
+                    g_layer.drawableSize = CGSizeMake(w, h);
+                g_layer.displaySyncEnabled = m_pp.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE;
+                const uint64_t w0 = SDL_GetTicksNS();
+                drawable = [g_layer nextDrawable];
+                g_waitDrawableNs += SDL_GetTicksNS() - w0;
             }
-        } guard{ this };
-        if (!g_layer || !m_backBuffer || !m_backBuffer->Tex())
-            return D3D_OK;
-        int w = (int)m_pp.BackBufferWidth, h = (int)m_pp.BackBufferHeight;
-        if (m_window)
-            SDL_GetWindowSizeInPixels(m_window, &w, &h);
-        if (w <= 0 || h <= 0)
-            return D3D_OK;
-        if ((int)g_layer.drawableSize.width != w || (int)g_layer.drawableSize.height != h)
-            g_layer.drawableSize = CGSizeMake(w, h);
-        g_layer.displaySyncEnabled = m_pp.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE;
-        const uint64_t w0 = SDL_GetTicksNS();
-        id<CAMetalDrawable> drawable = [g_layer nextDrawable];
-        g_waitDrawableNs += SDL_GetTicksNS() - w0;
-        if (!drawable)
-            return D3D_OK;
-        // the gamma ramp (SetGammaRamp: the game's brightness) is applied here; an identity ramp skips it
-        bool identity = true;
-        static float ramp[768];
-        for (int k = 0; k < 256 && identity; ++k)
-        {
-            const int want = k * 257;
-            identity = abs((int)m_gamma.red[k] - want) < 300 && abs((int)m_gamma.green[k] - want) < 300 &&
-                       abs((int)m_gamma.blue[k] - want) < 300;
         }
-        const bool allZero = m_gamma.red[255] == 0 && m_gamma.green[255] == 0 && m_gamma.blue[255] == 0;
-        const bool useRamp = !identity && !allZero;
-        if (useRamp)
-            for (int k = 0; k < 256; ++k)
+        if (drawable)
+        {
+            // the gamma ramp (SetGammaRamp: the game's brightness) is applied here; an identity ramp skips it
+            bool identity = true;
+            static float ramp[768];
+            for (int k = 0; k < 256 && identity; ++k)
             {
-                ramp[k] = m_gamma.red[k] / 65535.0f;
-                ramp[256 + k] = m_gamma.green[k] / 65535.0f;
-                ramp[512 + k] = m_gamma.blue[k] / 65535.0f;
+                const int want = k * 257;
+                identity = abs((int)m_gamma.red[k] - want) < 300 && abs((int)m_gamma.green[k] - want) < 300 &&
+                           abs((int)m_gamma.blue[k] - want) < 300;
             }
-        id<MTLRenderPipelineState> ps = UtilPipe(useRamp ? "gamma_fs" : "tex_fs", g_layer.pixelFormat, MTLPixelFormatInvalid, 0xF);
-        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = drawable.texture;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
-        if (ps)
-        {
-            QuadArgs qa = {};
-            qa.uvRect[2] = qa.uvRect[3] = 1.0f;
-            [e setRenderPipelineState:ps];
-            [e setVertexBytes:&qa length:sizeof(qa) atIndex:0];
-            [e setFragmentTexture:m_backBuffer->Resolved() atIndex:0];
-            [e setFragmentSamplerState:s_linearClamp atIndex:0];
-            if (useRamp)
-                [e setFragmentBytes:ramp length:sizeof(ramp) atIndex:1];
-            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+            const bool allZero = m_gamma.red[255] == 0 && m_gamma.green[255] == 0 && m_gamma.blue[255] == 0;
+            const bool useRamp = !identity && !allZero;
+            id<MTLTexture> bbTex = m_backBuffer->Tex();
+            id<MTLTexture> dstTex = drawable.texture;
+            const bool sameSizeFmt = bbTex.width == dstTex.width && bbTex.height == dstTex.height &&
+                                     bbTex.pixelFormat == dstTex.pixelFormat;
+            if (!useRamp && sameSizeFmt && bbTex.sampleCount > 1)
+            {
+                if (m_backBuffer->m_tileResolve && m_backBuffer->m_tileResolveGen == m_backBuffer->m_writeGen &&
+                    m_backBuffer->m_tileResolve.pixelFormat == dstTex.pixelFormat)
+                {
+                    id<MTLBlitCommandEncoder> blit = [CurrentCommands() blitCommandEncoder];
+                    [blit copyFromTexture:m_backBuffer->m_tileResolve
+                              sourceSlice:0
+                              sourceLevel:0
+                             sourceOrigin:MTLOriginMake(0, 0, 0)
+                               sourceSize:MTLSizeMake(bbTex.width, bbTex.height, 1)
+                                toTexture:dstTex
+                         destinationSlice:0
+                         destinationLevel:0
+                        destinationOrigin:MTLOriginMake(0, 0, 0)];
+                    [blit endEncoding];
+                }
+                else if ((dstTex.usage & MTLTextureUsageShaderWrite) && ComputeResolve(bbTex, dstTex))
+                {
+                    // Direct compute resolve into drawable.texture
+                }
+                else
+                {
+                    id<MTLTexture> tr = m_backBuffer->EnsureTileResolve(false);
+                    if (tr && tr.pixelFormat == dstTex.pixelFormat && ComputeResolve(bbTex, tr))
+                    {
+                        m_backBuffer->m_tileResolveGen = m_backBuffer->m_writeGen;
+                        id<MTLBlitCommandEncoder> blit = [CurrentCommands() blitCommandEncoder];
+                        [blit copyFromTexture:tr
+                                  sourceSlice:0
+                                  sourceLevel:0
+                                 sourceOrigin:MTLOriginMake(0, 0, 0)
+                                   sourceSize:MTLSizeMake(bbTex.width, bbTex.height, 1)
+                                    toTexture:dstTex
+                             destinationSlice:0
+                             destinationLevel:0
+                            destinationOrigin:MTLOriginMake(0, 0, 0)];
+                        [blit endEncoding];
+                    }
+                    else
+                    {
+                        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                        rp.colorAttachments[0].texture = bbTex;
+                        rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                        rp.colorAttachments[0].storeAction = MTLStoreActionStoreAndMultisampleResolve;
+                        rp.colorAttachments[0].resolveTexture = dstTex;
+                        [[CurrentCommands() renderCommandEncoderWithDescriptor:rp] endEncoding];
+                    }
+                }
+            }
+            else if (!useRamp && sameSizeFmt && bbTex.sampleCount == 1)
+            {
+                id<MTLBlitCommandEncoder> blit = [CurrentCommands() blitCommandEncoder];
+                [blit copyFromTexture:bbTex
+                          sourceSlice:0
+                          sourceLevel:0
+                         sourceOrigin:MTLOriginMake(0, 0, 0)
+                           sourceSize:MTLSizeMake(bbTex.width, bbTex.height, 1)
+                            toTexture:dstTex
+                     destinationSlice:0
+                     destinationLevel:0
+                    destinationOrigin:MTLOriginMake(0, 0, 0)];
+                [blit endEncoding];
+            }
+            else
+            {
+                if (useRamp)
+                    for (int k = 0; k < 256; ++k)
+                    {
+                        ramp[k] = m_gamma.red[k] / 65535.0f;
+                        ramp[256 + k] = m_gamma.green[k] / 65535.0f;
+                        ramp[512 + k] = m_gamma.blue[k] / 65535.0f;
+                    }
+                id<MTLRenderPipelineState> ps =
+                    UtilPipe(useRamp ? "gamma_fs" : "tex_fs", g_layer.pixelFormat, MTLPixelFormatInvalid, 0xF);
+                id<MTLTexture> resolved = m_backBuffer->Resolved();
+                MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                rp.colorAttachments[0].texture = dstTex;
+                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTLRenderCommandEncoder> e = [CurrentCommands() renderCommandEncoderWithDescriptor:rp];
+                if (ps)
+                {
+                    QuadArgs qa = {};
+                    qa.uvRect[2] = qa.uvRect[3] = 1.0f;
+                    [e setRenderPipelineState:ps];
+                    [e setVertexBytes:&qa length:sizeof(qa) atIndex:0];
+                    [e setFragmentTexture:resolved atIndex:0];
+                    [e setFragmentSamplerState:s_linearClamp atIndex:0];
+                    if (useRamp)
+                        [e setFragmentBytes:ramp length:sizeof(ramp) atIndex:1];
+                    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                }
+                [e endEncoding];
+            }
+            [CurrentCommands() presentDrawable:drawable];
         }
-        [e endEncoding];
-        [cb presentDrawable:drawable];
+        id<MTLCommandBuffer> cb = CurrentCommands();
+        m_cmd = nil;
+        m_pendingUploadBytes = 0;
+        FrameEnd(cb);
         TrackGpu(cb);
         [cb commit];
+        FrameAdvance();
     }
     return D3D_OK;
 }
@@ -636,6 +964,10 @@ class D3D9 final : public Unknown<IDirect3D9>
     {
         if (adapter != 0)
             return D3DERR_INVALIDCALL;
+        if (fmt == (D3DFORMAT)MAKEFOURCC('R', 'E', 'S', 'Z'))
+            return (type == D3DRTYPE_SURFACE && (usage & D3DUSAGE_RENDERTARGET)) ? D3D_OK : D3DERR_NOTAVAILABLE;
+        if (fmt == (D3DFORMAT)MAKEFOURCC('S', 'S', 'A', 'A'))
+            return (type == D3DRTYPE_SURFACE && usage == 0) ? D3D_OK : D3DERR_NOTAVAILABLE;
         if (!FormatSupported(fmt))
             return D3DERR_NOTAVAILABLE;
         const FormatInfo &fi = GetFormat(fmt);
@@ -643,7 +975,6 @@ class D3D9 final : public Unknown<IDirect3D9>
             return D3DERR_NOTAVAILABLE;
         if ((usage & D3DUSAGE_DEPTHSTENCIL) && !fi.depth)
             return D3DERR_NOTAVAILABLE;
-        (void)type;
         return D3D_OK;
     }
     HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT adapter, D3DDEVTYPE, D3DFORMAT, WINBOOL_,

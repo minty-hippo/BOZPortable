@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <unordered_map>
 
 namespace bo1mtl
 {
@@ -35,7 +36,7 @@ id<MTLTexture> NewTexture(MTLTextureType type, D3DFORMAT format, uint32_t w, uin
         td.pixelFormat = fi.mtl;
         td.width = std::max(1u, w);
         td.height = std::max(1u, h);
-        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView;
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView | (depth ? 0 : MTLTextureUsageShaderRead);
         td.storageMode = MTLStorageModePrivate;
         return [g_device newTextureWithDescriptor:td];
     }
@@ -46,8 +47,13 @@ id<MTLTexture> NewTexture(MTLTextureType type, D3DFORMAT format, uint32_t w, uin
     td.depth = type == MTLTextureType3D ? std::max(1u, d) : 1;
     td.arrayLength = 1;
     td.mipmapLevelCount = std::max(1u, levels);
+    const bool writableColor =
+        renderTarget && !depth &&
+        (fi.mtl == MTLPixelFormatBGRA8Unorm || fi.mtl == MTLPixelFormatRGBA8Unorm ||
+         fi.mtl == MTLPixelFormatRGBA16Float || fi.mtl == MTLPixelFormatRGBA16Unorm);
     td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView |
-               (renderTarget || depth ? MTLTextureUsageRenderTarget : 0);
+               (renderTarget || depth ? MTLTextureUsageRenderTarget : 0) |
+               (writableColor ? MTLTextureUsageShaderWrite : 0);
     td.storageMode = MTLStorageModePrivate;
     // L8 / A8L8 sample as luminance in D3D9: replicate into rgb (sampled textures only: render targets can't swizzle)
     if (renderTarget || depth)
@@ -81,8 +87,8 @@ MTLPixelFormat SrgbFormat(MTLPixelFormat f)
 }
 
 // copies CPU pixels into a texture level / slice (a staging buffer and a blit: the texture is private)
-void UploadLevel(id<MTLTexture> tex, D3DFORMAT format, uint32_t level, uint32_t slice, uint32_t w, uint32_t h, uint32_t d,
-                 const void *data, uint32_t rowPitch, uint32_t slicePitch, const RECT *dirty)
+void UploadLevel(IDirect3DDevice9 *dev, id<MTLTexture> tex, D3DFORMAT format, uint32_t level, uint32_t slice, uint32_t w,
+                 uint32_t h, uint32_t d, const void *data, uint32_t rowPitch, uint32_t slicePitch, const RECT *dirty)
 {
     if (!tex || !data)
         return;
@@ -110,7 +116,8 @@ void UploadLevel(id<MTLTexture> tex, D3DFORMAT format, uint32_t level, uint32_t 
         for (uint32_t r = 0; r < rows; ++r)
             memcpy(dst + (size_t)z * copyPitch * rows + (size_t)r * copyPitch,
                    (const uint8_t *)data + (size_t)z * slicePitch + srcOffset + (size_t)r * rowPitch, copyPitch);
-    id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+    bool oneShot = true;
+    id<MTLCommandBuffer> cb = DeviceBeginWork(dev, &oneShot);
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     // block-compressed: copy whole blocks, except at the right / bottom edge of the level (Metal's rule)
     uint32_t cw = x1 - x0, ch = y1 - y0;
@@ -131,7 +138,7 @@ void UploadLevel(id<MTLTexture> tex, D3DFORMAT format, uint32_t level, uint32_t 
            destinationLevel:level
           destinationOrigin:MTLOriginMake(x0, y0, 0)];
     [blit endEncoding];
-    [cb commit];
+    DeviceEndWork(dev, cb, oneShot, size);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -229,7 +236,11 @@ HRESULT STDMETHODCALLTYPE Surface::UnlockRect()
         return D3DERR_INVALIDCALL;
     m_locked = false;
     if (id<MTLTexture> t = Tex())
-        UploadLevel(t, m_format, m_level, m_slice, m_w, m_h, 1, m_cpu.data(), Pitch(), 0, m_hasDirty ? &m_dirty : nullptr);
+    {
+        MarkWritten();
+        UploadLevel(m_dev, t, m_format, m_level, m_slice, m_w, m_h, 1, m_cpu.data(), Pitch(), 0,
+                    m_hasDirty ? &m_dirty : nullptr);
+    }
     return D3D_OK;
 }
 
@@ -250,7 +261,53 @@ void Surface::EnsureOwnTexture(bool renderTarget, bool depth)
         m_tex = NewTexture(MTLTextureType2D, m_format, m_w, m_h, 1, 1, renderTarget, depth, SampleCount(m_ms));
 }
 
+static std::unordered_map<const void *, uint64_t> &TexGenMap()
+{
+    static std::unordered_map<const void *, uint64_t> m;
+    return m;
+}
+
+uint64_t Surface::TexWriteGen(id<MTLTexture> t)
+{
+    if (!t)
+        return 0;
+    auto &m = TexGenMap();
+    auto it = m.find((__bridge void *)t);
+    return it == m.end() ? 0 : it->second;
+}
+
+void Surface::BumpTexWriteGen(id<MTLTexture> t)
+{
+    if (t)
+        ++TexGenMap()[(__bridge void *)t];
+}
+
+void Surface::MarkWritten()
+{
+    ++m_writeGen;
+    if (id<MTLTexture> t = Tex())
+        BumpTexWriteGen(t);
+}
+
 // a multisampled surface resolved into a single-sample texture of the same size (others: the texture itself)
+id<MTLTexture> Surface::EnsureTileResolve(bool srgb)
+{
+    id<MTLTexture> t = Tex();
+    if (!t || t.sampleCount <= 1 || m_pool != D3DPOOL_DEFAULT || GetFormat(m_format).depth)
+        return nil;
+    if (!m_tileResolve)
+        m_tileResolve = NewTexture(MTLTextureType2D, m_format, m_w, m_h, 1, 1, true, false);
+    if (!m_tileResolve)
+        return nil;
+    if (srgb && SrgbFormat(m_tileResolve.pixelFormat) != m_tileResolve.pixelFormat)
+    {
+        if (!m_tileResolveSrgb)
+            m_tileResolveSrgb = [m_tileResolve newTextureViewWithPixelFormat:SrgbFormat(m_tileResolve.pixelFormat)];
+        return m_tileResolveSrgb ? m_tileResolveSrgb : m_tileResolve;
+    }
+    return m_tileResolve;
+}
+
 id<MTLTexture> Surface::Resolved()
 {
     id<MTLTexture> t = Tex();
@@ -258,6 +315,8 @@ id<MTLTexture> Surface::Resolved()
         return t;
     if (GetFormat(m_format).depth)
         return nil;
+    if (m_tileResolve && m_tileResolveGen == m_writeGen)
+        return m_tileResolve;
     if (!m_resolved)
         m_resolved = NewTexture(MTLTextureType2D, m_format, m_w, m_h, 1, 1, true, false);
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -265,9 +324,10 @@ id<MTLTexture> Surface::Resolved()
     rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
     rp.colorAttachments[0].storeAction = MTLStoreActionStoreAndMultisampleResolve;
     rp.colorAttachments[0].resolveTexture = m_resolved;
-    id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+    bool oneShot = true;
+    id<MTLCommandBuffer> cb = DeviceBeginWork(m_dev, &oneShot);
     [[cb renderCommandEncoderWithDescriptor:rp] endEncoding];
-    [cb commit];
+    DeviceEndWork(m_dev, cb, oneShot, 0);
     return m_resolved;
 }
 
@@ -276,6 +336,7 @@ void Surface::ReadBack()
     id<MTLTexture> t = Resolved();
     if (!t || GetFormat(m_format).depth)
         return;
+    DeviceFlushWork(m_dev, false);
     const uint32_t pitch = Pitch(), rows = RowCount(m_format, m_h);
     id<MTLBuffer> buf = [g_device newBufferWithLength:(NSUInteger)pitch * rows options:MTLResourceStorageModeShared];
     id<MTLCommandBuffer> cb = [g_queue commandBuffer];
@@ -505,7 +566,7 @@ HRESULT STDMETHODCALLTYPE Volume::UnlockBox()
 {
     const uint32_t row = RowPitch(m_format, m_w), slice = row * RowCount(m_format, m_h);
     if (id<MTLTexture> t = m_parent->Tex())
-        UploadLevel(t, m_format, m_level, 0, m_w, m_h, m_d, m_cpu.data(), row, slice, nullptr);
+        UploadLevel(m_dev, t, m_format, m_level, 0, m_w, m_h, m_d, m_cpu.data(), row, slice, nullptr);
     return D3D_OK;
 }
 

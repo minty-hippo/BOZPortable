@@ -57,6 +57,24 @@ struct DrawCaches
     std::unordered_map<uint64_t, id<MTLSamplerState>> samplers;
     id<MTLTexture> dummy2D, dummyCube, dummy3D, dummyDepth;
 
+    // dirty-cached per-draw objects (only refreshed when corresponding Device::m_dirty* flags are set)
+    LayoutEntry *cachedLayout = nullptr;
+    id<MTLFunction> cachedPf = nil;
+    id<MTLTexture> cachedPsTex[16] = {};
+    bool cachedPsCompare[16] = {};
+    uint32_t cachedDepthMask = 0, cachedCompareMask = 0;
+    id<MTLRenderPipelineState> cachedPipe = nil;
+    int cachedTopo = -1;
+    id<MTLDepthStencilState> cachedDss = nil;
+    id<MTLSamplerState> cachedSamplers[20] = {};
+
+    struct ConstCache
+    {
+        uint64_t gen = 0, frame = ~0ull;
+        int count = 0;
+        Alloc a = {};
+    } vsC, psC;
+
     // what the open pass draws into
     MTLPixelFormat passColor[4] = {};
     D3DFORMAT passD3DColor[4] = {};
@@ -116,6 +134,28 @@ struct DrawCaches
     // statistics
     uint64_t skippedNoShader = 0, skippedFailed = 0;
     uint64_t drawNs = 0, passes = 0;
+    uint64_t passDraws = 0;
+    uint32_t msaaPassIdx = 0;
+    uint32_t curMsaaIdx = ~0u;
+    uint32_t lastEndedMsaaIdx = ~0u;
+    bool passFullQuad = false;
+    struct MsaaPassInfo
+    {
+        bool dense = false;
+        id<MTLTexture> predColorTex = nil;
+        UINT predColorLevel = 0, predColorSlice = 0;
+        int colorObservedFrames = 0;
+        bool colorHazard = false;
+        id<MTLTexture> predDepthTex = nil;
+        int depthObservedFrames = 0;
+        bool depthHazard = false;
+    };
+    std::vector<MsaaPassInfo> msaaPassInfo;
+    id<MTLTexture> curPredColorTex = nil;
+    id<MTLTexture> curPredDepthTex = nil;
+    id<MTLTexture> curPassResolvedDepth = nil;
+    bool curPassColorHazard = false;
+    bool curPassDepthHazard = false;
     std::atomic<uint64_t> gpuNs{ 0 };
     uint64_t statFrames = 0, statStartNs = 0;
     FILE *errLog = nullptr;
@@ -167,10 +207,74 @@ static DrawCaches *Caches(DrawCaches *&dc)
     return dc;
 }
 
+void RecordMsaaPassEnd(DrawCaches *dc, Surface *depth)
+{
+    if (!dc || dc->curMsaaIdx == ~0u)
+        return;
+    const uint32_t idx = dc->curMsaaIdx;
+    if (idx >= dc->msaaPassInfo.size())
+        dc->msaaPassInfo.resize(idx + 1);
+    auto &mi = dc->msaaPassInfo[idx];
+    mi.dense = (dc->passDraws >= 200 || (dc->passDraws <= 2 && dc->passFullQuad));
+    if (dc->curPassColorHazard)
+        mi.colorHazard = true;
+    if (dc->curPassDepthHazard)
+        mi.depthHazard = true;
+    if (dc->curPassResolvedDepth && depth)
+    {
+        depth->m_lastResolveDstTex = dc->curPassResolvedDepth;
+        depth->m_lastResolveSrcGen = depth->m_depthWriteGen;
+        depth->m_lastResolveDstGen = Surface::TexWriteGen(dc->curPassResolvedDepth);
+    }
+    dc->curPassResolvedDepth = nil;
+    dc->curPredColorTex = nil;
+    dc->curPredDepthTex = nil;
+    dc->curPassColorHazard = dc->curPassDepthHazard = false;
+    dc->lastEndedMsaaIdx = idx;
+    dc->curMsaaIdx = ~0u;
+}
+
+void RecordMsaaPredColor(DrawCaches *dc, id<MTLTexture> tex, UINT level, UINT slice)
+{
+    if (!dc || dc->lastEndedMsaaIdx == ~0u || dc->lastEndedMsaaIdx >= dc->msaaPassInfo.size())
+        return;
+    auto &mi = dc->msaaPassInfo[dc->lastEndedMsaaIdx];
+    if (mi.predColorTex == tex && mi.predColorLevel == level && mi.predColorSlice == slice)
+        ++mi.colorObservedFrames;
+    else if (!mi.predColorTex || mi.colorObservedFrames == 0)
+    {
+        mi.predColorTex = tex;
+        mi.predColorLevel = level;
+        mi.predColorSlice = slice;
+        mi.colorObservedFrames = 1;
+    }
+}
+
+void RecordMsaaPredDepth(DrawCaches *dc, id<MTLTexture> tex)
+{
+    if (!dc || dc->lastEndedMsaaIdx == ~0u || dc->lastEndedMsaaIdx >= dc->msaaPassInfo.size())
+        return;
+    auto &mi = dc->msaaPassInfo[dc->lastEndedMsaaIdx];
+    if (mi.predDepthTex == tex)
+        ++mi.depthObservedFrames;
+    else if (!mi.predDepthTex || mi.depthObservedFrames == 0)
+    {
+        mi.predDepthTex = tex;
+        mi.depthObservedFrames = 1;
+    }
+}
+
 void Device::DestroyDrawCaches()
 {
     delete m_dc;
     m_dc = nullptr;
+}
+
+void Device::ResetDirty()
+{
+    m_dirtyLayout = m_dirtyPf = m_dirtyPipe = m_dirtyDss = true;
+    m_dirtySamplers = 0xFFFFFu;
+    m_dirtyTexMask = 0xFFFFu;
 }
 
 // called with the frame's last command buffer: frees the ring slot it used when the GPU is done, and moves to the
@@ -193,6 +297,9 @@ void Device::FrameEnd(id<MTLCommandBuffer> cb)
 void Device::FrameAdvance()
 {
     DrawCaches *dc = Caches(m_dc);
+    dc->msaaPassIdx = 0;
+    dc->curMsaaIdx = ~0u;
+    dc->lastEndedMsaaIdx = ~0u;
     const uint64_t w0 = SDL_GetTicksNS();
     struct Acc
     {
@@ -353,7 +460,9 @@ id<MTLSamplerState> Device::SamplerFor(int slot, bool compare)
     DrawCaches *dc = m_dc;
     const auto &st = m_ss[slot];
     const DWORD minF = st[D3DSAMP_MINFILTER], magF = st[D3DSAMP_MAGFILTER], mipF = st[D3DSAMP_MIPFILTER];
-    const DWORD aniso = minF == D3DTEXF_ANISOTROPIC ? std::max<DWORD>(1, std::min<DWORD>(16, st[D3DSAMP_MAXANISOTROPY])) : 1;
+    const DWORD aniso = (minF == D3DTEXF_ANISOTROPIC || magF == D3DTEXF_ANISOTROPIC)
+                            ? std::max<DWORD>(1, std::min<DWORD>(16, st[D3DSAMP_MAXANISOTROPY]))
+                            : 1;
     const DWORD border = st[D3DSAMP_BORDERCOLOR];
     const int borderKind = border == 0xFFFFFFFF ? 2 : (border >> 24) == 0xFF ? 1 : 0;
     uint64_t key = (uint64_t)(st[D3DSAMP_ADDRESSU] & 7) | (uint64_t)(st[D3DSAMP_ADDRESSV] & 7) << 3 |
@@ -437,26 +546,34 @@ id<MTLDepthStencilState> Device::DepthStencilState()
 
 // ---------------------------------------------------------------------------------------------------------------------
 // render pass on the current targets
-bool Device::BeginPass(bool srgbWrite)
+bool Device::BeginPass(bool srgbWrite, bool wantDepth)
 {
     @autoreleasepool
     {
-        return BeginPassInner(srgbWrite);
+        return BeginPassInner(srgbWrite, wantDepth);
     }
 }
 
-bool Device::BeginPassInner(bool srgbWrite)
+bool Device::BeginPassInner(bool srgbWrite, bool wantDepth)
 {
     DrawCaches *dc = Caches(m_dc);
-    if (m_enc && dc->passSrgb == srgbWrite)
+    if (m_enc && dc->passSrgb == srgbWrite && (!wantDepth || dc->passDepth != MTLPixelFormatInvalid))
         return true;
     if (m_enc)
     {
+        RecordMsaaPassEnd(dc, m_depth);
         [m_enc endEncoding];
         m_enc = nil;
     }
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     NSUInteger w = 0, h = 0;
+    dc->curMsaaIdx = ~0u;
+    dc->lastEndedMsaaIdx = ~0u;
+    dc->passFullQuad = false;
+    dc->curPredColorTex = nil;
+    dc->curPredDepthTex = nil;
+    dc->curPassResolvedDepth = nil;
+    dc->curPassColorHazard = dc->curPassDepthHazard = false;
     for (int a = 0; a < 4; ++a)
     {
         dc->passColor[a] = MTLPixelFormatInvalid;
@@ -465,19 +582,72 @@ bool Device::BeginPassInner(bool srgbWrite)
         id<MTLTexture> t = s ? s->Tex() : nil;
         if (!t)
             continue;
+        s->MarkWritten();
+        const MTLPixelFormat baseFmt = t.pixelFormat;
         if (srgbWrite && SrgbFormat(t.pixelFormat) != t.pixelFormat)
-            t = [t newTextureViewWithPixelFormat:SrgbFormat(t.pixelFormat)];
+        {
+            if (!s->m_srgbView || s->m_srgbView.parentTexture != t)
+                s->m_srgbView = [t newTextureViewWithPixelFormat:SrgbFormat(t.pixelFormat)];
+            if (s->m_srgbView)
+                t = s->m_srgbView;
+        }
         rp.colorAttachments[a].texture = t;
         rp.colorAttachments[a].level = s->m_level;
         rp.colorAttachments[a].slice = s->m_slice;
         rp.colorAttachments[a].loadAction = MTLLoadActionLoad;
-        if (m_pend.color[a])
+        if (m_pend.color[a] && m_pend.colorSurf[a] == s)
         {
             rp.colorAttachments[a].loadAction = MTLLoadActionClear;
             rp.colorAttachments[a].clearColor =
                 MTLClearColorMake(m_pend.rgba[a][0], m_pend.rgba[a][1], m_pend.rgba[a][2], m_pend.rgba[a][3]);
         }
         rp.colorAttachments[a].storeAction = MTLStoreActionStore;
+        if (a == 0 && t.sampleCount > 1 && s->m_pool == D3DPOOL_DEFAULT && !GetFormat(s->m_format).depth &&
+            s->m_level == 0 && s->m_slice == 0)
+        {
+            dc->curMsaaIdx = dc->msaaPassIdx++;
+            if (dc->curMsaaIdx < dc->msaaPassInfo.size())
+            {
+                const auto &mi = dc->msaaPassInfo[dc->curMsaaIdx];
+                dc->curPredColorTex = mi.predColorTex;
+                dc->curPredDepthTex = mi.predDepthTex;
+                if (mi.dense)
+                {
+                    // Use direct predColorTex if observed hazard-free for >= 2 frames; else safe scratch m_tileResolve
+                    id<MTLTexture> direct = nil;
+                    if (!mi.colorHazard && mi.colorObservedFrames >= 2 && mi.predColorTex &&
+                        mi.predColorTex.width == t.width && mi.predColorTex.height == t.height &&
+                        mi.predColorTex.pixelFormat == baseFmt && mi.predColorTex.sampleCount == 1)
+                    {
+                        direct = mi.predColorTex;
+                    }
+                    if (direct)
+                    {
+                        id<MTLTexture> resolveView = direct;
+                        if (srgbWrite && SrgbFormat(direct.pixelFormat) != direct.pixelFormat)
+                            resolveView = [direct newTextureViewWithPixelFormat:SrgbFormat(direct.pixelFormat)];
+                        rp.colorAttachments[0].storeAction = MTLStoreActionStoreAndMultisampleResolve;
+                        rp.colorAttachments[0].resolveTexture = resolveView;
+                        rp.colorAttachments[0].resolveLevel = mi.predColorLevel;
+                        rp.colorAttachments[0].resolveSlice = mi.predColorSlice;
+                        Surface::BumpTexWriteGen(direct);
+                        s->m_lastResolveDstTex = direct;
+                        s->m_lastResolveSrcGen = s->m_writeGen;
+                        s->m_lastResolveDstGen = Surface::TexWriteGen(direct);
+                        s->m_lastResolveDstLevel = mi.predColorLevel;
+                        s->m_lastResolveDstSlice = mi.predColorSlice;
+                    }
+                    else if (id<MTLTexture> rtex = s->EnsureTileResolve(srgbWrite))
+                    {
+                        rp.colorAttachments[0].storeAction = MTLStoreActionStoreAndMultisampleResolve;
+                        rp.colorAttachments[0].resolveTexture = rtex;
+                        rp.colorAttachments[0].resolveLevel = 0;
+                        rp.colorAttachments[0].resolveSlice = 0;
+                        s->m_tileResolveGen = s->m_writeGen;
+                    }
+                }
+            }
+        }
         dc->passColor[a] = t.pixelFormat;
         dc->passD3DColor[a] = s->m_format;
         const NSUInteger lw = std::max<NSUInteger>(1, t.width >> s->m_level), lh = std::max<NSUInteger>(1, t.height >> s->m_level);
@@ -486,18 +656,36 @@ bool Device::BeginPassInner(bool srgbWrite)
     }
     dc->passDepth = MTLPixelFormatInvalid;
     dc->passStencil = false;
-    if (m_depth && m_depth->Tex())
+    if (wantDepth && m_depth && m_depth->Tex())
     {
+        m_depth->MarkWritten();
         id<MTLTexture> t = m_depth->Tex();
+        const bool matchDepth = m_pend.depthSurf == m_depth;
+        if (m_pend.depth && matchDepth)
+            ++m_depth->m_depthWriteGen;
         rp.depthAttachment.texture = t;
-        rp.depthAttachment.loadAction = m_pend.depth ? MTLLoadActionClear : MTLLoadActionLoad;
+        rp.depthAttachment.loadAction = (m_pend.depth && matchDepth) ? MTLLoadActionClear : MTLLoadActionLoad;
         rp.depthAttachment.clearDepth = m_pend.z;
         rp.depthAttachment.storeAction = MTLStoreActionStore;
+        if (t.sampleCount > 1 && dc->curMsaaIdx < dc->msaaPassInfo.size())
+        {
+            const auto &mi = dc->msaaPassInfo[dc->curMsaaIdx];
+            if (mi.dense && !mi.depthHazard && mi.depthObservedFrames >= 2 && mi.predDepthTex &&
+                mi.predDepthTex.width == t.width && mi.predDepthTex.height == t.height &&
+                mi.predDepthTex.pixelFormat == t.pixelFormat && mi.predDepthTex.sampleCount == 1)
+            {
+                rp.depthAttachment.storeAction = MTLStoreActionStoreAndMultisampleResolve;
+                rp.depthAttachment.resolveTexture = mi.predDepthTex;
+                rp.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
+                Surface::BumpTexWriteGen(mi.predDepthTex);
+                dc->curPassResolvedDepth = mi.predDepthTex;
+            }
+        }
         dc->passDepth = t.pixelFormat;
         if (t.pixelFormat == MTLPixelFormatDepth32Float_Stencil8)
         {
             rp.stencilAttachment.texture = t;
-            rp.stencilAttachment.loadAction = m_pend.stencil ? MTLLoadActionClear : MTLLoadActionLoad;
+            rp.stencilAttachment.loadAction = (m_pend.stencil && matchDepth) ? MTLLoadActionClear : MTLLoadActionLoad;
             rp.stencilAttachment.clearStencil = m_pend.s;
             rp.stencilAttachment.storeAction = MTLStoreActionStore;
             dc->passStencil = true;
@@ -509,7 +697,23 @@ bool Device::BeginPassInner(bool srgbWrite)
         return false;
     if (dc->passColor[0] == MTLPixelFormatInvalid && dc->passDepth == MTLPixelFormatInvalid)
         return false;
-    m_pend = PendingClears(); // the pass's load actions did them
+    // consume only the pending clears whose attachments were actually opened in this pass
+    for (int a = 0; a < 4; ++a)
+        if (rp.colorAttachments[a].texture && m_pend.color[a] && m_pend.colorSurf[a] == m_rt[a])
+        {
+            m_pend.color[a] = false;
+            if (m_pend.colorSurf[a])
+                m_pend.colorSurf[a]->Release();
+            m_pend.colorSurf[a] = nullptr;
+        }
+    if (rp.depthAttachment.texture && m_pend.depthSurf == m_depth)
+    {
+        m_pend.depth = m_pend.stencil = false;
+        if (m_pend.depthSurf)
+            m_pend.depthSurf->Release();
+        m_pend.depthSurf = nullptr;
+    }
+    m_pend.RecomputeAny();
     rp.renderTargetWidth = w;
     rp.renderTargetHeight = h;
     dc->passW = w;
@@ -524,7 +728,9 @@ bool Device::BeginPassInner(bool srgbWrite)
     m_enc = [CurrentCommands() renderCommandEncoderWithDescriptor:rp];
     [m_enc setFrontFacingWinding:MTLWindingClockwise];
     ++dc->passes;
+    dc->passDraws = 0;
     dc->ResetBound();
+    m_dirtyPipe = m_dirtyDss = true;
     return m_enc != nil;
 }
 
@@ -720,6 +926,22 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
 {
     if (!primCount)
         return D3D_OK;
+    // AMD RESZ depth resolve trigger (R_ResolveIntZ_PC in rb_backend.cpp): resolve m_depth into bound INTZ texture
+    if (upVerts && type == D3DPT_POINTLIST && primCount == 1)
+    {
+        if (m_rs[D3DRS_POINTSIZE] == 0x7FA05000u || m_rs[D3DRS_POINTSIZE] == 0x7FA00000u)
+        {
+            IDirect3DBaseTexture9 *tex0 = m_tex[0];
+            if (tex0 && tex0->GetType() == D3DRTYPE_TEXTURE)
+            {
+                Texture *t = static_cast<Texture *>(static_cast<IDirect3DTexture9 *>(tex0));
+                ResolveDepth(m_depth, t->Tex());
+            }
+            return D3D_OK;
+        }
+        if (m_rs[D3DRS_POINTSIZE] == 0u)
+            return D3D_OK; // arming dummy draw right before RESZ
+    }
     DrawCaches *dc = Caches(m_dc);
     const uint64_t t0 = SDL_GetTicksNS();
     struct Timer
@@ -729,9 +951,6 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         ~Timer() { dc->drawNs += SDL_GetTicksNS() - t0; }
     } timer{ dc, t0 };
 
-    for (auto &s : m_streams)
-        if (s.vb)
-            ((VertexBuffer *)s.vb)->m_b.m_usedSinceDiscard = true;
     if (indexed && m_ib && !upIndices)
         ((IndexBuffer *)m_ib)->m_b.m_usedSinceDiscard = true;
     ++m_drawsThisFrame;
@@ -750,51 +969,84 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         ++dc->skippedFailed;
         return D3D_OK;
     }
-    LayoutEntry *le = Layout(vs, vi, upVerts != nullptr, upStride);
+    LayoutEntry *le;
+    if (upVerts)
+        le = Layout(vs, vi, true, upStride);
+    else
+    {
+        if (m_dirtyLayout || !dc->cachedLayout)
+        {
+            dc->cachedLayout = Layout(vs, vi, false, 0);
+            m_dirtyLayout = false;
+            m_dirtyPipe = true;
+        }
+        le = dc->cachedLayout;
+    }
     if (!le->vf)
     {
         ++dc->skippedFailed;
         return D3D_OK;
     }
+    if (!upVerts)
+        for (uint32_t sm = le->streamsUsed; sm; sm &= sm - 1)
+        {
+            const int st = __builtin_ctz(sm);
+            if (m_streams[st].vb)
+                ((VertexBuffer *)m_streams[st].vb)->m_b.m_usedSinceDiscard = true;
+        }
     const bool instanced = (m_streams[0].freq & D3DSTREAMSOURCE_INDEXEDDATA) != 0;
     const UINT instances = instanced ? std::max<UINT>(1, m_streams[0].freq & 0x3FFFFF) : 1;
 
-    // pixel shader variant: depth textures bound to its samplers
-    id<MTLTexture> psTex[16];
-    bool psCompare[16] = {};
-    uint32_t depthMask = 0, compareMask = 0;
-    for (int k = 0; k < 16; ++k)
+    // pixel shader variant & textures: only resolve dirty sampler slots used by ps
+    const uint32_t texToUpdate = (m_dirtyPf || !dc->cachedPf) ? pi.samplersUsed : (m_dirtyTexMask & pi.samplersUsed);
+    if (texToUpdate)
     {
-        psTex[k] = nil;
-        if (!(pi.samplersUsed & (1u << k)))
-            continue;
-        D3DFORMAT fmt;
-        id<MTLTexture> t = TextureOf(m_tex[k], m_ss[k][D3DSAMP_SRGBTEXTURE] != 0, &fmt);
-        const int want = pi.samplerType[k];
-        if (t)
+        const uint32_t oldCmp = dc->cachedCompareMask;
+        const uint32_t oldDepth = dc->cachedDepthMask;
+        uint32_t depthMask = m_dirtyPf ? 0u : (oldDepth & ~texToUpdate);
+        uint32_t compareMask = m_dirtyPf ? 0u : (oldCmp & ~texToUpdate);
+        for (uint32_t m = texToUpdate; m; m &= m - 1)
         {
-            const MTLTextureType tt = t.textureType;
-            if (((want == 3) != (tt == MTLTextureTypeCube)) || ((want == 4) != (tt == MTLTextureType3D)))
-                t = nil;
-        }
-        if (t && want == 2 && GetFormat(fmt).depth)
-        {
-            depthMask |= 1u << k;
-            if (IsShadowFormat(fmt))
+            const int k = __builtin_ctz(m);
+            D3DFORMAT fmt;
+            id<MTLTexture> t = TextureOf(m_tex[k], m_ss[k][D3DSAMP_SRGBTEXTURE] != 0, &fmt);
+            const int want = pi.samplerType[k];
+            if (t)
             {
-                compareMask |= 1u << k;
-                psCompare[k] = true;
+                const MTLTextureType tt = t.textureType;
+                if (((want == 3) != (tt == MTLTextureTypeCube)) || ((want == 4) != (tt == MTLTextureType3D)))
+                    t = nil;
             }
+            bool isCmp = false;
+            if (t && want == 2 && GetFormat(fmt).depth)
+            {
+                depthMask |= 1u << k;
+                if (IsShadowFormat(fmt))
+                {
+                    compareMask |= 1u << k;
+                    isCmp = true;
+                }
+            }
+            dc->cachedPsCompare[k] = isCmp;
+            dc->cachedPsTex[k] = t;
         }
-        psTex[k] = t;
+        m_dirtyTexMask &= ~pi.samplersUsed;
+        dc->cachedDepthMask = depthMask;
+        dc->cachedCompareMask = compareMask;
+        if (oldCmp != compareMask)
+            m_dirtySamplers |= oldCmp ^ compareMask;
+        if (depthMask != oldDepth || compareMask != oldCmp)
+            m_dirtyPf = true;
     }
-    const bool srgbWrite = m_rs[D3DRS_SRGBWRITEENABLE] != 0;
-    const uint64_t pfKey = Mix(Mix(Mix(Mix(ps.m_hash, vs.m_hash), depthMask), compareMask), srgbWrite);
-    id<MTLFunction> pf;
+    if (m_dirtyPf || !dc->cachedPf)
     {
+        const uint32_t depthMask = dc->cachedDepthMask & pi.samplersUsed;
+        const uint32_t compareMask = dc->cachedCompareMask & pi.samplersUsed;
+        const bool alphaTest = m_rs[D3DRS_ALPHATESTENABLE] != 0 && m_rs[D3DRS_ALPHAFUNC] != D3DCMP_ALWAYS;
+        const uint64_t pfKey = Mix(Mix(Mix(Mix(ps.m_hash, vs.m_hash), depthMask), compareMask), alphaTest);
         auto it = dc->pixelFns.find(pfKey);
         if (it != dc->pixelFns.end())
-            pf = it->second;
+            dc->cachedPf = it->second;
         else
         {
             @autoreleasepool
@@ -803,52 +1055,71 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                 pv.provided = vi.varyings;
                 pv.depthSamplers = depthMask;
                 pv.compareSamplers = compareMask;
-                pv.srgbWrite = srgbWrite;
+                pv.srgbWrite = false;
+                pv.alphaTest = alphaTest;
                 std::string psKey;
                 for (const Semantic &sm : pv.provided)
                     psKey += std::to_string(sm.usage) + "_" + std::to_string(sm.index) + ",";
-                psKey += "|" + std::to_string(depthMask) + "|" + std::to_string(compareMask) + (srgbWrite ? "|s" : "");
-                pf = CompileVariant(dc, ps, psKey, true, nullptr, &pv);
+                psKey += "|" + std::to_string(depthMask) + "|" + std::to_string(compareMask) + (alphaTest ? "|at" : "");
+                dc->cachedPf = CompileVariant(dc, ps, psKey, true, nullptr, &pv);
             }
-            dc->pixelFns[pfKey] = pf;
+            dc->pixelFns[pfKey] = dc->cachedPf;
         }
+        m_dirtyPf = false;
+        m_dirtyPipe = true;
     }
+    id<MTLFunction> pf = dc->cachedPf;
     if (!pf)
     {
         ++dc->skippedFailed;
         return D3D_OK;
     }
 
-    // the pass, then the pipeline for its formats
-    if (!BeginPass(false)) // sRGB writes are done in the pixel shader: no pass break when the state flips
+    // the pass (hardware _sRGB texture view handles sRGB writes after linear-space blending)
+    bool srgbPass = m_rs[D3DRS_SRGBWRITEENABLE] != 0;
+    if (srgbPass && m_rt[0] && m_rt[0]->Tex())
+        srgbPass = SrgbFormat(m_rt[0]->Tex().pixelFormat) != m_rt[0]->Tex().pixelFormat;
+    else
+        srgbPass = false;
+    const bool wantDepth =
+        m_depth && m_depth->Tex() &&
+        (m_rs[D3DRS_ZENABLE] != D3DZB_FALSE || m_rs[D3DRS_STENCILENABLE] != 0 ||
+         ((m_pend.depth || m_pend.stencil) && m_pend.depthSurf == m_depth) || !m_rt[0] || !m_rt[0]->Tex());
+    if (!BeginPass(srgbPass, wantDepth))
         return D3D_OK;
+
     const bool blend = m_rs[D3DRS_ALPHABLENDENABLE] != 0;
-    DWORD srcB = m_rs[D3DRS_SRCBLEND], dstB = m_rs[D3DRS_DESTBLEND];
-    if (srcB == D3DBLEND_BOTHSRCALPHA)
-        srcB = D3DBLEND_SRCALPHA, dstB = D3DBLEND_INVSRCALPHA;
-    else if (srcB == D3DBLEND_BOTHINVSRCALPHA)
-        srcB = D3DBLEND_INVSRCALPHA, dstB = D3DBLEND_SRCALPHA;
-    const bool sepAlpha = m_rs[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
-    const DWORD srcA = sepAlpha ? m_rs[D3DRS_SRCBLENDALPHA] : srcB, dstA = sepAlpha ? m_rs[D3DRS_DESTBLENDALPHA] : dstB;
-    const DWORD opC = m_rs[D3DRS_BLENDOP], opA = sepAlpha ? m_rs[D3DRS_BLENDOPALPHA] : opC;
-    DWORD wm[4];
-    for (int a = 0; a < 4; ++a)
-    {
-        wm[a] = m_rs[a == 0 ? D3DRS_COLORWRITEENABLE : D3DRS_COLORWRITEENABLE1 + a - 1] & 0xF;
-        if (dc->passD3DColor[a] == D3DFMT_X8R8G8B8 || dc->passD3DColor[a] == D3DFMT_X8B8G8R8)
-            wm[a] &= 7; // no alpha in the format: D3D9 keeps it at 1 (the clear writes 1)
-    }
     const int topo = type == D3DPT_POINTLIST ? 0 : (type == D3DPT_LINELIST || type == D3DPT_LINESTRIP) ? 1 : 2;
-    uint64_t pk = Mix(Mix((uint64_t)(uintptr_t)(__bridge void *)le->vf, (uint64_t)(uintptr_t)(__bridge void *)pf), le->hash);
-    pk = Mix(pk, (uint64_t)dc->passColor[0] | (uint64_t)dc->passColor[1] << 16 | (uint64_t)dc->passColor[2] << 32 |
-                     (uint64_t)dc->passColor[3] << 48);
-    pk = Mix(pk, (uint64_t)dc->passDepth | (uint64_t)dc->passSamples << 16 | (uint64_t)topo << 24 | (uint64_t)blend << 28);
-    if (blend)
-        pk = Mix(pk, (uint64_t)srcB | (uint64_t)dstB << 5 | (uint64_t)srcA << 10 | (uint64_t)dstA << 15 | (uint64_t)opC << 20 |
-                         (uint64_t)opA << 24);
-    pk = Mix(pk, wm[0] | wm[1] << 4 | wm[2] << 8 | wm[3] << 12);
     id<MTLRenderPipelineState> pipe;
+    if (!m_dirtyPipe && !upVerts && dc->cachedPipe && dc->cachedTopo == topo)
+        pipe = dc->cachedPipe;
+    else
     {
+        DWORD srcB = m_rs[D3DRS_SRCBLEND], dstB = m_rs[D3DRS_DESTBLEND];
+        if (srcB == D3DBLEND_BOTHSRCALPHA)
+            srcB = D3DBLEND_SRCALPHA, dstB = D3DBLEND_INVSRCALPHA;
+        else if (srcB == D3DBLEND_BOTHINVSRCALPHA)
+            srcB = D3DBLEND_INVSRCALPHA, dstB = D3DBLEND_SRCALPHA;
+        const bool sepAlpha = m_rs[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
+        const DWORD srcA = sepAlpha ? m_rs[D3DRS_SRCBLENDALPHA] : srcB, dstA = sepAlpha ? m_rs[D3DRS_DESTBLENDALPHA] : dstB;
+        const DWORD opC = m_rs[D3DRS_BLENDOP], opA = sepAlpha ? m_rs[D3DRS_BLENDOPALPHA] : opC;
+        DWORD wm[4];
+        for (int a = 0; a < 4; ++a)
+        {
+            wm[a] = m_rs[a == 0 ? D3DRS_COLORWRITEENABLE : D3DRS_COLORWRITEENABLE1 + a - 1] & 0xF;
+            if (dc->passD3DColor[a] == D3DFMT_X8R8G8B8 || dc->passD3DColor[a] == D3DFMT_X8B8G8R8)
+                wm[a] &= 7; // no alpha in the format: D3D9 keeps it at 1 (the clear writes 1)
+        }
+        const bool atoc = dc->passSamples > 1 && m_rs[D3DRS_ADAPTIVETESS_Y] != 0;
+        uint64_t pk = Mix(Mix((uint64_t)(uintptr_t)(__bridge void *)le->vf, (uint64_t)(uintptr_t)(__bridge void *)pf), le->hash);
+        pk = Mix(pk, (uint64_t)dc->passColor[0] | (uint64_t)dc->passColor[1] << 16 | (uint64_t)dc->passColor[2] << 32 |
+                         (uint64_t)dc->passColor[3] << 48);
+        pk = Mix(pk, (uint64_t)dc->passDepth | (uint64_t)dc->passSamples << 16 | (uint64_t)topo << 24 |
+                         (uint64_t)blend << 28 | (uint64_t)atoc << 29);
+        if (blend)
+            pk = Mix(pk, (uint64_t)srcB | (uint64_t)dstB << 5 | (uint64_t)srcA << 10 | (uint64_t)dstA << 15 |
+                             (uint64_t)opC << 20 | (uint64_t)opA << 24);
+        pk = Mix(pk, wm[0] | wm[1] << 4 | wm[2] << 8 | wm[3] << 12);
         auto pit = dc->pipelines.find(pk);
         if (pit != dc->pipelines.end())
             pipe = pit->second;
@@ -861,6 +1132,7 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                 pd.fragmentFunction = pf;
                 pd.vertexDescriptor = le->vd;
                 pd.rasterSampleCount = dc->passSamples;
+                pd.alphaToCoverageEnabled = atoc ? YES : NO;
                 for (int a = 0; a < 4; ++a)
                 {
                     if (dc->passColor[a] == MTLPixelFormatInvalid)
@@ -908,6 +1180,12 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                 dc->pipelines[pk] = pipe;
             }
         }
+        if (!upVerts)
+        {
+            dc->cachedPipe = pipe;
+            dc->cachedTopo = topo;
+            m_dirtyPipe = false;
+        }
     }
     if (!pipe)
     {
@@ -929,7 +1207,12 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         [e setRenderPipelineState:pipe];
         b.pipe = pipe;
     }
-    id<MTLDepthStencilState> dss = DepthStencilState();
+    if (m_dirtyDss || !dc->cachedDss)
+    {
+        dc->cachedDss = DepthStencilState();
+        m_dirtyDss = false;
+    }
+    id<MTLDepthStencilState> dss = dc->cachedDss;
     if (b.dss != dss)
     {
         [e setDepthStencilState:dss];
@@ -998,7 +1281,14 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             b.sc = sc;
             [e setScissorRect:sc];
         }
+        if (dc->curMsaaIdx != ~0u && primCount == 2 && m_rs[D3DRS_ZENABLE] == D3DZB_FALSE && sw >= dc->passW &&
+            sh >= dc->passH)
+            dc->passFullQuad = true;
     }
+
+    if (m_depth && dc->passDepth != MTLPixelFormatInvalid && m_rs[D3DRS_ZENABLE] != D3DZB_FALSE &&
+        m_rs[D3DRS_ZWRITEENABLE] != 0)
+        ++m_depth->m_depthWriteGen;
 
     // constants: uploaded when they changed since the last upload this frame (generation counters)
     {
@@ -1015,15 +1305,9 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             [e setFragmentBytes:&du length:sizeof(du) atIndex:kBufDriver];
         }
     }
-    struct ConstCache
-    {
-        uint64_t gen = 0, frame = ~0ull;
-        int count = 0;
-        Alloc a = {};
-    };
-    static ConstCache s_vsC, s_psC;
     auto bindConsts = [&](const ShaderInfo &si, const float (*f)[4], const int (*iv)[4], const WINBOOL_ *bv, bool vertex,
-                          uint64_t gen, uint64_t ibGen, ConstCache &cc, uint64_t &boundGen, int &boundCount, uint64_t &boundIb) {
+                          uint64_t gen, uint64_t ibGen, DrawCaches::ConstCache &cc, uint64_t &boundGen, int &boundCount,
+                          uint64_t &boundIb) {
         if (si.maxConstF >= 0)
         {
             const int count = si.maxConstF + 1;
@@ -1060,26 +1344,36 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             boundIb = ibGen;
         }
     };
-    bindConsts(vi, m_vsF, m_vsI, m_vsB, true, m_vsFGen, m_vsIBGen, s_vsC, b.vsConstGen, b.vsConstCount, b.vsIbGen);
-    bindConsts(pi, m_psF, m_psI, m_psB, false, m_psFGen, m_psIBGen, s_psC, b.psConstGen, b.psConstCount, b.psIbGen);
+    bindConsts(vi, m_vsF, m_vsI, m_vsB, true, m_vsFGen, m_vsIBGen, dc->vsC, b.vsConstGen, b.vsConstCount, b.vsIbGen);
+    bindConsts(pi, m_psF, m_psI, m_psB, false, m_psFGen, m_psIBGen, dc->psC, b.psConstGen, b.psConstCount, b.psIbGen);
 
     // textures and samplers
-    for (int k = 0; k < 16; ++k)
+    for (uint32_t m = pi.samplersUsed; m; m &= m - 1)
     {
-        if (!(pi.samplersUsed & (1u << k)))
-            continue;
-        id<MTLTexture> t = psTex[k];
+        const int k = __builtin_ctz(m);
+        id<MTLTexture> t = dc->cachedPsTex[k];
         if (!t)
-            t = (depthMask & (1u << k)) ? dc->dummyDepth
-                : pi.samplerType[k] == 3 ? dc->dummyCube
-                : pi.samplerType[k] == 4 ? dc->dummy3D
-                                         : dc->dummy2D;
+            t = (dc->cachedDepthMask & (1u << k)) ? dc->dummyDepth
+                : pi.samplerType[k] == 3          ? dc->dummyCube
+                : pi.samplerType[k] == 4          ? dc->dummy3D
+                                                  : dc->dummy2D;
         if (b.ftex[k] != t)
         {
             [e setFragmentTexture:t atIndex:k];
             b.ftex[k] = t;
+            if (dc->curPredColorTex &&
+                (t == dc->curPredColorTex ||
+                 (t.pixelFormat != dc->curPredColorTex.pixelFormat && t.parentTexture == dc->curPredColorTex)))
+                dc->curPassColorHazard = true;
+            if (dc->curPredDepthTex && t == dc->curPredDepthTex)
+                dc->curPassDepthHazard = true;
         }
-        id<MTLSamplerState> sm = SamplerFor(k, psCompare[k]);
+        if ((m_dirtySamplers & (1u << k)) || !dc->cachedSamplers[k])
+        {
+            dc->cachedSamplers[k] = SamplerFor(k, dc->cachedPsCompare[k]);
+            m_dirtySamplers &= ~(1u << k);
+        }
+        id<MTLSamplerState> sm = dc->cachedSamplers[k];
         if (b.fsmp[k] != sm)
         {
             [e setFragmentSamplerState:sm atIndex:k];
@@ -1102,8 +1396,19 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         {
             [e setVertexTexture:t atIndex:k];
             b.vtex[k] = t;
+            if (dc->curPredColorTex &&
+                (t == dc->curPredColorTex ||
+                 (t.pixelFormat != dc->curPredColorTex.pixelFormat && t.parentTexture == dc->curPredColorTex)))
+                dc->curPassColorHazard = true;
+            if (dc->curPredDepthTex && t == dc->curPredDepthTex)
+                dc->curPassDepthHazard = true;
         }
-        id<MTLSamplerState> sm = SamplerFor(16 + k, false);
+        if ((m_dirtySamplers & (1u << (16 + k))) || !dc->cachedSamplers[16 + k])
+        {
+            dc->cachedSamplers[16 + k] = SamplerFor(16 + k, false);
+            m_dirtySamplers &= ~(1u << (16 + k));
+        }
+        id<MTLSamplerState> sm = dc->cachedSamplers[16 + k];
         if (b.vsmp[k] != sm)
         {
             [e setVertexSamplerState:sm atIndex:k];
@@ -1123,10 +1428,9 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         b.vb[0] = nil;
     }
     else
-        for (int st = 0; st < 16; ++st)
+        for (uint32_t m = le->streamsUsed; m; m &= m - 1)
         {
-            if (!(le->streamsUsed & (1u << st)))
-                continue;
+            const int st = __builtin_ctz(m);
             if (m_streams[st].vb)
             {
                 id<MTLBuffer> vbuf = static_cast<VertexBuffer *>(m_streams[st].vb)->m_b.m_buf;
@@ -1185,6 +1489,7 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         }
         else
             [e drawPrimitives:mpt vertexStart:upVerts ? 0 : startVertex vertexCount:vertCount instanceCount:instances];
+        ++dc->passDraws;
         return D3D_OK;
     }
 
@@ -1227,8 +1532,11 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                    instanceCount:instances
                       baseVertex:baseVertex
                     baseInstance:0];
+        ++dc->passDraws;
         return D3D_OK;
     }
+    ++dc->passDraws;
+
     if (srcIdx)
     {
         Alloc a = dc->Get((size_t)vertCount * isz, 16);
@@ -1270,13 +1578,13 @@ void Device::FrameStats()
         return;
     const double secs = (now - dc->statStartNs) / 1e9;
     const double nf = (double)dc->statFrames;
-    Log("%.1f fps; per frame: %.2f ms CPU in draws, %.1f passes, %.1f read-backs (%.2f ms), waits: %.2f ms GPU frames, "
+    Log("%.1f fps; per frame: %.2f ms CPU in draws, %.2f ms GPU, %.1f passes, %.1f read-backs (%.2f ms), waits: %.2f ms GPU frames, "
         "%.2f ms drawable; %.1f uploads, %.1f buffer allocations; %zu pipelines; frame %.2f ms: encode %.2f, end pass %.2f, "
         "present %.2f",
-        nf / secs, dc->drawNs / 1e6 / nf, dc->passes / nf, g_readbacks.load() / nf, g_waitReadbackNs.load() / 1e6 / nf,
-        g_waitFrameNs.load() / 1e6 / nf, g_waitDrawableNs.load() / 1e6 / nf, g_uploads.load() / nf, g_bufferAllocs.load() / nf,
-        dc->pipelines.size(), g_frameIntervalNs.load() / 1e6 / nf, g_encodeNs.load() / 1e6 / nf, g_endPassNs.load() / 1e6 / nf,
-        g_presentNs.load() / 1e6 / nf);
+        nf / secs, dc->drawNs / 1e6 / nf, dc->gpuNs.load() / 1e6 / nf, dc->passes / nf, g_readbacks.load() / nf,
+        g_waitReadbackNs.load() / 1e6 / nf, g_waitFrameNs.load() / 1e6 / nf, g_waitDrawableNs.load() / 1e6 / nf,
+        g_uploads.load() / nf, g_bufferAllocs.load() / nf, dc->pipelines.size(), g_frameIntervalNs.load() / 1e6 / nf,
+        g_encodeNs.load() / 1e6 / nf, g_endPassNs.load() / 1e6 / nf, g_presentNs.load() / 1e6 / nf);
     g_frameIntervalNs = g_encodeNs = g_endPassNs = g_presentNs = 0;
     g_uploads = 0;
     g_bufferAllocs = 0;

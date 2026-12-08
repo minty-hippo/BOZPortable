@@ -49,6 +49,11 @@ extern std::atomic<uint64_t> g_endPassNs, g_presentNs, g_encodeNs, g_frameInterv
 // frame being recorded / last frame the GPU finished (dynamic buffer reuse)
 extern std::atomic<uint64_t> g_frameIndex, g_completedFrame;
 
+// command buffer helpers routed through Device so frame work stays in one command buffer
+id<MTLCommandBuffer> DeviceBeginWork(IDirect3DDevice9 *dev, bool *oneShot);
+void DeviceEndWork(IDirect3DDevice9 *dev, id<MTLCommandBuffer> cb, bool oneShot, size_t stagedBytes);
+void DeviceFlushWork(IDirect3DDevice9 *dev, bool wait);
+
 // a COM object: reference counted, deleted at zero
 template <class Iface> class Unknown : public Iface
 {

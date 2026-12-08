@@ -14,8 +14,8 @@ namespace bo1mtl
 uint32_t SampleCount(D3DMULTISAMPLE_TYPE ms); // what Metal supports for a D3D9 multisample type (1 = none)
 id<MTLTexture> NewTexture(MTLTextureType type, D3DFORMAT format, uint32_t w, uint32_t h, uint32_t d, uint32_t levels,
                           bool renderTarget, bool depth, uint32_t samples = 1);
-void UploadLevel(id<MTLTexture> tex, D3DFORMAT format, uint32_t level, uint32_t slice, uint32_t w, uint32_t h, uint32_t d,
-                 const void *data, uint32_t rowPitch, uint32_t slicePitch, const RECT *dirty);
+void UploadLevel(IDirect3DDevice9 *dev, id<MTLTexture> tex, D3DFORMAT format, uint32_t level, uint32_t slice, uint32_t w,
+                 uint32_t h, uint32_t d, const void *data, uint32_t rowPitch, uint32_t slicePitch, const RECT *dirty);
 
 MTLPixelFormat SrgbFormat(MTLPixelFormat f);
 
@@ -66,11 +66,12 @@ template <class Iface, D3DRESOURCETYPE kType> class BaseTexture : public Resourc
     {
         if (!m_tex || m_tex.mipmapLevelCount < 2)
             return;
-        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        bool oneShot = true;
+        id<MTLCommandBuffer> cb = DeviceBeginWork(this->DeviceOf(), &oneShot);
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
         [blit generateMipmapsForTexture:m_tex];
         [blit endEncoding];
-        [cb commit];
+        DeviceEndWork(this->DeviceOf(), cb, oneShot, 0);
     }
     id<MTLTexture> Tex() const { return m_tex; }
     // the texture as sRGB (D3DSAMP_SRGBTEXTURE), when the format has an sRGB twin
@@ -116,7 +117,21 @@ class Surface : public Resource<IDirect3DSurface9, D3DRTYPE_SURFACE>
     id<MTLTexture> Tex();     // the texture this surface lives in (its own, or its parent's)
     id<MTLTexture> CubeTex(); // a cube face's texture
     id<MTLTexture> Resolved(); // single-sample contents (resolves a multisampled surface)
+    id<MTLTexture> EnsureTileResolve(bool srgb);
+    void MarkWritten();
     id<MTLTexture> m_resolved = nil;
+    id<MTLTexture> m_srgbView = nil;
+    id<MTLTexture> m_tileResolve = nil;
+    id<MTLTexture> m_tileResolveSrgb = nil;
+    id<MTLTexture> m_lastResolveDstTex = nil;
+    uint64_t m_writeGen = 0;
+    uint64_t m_depthWriteGen = 0;
+    uint64_t m_tileResolveGen = ~0ull;
+    uint64_t m_lastResolveSrcGen = ~0ull;
+    uint64_t m_lastResolveDstGen = ~0ull;
+    UINT m_lastResolveDstLevel = 0, m_lastResolveDstSlice = 0;
+    static uint64_t TexWriteGen(id<MTLTexture> t);
+    static void BumpTexWriteGen(id<MTLTexture> t);
     void EnsureOwnTexture(bool renderTarget, bool depth);
     void ReadBack();
     uint32_t Pitch() const;

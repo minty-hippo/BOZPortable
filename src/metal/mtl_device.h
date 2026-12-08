@@ -138,6 +138,9 @@ class Device final : public IDirect3DDevice9
     HRESULT STDMETHODCALLTYPE CreateQuery(D3DQUERYTYPE Type, IDirect3DQuery9** ppQuery) override;
 
     D3DPRESENT_PARAMETERS m_pp;
+    void CommitCommands(bool wait = false);
+    id<MTLCommandBuffer> BeginWork(bool *oneShot);
+    void EndWork(id<MTLCommandBuffer> cb, bool oneShot, size_t stagedBytes);
 
   private:
     friend class SwapChain;
@@ -147,6 +150,11 @@ class Device final : public IDirect3DDevice9
     // rendering (mtl_render.mm)
     void EndPass(bool flushClears = true);
     void FlushPendingClears();
+    void ResolveDepth(Surface *src, id<MTLTexture> dst);
+    bool ComputeResolve(id<MTLTexture> src, id<MTLTexture> dst);
+    void FlushPendingColorClear(DWORD index);
+    void FlushPendingDepthClear();
+    bool HasPendingWork() const { return m_cmd != nil || m_enc != nil || m_pend.any; }
     // full-target clears wait to become the load action of the next pass on those targets (on Apple's tile-based
     // GPUs a separate clear pass costs a full store + reload of every target)
     struct PendingClears
@@ -154,10 +162,17 @@ class Device final : public IDirect3DDevice9
         bool any = false;
         bool color[4] = {};
         float rgba[4][4] = {};
+        Surface *colorSurf[4] = {};
         bool depth = false, stencil = false;
         float z = 1.0f;
         uint32_t s = 0;
+        Surface *depthSurf = nullptr;
+        void RecomputeAny()
+        {
+            any = depth || stencil || color[0] || color[1] || color[2] || color[3];
+        }
     } m_pend;
+    void CopySurface(Surface *src, const RECT *sr, Surface *dst, const POINT *dp);
     void ClearTargets(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil);
     void ClearSurface(Surface *s, const RECT *r, D3DCOLOR color);
     void BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &dr, bool linear);
@@ -166,8 +181,9 @@ class Device final : public IDirect3DDevice9
     id<MTLCommandBuffer> CurrentCommands();
 
     // draws (mtl_draw.mm)
-    bool BeginPass(bool srgbWrite);
-    bool BeginPassInner(bool srgbWrite);
+    void ResetDirty();
+    bool BeginPass(bool srgbWrite, bool wantDepth = true);
+    bool BeginPassInner(bool srgbWrite, bool wantDepth = true);
     LayoutEntry *Layout(Shader &vs, const ShaderInfo &vi, bool up, UINT upStride);
     void FrameStats();
     void TrackGpu(id<MTLCommandBuffer> cb);
@@ -214,6 +230,15 @@ class Device final : public IDirect3DDevice9
     // the open command buffer and pass
     id<MTLCommandBuffer> m_cmd = nil;
     id<MTLRenderCommandEncoder> m_enc = nil;
+    size_t m_pendingUploadBytes = 0;
     uint64_t m_drawsThisFrame = 0, m_clearsThisFrame = 0;
+
+    // per-draw state dirty flags (cleared as cached objects are validated in Draw)
+    bool m_dirtyLayout = true;
+    bool m_dirtyPf = true;
+    bool m_dirtyPipe = true;
+    bool m_dirtyDss = true;
+    uint32_t m_dirtySamplers = 0xFFFFFu;
+    uint32_t m_dirtyTexMask = 0xFFFFu;
 };
 } // namespace bo1mtl

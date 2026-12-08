@@ -552,8 +552,9 @@ class Translator
         s += "    float4 oDepth = float4(in_depth_default);\n";
         if (!Body(s))
             return false;
-        // alpha test (D3DRS_ALPHATESTENABLE), then the outputs
-        s += "    if (du.alphaFunc != 8 && !AlphaPass(du.alphaFunc, oC0.w, du.alphaRef)) discard_fragment();\n";
+        // alpha test (D3DRS_ALPHATESTENABLE): only emitted when enabled so opaque shaders keep Apple TBDR HSR/early-Z
+        if (v.alphaTest)
+            s += "    if (du.alphaFunc != 8 && !AlphaPass(du.alphaFunc, oC0.w, du.alphaRef)) discard_fragment();\n";
         if (v.srgbWrite)
             for (int k = 0; k < 4; ++k)
                 s += Fmt("    oC%d.xyz = d3dSrgb(oC%d.xyz);\n", k, k);
@@ -698,6 +699,7 @@ class Translator
         case 6: return "float4(float2(" + e + "), 0.0, 1.0)";
         case 7: return "float4(" + e + ")";
         case 13: return "float4(float(" + e + " & 1023u), float((" + e + " >> 10) & 1023u), float((" + e + " >> 20) & 1023u), 1.0)";
+        case 14: return "float4((" + e + ").xyz, 1.0)";
         default: return e;
         }
     }
@@ -875,7 +877,7 @@ class Translator
             extra = ", level(0.0)";
         std::string e;
         if (compare)
-            e = Fmt("float4(tex%d.sample_compare(cmp%d, %s, %s%s))", k, k, uv.c_str(), ref.c_str(),
+            e = Fmt("float4(tex%d.sample_compare(cmp%d, %s, saturate(%s)%s))", k, k, uv.c_str(), ref.c_str(),
                     !strcmp(mode, "level") || !m_p.pixel ? ", level(0)" : "");
         else if (depth)
             e = Fmt("float4(tex%d.sample(smp%d, %s%s))", k, k, uv.c_str(), extra.c_str());
@@ -968,9 +970,9 @@ class Translator
         case OP_TEXLDD: s += Assign(in, Sample(in, A(0), S[1], "grad", A(2), A(3))); return true;
         case OP_TEXKILL:
         {
-            // the operand is a destination-style token: its write mask says which components are tested
+            // D3D9 SM2/SM3 texkill always tests the first three components (x, y, z < 0)
             Param p = in.hasDst ? in.dst : S[0];
-            const uint32_t mask = p.mask() ? p.mask() : 0x7;
+            const uint32_t mask = (p.mask() & 0x7) ? (p.mask() & 0x7) : 0x7;
             const std::string m = MaskStr(mask);
             s += Fmt("    if (any(%s.%s < 0.0)) discard_fragment();\n", RegName(p).c_str(), m.c_str());
             return true;

@@ -61,6 +61,7 @@ struct PixelVariant
     uint32_t compareSamplers = 0;    // ... with hardware shadow comparison (D24S8 / D16 shadow maps)
     bool srgbWrite = false;          // D3DRS_SRGBWRITEENABLE: colour outputs encoded to sRGB (blending then happens on the
                                      // encoded values, as on D3D9-era hardware)
+    bool alphaTest = false;          // D3DRS_ALPHATESTENABLE && D3DRS_ALPHAFUNC != D3DCMP_ALWAYS
 };
 
 // translates to an MSL source with entry point "main0". Returns false (and info.error) when it can't.
