@@ -1,5 +1,5 @@
-#ifdef BO1Z_METAL
 #include <win32/win_foreground.h>
+#ifdef BO1Z_METAL
 #include "../metal/mtl_d3d9.h"
 #endif
 #ifdef __APPLE__
