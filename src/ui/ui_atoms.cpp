@@ -1,3 +1,4 @@
+#include <portable/bo1_matchload.h>
 #include "ui_atoms.h"
 #include <gfx_d3d/r_material.h>
 #include <client_mp/cl_cgame_mp.h>
@@ -181,7 +182,8 @@ double __cdecl UI_LoadBarProgress_LoadObj()
 
 double __cdecl UI_LoadBarProgress_FastFile()
 {
-    return DB_GetLoadedFraction();
+    // BOZportable: in zombies the bar follows the whole start of the match (bo1_matchload.cpp)
+    return BO1_MatchLoad_Progress(0, (float)DB_GetLoadedFraction());
 }
 
 void __cdecl UI_FillRectPhysical(float x, float y, float width, float height, const float *color)

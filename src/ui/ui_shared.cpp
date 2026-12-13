@@ -2404,11 +2404,10 @@ void __cdecl Script_AddTextWrapper(int localClientNum, int controllerIndex, item
             // game does not show: the joiner's Leave did nothing.
             if ( BO1_DvarOn("bo1_launcherchild") )
             {
-                Cbuf_AddText(0, "disconnect\n");
+                Cbuf_AddText(0, "disconnect\nbo1_leavematch\n");
                 return;
             }
-            void Lin_OverlayRequestQuitPrompt();
-            Lin_OverlayRequestQuitPrompt();
+                        Cbuf_AddText(0, "disconnect\n"); // the overlay quit prompt is not drawn under Vulkan / DXVK
             return;
         }
     }
@@ -12134,6 +12133,33 @@ char __cdecl Menu_DoesMenuOrParentsHaveControlFlag(UiContext *dc, menuDef_t *men
     return 0;
 }
 
+// BOZportable: the "connect" menu's loading bar (window style 6), cached on the main thread when the loading screen
+// is set, so the render thread's remote screen updates (a +map host loading its level before its client connects)
+// can draw the same bar over the loading screen image.
+BO1ConnectLoadBar g_bo1ConnectLoadBar;
+
+static void UI_CacheConnectLoadBar()
+{
+    g_bo1ConnectLoadBar.valid = false;
+    if ( !useFastFile->current.enabled )
+        return;
+    menuDef_t *menu = DB_FindXAssetHeader(ASSET_TYPE_MENU, (char *)"connect", 1, -1).menu;
+    if ( !menu || !menu->items )
+        return;
+    for ( int i = 0; i < menu->itemCount; ++i )
+    {
+        const itemDef_s *item = menu->items[i];
+        if ( !item || item->window.style != 6 )
+            continue;
+        g_bo1ConnectLoadBar.rect = item->window.rect;
+        g_bo1ConnectLoadBar.material = item->window.background;
+        for ( int c = 0; c < 4; ++c )
+            g_bo1ConnectLoadBar.color[c] = item->window.foreColor[c];
+        g_bo1ConnectLoadBar.valid = true;
+        return;
+    }
+}
+
 void __cdecl UI_SetLoadingScreenMaterial(const char * name)
 {
     if (!IsDedicatedServer())
@@ -12148,6 +12174,7 @@ void __cdecl UI_SetLoadingScreenMaterial(const char * name)
             sharedUiInfo.loadingScreen = 0;
         else
             sharedUiInfo.loadingScreen = mat;
+        UI_CacheConnectLoadBar();
         // x64 bring-up: the loading screen showed the default checkerboard - log what the material points at
         if (mat && BO1_DvarOn("bo1_loadshot"))
         {

@@ -4106,6 +4106,12 @@ void CL_CoopPause_Check()
         anyMenu = true;
     }
     const bool paused = SV_IsCoopPaused() || (cl_paused && cl_paused->current.integer != 0);
+    // a joiner paused by the host stays paused until the host resumes ("coop_pause 0"), menu or not
+    if ( cl_coopHostPaused && !(com_sv_running && com_sv_running->current.enabled) )
+    {
+        s_closedFrames = 0;
+        return;
+    }
     if ( anyMenu || !paused )
     {
         s_closedFrames = 0;

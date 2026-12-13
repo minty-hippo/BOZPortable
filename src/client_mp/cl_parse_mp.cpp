@@ -1,3 +1,4 @@
+#include <portable/bo1_matchload.h>
 #include <qcommon/actor_model_state.h>
 #include <cgame_mp/cg_anim_commands.h>
 #include "cl_parse_mp.h"
@@ -1214,6 +1215,9 @@ LABEL_19:
     }
 }
 
+extern bool cl_coopHostPaused;
+void __cdecl CL_PauseGame(bool state);
+
 void __cdecl CL_ParseCommandString(int localClientNum, msg_t *msg)
 {
     int seq; // [esp+0h] [ebp-414h]
@@ -1230,6 +1234,18 @@ void __cdecl CL_ParseCommandString(int localClientNum, msg_t *msg)
         clc->serverCommandSequence = seq;
         index = seq & 0x7F;
         I_strncpyz(clc->serverCommands[index], s, 1024);
+        // BOZportable co-op pause on a joining client: the host's "coop_pause" is applied as soon as it arrives.
+        // cgame runs server commands only when it moves on to a newer snapshot, which never happens while the
+        // paused client's time stands still - so "coop_pause 0" was never run and the joiner stayed frozen.
+        if ( !strncmp(s, "bo1_lobby ", 10) )
+            BO1_MatchLoad_ClientCommand(s + 10); // the host's player wait at the start of the match (loading screen)
+        if ( !strncmp(s, "coop_pause ", 11) && !(com_sv_running && com_sv_running->current.enabled) )
+        {
+            const bool paused = atoi(s + 11) != 0;
+            cl_coopHostPaused = paused;
+            if ( localClientNum == 0 )
+                CL_PauseGame(paused);
+        }
     }
 }
 

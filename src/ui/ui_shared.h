@@ -1370,3 +1370,13 @@ void __cdecl UI_SetLoadingScreenMaterial(const char *name);
 extern sharedUiInfo_t sharedUiInfo;
 
 extern int g_editingField;
+
+// BOZportable: the connect menu's loading bar, for the render thread's loading screen (UI_SetLoadingScreenMaterial)
+struct BO1ConnectLoadBar
+{
+    bool valid;
+    rectDef_s rect;
+    Material *material;
+    float color[4];
+};
+extern BO1ConnectLoadBar g_bo1ConnectLoadBar;

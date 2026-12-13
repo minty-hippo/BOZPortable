@@ -859,6 +859,10 @@ void __cdecl CG_DeployServerCommand(int localClientNum)
     cmd = Cmd_Argv(0);
     if ( !strcmp(cmd, "coop_pause") )
     {
+        // a joining client already applied it when it arrived (CL_ParseCommandString); running it again here, late,
+        // could re-pause after the host resumed
+        if ( !(com_sv_running && com_sv_running->current.enabled) )
+            return;
         const bool paused = atoi(Cmd_Argv(1)) != 0;
         cl_coopHostPaused = paused;
         if ( localClientNum == 0 )

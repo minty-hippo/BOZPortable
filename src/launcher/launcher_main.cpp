@@ -746,6 +746,248 @@ void OnGameExited(int code)
         SetStatus("The game closed early (code " + std::to_string(code) + "). See main/console_mp.log.", 10000);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// shader precompile: the first time the launcher opens (and after an update or a renderer change), every installed
+// map is loaded once by the game with its shader warming draw (bo1_precompile.cpp), so the graphics driver compiles
+// and caches the shaders before the first match instead of during it. A progress window shows it; it can be skipped.
+struct Precompile
+{
+    bool open = false;
+    std::vector<int> maps;   // g_maps indices still to do
+    size_t index = 0;        // the map running now
+    size_t total = 0;
+    float mapFraction = 0.0f;
+    std::string stage;
+    Uint64 mapStarted = 0;
+    bool running = false;
+    bool skipAsked = false;
+#if defined(_WIN32)
+    HANDLE proc = nullptr;
+#else
+    pid_t proc = 0;
+#endif
+};
+Precompile g_pc;
+
+std::string PrecompileKey()
+{
+    // the build and the renderer: a new build or another renderer compiles different shaders
+    std::error_code ec;
+    const auto size = fs::file_size(g_exePath, ec);
+    const auto time = fs::last_write_time(g_exePath, ec).time_since_epoch().count();
+    return std::to_string(size) + "-" + std::to_string((long long)time) + "-" + g_store.GetGlobal("_renderer", "dxvk");
+}
+
+fs::path PrecompileMarker()
+{
+    return fs::path(g_store.launcherDir) / "shaders_compiled.txt";
+}
+
+fs::path PrecompileProgressFile()
+{
+    return fs::path(g_store.launcherDir) / "shader_progress.txt";
+}
+
+bool PrecompileNeeded()
+{
+    std::ifstream in(PrecompileMarker());
+    std::string key;
+    std::getline(in, key);
+    return key != PrecompileKey();
+}
+
+void PrecompileFinish(bool markDone)
+{
+    if (markDone)
+    {
+        std::ofstream out(PrecompileMarker(), std::ios::trunc);
+        out << PrecompileKey() << "\n";
+    }
+    g_pc.open = false;
+    SDL_SetWindowAlwaysOnTop(g_window, false);
+    Log("shader precompile: %s", markDone ? "finished" : "stopped");
+}
+
+bool PrecompileProcessDone()
+{
+#if defined(_WIN32)
+    if (!g_pc.proc || WaitForSingleObject(g_pc.proc, 0) != WAIT_OBJECT_0)
+        return false;
+    CloseHandle(g_pc.proc);
+    g_pc.proc = nullptr;
+#else
+    if (!g_pc.proc || waitpid(g_pc.proc, nullptr, WNOHANG) != g_pc.proc)
+        return false;
+    g_pc.proc = 0;
+#endif
+    return true;
+}
+
+void PrecompileKill()
+{
+#if defined(_WIN32)
+    if (g_pc.proc)
+    {
+        TerminateProcess(g_pc.proc, 1);
+        WaitForSingleObject(g_pc.proc, 5000);
+        CloseHandle(g_pc.proc);
+        g_pc.proc = nullptr;
+    }
+#else
+    if (g_pc.proc)
+    {
+        kill(g_pc.proc, SIGKILL);
+        waitpid(g_pc.proc, nullptr, 0);
+        g_pc.proc = 0;
+    }
+#endif
+    g_pc.running = false;
+}
+
+bool PrecompileStartMap(const MapInfo &m)
+{
+    std::string err;
+    if (!g_store.WriteLaunchCfg(&err))
+        return false;
+    std::error_code ec;
+    fs::remove(PrecompileProgressFile(), ec);
+    std::vector<std::string> args = { "+set", "bo1_zombies", "1", "+set", "fs_b", g_store.gameDir, "+set", "fs_h",
+                                      g_store.gameDir, "+set", "logfile", "2", "+exec", "bo1_launch.cfg",
+                                      "+set", "r_fullscreen", "0", "+set", "r_shaderWarming", "1",
+                                      "+set", "bo1_precompile", PrecompileProgressFile().string(),
+                                      "+set", "zombiemode", "1", "+set", "onlinegame", "0", "+set", "systemlink", "0",
+                                      "+set", "sv_maxclients", "1", "+map", m.ff };
+#ifdef __APPLE__
+    if (g_store.GetGlobal("_renderer", "dxvk") == "metal")
+        args.insert(args.begin(), { "+set", "bo1_renderer", "metal" });
+#endif
+    Log("shader precompile: %s", m.ff);
+#if defined(_WIN32)
+    std::string cmd = QuoteArg(g_exePath) + " allowdupe";
+    for (const std::string &a : args)
+        cmd += " " + QuoteArg(a);
+    STARTUPINFOA si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWNOACTIVATE; // rendering needs a window; it stays behind the launcher
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessA(g_exePath.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_store.gameDir.c_str(), &si,
+                        &pi))
+        return false;
+    CloseHandle(pi.hThread);
+    g_pc.proc = pi.hProcess;
+#else
+    std::vector<char *> argv;
+    argv.push_back((char *)g_exePath.c_str());
+    for (std::string &a : args)
+        argv.push_back(a.data());
+    argv.push_back(nullptr);
+    if (chdir(g_store.gameDir.c_str()) != 0)
+        Log("chdir %s failed", g_store.gameDir.c_str());
+    posix_spawn_file_actions_t io;
+    posix_spawn_file_actions_init(&io);
+    const std::string outPath = (fs::path(g_store.launcherDir) / "game_output.log").string();
+    posix_spawn_file_actions_addopen(&io, 1, outPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    posix_spawn_file_actions_adddup2(&io, 1, 2);
+    pid_t pid = 0;
+    const int spawned = posix_spawn(&pid, g_exePath.c_str(), &io, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&io);
+    if (spawned != 0)
+        return false;
+    g_pc.proc = pid;
+#endif
+    g_pc.running = true;
+    g_pc.mapStarted = SDL_GetTicks();
+    g_pc.mapFraction = 0.0f;
+    g_pc.stage = "Starting";
+    return true;
+}
+
+void PrecompileBegin()
+{
+    g_pc = Precompile();
+    for (int i = 0; i < kMapCount; ++i)
+    {
+        if (g_maps[i].installed)
+            g_pc.maps.push_back(i);
+    }
+    if (g_pc.maps.empty())
+        return;
+    g_pc.total = g_pc.maps.size();
+    g_pc.open = true;
+    SDL_SetWindowAlwaysOnTop(g_window, true);
+    Log("shader precompile: %d maps", (int)g_pc.total);
+}
+
+// once a frame while the progress window is open
+void PrecompileTick()
+{
+    if (!g_pc.open)
+        return;
+    if (g_pc.skipAsked)
+    {
+        PrecompileKill();
+        PrecompileFinish(true); // skipped: not asked again until the next update
+        return;
+    }
+    if (!g_pc.running)
+    {
+        if (g_pc.index >= g_pc.maps.size())
+        {
+            PrecompileFinish(true);
+            return;
+        }
+        if (!PrecompileStartMap(g_maps[g_pc.maps[g_pc.index]]))
+        {
+            SetStatus("Could not start the game to compile shaders.", 8000);
+            PrecompileFinish(false);
+        }
+        return;
+    }
+    {
+        std::ifstream in(PrecompileProgressFile());
+        std::string stage;
+        float frac = 0.0f;
+        if (in >> stage >> frac)
+        {
+            g_pc.stage = stage == "loading" ? "Loading" : stage == "warming" ? "Compiling shaders" : "Done";
+            // a map is loading 0 - 60 %, compiling 60 - 100 %
+            g_pc.mapFraction = stage == "loading" ? 0.6f * std::clamp(frac, 0.0f, 1.0f)
+                               : stage == "warming" ? 0.6f + 0.4f * std::clamp(frac, 0.0f, 1.0f)
+                                                    : 1.0f;
+        }
+    }
+    if (PrecompileProcessDone())
+    {
+        g_pc.running = false;
+        ++g_pc.index;
+        return;
+    }
+    // the game quits by itself once its level is done; one that reported done but lingers is closed
+    static Uint64 s_doneSeen;
+    if (g_pc.mapFraction >= 1.0f)
+    {
+        if (!s_doneSeen)
+            s_doneSeen = SDL_GetTicks();
+        else if (SDL_GetTicks() - s_doneSeen > 5000)
+        {
+            s_doneSeen = 0;
+            PrecompileKill();
+            ++g_pc.index;
+            return;
+        }
+    }
+    else
+        s_doneSeen = 0;
+    if (SDL_GetTicks() - g_pc.mapStarted > 240000) // a map that hangs is skipped after 4 minutes
+    {
+        Log("shader precompile: %s took too long, skipping it", g_maps[g_pc.maps[g_pc.index]].ff);
+        PrecompileKill();
+        ++g_pc.index;
+    }
+}
+
+
 int JoinedCount()
 {
     int n = 1;
@@ -1918,12 +2160,60 @@ void DrawConfirmPopup()
     }
 }
 
+// the shader precompile progress window (PrecompileTick)
+void DrawPrecompilePopup()
+{
+    if (!g_pc.open)
+        return;
+    ImGuiIO &io = ImGui::GetIO();
+    const float w = 560.0f * g_scale, h = 190.0f * g_scale;
+    ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - w) * 0.5f, (io.DisplaySize.y - h) * 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::SetNextWindowFocus();
+    ImGui::Begin("##precompile", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 wp = ImGui::GetWindowPos();
+    dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h), kPanelBg);
+    dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + 2.0f * g_scale), kBorder);
+    ImGui::SetCursorPos(ImVec2(20.0f * g_scale, 18.0f * g_scale));
+    if (g_fontHead)
+        ImGui::PushFont(g_fontHead);
+    ImGui::TextColored(kGold, "PREPARING SHADERS");
+    if (g_fontHead)
+        ImGui::PopFont();
+    ImGui::SetCursorPosX(20.0f * g_scale);
+    ImGui::PushTextWrapPos(w - 20.0f * g_scale);
+    ImGui::TextColored(kDim, "Each map is loaded once so its shaders are compiled now instead of stuttering in your first "
+                             "match. This runs once per update.");
+    ImGui::PopTextWrapPos();
+    const size_t shown = std::min(g_pc.index, g_pc.total ? g_pc.total - 1 : 0);
+    const char *mapLabel = g_pc.total ? g_maps[g_pc.maps[shown]].label : "";
+    const float overall = g_pc.total ? std::clamp((static_cast<float>(g_pc.index) + (g_pc.running ? g_pc.mapFraction : 0.0f)) /
+                                                      static_cast<float>(g_pc.total), 0.0f, 1.0f)
+                                     : 1.0f;
+    ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
+    ImGui::SetCursorPosX(20.0f * g_scale);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float bw = w - 40.0f * g_scale, bh = 14.0f * g_scale;
+    dl->AddRectFilled(p, ImVec2(p.x + bw, p.y + bh), IM_COL32(45, 14, 17, 220), 2.0f);
+    dl->AddRectFilled(p, ImVec2(p.x + bw * overall, p.y + bh), kBorder, 2.0f);
+    ImGui::Dummy(ImVec2(bw, bh + 4.0f * g_scale));
+    ImGui::SetCursorPosX(20.0f * g_scale);
+    ImGui::TextColored(kText, "%s  -  %s (%d of %d)  %d%%", mapLabel, g_pc.stage.c_str(), (int)shown + 1, (int)g_pc.total,
+                       (int)(overall * 100.0f + 0.5f));
+    ImGui::SetCursorPosX(20.0f * g_scale);
+    ImGui::TextColored(kDim, "[B] Skip");
+    ImGui::End();
+    if (g_act.back)
+        g_pc.skipAsked = true;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // frame
 void DrawFrame()
 {
     ImGuiIO &io = ImGui::GetIO();
-    const bool popup = g_list.open || g_kbd.open || g_confirm.open;
+    const bool popup = g_list.open || g_kbd.open || g_confirm.open || g_pc.open;
     // keep popups' input from also driving the page under them
     Actions pageAct = g_act;
     if (popup)
@@ -2116,6 +2406,7 @@ void DrawFrame()
     // press that just opened a popup doesn't immediately confirm/cancel it on the same frame
     g_act = popup ? saved : Actions{};
     DrawConfirmPopup();
+    DrawPrecompilePopup();
     DrawListPopup();
     DrawKeyboardPopup();
     g_act = Actions{};
@@ -2519,6 +2810,9 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         g_menuSel = (int)Screen::Files;
         Log("game files missing: showing GAME FILES");
     }
+    // the first run (and the first after an update or a renderer change) compiles the maps' shaders
+    if (g_haveCoreFiles && !g_selfTest && PrecompileNeeded())
+        PrecompileBegin();
     update::Init(gameDir, exePath, g_store.GetGlobal("_repo", kDefaultRepo), [](const char *l) { Log("%s", l); });
     update::SetChannel(g_store.GetGlobal("_channel", "main"));
     Log("startup: updater ready");
@@ -2577,9 +2871,10 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         SyncNet();
         {
             net::StartOrder order;
-            if (!g_childRunning && net::TakeStartOrder(&order))
+            if (!g_childRunning && !g_pc.open && net::TakeStartOrder(&order))
                 StartLobbyGame(order);
         }
+        PrecompileTick();
         int code = 0;
         if (PollGame(&code))
         {

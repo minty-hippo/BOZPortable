@@ -1,6 +1,8 @@
 int g_bo1SplitDupPass;
 int g_bo1SplitOnly; // test hook: +set bo1_splitonly <player 1-4> renders only that player, full screen
 void CL_Splitscreen_UpdateViewports();
+#include <gfx_d3d/r_material.h>
+#include <portable/bo1_matchload.h>
 #include <portable/bo1_diag.h>
 #include <unordered_map>
 #include <portable/local_clients.h>
@@ -802,10 +804,49 @@ DemoType __cdecl CL_GetDemoType()
     return DEMO_TYPE_NONE;
 }
 
+// BOZportable: the loading screen while a co-op match waits for its players (bo1_matchload.cpp). The level's own
+// "connect" menu is not the front end's (it shows the intel box), so this draws the parts itself: the map's loading
+// screen image, the connect menu's loading bar and the step underneath.
+static void SCR_DrawMatchLoadScreen(int localClientNum)
+{
+    SCR_ClearScreen();
+    // the image, if it is still loaded (a material whose texture went back to the default one draws a checkerboard;
+    // then the screen stays black behind the bar, as the level's own fade-in starts)
+    Material *image = sharedUiInfo.loadingScreen;
+    if ( image && (Material_IsDefault(image) || !image->textureTable || !image->textureCount
+                   || !image->textureTable[0].u.image || !image->textureTable[0].u.image->name
+                   || !I_stricmp(image->textureTable[0].u.image->name, "default")) )
+        image = nullptr;
+    if ( image )
+        UI_DrawHandlePic(&scrPlaceFull, 0.0f, 0.0f, 640.0f, 480.0f, 4, 4, colorWhite, image);
+    if ( g_bo1ConnectLoadBar.valid )
+    {
+        const rectDef_s &r = g_bo1ConnectLoadBar.rect;
+        UI_DrawLoadBar(&scrPlaceFull, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign, g_bo1ConnectLoadBar.color,
+                       g_bo1ConnectLoadBar.material);
+    }
+    const char *status = BO1_MatchLoad_Status(localClientNum);
+    if ( status && status[0] )
+    {
+        Font_s *font = UI_GetFontHandle(&scrPlaceFull, 0, 0.35f);
+        const float width = (float)UI_TextWidth(status, 0, font, 0.35f);
+        const float y = g_bo1ConnectLoadBar.valid ? g_bo1ConnectLoadBar.rect.y + g_bo1ConnectLoadBar.rect.h + 18.0f : 440.0f;
+        UI_DrawText(&scrPlaceFull, (char *)status, 0x7FFFFFFF, font, (640.0f - width) * 0.5f, y, 0, 0, 0.35f, colorWhite, 3);
+    }
+    static int s_logged;
+    if ( !s_logged++ )
+        Com_Printf(16, "matchload: screen image %s, loading bar %s\n", image ? "loaded" : "missing",
+                   g_bo1ConnectLoadBar.valid ? "found" : "missing");
+}
+
 void __cdecl SCR_DrawScreenField(int localClientNum, int refreshedUI)
 {
     connstate_t clcState; // [esp+8h] [ebp-4h]
 
+    {
+        void BO1_Precompile_Frame();
+        BO1_Precompile_Frame(); // the launcher's shader precompile run (bo1_precompile.cpp)
+    }
     R_BeginSharedCmdList();
     R_AddCmdProjectionSet2D();
     R_UI3D_PerframeInit();
@@ -861,6 +902,9 @@ $LN5_44:
                         SCR_DrawCinematic();
                         break;
                     case CA_ACTIVE:
+                        // BOZportable: the loading screen stays up until the match starts (bo1_matchload.cpp)
+                        if ( BO1_MatchLoad_Holding(localClientNum) )
+                            SCR_DrawMatchLoadScreen(localClientNum);
                         break;
                     default:
 LABEL_31:
@@ -882,6 +926,13 @@ LABEL_31:
                         if ( sharedUiInfo.loadingScreen && !Sys_IsMainThread() )
                         {
                             UI_DrawHandlePic(&scrPlaceFull, 0.0f, 0.0f, 640.0f, 480.0f, 4, 4, colorWhite, sharedUiInfo.loadingScreen);
+                            // and the connect menu's loading bar over it (UI_SetLoadingScreenMaterial cached it)
+                            if ( g_bo1ConnectLoadBar.valid && zombiemode && zombiemode->current.enabled )
+                            {
+                                const rectDef_s &r = g_bo1ConnectLoadBar.rect;
+                                UI_DrawLoadBar(&scrPlaceFull, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign,
+                                               g_bo1ConnectLoadBar.color, g_bo1ConnectLoadBar.material);
+                            }
                             static int s_loadFrames;
                             const bool shotOn = BO1_DvarOn("bo1_loadshot");
                             if ( shotOn && (++s_loadFrames == 20 || s_loadFrames == 200) )
@@ -940,6 +991,9 @@ LABEL_31:
                         refreshedUI = 1;
                         break;
                     case CA_ACTIVE:
+                        // BOZportable: the loading screen stays up until the match starts (bo1_matchload.cpp)
+                        if ( BO1_MatchLoad_Holding(localClientNum) )
+                            SCR_DrawMatchLoadScreen(localClientNum);
                         SCR_DrawDemoRecording();
                         break;
                     default:

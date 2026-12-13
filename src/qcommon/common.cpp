@@ -1974,6 +1974,16 @@ static void __cdecl BO1_DumpRaw_f()
 }
 
 
+// BOZportable: the pause menu's Leave in a launcher match. Queued after "disconnect": a launcher child that was in a
+// match closes and hands back to the launcher whether or not the disconnect went on to load the front end (a joining
+// client paused by the host did not, and stayed in the match).
+bool BO1_LauncherChildLeaving();
+static void __cdecl Com_LeaveMatch_f()
+{
+    if ( !BO1_LauncherChildLeaving() )
+        Com_Printf(14, "bo1_leavematch: not a launcher match\n");
+}
+
 void __cdecl Com_Init_Try_Block_Function(char *commandLine)
 {
     char *BuildVersion; // eax
@@ -2096,6 +2106,10 @@ void __cdecl Com_Init_Try_Block_Function(char *commandLine)
     }
 
     Cmd_AddCommandInternal("quit", (void(__cdecl *)())Com_Quit_f, &Com_Quit_f_VAR);
+    {
+        static cmd_function_s s_leaveVar;
+        Cmd_AddCommandInternal("bo1_leavematch", Com_LeaveMatch_f, &s_leaveVar);
+    }
     Cmd_AddCommandInternal("bo1_dumpraw", BO1_DumpRaw_f, &BO1_DumpRaw_f_VAR);
     Cmd_AddCommandInternal("writeconfig", Com_WriteConfig_f, &Com_WriteConfig_f_VAR);
     Cmd_AddCommandInternal("writekeyconfig", Com_WriteKeyConfig_f, &Com_WriteKeyConfig_f_VAR);

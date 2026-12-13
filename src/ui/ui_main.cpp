@@ -1437,11 +1437,10 @@ else if ( !cl_coopHostPaused )
     // game does not show: the joiner's Leave did nothing.
     if ( BO1_DvarOn("bo1_launcherchild") )
     {
-        Cbuf_AddText(0, "disconnect\n");
+        Cbuf_AddText(0, "disconnect\nbo1_leavematch\n");
         return;
     }
-    void Lin_OverlayRequestQuitPrompt();
-    Lin_OverlayRequestQuitPrompt();
+        Cbuf_AddText(0, "disconnect\n"); // the overlay quit prompt is not drawn under Vulkan / DXVK
     return;
 }
 Cbuf_AddText(localClientNum, "disconnect\n");

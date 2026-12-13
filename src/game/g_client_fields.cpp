@@ -203,7 +203,7 @@ const client_fields_s fields[] =
 static void __cdecl ClientScr_SetSpField(gclient_s *client, const client_fields_s *field)
 {
     GScr_SetGenericField((unsigned __int8 *)&G_ClientSpExt(client), field->type, field->ofs, field->whichbits);
-    if ( zombietron && zombietron->current.enabled )
+    if ( zombiemode && zombiemode->current.enabled )
     {
         if ( field->ofs == (int)offsetof(gclientSpExt, downs) )
             client->sess.cs.score.scoreboardColumns[1] = G_ClientSpExt(client).downs;

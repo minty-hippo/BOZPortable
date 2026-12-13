@@ -534,7 +534,10 @@ static const scoreBarColumn_s *CG_SP_GetScoreboardInfo(int *numFields)
         *numFields = 0;
         return s_sbColumnsZombieSolo;
     }
-    if ( onlinegame->current.enabled || Dvar_GetBool("systemlink") )
+    // BOZportable: a co-op match (a joining client, or a host with other players) uses the co-op table on every
+    // machine. The host's local match had neither dvar and showed the 4-column solo table; the joiner likewise.
+    if ( onlinegame->current.enabled || Dvar_GetBool("systemlink") || !com_sv_running->current.enabled
+         || Dvar_GetInt("sv_maxclients") > 1 )
     {
         *numFields = 8;
         return s_sbColumnsZombieOnline;
@@ -757,6 +760,14 @@ static float CG_SP_DrawClientScore(
             break;
         case 8:
             text = va("%i", score->assists);
+            break;
+        case 9:
+            if ( !isZombietron )
+                text = va("%i", CG_SP_ScoreColumn(cgameGlob, score, SB_TYPE_DEFENDS)); // downs
+            break;
+        case 10:
+            if ( !isZombietron )
+                text = va("%i", CG_SP_ScoreColumn(cgameGlob, score, SB_TYPE_PLANTS)); // revives
             break;
         case 11:
             if ( !isZombietron )

@@ -1,3 +1,4 @@
+#include <portable/bo1_matchload.h>
 #include <algorithm>
 #include "g_sp_vision.h"
 #include "g_scr_sp_players_x1.h"
@@ -188,6 +189,17 @@ static void G_f_getnumexpectedplayers()
         {
             const int humans = want > 0 ? want : 1;
             want = humans + std::min(botWant, std::max(0, 4 - humans));
+        }
+        // the loading screen on every machine holds until the expected players are in the game (bo1_matchload.cpp)
+        {
+            int ready = 0;
+            for (int i = 0; i < sv_maxclients->current.integer; ++i)
+            {
+                if (svs.clients[i].header.state == CS_ACTIVE && svs.clients[i].connectState == 10)
+                    ++ready;
+            }
+            const int expected = want > 0 ? want : count;
+            BO1_MatchLoad_ServerUpdate(ready, expected, ready < expected && Sys_Milliseconds() - s_firstAsk < waitMs);
         }
         if (want > count && Sys_Milliseconds() - s_firstAsk < waitMs)
         {

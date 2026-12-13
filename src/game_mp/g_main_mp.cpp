@@ -3913,16 +3913,10 @@ int G_PopulateMatchState()
         && level.matchState.unarchivedState.scoreboardColumnTypes[0] == SB_TYPE_INVALID )
     {
         level.matchState.unarchivedState.scoreboardColumnTypes[0] = SB_TYPE_HEADSHOTS;
-        if ( zombietron && zombietron->current.enabled )
-        {
-            level.matchState.unarchivedState.scoreboardColumnTypes[1] = SB_TYPE_DEFENDS;
-            level.matchState.unarchivedState.scoreboardColumnTypes[2] = SB_TYPE_PLANTS;
-        }
-        else
-        {
-            level.matchState.unarchivedState.scoreboardColumnTypes[1] = SB_TYPE_NONE;
-            level.matchState.unarchivedState.scoreboardColumnTypes[2] = SB_TYPE_NONE;
-        }
+        // columns 1 / 2 carry the scripts' downs / revives (ClientScr_SetSpField): zombietron's bombs / boosts, and
+        // the co-op scoreboard's DOWNS / REVIVES, which a joining client has no other way to read
+        level.matchState.unarchivedState.scoreboardColumnTypes[1] = SB_TYPE_DEFENDS;
+        level.matchState.unarchivedState.scoreboardColumnTypes[2] = SB_TYPE_PLANTS;
         level.matchState.unarchivedState.scoreboardColumnTypes[3] = SB_TYPE_NONE;
     }
     return result;

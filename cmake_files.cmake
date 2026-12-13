@@ -2653,6 +2653,8 @@ set(SRC_UI
 	"${SRC_DIR}/ui/bo1_lobby.cpp"
 	"${SRC_DIR}/ui/bo1_mods.cpp"
 	"${SRC_DIR}/portable/bo1_firstrun.cpp"
+	"${SRC_DIR}/portable/bo1_matchload.cpp"
+	"${SRC_DIR}/portable/bo1_precompile.cpp"
 	"${SRC_DIR}/launcher/launcher.h"
 	"${SRC_DIR}/launcher/launcher_main.cpp"
 	"${SRC_DIR}/launcher/launcher_store.cpp"

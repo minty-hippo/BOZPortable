@@ -1915,7 +1915,8 @@ char __cdecl R_CreateWindow(GfxWindowParms *wndParms)
 #ifdef _WIN32
         // started by the launcher (or from Explorer before the window existed), Windows left the game behind other
         // windows: bring it to the front (a headless client never takes focus)
-        if ( !Sys_IsHeadlessClient() )
+        bool BO1_Precompiling();
+        if ( !Sys_IsHeadlessClient() && !BO1_Precompiling() ) // the launcher's shader precompile run stays behind it
             Win_BringToForeground(wndParms->hwnd);
 #endif
         Com_Printf(8, "Game window successfully created.\n");

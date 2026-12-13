@@ -1,3 +1,4 @@
+#include <portable/bo1_matchload.h>
 #include <portable/bo1_diag.h>
 #include <gfx_d3d/r_screenshot.h>
 #include "ui_main_mp.h"
@@ -3020,6 +3021,12 @@ void __cdecl UI_DrawConnectScreen(int localClientNum)
             {
                 s = UI_SafeTranslateString("EXE_LOADING_FILM");
             }
+        }
+        // BOZportable: in zombies the status line says which step of the match start this is (bo1_matchload.cpp)
+        {
+            const char *step = BO1_MatchLoad_Status(localClientNum);
+            if ( step && step[0] )
+                s = step;
         }
         if ( s )
             Dvar_SetStringByName("ls_status", (char *)s);
