@@ -532,11 +532,12 @@ void __cdecl Console_Key(int localClientNum, int key)
         {
             if ( !g_consoleField.buffer[0] )
                 return;
+            // BOZportable: zombies has no console chat; text typed without a
+            // leading slash runs as a command (as in single player). Use the
+            // chat key or "say" to talk.
             if ( !Console_IsRconCmd(g_consoleField.buffer) )
             {
-                Cbuf_AddText(localClientNum, "cmd say ");
-                Cbuf_AddText(localClientNum, g_consoleField.buffer);
-                Cbuf_AddText(localClientNum, "\n");
+                Con_Restricted_AddBuf(g_consoleField.buffer);
             }
         }
         if ( g_consoleField.buffer[0] )

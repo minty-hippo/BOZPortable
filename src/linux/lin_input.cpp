@@ -1,3 +1,4 @@
+#include <portable/bo1_padfx.h>
 #include <universal/dvar.h>
 #include "lin_local.h"
 #include "lin_overlay.h"
@@ -341,8 +342,22 @@ void Lin_MouseFrame() {
         fx *= density;
         fy *= density;
     }
+    // A real mouse move makes the mouse the active device again (menu cursor, key prompts). The frames
+    // around a grab change are skipped: SDL moves the cursor itself when relative mode toggles.
+    static float s_lastFx = -1.0f, s_lastFy = -1.0f;
+    static int s_grabSettle = 0;
+    if (s_grabSettle > 0) {
+        --s_grabSettle;
+    } else {
+        const float mx = s_lastFx < 0.0f ? 0.0f : fx - s_lastFx, my = s_lastFy < 0.0f ? 0.0f : fy - s_lastFy;
+        if (dx * dx + dy * dy > 64 || mx * mx + my * my > 64.0f)
+            BO1Pad_NoteInput(false);
+    }
+    s_lastFx = fx;
+    s_lastFy = fy;
     const bool capture = CL_MouseEvent((int)fx, (int)fy, dx, dy) != 0;
     if (capture != g_mouseGrabbed) {
+        s_grabSettle = 3;
         g_mouseGrabbed = capture;
         SDL_SetWindowRelativeMouseMode(g_sdlWindow, capture);
     }

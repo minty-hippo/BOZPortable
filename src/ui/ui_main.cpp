@@ -1,3 +1,4 @@
+#include <portable/bo1_padfx.h>
 #include <portable/bo1_diag.h>
 #include <gfx_d3d/r_screenshot.h>
 #include <portable/local_clients.h>
@@ -1799,8 +1800,12 @@ void __cdecl UI_MouseEvent(int localClientNum, int x, int y)
         && uiInfo->uiDC.cursor.x <= 640.0
         && uiInfo->uiDC.cursor.y >= 0.0
         && uiInfo->uiDC.cursor.y <= 480.0;
-    uiInfo->uiDC.isCursorVisible = v4;
-    CL_ShowSystemCursor(uiInfo->uiDC.isCursorVisible == 0);
+    // BOZportable: while a controller is the last device used, the cursor is hidden and does not take
+    // menu focus. Opening a menu resets the cached mouse position, so a cursor left resting over an item
+    // used to grab focus from the controller highlight; a real mouse move hands control back.
+    const bool padActive = BO1Pad_PromptsUseGamepad();
+    uiInfo->uiDC.isCursorVisible = v4 && !padActive;
+    CL_ShowSystemCursor(!v4 && !padActive);
     if ( uiInfo->uiDC.isCursorVisible )
     {
         if ( Menu_Count(&uiInfo->uiDC) > 0 )

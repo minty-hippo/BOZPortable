@@ -1,3 +1,6 @@
+#include <portable/bo1_diag.h>
+#include <cstdio>
+#include <cstring>
 #include <qcommon/cm_mapkit.h>
 #include <cgame/cg_sp_client_ext.h>
 #include "r_scene.h"
@@ -3917,7 +3920,34 @@ void __cdecl R_GenerateSortedDrawSurfs(
     R_GetLightSurfs(viewInfo->visibleLights, viewInfo->visibleLightCount);
     R_GetPointLightShadowSurfs(viewInfo, scene.visLightShadow, viewInfo->visibleLights, viewInfo->visibleLightCount);
     if ( viewInfo->visibleLightCount )
+    {
+        {
+            // BOZportable diagnostic (+set bo1_shadowtrace 1): log the visible dynamic lights whenever the set changes.
+            static int s_dlLines = 0;
+            static char s_dlLast[256];
+            if (s_dlLines < 400 && BO1_DvarOn("bo1_shadowtrace"))
+            {
+                char key[256];
+                int k = 0;
+                for (int li = 0; li < viewInfo->visibleLightCount && k < 200; ++li)
+                {
+                    const GfxLight &L = viewInfo->visibleLights[li];
+                    k += snprintf(key + k, sizeof(key) - k, " [t%d %.0f %.0f %.0f r%.0f]", L.type, L.origin[0], L.origin[1], L.origin[2], L.radius);
+                }
+                key[k] = 0;
+                if (strcmp(key, s_dlLast))
+                {
+                    strcpy(s_dlLast, key);
+                    ++s_dlLines;
+                    Com_Printf(8, "dlighttrace t=%d view %.0f %.0f %.0f fwd %.2f %.2f n=%d:%s\n", viewInfo->sceneDef.time,
+                        viewInfo->cullViewInfo.viewParms.origin[0], viewInfo->cullViewInfo.viewParms.origin[1],
+                        viewInfo->cullViewInfo.viewParms.origin[2], viewInfo->cullViewInfo.viewParms.axis[0][0],
+                        viewInfo->cullViewInfo.viewParms.axis[0][1], viewInfo->visibleLightCount, k ? key : " none");
+                }
+            }
+        }
         R_SetDLightsConstants(&viewInfo->input, viewInfo, viewInfo->visibleLights, viewInfo->visibleLightCount);
+    }
     else
         R_SetDLightsConstantsDefaults(&viewInfo->input);
     if ( gfxDrawMethod.drawScene == GFX_DRAW_SCENE_STANDARD )

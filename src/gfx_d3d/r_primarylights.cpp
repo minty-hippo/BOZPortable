@@ -5,6 +5,9 @@
 #include "r_spotshadow.h"
 #include <physics/rope.h>
 #include "r_debug.h"
+#include <portable/bo1_diag.h>
+#include <cstdio>
+#include <cstring>
 
 GfxShadowedLightHistory s_shadowHistory[4];
 
@@ -38,6 +41,45 @@ bool __cdecl R_IsDynamicShadowedLight(unsigned int shadowableLightIndex)
 bool __cdecl R_IsPrimaryLight(unsigned int shadowableLightIndex)
 {
     return shadowableLightIndex < Com_GetPrimaryLightCount();
+}
+
+// BOZportable diagnostic: +set bo1_shadowtrace 1 logs the shadowed-light choice whenever it changes
+// (the lights holding a spot shadow, their fade and score, and the used primary lights), at most
+// 400 lines a run, so a flickering light shows up as a choice that keeps changing with a still view.
+static void R_TraceShadowedLights(const GfxViewInfo *viewInfo, const GfxShadowedLightHistory *h)
+{
+    static bool s_checked = false, s_on = false;
+    static int s_lines = 0;
+    static char s_last[512];
+    if (!s_checked) { s_checked = true; s_on = BO1_DvarOn("bo1_shadowtrace"); }
+    if (!s_on || s_lines >= 400)
+        return;
+    char buf[512];
+    int n = 0;
+    for (unsigned int e = 0; e < h->entryCount && n < 400; ++e)
+    {
+        const unsigned int li = h->entries[e].shadowableLightIndex;
+        const GfxLight &L = frontEndDataOut->shadowableLights[li];
+        n += snprintf(buf + n, sizeof(buf) - n, " [%u %s%s fade %.1f at %.0f %.0f %.0f]", li,
+            h->entries[e].isFadingOut ? "out" : "in",
+            Com_BitCheckAssert(frontEndDataOut->shadowableLightHasShadowMap, li, 32) ? "+map" : "",
+            h->entries[e].fade, L.origin[0], L.origin[1], L.origin[2]);
+    }
+    // a fade ramp changes the text every frame; only log when the set of lights or their in/out state changes
+    char key[512];
+    int k = 0;
+    for (unsigned int e = 0; e < h->entryCount && k < 400; ++e)
+        k += snprintf(key + k, sizeof(key) - k, "%u%c,", h->entries[e].shadowableLightIndex, h->entries[e].isFadingOut ? 'o' : 'i');
+    key[k] = 0;
+    if (!strcmp(key, s_last))
+        return;
+    strcpy(s_last, key);
+    ++s_lines;
+    Com_Printf(8, "shadowtrace t=%d view %.0f %.0f %.0f fwd %.2f %.2f %.2f spots=%u:%s\n", viewInfo->sceneDef.time,
+        viewInfo->cullViewInfo.viewParms.origin[0], viewInfo->cullViewInfo.viewParms.origin[1],
+        viewInfo->cullViewInfo.viewParms.origin[2], viewInfo->cullViewInfo.viewParms.axis[0][0],
+        viewInfo->cullViewInfo.viewParms.axis[0][1], viewInfo->cullViewInfo.viewParms.axis[0][2],
+        frontEndDataOut->spotShadowCount, n ? buf : " none");
 }
 
 void __cdecl R_ChooseShadowedLights(GfxViewInfo *viewInfo)
@@ -161,6 +203,7 @@ void __cdecl R_ChooseShadowedLights(GfxViewInfo *viewInfo)
             shadowHistory->entries[entryIndex].shadowableLightIndex,
             shadowHistory->entryCount,
             shadowHistory->entries[entryIndex].fade);
+    R_TraceShadowedLights(viewInfo, shadowHistory);
 }
 
 unsigned int __cdecl R_AddPotentiallyShadowedLight(
