@@ -1035,17 +1035,25 @@ void CL_GamepadEnsureBindings()
     static int s_next;
     if (s_tries >= 5 || Sys_Milliseconds() < s_next)
         return;
+    // the layouts are applied with the player's profile in the front end; a game that skips it (a launcher match
+    // client joining another host) had only the stick layout (from bo1_launch.cfg) and no button bindings at all, so
+    // Start, A, B... did nothing: check both
+    extern const char *__cdecl Key_GetBinding(int localClientNum, unsigned int keynum, int bindNum);
     bool anyBound = false;
     for (int axisIndex = 0; axisIndex < 6; ++axisIndex)
         anyBound |= gaGlobs[0].virtualAxes[axisIndex].physicalAxis != GPAD_PHYSAXIS_NONE;
-    if (anyBound)
+    const char *startBind = Key_GetBinding(0, K_BUTTON_START, 0);
+    const bool buttonsBound = startBind && *startBind;
+    if (anyBound && buttonsBound)
     {
         s_tries = 5;
         return;
     }
     ++s_tries;
     s_next = Sys_Milliseconds() + 3000; // the layouts live in a fastfile: try again if it was not loaded yet
-    Com_Printf(14, "game pad: no stick bindings yet, applying '%s' and '%s'\n", Dvar_GetString("gpad_sticksConfig"),
+    Com_Printf(14, "game pad: %s not bound yet, applying '%s' and '%s'\n",
+               !anyBound && !buttonsBound ? "sticks and buttons" : !anyBound ? "sticks" : "buttons",
+               Dvar_GetString("gpad_sticksConfig"),
                Dvar_GetString("gpad_buttonsConfig"));
     Cbuf_AddText(0, "bindgpsticksconfigs\nbindgpbuttonsconfigs\n");
 }
