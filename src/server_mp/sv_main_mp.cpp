@@ -1118,6 +1118,7 @@ void __cdecl SV_CheckTimeouts()
 }
 
 static bool g_svCoopPaused = false;
+static volatile bool g_svPausedNetFrame = false; // the server thread's frame is the paused network frame (SV_Frame)
 
 bool __cdecl SV_IsCoopPaused()
 {
@@ -1367,6 +1368,19 @@ void     SV_ServerThread(unsigned int threadContext)
             SV_CalcPings();
             const LONG serving = s_svFramesWoken; // zombies: the wake this frame serves (see s_svFramesWoken)
 
+            if ( g_svPausedNetFrame )
+            {
+                // co-op pause: no game frame and no time; snapshots go out now (their rate is measured in svs.time,
+                // which stands still) so reliable commands such as coop_pause reach every client
+                for ( int i = 0; i < sv_maxclients->current.integer; ++i )
+                {
+                    client_t *cl = &svs.clients[i];
+                    if ( cl->header.state >= CS_CONNECTED )
+                        cl->nextSnapshotTime = svs.time - 1;
+                }
+                SV_SendClientMessages();
+            }
+            else
             {
                 PROF_SCOPED("SERVER: Frame");
                 G_ModSvProfBegin(); // mod (L43): bo1_mod_svprof
@@ -1584,7 +1598,24 @@ int __cdecl SV_Frame(int controllerIndex, int msec)
         if ( !sv_pure->current.enabled && fs_numServerIwds )
             FS_ShutdownServerIwdNames();
         if ( SV_CheckPaused() )
-            SV_WaitServer();
+        {
+            // BOZportable co-op pause: the game stops, the network does not. Every 50 ms the server thread runs a
+            // frame that only reads packets and sends each client a snapshot at the frozen time (g_svPausedNetFrame):
+            // otherwise nothing at all reached a joining client during the pause - not even "coop_pause 1" / "0" - so
+            // it froze without knowing why and did not come back when the host resumed.
+            static int s_lastPausedNetFrame;
+            const int now = Sys_Milliseconds();
+            if ( g_svCoopPaused && now - s_lastPausedNetFrame >= 50 )
+            {
+                s_lastPausedNetFrame = now;
+                g_svPausedNetFrame = true;
+                SV_WakeServer();
+                SV_WaitServer();
+                g_svPausedNetFrame = false;
+            }
+            else
+                SV_WaitServer();
+        }
         else
             SV_FrameInternal(controllerIndex, msec);
         return msec;

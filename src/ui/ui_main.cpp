@@ -1431,6 +1431,14 @@ else if ( !cl_coopHostPaused )
         Cbuf_AddText(0, va("splitscreen_drop %d\n", localClientNum + 1));
         return;
     }
+    // a launcher match: the launcher is where the player goes back to, so leave now ("disconnect" ends the
+    // launcher child, BO1_LauncherChildLeaving). The quit prompt is drawn by the ImGui overlay, which a Vulkan / DXVK
+    // game does not show: the joiner's Leave did nothing.
+    if ( BO1_DvarOn("bo1_launcherchild") )
+    {
+        Cbuf_AddText(0, "disconnect\n");
+        return;
+    }
     void Lin_OverlayRequestQuitPrompt();
     Lin_OverlayRequestQuitPrompt();
     return;
