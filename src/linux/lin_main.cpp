@@ -1,5 +1,6 @@
 extern "C" {
 #ifdef BO1Z_METAL
+#include <sys/resource.h>
 #include "../metal/mtl_d3d9.h"
 #endif
 #include <libavutil/log.h>
@@ -167,6 +168,24 @@ int main(int argc, char** argv) {
     signal(SIGTERM, Lin_SignalHandler);
     extern void Lin_InstallCrashHandler();
     Lin_InstallCrashHandler();
+
+    // macOS starts a process with 256 open files. The game keeps every .iwd open, the texture streamer and the sound
+    // index open more, so a few .iwd files failed to open at startup (iw_02 has the zombies' character textures:
+    // Nikolai and barrels drew white). Raise the limit as far as the system allows.
+    {
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0)
+        {
+            rlim_t want = 10240; // OPEN_MAX on macOS
+            if (rl.rlim_max != RLIM_INFINITY && rl.rlim_max < want)
+                want = rl.rlim_max;
+            if (rl.rlim_cur < want)
+            {
+                rl.rlim_cur = want;
+                setrlimit(RLIMIT_NOFILE, &rl);
+            }
+        }
+    }
 
     setenv("DXVK_WSI_DRIVER", "SDL3", 0);
     extern void Lin_MacDisablePressAndHold();

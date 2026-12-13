@@ -1,4 +1,6 @@
 #include "com_files.h"
+#include <cerrno>
+#include <cstring>
 #include "assertive.h"
 #include "q_shared.h"
 
@@ -2142,6 +2144,12 @@ iwd_t *__cdecl FS_LoadZipFile(char *zipfile, const char *basename)
 
     fs_numHeaderLongs = 0;
     uf = (unsigned __int8 *)unzOpen(zipfile);
+    if ( !uf )
+    {
+        // BOZportable: this used to be silent, and the .iwd's files were simply missing (white textures)
+        Com_PrintWarning(10, "WARNING: could not open %s (%s)\n", zipfile, strerror(errno));
+        return 0;
+    }
     if ( unzGetGlobalInfo(uf, &gi) )
         return 0;
     fs_iwdFileCount += gi.number_entry;

@@ -3,6 +3,7 @@
 #include "g_sp_levelstart.h"
 
 #include <cstring>
+#include <cstdio>
 #include <cfloat>
 
 #include <clientscript/cscr_animtree.h>
@@ -466,6 +467,30 @@ void G_SP_FindActorAnimTree()
     g_actorAnimsSP = Scr_FindAnimTree(SCRIPTINSTANCE_SERVER, "generic_human").anims;
     if ( !g_actorAnimsSP )
         Com_Error(ERR_DROP, "Could not find animation tree '%s'", "generic_human");
+    // BOZportable diagnostic: the actors' anims are sent as indices into this tree, so a host and a joining client
+    // must build it alike (zombies floated on a joiner when they did not). Log its size and a checksum of the names in
+    // order, and write the names to bo1_animtree_host.txt / bo1_animtree_client.txt in the game folder to compare.
+    {
+        extern const char *__cdecl XAnimGetAnimName(const XAnim_s *anims, unsigned int animIndex);
+        extern unsigned int __cdecl XAnimGetAnimTreeSize(const XAnim_s *anims);
+        const unsigned int size = XAnimGetAnimTreeSize(g_actorAnimsSP);
+        const bool host = com_sv_running && com_sv_running->current.enabled;
+        FILE *out = fopen(host ? "bo1_animtree_host.txt" : "bo1_animtree_client.txt", "w");
+        unsigned int hash = 2166136261u;
+        for ( unsigned int i = 0; i < size; ++i )
+        {
+            const char *name = XAnimGetAnimName(g_actorAnimsSP, i);
+            for ( const char *c = name; *c; ++c )
+                hash = (hash ^ (unsigned char)*c) * 16777619u;
+            hash = (hash ^ '|') * 16777619u;
+            if ( out )
+                fprintf(out, "%u %s\n", i, *name ? name : "(blend)");
+        }
+        if ( out )
+            fclose(out);
+        Com_Printf(15, "animtree: generic_human on the %s: %u nodes, names checksum %08x\n", host ? "host" : "client", size,
+                   hash);
+    }
 }
 
 XAnim_s *G_SP_GetActorAnims()
