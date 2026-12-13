@@ -1,4 +1,5 @@
 #include <qcommon/cm_mapkit.h>
+#include <qcommon/cm_load_obj.h>
 #include <database/db_registry.h>
 #include "g_sp_levelstart.h"
 
@@ -282,7 +283,13 @@ static void GScr_SP_LoadEntityScripts(scriptInstance_t inst)
     char filename[64];
     AITypeScript *typeScript;
     int func;
+    int traverseScripts = 0;
 
+    // from the start of the map's entities: a joining client (no G_InitGame) reached here with the parse point left at
+    // the end of the string by an earlier parse, found no node_negotiation_begin and loaded no traverse animscripts. Its
+    // generic_human tree then lacked their anims (ai_zombie_traverse_v1..v7, _crawl_v1): every anim index the host sent
+    // pointed 8 places off, and zombies slid ("floated") instead of walking.
+    G_ResetEntityParsePoint();
     while ( G_ParseSpawnVars(&spawnVar) )
     {
         G_SpawnString(&spawnVar, "classname", "", &classname);
@@ -307,6 +314,7 @@ static void GScr_SP_LoadEntityScripts(scriptInstance_t inst)
             Com_sprintf(filename, sizeof(filename), "animscripts/traverse/%s", animscript);
             func = GScr_LoadScriptAndLabel(inst, filename, "main", 1);
             Hunk_SetDataForFile(1, animscript, (void *)(intptr_t)func, GScr_SP_HunkNameAlloc);
+            ++traverseScripts;
         }
         else if ( !I_stricmp(classname, "misc_mg42") || !I_stricmp(classname, "misc_turret") )
         {
@@ -314,6 +322,11 @@ static void GScr_SP_LoadEntityScripts(scriptInstance_t inst)
         }
     }
     G_ResetEntityParsePoint();
+    {
+        const char *ents = CM_EntityString();
+        Com_Printf(15, "entity scripts: %d traverse animscripts (entity string %d bytes)\n", traverseScripts,
+                   ents ? (int)strlen(ents) : -1);
+    }
 }
 
 // zombies: GScr_LoadScripts, SP 0x00580370, after codescripts/delete and codescripts/struct.
