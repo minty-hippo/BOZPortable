@@ -179,7 +179,7 @@ static void G_f_getnumexpectedplayers()
         if (!s_firstAsk || level.time < s_lastLevelTime)
             s_firstAsk = Sys_Milliseconds();
         s_lastLevelTime = level.time;
-        const int waitMs = (timeout ? timeout->current.integer : 90) * 1000;
+        const int waitMs = (timeout ? timeout->current.integer : 120) * 1000;
         // co-op bots are expected players too: they join while the level waits (SV_MaintainZombiesCoopBots), so the
         // match starts as co-op with them
         int want = lobby ? lobby->current.integer : 0;

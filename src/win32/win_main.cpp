@@ -2117,7 +2117,7 @@ void __cdecl Sys_Init()
     Cmd_AddCommandInternal("bo1_spawnclient", Sys_SpawnClient_f, &Sys_SpawnClient_f_VAR);
     Cmd_AddCommandInternal("bo1_coopstatus", Sys_CoopStatus_f, &Sys_CoopStatus_f_VAR);
     _Dvar_RegisterInt("bo1_lobbyplayers", 0, 0, 4, 0, "Host: hold the level start until this many players have joined (0 = don't wait)");
-    _Dvar_RegisterInt("bo1_lobbytimeout", 90, 5, 600, 0, "Host: give up waiting for bo1_lobbyplayers after this many seconds");
+    _Dvar_RegisterInt("bo1_lobbytimeout", 120, 5, 600, 0, "Host: give up waiting for bo1_lobbyplayers after this many seconds");
     _Dvar_RegisterString("bo1_coopclient_cmds", "", 0, "Test: bo1_clientCommands for clients started by bo1_spawnclient");
     Cmd_AddCommandInternal("in_restart", Sys_In_Restart_f, &Sys_In_Restart_f_VAR);
     Cmd_AddCommandInternal("net_restart", Sys_Net_Restart_f, &Sys_Net_Restart_f_VAR);
