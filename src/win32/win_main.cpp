@@ -2595,6 +2595,10 @@ int __stdcall WinMain(HINSTANCE__ *hInstance, HINSTANCE__ *hPrevInstance, char *
     char *v5; // eax
     //jpeg_decompress_struct *SCRIPT_DEBUGGER_SMOKE_TEST_SUCCESS_EXIT_CODE; // [esp+0h] [ebp-4h]
 
+    // a crash writes bo1_crash.log (fault and symbolized backtrace) and bo1_crash.dmp in the game folder
+    extern void Win_InstallCrashHandler();
+    Win_InstallCrashHandler();
+
     // zombies: decide headless first, before anything can open a window
     s_headless = Sys_CmdlineIntValue(lpCmdLine, "bo1_headless") != 0;
     s_headlessClient = s_headless && Sys_CmdlineIntValue(lpCmdLine, "bo1_headless_client") != 0;

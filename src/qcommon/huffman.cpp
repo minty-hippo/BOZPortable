@@ -96,6 +96,140 @@ int __cdecl nodeCmp(const void *left, const void *right)
     return l->weight - r->weight;
 }
 
+// BOZportable: the Huffman tree used for every network message is built by sorting nodes by weight, and msg_hData has
+// equal weights (0x9b/0xcd, 0xe4/0xe7). The order of equal nodes is up to the sort, and each C library breaks ties its own
+// way: built with Apple's qsort, a Mac gave 0xe4 and 0xe7 each other's codes, so a Mac and a Windows game could not read
+// each other's packets (gamestate failed with "bad command byte"). Every platform sorts here with the algorithm of the
+// Microsoft C runtime's qsort (what retail BlackOps.exe and the Windows builds use), so all builds make the same tree.
+static void Huff_SortSwap(nodetype **a, nodetype **b)
+{
+    nodetype *t = *a;
+    *a = *b;
+    *b = t;
+}
+
+static int Huff_SortCmp(nodetype *const *a, nodetype *const *b)
+{
+    return (*a)->weight - (*b)->weight;
+}
+
+// small ranges: repeatedly move the largest (the last of equal largest found first) to the end
+static void Huff_SortShort(nodetype **lo, nodetype **hi)
+{
+    while ( hi > lo )
+    {
+        nodetype **max = lo;
+        for ( nodetype **p = lo + 1; p <= hi; ++p )
+        {
+            if ( Huff_SortCmp(p, max) > 0 )
+                max = p;
+        }
+        Huff_SortSwap(max, hi);
+        --hi;
+    }
+}
+
+static void Huff_Sort(nodetype **base, int num)
+{
+    nodetype **lostk[64];
+    nodetype **histk[64];
+    int sp = 0;
+    if ( num < 2 )
+        return;
+    nodetype **lo = base;
+    nodetype **hi = base + num - 1;
+    for ( ;; )
+    {
+        const int size = (int)(hi - lo) + 1;
+        if ( size <= 8 )
+        {
+            Huff_SortShort(lo, hi);
+        }
+        else
+        {
+            // median of three, then partition around the middle element
+            nodetype **mid = lo + size / 2;
+            if ( Huff_SortCmp(lo, mid) > 0 )
+                Huff_SortSwap(lo, mid);
+            if ( Huff_SortCmp(lo, hi) > 0 )
+                Huff_SortSwap(lo, hi);
+            if ( Huff_SortCmp(mid, hi) > 0 )
+                Huff_SortSwap(mid, hi);
+            nodetype **loguy = lo;
+            nodetype **higuy = hi;
+            for ( ;; )
+            {
+                if ( mid > loguy )
+                {
+                    do
+                        ++loguy;
+                    while ( loguy < mid && Huff_SortCmp(loguy, mid) <= 0 );
+                }
+                if ( mid <= loguy )
+                {
+                    do
+                        ++loguy;
+                    while ( loguy <= hi && Huff_SortCmp(loguy, mid) <= 0 );
+                }
+                do
+                    --higuy;
+                while ( higuy > mid && Huff_SortCmp(higuy, mid) > 0 );
+                if ( higuy < loguy )
+                    break;
+                Huff_SortSwap(loguy, higuy);
+                if ( mid == higuy )
+                    mid = loguy;
+            }
+            ++higuy;
+            if ( mid < higuy )
+            {
+                do
+                    --higuy;
+                while ( higuy > mid && Huff_SortCmp(higuy, mid) == 0 );
+            }
+            if ( mid >= higuy )
+            {
+                do
+                    --higuy;
+                while ( higuy > lo && Huff_SortCmp(higuy, mid) == 0 );
+            }
+            // the smaller side is sorted next, the larger one waits on the stack
+            if ( higuy - lo >= hi - loguy )
+            {
+                if ( lo < higuy )
+                {
+                    lostk[sp] = lo;
+                    histk[sp] = higuy;
+                    ++sp;
+                }
+                if ( loguy < hi )
+                {
+                    lo = loguy;
+                    continue;
+                }
+            }
+            else
+            {
+                if ( loguy < hi )
+                {
+                    lostk[sp] = loguy;
+                    histk[sp] = hi;
+                    ++sp;
+                }
+                if ( lo < higuy )
+                {
+                    hi = higuy;
+                    continue;
+                }
+            }
+        }
+        if ( --sp < 0 )
+            return;
+        lo = lostk[sp];
+        hi = histk[sp];
+    }
+}
+
 void __cdecl Huff_BuildFromData(huff_t *huff, const int *msg_hData)
 {
     nodetype *inited; // eax
@@ -113,7 +247,7 @@ void __cdecl Huff_BuildFromData(huff_t *huff, const int *msg_hData)
         inited = Huff_initNode(huff, i, msg_hData[i]);
         heap[i] = inited;
     }
-    qsort(heap, 0x100u, sizeof(heap[0]), nodeCmp);
+    Huff_Sort(heap, 256);
     v3 = Huff_initNode(huff, 257, 1);
     v3->left = huff->tree;
     v3->right = heap[0];
@@ -123,7 +257,7 @@ void __cdecl Huff_BuildFromData(huff_t *huff, const int *msg_hData)
     heap[0] = v3;
     while ( numNodes > 1 )
     {
-        qsort(&heap[heapHead], 256 - heapHead, sizeof(heap[0]), nodeCmp);
+        Huff_Sort(&heap[heapHead], 256 - heapHead);
         v4 = Huff_initNode(huff, 257, 1);
         v4->left = heap[heapHead];
         v4->right = heap[heapHead + 1];

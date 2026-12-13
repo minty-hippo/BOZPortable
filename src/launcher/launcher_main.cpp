@@ -739,6 +739,13 @@ int JoinedCount()
     return n;
 }
 
+// player 1's controller is the one that last navigated, but once a second player has joined it is kept: another
+// controller (not joined) can no longer take player 1 over by pressing buttons or moving its stick
+bool PlayerOneLocked()
+{
+    return JoinedCount() > 1 && g_lastPad && FindPad(g_lastPad);
+}
+
 const char *MapLabel(const std::string &ff);
 
 // controllers of the local players (by SDL device path) and the names of players 2..4
@@ -2200,6 +2207,11 @@ void HandleEvent(const SDL_Event &e)
         }
         if (joinedOther)
             break;
+        // Start on a controller that is not player 1's is a join request (handled with the frame's input): it must not
+        // become player 1 first, or the new controller replaced player 1 instead of joining as player 2
+        if (g_lastPad && id != g_lastPad && FindPad(g_lastPad) &&
+            (e.gbutton.button == SDL_GAMEPAD_BUTTON_START || PlayerOneLocked()))
+            break;
         g_lastPad = id;
         switch (e.gbutton.button)
         {
@@ -2280,7 +2292,7 @@ void PollHeld()
         bool joinedOther = false;
         for (int s = 1; s < 4; ++s)
             joinedOther |= g_joined[s] == p.id;
-        if (joinedOther)
+        if (joinedOther || (PlayerOneLocked() && p.id != g_lastPad))
             continue;
         const int x = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_LEFTX);
         const int y = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_LEFTY);

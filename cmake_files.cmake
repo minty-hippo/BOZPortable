@@ -2828,6 +2828,7 @@ set(SRC_WIN32
 	"${SRC_DIR}/win32/win_libspeex_misc.cpp"
 	"${SRC_DIR}/win32/win_libspeex_misc.h"
 	"${SRC_DIR}/win32/win_local.h"
+	"${SRC_DIR}/win32/win_crash.cpp"
 	"${SRC_DIR}/win32/win_localize.cpp"
 	"${SRC_DIR}/win32/win_localize.h"
 	"${SRC_DIR}/win32/win_main.cpp"
