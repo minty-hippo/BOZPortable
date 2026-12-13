@@ -38,6 +38,19 @@ void __cdecl Key_KeynumToStringBuf(int keynum, char *buf, int buflen)
     I_strncpyz(buf, v3, buflen);
 }
 
+// BOZportable: a joining client's snapshot does not always carry every player's clientState (the host's was missing on a
+// joiner, and its pause menu printed "Unable to get name for client num: 0" every frame). The player's info from the
+// configstrings (cgame clientinfo) has the name too: use it when the snapshot has none.
+static const char *CL_ClientInfoName(int localClientNum, int index, bool clan)
+{
+    if ( (unsigned int)index >= 32 )
+        return nullptr;
+    const cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+    if ( !cgameGlob || !cgameGlob->bgs.clientinfo[index].infoValid )
+        return nullptr;
+    return clan ? cgameGlob->bgs.clientinfo[index].clanAbbrev : cgameGlob->bgs.clientinfo[index].name;
+}
+
 int __cdecl CL_GetClientName(int localClientNum, int index, char *buf, int size, bool addClanName)
 {
     const char *v6; // eax
@@ -60,6 +73,12 @@ int __cdecl CL_GetClientName(int localClientNum, int index, char *buf, int size,
             I_CleanStr(buf);
             return 1;
         }
+    }
+    if ( const char *name = CL_ClientInfoName(localClientNum, index, false) )
+    {
+        I_strncpyz(buf, name, size);
+        I_CleanStr(buf);
+        return 1;
     }
     return 0;
 }
@@ -86,6 +105,12 @@ int __cdecl CL_GetClientClanName(int localClientNum, int index, char *buf, int s
             I_CleanStr(buf);
             return 1;
         }
+    }
+    if ( const char *name = CL_ClientInfoName(localClientNum, index, true) )
+    {
+        I_strncpyz(buf, name, size);
+        I_CleanStr(buf);
+        return 1;
     }
     return 0;
 }

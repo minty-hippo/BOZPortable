@@ -3,6 +3,7 @@
 // Drawn with SDL3's 2D renderer and Dear ImGui; no engine code runs here. Controller first: the D-pad / left stick
 // moves, A selects, B goes back, LB / RB switch tabs, and left / right change the selected setting. Dropdowns open as
 // lists; names are typed with an on-screen keyboard (or a real keyboard). The mouse works everywhere too.
+#include <win32/win_foreground.h>
 #include "launcher.h"
 #include "launcher_net.h"
 #include "launcher_nat.h"
@@ -602,6 +603,7 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     STARTUPINFOA si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
+    AllowSetForegroundWindow(ASFW_ANY); // the game may bring its window to the front
     if (!CreateProcessA(g_exePath.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_store.gameDir.c_str(), &si,
                         &pi))
     {
@@ -653,6 +655,7 @@ void SpawnHelper(const std::vector<std::string> &extra)
     STARTUPINFOA si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
+    AllowSetForegroundWindow(ASFW_ANY);
     if (CreateProcessA(g_exePath.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_store.gameDir.c_str(), &si, &pi))
     {
         CloseHandle(pi.hThread);
@@ -717,6 +720,19 @@ void KillGame()
     g_childRunning = false;
 }
 
+// the launcher's window to the front (Windows: SDL_RaiseWindow alone leaves a window behind unless this process may
+// take the foreground)
+void BringLauncherToFront()
+{
+    SDL_ShowWindow(g_window);
+    SDL_RaiseWindow(g_window);
+#ifdef _WIN32
+    if (HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER,
+                                                 nullptr))
+        Win_BringToForeground(hwnd);
+#endif
+}
+
 void OnGameExited(int code)
 {
     Log("game exited (code %d) after %.0f s", code, (double)(SDL_GetTicks() - g_childStarted) / 1000.0);
@@ -725,8 +741,7 @@ void OnGameExited(int code)
     g_store.ReadBackGameConfig();
     g_store.Save();
     ScanDisplays();
-    SDL_ShowWindow(g_window);
-    SDL_RaiseWindow(g_window);
+    BringLauncherToFront();
     if (code != 0 && SDL_GetTicks() - g_childStarted < 15000)
         SetStatus("The game closed early (code " + std::to_string(code) + "). See main/console_mp.log.", 10000);
 }
@@ -2541,6 +2556,12 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
 
     while (g_running)
     {
+        {
+            // once the first frames are drawn: to the front (Windows started the launcher behind other windows)
+            static int s_frontFrames;
+            if (++s_frontFrames == 3)
+                BringLauncherToFront();
+        }
         SDL_Event e;
         const bool hidden = g_childRunning;
         if (hidden ? SDL_WaitEventTimeout(&e, 100) : SDL_PollEvent(&e))
