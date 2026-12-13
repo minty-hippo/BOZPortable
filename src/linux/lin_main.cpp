@@ -169,9 +169,8 @@ int main(int argc, char** argv) {
     extern void Lin_InstallCrashHandler();
     Lin_InstallCrashHandler();
 
-    // macOS starts a process with 256 open files. The game keeps every .iwd open, the texture streamer and the sound
-    // index open more, so a few .iwd files failed to open at startup (iw_02 has the zombies' character textures:
-    // Nikolai and barrels drew white). Raise the limit as far as the system allows.
+    // macOS starts a process with 256 open files; the game keeps every .iwd open and the texture streamer and sound
+    // index open more. Raise the limit as far as the system allows, so a full install never runs short.
     {
         struct rlimit rl;
         if (getrlimit(RLIMIT_NOFILE, &rl) == 0)

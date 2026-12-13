@@ -166,7 +166,11 @@ HunkUser** Sys_ListFiles(char* directory, char* extension, char* filter, int* nu
     if (matches.empty()) return nullptr;
 
     HunkUser* user = Hunk_UserCreate(0x20000, HU_SCHEME_DEFAULT, 0, nullptr, "Sys_ListFiles", 3);
-    auto** list = static_cast<HunkUser**>(Hunk_UserAlloc(user, static_cast<int>(4 * matches.size() + 8), 4, nullptr));
+    // one pointer per name, plus the hunk user in front and the terminator. This was 4 * count + 8 bytes (32-bit
+    // pointers): on 64-bit the names copied next overwrote the end of the list, so some files were never seen - on a
+    // Mac, a handful of .iwd files (iw_02 holds the zombies' character textures: white Nikolai, white barrels).
+    auto** list = static_cast<HunkUser**>(
+        Hunk_UserAlloc(user, static_cast<int>(sizeof(HunkUser *) * (matches.size() + 2)), alignof(HunkUser *), nullptr));
     *list++ = user;
     for (size_t i = 0; i < matches.size(); ++i) {
         list[i] = reinterpret_cast<HunkUser*>(Hunk_CopyString(user, matches[i].c_str()));

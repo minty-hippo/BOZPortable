@@ -1,5 +1,6 @@
 #include "com_files.h"
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include "assertive.h"
 #include "q_shared.h"
@@ -2103,6 +2104,8 @@ void __cdecl FS_AddIwdFilesForGameDirectory(char *path, char *pszGameFolder)
         ZipFile = FS_LoadZipFile(ospath, s0[i]);
         if (!ZipFile)
             ZipFile = FS_LoadFakeIwdFile(ospath, s0[i]);
+        if (!ZipFile)
+            fprintf(stderr, "[fs] %s left out of the search path\n", ospath);
         if (ZipFile)
         {
             v7 = pszGameFolder;
@@ -2147,11 +2150,16 @@ iwd_t *__cdecl FS_LoadZipFile(char *zipfile, const char *basename)
     if ( !uf )
     {
         // BOZportable: this used to be silent, and the .iwd's files were simply missing (white textures)
-        Com_PrintWarning(10, "WARNING: could not open %s (%s)\n", zipfile, strerror(errno));
+        const int err = errno;
+        Com_PrintWarning(10, "WARNING: could not open %s (%s)\n", zipfile, strerror(err));
+        fprintf(stderr, "[fs] could not open %s (%s)\n", zipfile, strerror(err)); // FS_Startup runs before the log
         return 0;
     }
     if ( unzGetGlobalInfo(uf, &gi) )
+    {
+        fprintf(stderr, "[fs] %s: no zip directory\n", zipfile);
         return 0;
+    }
     fs_iwdFileCount += gi.number_entry;
     len = 0;
     unzGoToFirstFile(uf);
