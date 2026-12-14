@@ -1623,8 +1623,16 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
     }
 
     const bool wantVsync = !r_vsync || r_vsync->current.enabled;
-    if (w != g_vk.width || h != g_vk.height || wantVsync != g_vk.swapchainVsync)
+    // the swapchain follows the window (its size can differ from the back buffer's: r_renderScale), so a new back
+    // buffer size, not a mismatch with the swapchain, is what asks for a new one - comparing w with g_vk.width
+    // rebuilt the swapchain every frame once they differed
+    static int s_requestedW, s_requestedH;
+    if (w != s_requestedW || h != s_requestedH || wantVsync != g_vk.swapchainVsync)
+    {
+        s_requestedW = w;
+        s_requestedH = h;
         R_Vk_Resize(w, h);
+    }
 
     const uint32_t f = g_vk.currentFrame;
     vkWaitForFences(g_vk.device, 1, &g_vk.inFlight[f], VK_TRUE, UINT64_MAX);
