@@ -1,3 +1,4 @@
+#include <portable/bo1_diag.h>
 #include <qcommon/cm_mapkit.h>
 #include <qcommon/cm_load_obj.h>
 #include <database/db_registry.h>
@@ -488,7 +489,8 @@ void G_SP_FindActorAnimTree()
         extern unsigned int __cdecl XAnimGetAnimTreeSize(const XAnim_s *anims);
         const unsigned int size = XAnimGetAnimTreeSize(g_actorAnimsSP);
         const bool host = com_sv_running && com_sv_running->current.enabled;
-        FILE *out = fopen(host ? "bo1_animtree_host.txt" : "bo1_animtree_client.txt", "w");
+        // the name files only with +set bo1_animtreedump 1 (the log line below is always written)
+        FILE *out = BO1_DvarOn("bo1_animtreedump") ? fopen(host ? "bo1_animtree_host.txt" : "bo1_animtree_client.txt", "w") : nullptr;
         unsigned int hash = 2166136261u;
         for ( unsigned int i = 0; i < size; ++i )
         {
