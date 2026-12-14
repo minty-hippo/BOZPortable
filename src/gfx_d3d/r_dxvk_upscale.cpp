@@ -198,9 +198,12 @@ struct State
     VkPipeline mvPipeline = VK_NULL_HANDLE;
     VkDescriptorPool mvPool = VK_NULL_HANDLE;
     VkDescriptorSet mvSet[2] = {}; // one per frame in flight
-    VkImage depthSrc = VK_NULL_HANDLE; // the INTZ texture's image the set reads, and its view
-    VkImageView depthSrcView = VK_NULL_HANDLE;
+    // the INTZ texture's image each frame slot's set reads, and its view (DXVK gives that texture a new image almost
+    // every frame: a slot's view is replaced once that slot's earlier frame is done)
+    VkImage depthSrc[2] = {};
+    VkImageView depthSrcView[2] = {};
     VkImageAspectFlags depthSrcAspects = 0;
+    bool depthLogged = false;
     // the camera of the last temporal frame (unjittered view * projection), for the motion vectors
     // r_vk_xessDebug: the motion vectors / depth copied back now and then and summed up in the console
     VkBuffer dbgBuf = VK_NULL_HANDLE;
@@ -575,10 +578,13 @@ bool MotionSetup()
 
 void MotionShutdown()
 {
-    if (g.depthSrcView)
-        vkDestroyImageView(g.device, g.depthSrcView, nullptr);
-    g.depthSrcView = VK_NULL_HANDLE;
-    g.depthSrc = VK_NULL_HANDLE;
+    for (int i = 0; i < 2; ++i)
+    {
+        if (g.depthSrcView[i])
+            vkDestroyImageView(g.device, g.depthSrcView[i], nullptr);
+        g.depthSrcView[i] = VK_NULL_HANDLE;
+        g.depthSrc[i] = VK_NULL_HANDLE;
+    }
     if (g.mvPool) vkDestroyDescriptorPool(g.device, g.mvPool, nullptr);
     if (g.mvPipeline) vkDestroyPipeline(g.device, g.mvPipeline, nullptr);
     if (g.mvPipeLayout) vkDestroyPipelineLayout(g.device, g.mvPipeLayout, nullptr);
@@ -603,13 +609,13 @@ bool MotionDepthSource(IDirect3DBaseTexture9 *tex, int f, VkImage &image, VkImag
     it->Release();
     if (!image)
         return false;
-    if (image != g.depthSrc)
+    if (image != g.depthSrc[f])
     {
-        WaitIdle(); // our earlier work that read the old view is done
-        if (g.depthSrcView)
-            vkDestroyImageView(g.device, g.depthSrcView, nullptr);
-        g.depthSrcView = VK_NULL_HANDLE;
-        g.depthSrc = VK_NULL_HANDLE;
+        // slot f's frame before last is done (its fence was waited for): its view can go
+        if (g.depthSrcView[f])
+            vkDestroyImageView(g.device, g.depthSrcView[f], nullptr);
+        g.depthSrcView[f] = VK_NULL_HANDLE;
+        g.depthSrc[f] = VK_NULL_HANDLE;
         const bool stencil = info.format == VK_FORMAT_D24_UNORM_S8_UINT || info.format == VK_FORMAT_D32_SFLOAT_S8_UINT
                           || info.format == VK_FORMAT_D16_UNORM_S8_UINT;
         g.depthSrcAspects = VK_IMAGE_ASPECT_DEPTH_BIT | (stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
@@ -618,16 +624,20 @@ bool MotionDepthSource(IDirect3DBaseTexture9 *tex, int f, VkImage &image, VkImag
         vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vci.format = info.format;
         vci.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
-        if (vkCreateImageView(g.device, &vci, nullptr, &g.depthSrcView) != VK_SUCCESS)
+        if (vkCreateImageView(g.device, &vci, nullptr, &g.depthSrcView[f]) != VK_SUCCESS)
         {
-            g.depthSrcView = VK_NULL_HANDLE;
+            g.depthSrcView[f] = VK_NULL_HANDLE;
             return false;
         }
-        g.depthSrc = image;
-        Com_Printf(8, "DXVK upscaler: motion vectors from the scene depth (%ux%u, Vulkan format %d)\n", info.extent.width,
-                   info.extent.height, (int)info.format);
+        g.depthSrc[f] = image;
+        if (!g.depthLogged)
+        {
+            g.depthLogged = true;
+            Com_Printf(8, "DXVK upscaler: motion vectors from the scene depth (%ux%u, Vulkan format %d)\n", info.extent.width,
+                       info.extent.height, (int)info.format);
+        }
     }
-    VkDescriptorImageInfo src = { g.pointSampler, g.depthSrcView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkDescriptorImageInfo src = { g.pointSampler, g.depthSrcView[f], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     VkDescriptorImageInfo vel = { VK_NULL_HANDLE, g.velocity.storageView, VK_IMAGE_LAYOUT_GENERAL };
     VkDescriptorImageInfo dep = { VK_NULL_HANDLE, g.depth.storageView, VK_IMAGE_LAYOUT_GENERAL };
     VkWriteDescriptorSet w[3] = {};
@@ -1172,10 +1182,13 @@ void R_DxvkUpscaleRelease()
 #ifdef BO1Z_HAS_XESS
     DestroyOwn(g.velocity);
     DestroyOwn(g.depth);
-    if (g.depthSrcView)
-        vkDestroyImageView(g.device, g.depthSrcView, nullptr);
-    g.depthSrcView = VK_NULL_HANDLE;
-    g.depthSrc = VK_NULL_HANDLE; // the INTZ texture is made again after a reset
+    for (int i = 0; i < 2; ++i)
+    {
+        if (g.depthSrcView[i])
+            vkDestroyImageView(g.device, g.depthSrcView[i], nullptr);
+        g.depthSrcView[i] = VK_NULL_HANDLE;
+        g.depthSrc[i] = VK_NULL_HANDLE; // the INTZ texture is made again after a reset
+    }
     g.xessReady = false;
     g.havePrev = false;
     g.dbgPendingFrame = -1;
