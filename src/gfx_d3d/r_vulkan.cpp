@@ -68,6 +68,12 @@ namespace
         IDirect3DTexture9 *d3dSharedTex = nullptr;
         IDirect3DSurface9 *d3dSharedSurf = nullptr;
         IDirect3DSurface9 *d3dSysMemSurf = nullptr;
+        // BOZportable: a second copy target, so the CPU reads the previous frame while the GPU copies this one
+        // (GetRenderTargetData waits for the GPU: reading the frame just drawn stalled every frame)
+        IDirect3DTexture9 *d3dSharedTex2 = nullptr;
+        IDirect3DSurface9 *d3dSharedSurf2 = nullptr;
+        bool d3dPrevCopyValid = false;
+        int d3dCopyIndex = 0;
         IDirect3DTexture9 *d3d3dTex = nullptr;
         IDirect3DSurface9 *d3d3dSurf = nullptr;
         int d3d3dW = 0;
@@ -1577,6 +1583,9 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
     if (g_vk.d3dSysMemSurf) { g_vk.d3dSysMemSurf->Release(); g_vk.d3dSysMemSurf = nullptr; }
         if (g_vk.d3dSharedSurf) { g_vk.d3dSharedSurf->Release(); g_vk.d3dSharedSurf = nullptr; }
         if (g_vk.d3dSharedTex) { g_vk.d3dSharedTex->Release(); g_vk.d3dSharedTex = nullptr; }
+        if (g_vk.d3dSharedSurf2) { g_vk.d3dSharedSurf2->Release(); g_vk.d3dSharedSurf2 = nullptr; }
+        if (g_vk.d3dSharedTex2) { g_vk.d3dSharedTex2->Release(); g_vk.d3dSharedTex2 = nullptr; }
+        g_vk.d3dPrevCopyValid = false;
         R_Vk_DestroyImage(g_vk.presentSrcImg);
         for (int i = 0; i < kMaxFramesInFlight; ++i)
         {
@@ -1597,6 +1606,9 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
             return false;
         }
         g_vk.d3dSharedTex->GetSurfaceLevel(0, &g_vk.d3dSharedSurf);
+        if (SUCCEEDED(dev->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &g_vk.d3dSharedTex2, nullptr)) && g_vk.d3dSharedTex2)
+            g_vk.d3dSharedTex2->GetSurfaceLevel(0, &g_vk.d3dSharedSurf2);
+        g_vk.d3dPrevCopyValid = false;
         if (FAILED(dev->CreateOffscreenPlainSurface(w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &g_vk.d3dSysMemSurf, nullptr)) || !g_vk.d3dSysMemSurf)
         {
             bb->Release();
@@ -1640,8 +1652,18 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
     bool copied = false;
     if (g_vk.d3dSharedSurf && g_vk.d3dSysMemSurf && g_vk.presentMapped[f])
     {
-        if (SUCCEEDED(dev->StretchRect(bb, nullptr, g_vk.d3dSharedSurf, nullptr, D3DTEXF_NONE)) &&
-            SUCCEEDED(dev->GetRenderTargetData(g_vk.d3dSharedSurf, g_vk.d3dSysMemSurf)))
+        // with two copy targets: this frame goes into one, the previous frame is read from the other (one frame
+        // of delay, no stall); with one (or on the first frame) the frame just copied is read
+        IDirect3DSurface9 *copyTarget = g_vk.d3dSharedSurf;
+        IDirect3DSurface9 *readSource = g_vk.d3dSharedSurf;
+        if (g_vk.d3dSharedSurf2)
+        {
+            IDirect3DSurface9 *targets[2] = { g_vk.d3dSharedSurf, g_vk.d3dSharedSurf2 };
+            copyTarget = targets[g_vk.d3dCopyIndex & 1];
+            readSource = g_vk.d3dPrevCopyValid ? targets[(g_vk.d3dCopyIndex + 1) & 1] : copyTarget;
+        }
+        if (SUCCEEDED(dev->StretchRect(bb, nullptr, copyTarget, nullptr, D3DTEXF_NONE)) &&
+            SUCCEEDED(dev->GetRenderTargetData(readSource, g_vk.d3dSysMemSurf)))
         {
             D3DLOCKED_RECT lr = {};
             if (SUCCEEDED(g_vk.d3dSysMemSurf->LockRect(&lr, nullptr, D3DLOCK_READONLY)))
@@ -1661,6 +1683,11 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
                 }
                 copied = true;
                 g_vk.d3dSysMemSurf->UnlockRect();
+                if (g_vk.d3dSharedSurf2)
+                {
+                    ++g_vk.d3dCopyIndex;
+                    g_vk.d3dPrevCopyValid = true;
+                }
             }
         }
     }
@@ -2054,6 +2081,9 @@ void R_Vk_Shutdown()
     if (g_vk.d3dSysMemSurf) { g_vk.d3dSysMemSurf->Release(); g_vk.d3dSysMemSurf = nullptr; }
     if (g_vk.d3dSharedSurf) { g_vk.d3dSharedSurf->Release(); g_vk.d3dSharedSurf = nullptr; }
     if (g_vk.d3dSharedTex) { g_vk.d3dSharedTex->Release(); g_vk.d3dSharedTex = nullptr; }
+    if (g_vk.d3dSharedSurf2) { g_vk.d3dSharedSurf2->Release(); g_vk.d3dSharedSurf2 = nullptr; }
+    if (g_vk.d3dSharedTex2) { g_vk.d3dSharedTex2->Release(); g_vk.d3dSharedTex2 = nullptr; }
+    g_vk.d3dPrevCopyValid = false;
     R_Vk_DestroyImage(g_vk.presentSrcImg);
     for (int i = 0; i < kMaxFramesInFlight; ++i)
     {
