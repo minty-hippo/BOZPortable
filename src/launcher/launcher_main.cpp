@@ -3283,9 +3283,12 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                     Log("selftest: hosting a LAN lobby and starting the match alone");
                     net::HostLobby(false, "zombie_theater", 0);
                 }
+                g_inContent = true;
+                g_rowSel = 2; // START MATCH
                 if (!selfTestMatchStarted && v.phase == net::Phase::Lobby && SDL_GetTicks() - selfTestPhaseAt > 3000)
                 {
                     selfTestMatchStarted = true;
+                    SaveScreenshot("lobby_hosted");
                     net::StartMatch();
                 }
                 if (selfTestMatchStarted && !g_childRunning && SDL_GetTicks() - selfTestPhaseAt > 15000)
