@@ -122,7 +122,7 @@ void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= p.res.x || px.y >= p.res.y) return;
     float d = texelFetch(sceneDepth, px, 0).r;
-    imageStore(outDepth, px, vec4(d, 0.0, 0.0, 0.0));
+    imageStore(outDepth, px, vec4(isnan(d) ? 1.0 : clamp(d, 0.0, 1.0), 0.0, 0.0, 0.0));
     vec2 vel = vec2(0.0);
     const float kViewmodelFar = 1.0 / 64.0;
     if (d > kViewmodelFar) {
@@ -134,6 +134,9 @@ void main() {
             vel = (prev.xy / prev.w - cur) * vec2(0.5 * float(p.res.x), -0.5 * float(p.res.y));
         }
     }
+    // never hand XeSS a non-finite or off-screen vector (it would poison its history)
+    if (any(isnan(vel)) || any(isinf(vel)) || any(greaterThan(abs(vel), vec2(p.res))))
+        vel = vec2(0.0);
     imageStore(outVelocity, px, uvec4(packHalf2x16(vel), 0u, 0u, 0u));
 }
 )GLSL";
@@ -198,6 +201,12 @@ struct State
     VkImageView depthSrcView = VK_NULL_HANDLE;
     VkImageAspectFlags depthSrcAspects = 0;
     // the camera of the last temporal frame (unjittered view * projection), for the motion vectors
+    // r_vk_xessDebug: the motion vectors / depth copied back now and then and summed up in the console
+    VkBuffer dbgBuf = VK_NULL_HANDLE;
+    VkDeviceMemory dbgMem = VK_NULL_HANDLE;
+    VkDeviceSize dbgSize = 0;
+    int dbgPendingFrame = -1; // the cmd buffer slot whose copy is waiting to be read
+    UINT dbgW = 0, dbgH = 0;
     double prevViewProj[16] = {};
     float prevOrigin[3] = {};
     bool havePrev = false;
@@ -393,7 +402,7 @@ bool MakeOwn(OwnImage &t, UINT w, UINT h, VkFormat format, VkFormat storageForma
     ici.arrayLayers = 1;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vkCreateImage(g.device, &ici, nullptr, &t.image) != VK_SUCCESS)
         return false;
@@ -574,6 +583,86 @@ bool MotionDepthSource(IDirect3DBaseTexture9 *tex, int f, VkImage &image, VkImag
     w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, g.mvSet[f], 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dep, nullptr, nullptr };
     vkUpdateDescriptorSets(g.device, 3, w, 0, nullptr);
     return true;
+}
+
+// r_vk_xessDebug: a host-visible buffer for the motion vectors + depth
+bool DebugBuffer(UINT w, UINT h)
+{
+    const VkDeviceSize size = (VkDeviceSize)w * h * 8;
+    if (g.dbgBuf && g.dbgSize == size)
+        return true;
+    if (g.dbgBuf) vkDestroyBuffer(g.device, g.dbgBuf, nullptr);
+    if (g.dbgMem) vkFreeMemory(g.device, g.dbgMem, nullptr);
+    g.dbgBuf = VK_NULL_HANDLE;
+    g.dbgMem = VK_NULL_HANDLE;
+    VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    bci.size = size;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(g.device, &bci, nullptr, &g.dbgBuf) != VK_SUCCESS)
+        return false;
+    VkMemoryRequirements req = {};
+    vkGetBufferMemoryRequirements(g.device, g.dbgBuf, &req);
+    VkPhysicalDeviceMemoryProperties mp = {};
+    vkGetPhysicalDeviceMemoryProperties(g.phys, &mp);
+    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    uint32_t type = UINT32_MAX;
+    for (uint32_t i = 0; i < mp.memoryTypeCount && type == UINT32_MAX; ++i)
+        if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want)
+            type = i;
+    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = type;
+    if (type == UINT32_MAX || vkAllocateMemory(g.device, &mai, nullptr, &g.dbgMem) != VK_SUCCESS
+        || vkBindBufferMemory(g.device, g.dbgBuf, g.dbgMem, 0) != VK_SUCCESS)
+        return false;
+    g.dbgSize = size;
+    g.dbgW = w;
+    g.dbgH = h;
+    return true;
+}
+
+float HalfToFloat(uint16_t h)
+{
+    const uint32_t sign = (h >> 15) & 1, exp = (h >> 10) & 31, man = h & 1023;
+    float v = exp == 0 ? ldexpf((float)man, -24) : exp == 31 ? (man ? NAN : INFINITY) : ldexpf((float)(man | 1024), (int)exp - 25);
+    return sign ? -v : v;
+}
+
+// the copy made a frame ago (its fence waited on): the motion vectors' and depth's spread
+void DebugReport()
+{
+    void *p = nullptr;
+    if (vkMapMemory(g.device, g.dbgMem, 0, g.dbgSize, 0, &p) != VK_SUCCESS)
+        return;
+    const uint32_t *vel = (const uint32_t *)p;
+    const float *dep = (const float *)((const uint8_t *)p + (size_t)g.dbgW * g.dbgH * 4);
+    const size_t n = (size_t)g.dbgW * g.dbgH;
+    double sum = 0.0, maxLen = 0.0, dmin = 1e9, dmax = -1e9;
+    size_t bad = 0, moving = 0, viewmodel = 0;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const float vx = HalfToFloat((uint16_t)(vel[i] & 0xffff)), vy = HalfToFloat((uint16_t)(vel[i] >> 16));
+        if (!std::isfinite(vx) || !std::isfinite(vy))
+        {
+            ++bad;
+            continue;
+        }
+        const double len = sqrt((double)vx * vx + (double)vy * vy);
+        sum += len;
+        if (len > maxLen) maxLen = len;
+        if (len > 0.25) ++moving;
+        const float d = dep[i];
+        if (d < dmin) dmin = d;
+        if (d > dmax) dmax = d;
+        if (d <= 1.0f / 64.0f) ++viewmodel;
+    }
+    const size_t c = (size_t)(g.dbgH / 2) * g.dbgW + g.dbgW / 2;
+    Com_Printf(8, "DXVK upscaler debug: motion mean %.3f max %.2f px, %.1f%% moving, %zu bad; depth %.5f..%.5f, "
+                  "%.1f%% viewmodel; centre v=(%.3f,%.3f) d=%.6f\n",
+               sum / (double)(n ? n : 1), maxLen, 100.0 * moving / (double)(n ? n : 1), bad, dmin, dmax,
+               100.0 * viewmodel / (double)(n ? n : 1), HalfToFloat((uint16_t)(vel[c] & 0xffff)),
+               HalfToFloat((uint16_t)(vel[c] >> 16)), dep[c]);
+    vkUnmapMemory(g.device, g.dbgMem);
 }
 
 void Mul44(const double *a, const double *b, double *out)
@@ -777,6 +866,13 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
 #endif
     const int f = g.frame++ & 1;
     vkWaitForFences(g.device, 1, &g.fence[f], VK_TRUE, UINT64_MAX);
+#ifdef BO1Z_HAS_XESS
+    if (g.dbgPendingFrame == f)
+    {
+        g.dbgPendingFrame = -1;
+        DebugReport();
+    }
+#endif
     vkResetFences(g.device, 1, &g.fence[f]);
     VkCommandBuffer cmd = g.cmd[f];
     vkResetCommandBuffer(cmd, 0);
@@ -878,6 +974,26 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
             vkCmdClearColorImage(cmd, g.velocity.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
             vkCmdClearColorImage(cmd, g.depth.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
         }
+        static int s_dbgCounter;
+        if (useMotion && r_vk_xessDebug && r_vk_xessDebug->current.enabled && ++s_dbgCounter % 120 == 0 && g.dbgPendingFrame < 0
+            && DebugBuffer(sceneW, sceneH))
+        {
+            VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+            VkBufferImageCopy bic = {};
+            bic.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            bic.imageExtent = { sceneW, sceneH, 1 };
+            vkCmdCopyImageToBuffer(cmd, g.velocity.image, VK_IMAGE_LAYOUT_GENERAL, g.dbgBuf, 1, &bic);
+            bic.bufferOffset = (VkDeviceSize)sceneW * sceneH * 4;
+            vkCmdCopyImageToBuffer(cmd, g.depth.image, VK_IMAGE_LAYOUT_GENERAL, g.dbgBuf, 1, &bic);
+            mb.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+            g.dbgPendingFrame = f;
+            Com_Printf(8, "DXVK upscaler debug: jitter (%.3f, %.3f) px, reset %d\n", jitterPx[0], jitterPx[1], reset ? 1 : 0);
+        }
         VkImageMemoryBarrier toRead[2] = {
             OwnBarrier(g.velocity, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT),
             OwnBarrier(g.depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT),
@@ -957,6 +1073,7 @@ void R_DxvkUpscaleRelease()
     g.depthSrc = VK_NULL_HANDLE; // the INTZ texture is made again after a reset
     g.xessReady = false;
     g.havePrev = false;
+    g.dbgPendingFrame = -1;
 #endif
     g.temporal = false;
 }
@@ -972,6 +1089,8 @@ void R_DxvkUpscaleShutdown()
         DestroyOwn(g.velocity);
         DestroyOwn(g.depth);
         MotionShutdown();
+        if (g.dbgBuf) vkDestroyBuffer(g.device, g.dbgBuf, nullptr);
+        if (g.dbgMem) vkFreeMemory(g.device, g.dbgMem, nullptr);
         if (g.xess)
             xessDestroyContext(g.xess);
 #endif
