@@ -11079,6 +11079,15 @@ bool BO1_ShouldKeepPausedMenuOpen(int localClientNum, const menuDef_t *menu, con
     return menuName && !I_stricmp(menuName, "pausedmenu");
 }
 
+bool BO1_PortableOptionsOpenInGame(int localClientNum)
+{
+    if ( localClientNum < 0 || localClientNum >= MAX_LOCAL_CLIENTS || !s_nativePortableOpen[localClientNum] )
+        return false;
+    const dvar_s *mapname = Dvar_FindVar("mapname");
+    return mapname && mapname->current.string && mapname->current.string[0]
+        && I_stricmp(mapname->current.string, "frontend") && I_strnicmp(mapname->current.string, "menu_", 5);
+}
+
 // in game, the settings panel replaces everything the pause screen draws (the pause menu, its dark backdrop, the
 // blur), so graphics changes are seen on the live game; in the front end only the menu it was opened from is hidden
 bool BO1_PortableOptionsHidesMenu(int localClientNum, UiContext *dc, const menuDef_t *menu)

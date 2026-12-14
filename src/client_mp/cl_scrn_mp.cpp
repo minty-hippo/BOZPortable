@@ -140,6 +140,10 @@ void __cdecl CL_DrawScreen(int localClientNum)
 
 double __cdecl CL_GetMenuBlurRadius(int localClientNum)
 {
+    // BOZportable: no menu blur under the in-game settings panel (graphics changes are seen on the live game)
+    extern bool BO1_PortableOptionsOpenInGame(int localClientNum);
+    if ( BO1_PortableOptionsOpenInGame(localClientNum) )
+        return 0.0;
     if ( Key_IsCatcherActive(localClientNum, 16) && cls.uiStarted )
         return UI_GetBlurRadius(localClientNum);
     else
