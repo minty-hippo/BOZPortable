@@ -267,6 +267,50 @@ bool MakeTarget(Target &t, UINT w, UINT h, D3DFORMAT format, VkImageUsageFlags e
     return true;
 }
 
+void WaitIdle();
+
+// DXVK may give a texture a new Vulkan image (it should not, with its memory defragmentation off): the image and view
+// follow; true when they changed (the descriptor sets that use them must be written again)
+bool RefreshTarget(Target &t)
+{
+    if (!t.tex)
+        return false;
+    ID3D9VkInteropTexture *it = nullptr;
+    t.tex->QueryInterface(__uuidof(ID3D9VkInteropTexture), (void **)&it);
+    if (!it)
+        return false;
+    VkImage image = VK_NULL_HANDLE;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageCreateInfo info = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    it->GetVulkanImageInfo(&image, &layout, &info);
+    it->Release();
+    t.layout = layout;
+    if (image == t.image || !image)
+        return false;
+    WaitIdle(); // our earlier work that used the old view is done
+    vkDestroyImageView(g.device, t.view, nullptr);
+    VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vci.image = image;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = info.format;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    t.view = VK_NULL_HANDLE;
+    vkCreateImageView(g.device, &vci, nullptr, &t.view);
+    t.image = image;
+    Com_Printf(8, "DXVK upscaler: DXVK moved a %ux%u image; following it\n", t.w, t.h);
+    return true;
+}
+
+void WriteUpscaleSet()
+{
+    VkDescriptorImageInfo src = { g.sampler, g.in.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkDescriptorImageInfo dst = { VK_NULL_HANDLE, g.out.view, VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet w[2] = {};
+    w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, g.set, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &src, nullptr, nullptr };
+    w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, g.set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dst, nullptr, nullptr };
+    vkUpdateDescriptorSets(g.device, 2, w, 0, nullptr);
+}
+
 bool Setup(IDirect3DDevice9 *dev)
 {
     g.d3d = dev;
@@ -553,6 +597,7 @@ bool MotionDepthSource(IDirect3DBaseTexture9 *tex, int f, VkImage &image, VkImag
         return false;
     if (image != g.depthSrc)
     {
+        WaitIdle(); // our earlier work that read the old view is done
         if (g.depthSrcView)
             vkDestroyImageView(g.device, g.depthSrcView, nullptr);
         g.depthSrcView = VK_NULL_HANDLE;
@@ -876,12 +921,7 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
             g.failed = true;
             return false;
         }
-        VkDescriptorImageInfo src = { g.sampler, g.in.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        VkDescriptorImageInfo dst = { VK_NULL_HANDLE, g.out.view, VK_IMAGE_LAYOUT_GENERAL };
-        VkWriteDescriptorSet w[2] = {};
-        w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, g.set, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &src, nullptr, nullptr };
-        w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, g.set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dst, nullptr, nullptr };
-        vkUpdateDescriptorSets(g.device, 2, w, 0, nullptr);
+        WriteUpscaleSet();
         Com_Printf(8, "DXVK upscaler: %ux%u -> %ux%u\n", sceneW, sceneH, displayW, displayH);
     }
 
@@ -908,6 +948,9 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
     }
 #endif
     vkResetFences(g.device, 1, &g.fence[f]);
+    // the images' current Vulkan handles and layouts (DXVK owns them)
+    if (RefreshTarget(g.in) | RefreshTarget(g.out))
+        WriteUpscaleSet();
     VkCommandBuffer cmd = g.cmd[f];
     vkResetCommandBuffer(cmd, 0);
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };

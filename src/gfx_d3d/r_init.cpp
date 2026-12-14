@@ -1376,6 +1376,15 @@ IDirect3D9 *R_CreateDxvk()
         SetEnvironmentVariableW(L"DXVK_LOG_PATH", logDir.c_str());
         if ( !GetEnvironmentVariableW(L"DXVK_LOG_LEVEL", nullptr, 0) )
             SetEnvironmentVariableW(L"DXVK_LOG_LEVEL", L"warn");
+        // the upscaler works on DXVK's Vulkan images directly (r_dxvk_upscale.cpp): DXVK must not move them to other
+        // memory behind its back (memory defragmentation)
+        {
+            wchar_t cfg[2048] = {};
+            std::wstring config = L"dxvk.enableMemoryDefrag = False";
+            if ( GetEnvironmentVariableW(L"DXVK_CONFIG", cfg, 2048) && cfg[0] )
+                config = std::wstring(cfg) + L";" + config;
+            SetEnvironmentVariableW(L"DXVK_CONFIG", config.c_str());
+        }
         R_EnableDxvkLayer(dir);
         s_dxvk = LoadLibraryExW((dir + L"dxvk\\d3d9.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     }
