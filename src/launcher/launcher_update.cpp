@@ -3,13 +3,14 @@
 // The launcher keeps (or finds) a git checkout of the project, fetches it, and on request pulls, rebuilds it with the
 // project's own build script (build-win64.ps1 on Windows, tools/macos/build_local.sh on macOS), installs the new game
 // next to the old one and restarts. The checkout is the first folder above the game that is a git repository with
-// CMakeLists.txt, else <game>/source (cloned on first use). git uses the machine's own GitHub sign-in (the repository
-// is private), and never prompts in a terminal.
+// CMakeLists.txt, else <game>/source (cloned on first use). Missing build tools (Git, the compiler, CMake, vcpkg; on macOS
+// the Command Line Tools and Homebrew) are installed first, with the player's permission. git never prompts in a terminal.
 #include "launcher_update.h"
 
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -19,6 +20,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <shellapi.h>
 #else
 #include <spawn.h>
 #include <sys/wait.h>
@@ -193,6 +195,269 @@ std::string FindSource()
     return (fs::path(g_gameDir) / "source").string();
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Build tools: when something the build needs is missing, the launcher gets it (asked for, not silently: Windows shows
+// its permission prompt for each installer, macOS its own installer windows). Windows: winget installs Git, Visual
+// Studio Build Tools (C++ with clang) and the Vulkan SDK; vcpkg is cloned. macOS: Apple's Command Line Tools installer
+// and Homebrew's installer in a Terminal window (it needs the Mac password); build_local.sh installs the rest with brew.
+
+void Progress(const std::string &msg, float p, const std::string &label)
+{
+    SetState(State::Working, msg, p, label);
+}
+
+#if defined(_WIN32)
+std::string EnvVar(const char *name)
+{
+    char buf[32768];
+    const DWORD n = GetEnvironmentVariableA(name, buf, sizeof(buf));
+    return n > 0 && n < sizeof(buf) ? std::string(buf, n) : std::string();
+}
+
+void PrependPath(const std::string &dir)
+{
+    std::error_code ec;
+    if (!fs::exists(dir, ec))
+        return;
+    const std::string path = EnvVar("PATH");
+    if (path.find(dir) == std::string::npos)
+        SetEnvironmentVariableA("PATH", (dir + ";" + path).c_str());
+}
+
+bool HaveCommand(const std::string &cmd)
+{
+    std::string out;
+    return Run(cmd, "", &out) == 0;
+}
+
+bool Winget(const std::string &id, const std::string &extra = {})
+{
+    AddLine("installing " + id + " with winget (Windows asks for permission)");
+    const int rc = Run("winget install --id " + id + " -e --silent --accept-package-agreements --accept-source-agreements "
+                       "--disable-interactivity " + extra, "");
+    // winget: 0 = installed, -1978335189 (0x8A15002B) = already installed / no newer version
+    return rc == 0 || rc == -1978335189;
+}
+
+std::string VsWhere()
+{
+    const std::string pf86 = EnvVar("ProgramFiles(x86)");
+    const fs::path p = fs::path(pf86.empty() ? "C:\\Program Files (x86)" : pf86) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe";
+    std::error_code ec;
+    return fs::exists(p, ec) ? p.string() : std::string();
+}
+
+// the installation that has the C++ x64 tools (and whether it has clang too)
+std::string VsInstall(bool needClang)
+{
+    const std::string vswhere = VsWhere();
+    if (vswhere.empty())
+        return {};
+    std::string out;
+    std::string req = " -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64";
+    if (needClang)
+        req += " Microsoft.VisualStudio.Component.VC.Llvm.Clang";
+    Run(Quote(vswhere) + " -latest -products *" + req + " -property installationPath", "", &out);
+    return Trim(out);
+}
+
+// runs a program elevated (the Windows permission prompt) and waits for it
+int RunElevated(const std::string &exe, const std::string &params)
+{
+    AddLine("> (as administrator) " + exe + " " + params);
+    SHELLEXECUTEINFOA sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = "runas";
+    sei.lpFile = exe.c_str();
+    sei.lpParameters = params.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExA(&sei) || !sei.hProcess)
+        return -1;
+    WaitForSingleObject(sei.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(sei.hProcess, &code);
+    CloseHandle(sei.hProcess);
+    return static_cast<int>(code);
+}
+
+const char *kVsComponents = "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended "
+                            "--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 "
+                            "--add Microsoft.VisualStudio.Component.VC.Llvm.Clang "
+                            "--add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset "
+                            "--add Microsoft.VisualStudio.Component.VC.CMake.Project";
+
+std::string VcpkgRoot()
+{
+    std::error_code ec;
+    for (const std::string &dir : { EnvVar("VCPKG_ROOT"), EnvVar("VCPKG_INSTALLATION_ROOT"), std::string("C:\\vcpkg"),
+                                    std::string("C:\\src\\vcpkg"), EnvVar("USERPROFILE") + "\\vcpkg" })
+        if (!dir.empty() && fs::exists(fs::path(dir) / "vcpkg.exe", ec))
+            return dir;
+    return {};
+}
+
+bool EnsureGit()
+{
+    if (HaveCommand("git --version"))
+        return true;
+    PrependPath("C:\\Program Files\\Git\\cmd");
+    if (HaveCommand("git --version"))
+        return true;
+    Progress("Installing Git (Windows will ask for permission)...", 0.05f, "Installing Git...");
+    if (!HaveCommand("winget --version"))
+    {
+        AddLine("winget (App Installer) is missing: install Git from https://git-scm.com");
+        return false;
+    }
+    Winget("Git.Git");
+    PrependPath("C:\\Program Files\\Git\\cmd");
+    return HaveCommand("git --version");
+}
+
+bool EnsureBuildTools()
+{
+    if (!EnsureGit())
+    {
+        SetState(State::Failed, "Git could not be installed. Install it from git-scm.com, then try again.");
+        return false;
+    }
+    const bool winget = HaveCommand("winget --version");
+    // Visual Studio Build Tools: the C++ x64 tools, the Windows SDK, CMake / Ninja and clang-cl
+    if (VsInstall(true).empty())
+    {
+        const std::string partial = VsInstall(false);
+        Progress("Installing the C++ build tools (Windows will ask for permission; this download is a few GB)...", 0.06f,
+                 "Installing Visual Studio Build Tools...");
+        const std::string vswhere = VsWhere();
+        if (!partial.empty() && !vswhere.empty())
+        {
+            // Visual Studio is there without clang: add the components to it
+            const fs::path setup = fs::path(vswhere).parent_path() / "setup.exe";
+            RunElevated(setup.string(), "modify --installPath " + Quote(partial) + " " + kVsComponents +
+                                            " --passive --norestart --wait");
+        }
+        else if (winget)
+            Winget("Microsoft.VisualStudio.2022.BuildTools",
+                   std::string("--override \"--wait --passive --norestart ") + kVsComponents + "\"");
+        if (VsInstall(true).empty())
+        {
+            SetState(State::Failed, "The C++ build tools are not installed. Install Visual Studio 2022 Build Tools "
+                                    "with 'Desktop development with C++' and 'C++ Clang tools', then try again.");
+            return false;
+        }
+    }
+    AddLine("C++ build tools: " + VsInstall(true));
+    // vcpkg (the build's libraries: SDL3, ffmpeg)
+    if (VcpkgRoot().empty())
+    {
+        Progress("Downloading vcpkg...", 0.08f, "Installing vcpkg...");
+        const std::string dir = EnvVar("USERPROFILE") + "\\vcpkg";
+        std::error_code ec;
+        if (!fs::exists(fs::path(dir) / ".git", ec))
+            Run("git clone https://github.com/microsoft/vcpkg " + Quote(dir), "");
+        Run(Quote(dir + "\\bootstrap-vcpkg.bat") + " -disableMetrics", dir);
+        if (VcpkgRoot().empty())
+        {
+            SetState(State::Failed, "vcpkg could not be set up (see the log below).");
+            return false;
+        }
+    }
+    SetEnvironmentVariableA("VCPKG_ROOT", VcpkgRoot().c_str());
+    AddLine("vcpkg: " + VcpkgRoot());
+    // the Vulkan SDK (the Vulkan renderer; the build works without it, with Direct3D 9 only)
+    {
+        std::error_code ec;
+        auto newestSdk = [&ec]() -> std::string {
+            std::string best;
+            for (const auto &e : fs::directory_iterator("C:\\VulkanSDK", ec))
+                if (e.is_directory(ec) && fs::exists(e.path() / "Lib" / "vulkan-1.lib", ec) && e.path().string() > best)
+                    best = e.path().string();
+            return best;
+        };
+        if (EnvVar("VULKAN_SDK").empty() && newestSdk().empty() && winget)
+        {
+            Progress("Installing the Vulkan SDK (for the Vulkan renderer)...", 0.09f, "Installing Vulkan SDK...");
+            if (!Winget("KhronosGroup.VulkanSDK"))
+                AddLine("the Vulkan SDK did not install: the build continues with Direct3D 9 only");
+        }
+        if (EnvVar("VULKAN_SDK").empty() && !newestSdk().empty())
+            SetEnvironmentVariableA("VULKAN_SDK", newestSdk().c_str());
+    }
+    return true;
+}
+#else
+bool HaveCommand(const std::string &cmd)
+{
+    std::string out;
+    return Run(cmd + " >/dev/null 2>&1", "", &out) == 0;
+}
+
+void AddBrewToPath()
+{
+    // a launcher started from Finder has a minimal PATH
+    std::string path = getenv("PATH") ? getenv("PATH") : "/usr/bin:/bin:/usr/sbin:/sbin";
+    for (const char *dir : { "/usr/local/bin", "/opt/homebrew/bin" })
+        if (path.find(dir) == std::string::npos)
+            path = std::string(dir) + ":" + path;
+    setenv("PATH", path.c_str(), 1);
+}
+
+// polls a check every few seconds while an installer the player runs finishes (up to 45 minutes)
+bool WaitFor(const std::string &check, const std::string &msg, const std::string &label)
+{
+    for (int i = 0; i < 45 * 12; ++i)
+    {
+        if (HaveCommand(check))
+            return true;
+        Progress(msg, 0.05f, label);
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+    }
+    return HaveCommand(check);
+}
+
+bool EnsureBuildTools()
+{
+    AddBrewToPath();
+    // Apple's Command Line Tools: the compiler, git, make
+    if (!HaveCommand("xcode-select -p"))
+    {
+        Run("xcode-select --install", "");
+        if (!WaitFor("xcode-select -p",
+                     "Install Apple's Command Line Developer Tools in the window that opened, then this continues...",
+                     "Waiting for the Command Line Tools..."))
+        {
+            SetState(State::Failed, "The Command Line Tools are not installed. Run 'xcode-select --install', then try again.");
+            return false;
+        }
+    }
+    // Homebrew (CMake, Ninja, SDL3, ffmpeg, MoltenVK...: build_local.sh installs those with it)
+    if (!HaveCommand("command -v brew"))
+    {
+        Run("osascript -e 'tell application \"Terminal\" to activate' -e 'tell application \"Terminal\" to do script "
+            "\"/bin/bash -c \\\"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\\\"\"'",
+            "");
+        if (!WaitFor("command -v brew",
+                     "Finish installing Homebrew in the Terminal window (it asks for your Mac password), then this continues...",
+                     "Waiting for Homebrew..."))
+        {
+            SetState(State::Failed, "Homebrew is not installed. Install it from brew.sh, then try again.");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool EnsureGit()
+{
+    AddBrewToPath();
+    if (HaveCommand("git --version"))
+        return true;
+    // /usr/bin/git is Apple's: it needs the Command Line Tools
+    return EnsureBuildTools() && HaveCommand("git --version");
+}
+#endif
+
 bool HasGit(const std::string &dir)
 {
     std::error_code ec;
@@ -209,9 +474,16 @@ void DoCheck()
         g_status.haveSource = HasGit(src);
     }
     std::string out;
+#if !defined(_WIN32)
+    AddBrewToPath();
+#else
+    PrependPath("C:\\Program Files\\Git\\cmd");
+#endif
+    // a check never installs anything: without Git, downloading the source (which asks) sets the tools up
     if (Run("git --version", "", &out) != 0)
     {
-        SetState(State::Failed, "git is not installed. Install Git (git-scm.com) to update from GitHub.");
+        SetState(State::NoSource, "Git and the build tools are not installed yet. Download the source to set them up "
+                                  "(you'll be asked for permission).");
         return;
     }
     if (!HasGit(src))
@@ -260,6 +532,9 @@ void DoCheck()
 void DoClone()
 {
     const std::string src = (fs::path(g_gameDir) / "source").string();
+    SetState(State::Working, "Checking the build tools...", 0.04f, "Checking build tools...");
+    if (!EnsureBuildTools())
+        return; // EnsureBuildTools said why
     SetState(State::Working, "Downloading the source from GitHub...", 0.25f, "Cloning repository...");
     if (Run("git clone --branch " + Branch() + " " + Quote(g_repoUrl) + " " + Quote(src), g_gameDir) != 0)
     {
@@ -308,6 +583,10 @@ void DoUpdate()
         SetState(State::Failed, "No source checkout found.");
         return;
     }
+    // the build's tools first: what is missing is installed (with the player's permission)
+    SetState(State::Working, "Checking the build tools...", 0.04f, "Checking build tools...");
+    if (!EnsureBuildTools())
+        return; // EnsureBuildTools said why
     SetState(State::Working, "Downloading the update...", 0.10f, "Fetching from GitHub...");
     const std::string branch = Branch();
     const std::string remoteRef = "refs/remotes/origin/" + branch;
@@ -355,7 +634,7 @@ void DoUpdate()
     if (Run("powershell -NoProfile -ExecutionPolicy Bypass -File " + Quote((fs::path(src) / "build-win64.ps1").string()),
             src) != 0)
     {
-        SetState(State::Failed, "The build failed. See the log below (Visual Studio Build Tools, CMake and vcpkg are needed).");
+        SetState(State::Failed, "The build failed. See the log below.");
         return;
     }
     const fs::path built = fs::path(src) / "build" / "win-x64";
@@ -384,7 +663,7 @@ void DoUpdate()
     if (Run("bash " + Quote((fs::path(src) / "tools" / "macos" / "build_local.sh").string()) + " " + Quote(zip.string()),
             src) != 0)
     {
-        SetState(State::Failed, "The build failed. See the log below (Xcode command line tools and Homebrew are needed).");
+        SetState(State::Failed, "The build failed. See the log below.");
         return;
     }
     fs::remove_all(unpack, ec);
@@ -490,6 +769,18 @@ void DownloadSource()
 void UpdateAndBuild()
 {
     Launch(DoUpdate);
+}
+
+void InstallBuildTools()
+{
+    Launch([] {
+        SetState(State::Working, "Checking the build tools...", 0.04f, "Checking build tools...");
+        if (EnsureBuildTools())
+        {
+            AddLine("build tools are ready");
+            DoCheck();
+        }
+    });
 }
 
 bool Busy()

@@ -1747,6 +1747,14 @@ void DrawSettings()
 std::string g_sourceCommit;
 const char *const kDefaultRepo = "https://github.com/minty-hippo/BOZPortable.git";
 
+#if defined(_WIN32)
+static const char *kToolsNote = "Install anything the build still needs? Git, Visual Studio Build Tools (C++ with Clang, "
+                                "a few GB), vcpkg and the Vulkan SDK are installed as needed; Windows asks for permission.";
+#else
+static const char *kToolsNote = "Install anything the build still needs? Apple's Command Line Tools and Homebrew "
+                                "are installed as needed (their installers open; Homebrew asks for your Mac password).";
+#endif
+
 void DrawUpdates()
 {
     int r = 0;
@@ -1802,10 +1810,13 @@ void DrawUpdates()
     if (!st.haveSource && st.state == update::State::NoSource)
     {
         if (ButtonRow(r++, "Download Source from GitHub", !busy))
-            update::DownloadSource();
+            OpenConfirm(kToolsNote, [] { update::DownloadSource(); });
     }
+    if (ButtonRow(r++, "Install Build Tools", !busy))
+        OpenConfirm(kToolsNote, [] { update::InstallBuildTools(); });
     if (ButtonRow(r++, "Update and Rebuild", !busy && st.state == update::State::UpdateAvailable))
-        OpenConfirm("Download the update and rebuild the game now? This takes a few minutes.",
+        OpenConfirm("Download the update and rebuild the game now? This takes a few minutes (longer the first time, "
+                    "while any missing build tools are installed).",
                     [] { update::UpdateAndBuild(); });
     if (st.state == update::State::Done)
         if (ButtonRow(r++, ">>  Restart Launcher"))

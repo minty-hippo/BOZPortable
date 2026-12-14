@@ -40,6 +40,8 @@ void Shutdown();
 void Check();
 void DownloadSource();
 void UpdateAndBuild();
+// installs what the build needs and is missing (Git, compiler, CMake, vcpkg / Command Line Tools, Homebrew)
+void InstallBuildTools();
 bool Busy();
 Status Get();
 void Restart(); // starts the (new) launcher; the caller then exits

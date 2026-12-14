@@ -49,20 +49,26 @@ if (-not $env:INCLUDE -or -not $env:LIB) {
 }
 
 # 2. CMake, Ninja, clang-cl (prepend after vcvars64 so LLVM\bin stays on PATH)
-$cmake   = Test-Tool "cmake"    @(
+# every Visual Studio install (any edition or folder) is searched too, not only the usual paths
+$vsRoots = @()
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path $vswhere) { $vsRoots = @(& $vswhere -all -products * -property installationPath) | Where-Object { $_ } }
+$vsCmake = @($vsRoots | ForEach-Object { Join-Path $_ "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin" })
+$vsNinja = @($vsRoots | ForEach-Object { Join-Path $_ "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja" })
+$vsLlvm  = @($vsRoots | ForEach-Object { Join-Path $_ "VC\Tools\Llvm\x64\bin" })
+$cmake   = Test-Tool "cmake"    @($vsCmake + @(
     "C:\Program Files\CMake\bin",
     "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin",
     "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
-)
-$ninja   = Test-Tool "ninja"    @(
+))
+$ninja   = Test-Tool "ninja"    @($vsNinja + @(
     "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja",
     "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
-)
-$clangCl = Test-Tool "clang-cl" @(
-    "C:\Program Files\LLVM\bin",
+))
+$clangCl = Test-Tool "clang-cl" @(@("C:\Program Files\LLVM\bin") + $vsLlvm + @(
     "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin",
     "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin"
-)
+))
 
 if (-not $cmake)   { $missing += "cmake (>= 3.24)" }   else { Write-Host "[OK] cmake:    $cmake" -ForegroundColor Green }
 if (-not $ninja)   { $missing += "ninja" }            else { Write-Host "[OK] ninja:    $ninja" -ForegroundColor Green }
