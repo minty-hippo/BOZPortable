@@ -2164,6 +2164,8 @@ void R_ShutdownDirect3DInternal()
 #endif
         NvAPI_Stereo_DestroyHandle(dx.nvStereoHandle);
         dx.nvStereoHandle = 0;
+        extern void RB_ReleaseSceneUpscale();
+        RB_ReleaseSceneUpscale();
         //((void(__thiscall *)(IDirect3DDevice9 *, IDirect3DDevice9 *))dx.device->Release)(dx.device, dx.device);
         dx.device->Release();
         dx.device = 0;
@@ -2331,6 +2333,8 @@ char __cdecl R_ReleaseLostDeviceAssets2()
     // BOZportable: the Vulkan presenter's copy surfaces are default-pool resources too: Reset failed (and retried
     // forever, a hang) while they existed
     R_Vk_ReleaseD3DResources();
+    extern void RB_ReleaseSceneUpscale();
+    RB_ReleaseSceneUpscale();
     Com_Printf(8, "R_ReleaseWorld()...\n");
     R_ReleaseWorld();
     return 1;

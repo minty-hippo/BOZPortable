@@ -5612,6 +5612,49 @@ void __cdecl RB_ExecuteRenderCommandsLoop(const void *cmds, int *ui3dTextureWind
     //    D3DPERF_EndEvent();
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 3D-only resolution: with vidConfig.sceneWidth / sceneHeight below the display (r_sceneScale), the engine draws the 3D
+// scene into the top-left of the back buffer at that size. Before the HUD and menus are drawn at full size, the scene
+// is stretched (filtered) over the whole back buffer through a scene-sized copy.
+static IDirect3DTexture9 *s_sceneCopyTex;
+static IDirect3DSurface9 *s_sceneCopySurf;
+static unsigned int s_sceneCopyW, s_sceneCopyH;
+
+void RB_ReleaseSceneUpscale()
+{
+    if ( s_sceneCopySurf ) { s_sceneCopySurf->Release(); s_sceneCopySurf = nullptr; }
+    if ( s_sceneCopyTex ) { s_sceneCopyTex->Release(); s_sceneCopyTex = nullptr; }
+    s_sceneCopyW = s_sceneCopyH = 0;
+}
+
+void RB_UpscaleScene()
+{
+    const unsigned int sw = vidConfig.sceneWidth, sh = vidConfig.sceneHeight;
+    const unsigned int dw = vidConfig.displayWidth, dh = vidConfig.displayHeight;
+    if ( !sw || !sh || (sw >= dw && sh >= dh) )
+        return;
+    IDirect3DSurface9 *bb = nullptr;
+    if ( FAILED(dx.device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb )
+        return;
+    if ( !s_sceneCopySurf || s_sceneCopyW != sw || s_sceneCopyH != sh )
+    {
+        RB_ReleaseSceneUpscale();
+        D3DSURFACE_DESC desc = {};
+        bb->GetDesc(&desc);
+        if ( SUCCEEDED(dx.device->CreateTexture(sw, sh, 1, D3DUSAGE_RENDERTARGET, desc.Format, D3DPOOL_DEFAULT, &s_sceneCopyTex, nullptr)) )
+            s_sceneCopyTex->GetSurfaceLevel(0, &s_sceneCopySurf);
+        s_sceneCopyW = sw;
+        s_sceneCopyH = sh;
+    }
+    if ( s_sceneCopySurf )
+    {
+        const RECT scene = { 0, 0, (LONG)sw, (LONG)sh };
+        if ( SUCCEEDED(dx.device->StretchRect(bb, &scene, s_sceneCopySurf, nullptr, D3DTEXF_NONE)) )
+            dx.device->StretchRect(s_sceneCopySurf, nullptr, bb, nullptr, D3DTEXF_LINEAR);
+    }
+    bb->Release();
+}
+
 void __cdecl RB_Draw3D()
 {
     char *v0; // [esp+8h] [ebp-28h]
@@ -6063,7 +6106,7 @@ void __cdecl RB_RenderCommandFrame(const GfxBackEndData *data)
         RB_DrawComposites();
         RB_Draw3D();
         if (data->viewInfoCount > 0 && dx.device)
-            R_Vk_Apply3DRenderScale(dx.device);
+            RB_UpscaleScene();
         drawType = backEndData->drawType;
         RB_CallExecuteRenderCommands();
         rb_execCmdsMS = Sys_Milliseconds() - renderStartMS;
