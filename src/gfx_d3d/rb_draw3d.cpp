@@ -583,6 +583,13 @@ void __cdecl R_DrawDebugShaderEmissiveCallback(const void *userData, GfxCmdBufCo
 
 extern bool Use_R_SetVertexShaderConstantFromCode_New; // r_shade.cpp
 static int s_shaderWarmingPasses; // KB log only: passes drawn by the last warm
+// BOZportable: the warm is spread over frames. A renderer that compiles each shader variant when it is first drawn
+// (Metal: ~100 ms each) spent minutes in the one warm frame and the game looked frozen. Each frame warms materials
+// until bo1_warm_budget ms (default 40) have passed; the next frame carries on from g_bo1WarmNext.
+int g_bo1WarmNext;         // the next material to warm (rgp.sortedMaterials index)
+int g_bo1WarmTotal;        // rgp.materialCount when the warm began
+static const void *s_warmWorld;
+static int s_warmStartMs;
 
 // zombies: SP shader warming draw, the R_DrawCall callback of RB_StandardDrawCommands' warm block (SP 0x00737990).
 // One point per pass of every lit technique (TECHNIQUE_LIT .. TECHNIQUE_LIT_OMNI_GLIGHT without the shadowed spot /
@@ -627,8 +634,16 @@ static void __cdecl R_ShaderWarmingCallback(const void *userData, GfxCmdBufConte
         vb->Unlock();
     }
 
-    for ( int materialIndex = 0; materialIndex < rgp.materialCount; ++materialIndex )
+    const dvar_s *budgetDvar = Dvar_FindVar("bo1_warm_budget");
+    const int budgetMs = budgetDvar && budgetDvar->type == DVAR_TYPE_STRING && budgetDvar->current.string[0]
+                             ? atoi(budgetDvar->current.string) : 40;
+    const int frameStart = (int)Sys_Milliseconds();
+    const int firstIndex = g_bo1WarmNext;
+    for ( int materialIndex = firstIndex; materialIndex < rgp.materialCount; ++materialIndex )
     {
+        if ( budgetMs > 0 && materialIndex > firstIndex && (int)Sys_Milliseconds() - frameStart >= budgetMs )
+            break; // the rest next frame
+        g_bo1WarmNext = materialIndex + 1;
         Material *material = rgp.sortedMaterials[materialIndex];
         for ( unsigned int techType = 10; techType <= 30; ++techType ) // TECHNIQUE_LIT .. TECHNIQUE_LIT_OMNI_SHADOW_GLIGHT
         {
@@ -705,14 +720,25 @@ static void RB_ShaderWarming(GfxViewInfo *viewInfo, GfxCmdBuf *cmdBuf)
     int startMs = (int)Sys_Milliseconds();
 
     PROF_SCOPED("R_ShaderWarming");
-    s_shaderWarmingPasses = 0;
+    // a new level (or a new warm) starts from the first material
+    if ( s_warmWorld != rgp.world || g_bo1WarmNext > rgp.materialCount || g_bo1WarmNext == 0 )
+    {
+        s_warmWorld = rgp.world;
+        g_bo1WarmNext = 0;
+        g_bo1WarmTotal = rgp.materialCount;
+        s_shaderWarmingPasses = 0;
+        s_warmStartMs = startMs;
+    }
     R_InitCmdBufSourceState(&source, &viewInfo->input, 1);
     R_SetRenderTargetSize(&source, viewInfo->sceneComposition.mainSceneMSAA);
     R_SetViewportStruct(&source, &viewInfo->cullViewInfo.sceneViewport);
     R_SetDrawLitConstants(&source, viewInfo, &viewInfo->cullViewInfo.viewParms); // SP 0x00737340
     R_DrawCall(R_ShaderWarmingCallback, viewInfo, &source, viewInfo, (GfxDrawSurfListInfo *)0, &viewInfo->cullViewInfo.viewParms, cmdBuf, 0);
+    if ( g_bo1WarmNext < rgp.materialCount )
+        return; // more next frame
     rgp.needMaterialPreload = 0;
-    Com_Printf(8, "R_ShaderWarming: %d materials, %d passes drawn in %d ms\n", rgp.materialCount, s_shaderWarmingPasses, (int)Sys_Milliseconds() - startMs);
+    Com_Printf(8, "R_ShaderWarming: %d materials, %d passes drawn in %d ms\n", rgp.materialCount, s_shaderWarmingPasses, (int)Sys_Milliseconds() - s_warmStartMs);
+    g_bo1WarmNext = 0;
 }
 
 void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)

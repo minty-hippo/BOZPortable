@@ -61,7 +61,8 @@ void BO1_Precompile_Frame()
             s_sawWarm = true;
             s_doneFrames = 0;
             stage = "warming";
-            fraction = 0.5f;
+            extern int g_bo1WarmNext, g_bo1WarmTotal; // rb_draw3d.cpp: the warm runs over many frames
+            fraction = g_bo1WarmTotal > 0 ? 0.9f * static_cast<float>(g_bo1WarmNext) / static_cast<float>(g_bo1WarmTotal) : 0.5f;
         }
         else if ( s_sawWarm || now - s_activeSince > 5000 )
         {
