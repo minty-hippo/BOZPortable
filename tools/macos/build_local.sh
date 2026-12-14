@@ -49,7 +49,7 @@ echo "== staging"
 STAGE="$SRC/stage/BO1Zombies-Portable-macOS-$ARCH"
 rm -rf "$SRC/stage"
 mkdir -p "$STAGE/lib"
-cp "build/macos-$ARCH/BO1Zombies" "$STAGE/"
+cp "build/obj/macos-$ARCH/BO1Zombies" "$STAGE/"
 dylibbundler -of -b -cd -x "$STAGE/BO1Zombies" -d "$STAGE/lib" -p @executable_path/lib/ \
   -s "deps/macos-$ARCH/lib" -s "$(brew --prefix)/lib"
 cp "$(brew --prefix molten-vk)"/lib/libMoltenVK.dylib "$STAGE/lib/"
@@ -66,4 +66,17 @@ cp Play.command "$STAGE/" && chmod +x "$STAGE/Play.command" "$STAGE/BO1Zombies"
 git rev-parse HEAD > "$STAGE/../SOURCE_COMMIT" 2>/dev/null || date > "$STAGE/../SOURCE_COMMIT"
 rm -f "$OUT"
 (cd "$SRC/stage" && zip -qr --symlinks "$OUT" "BO1Zombies-Portable-macOS-$ARCH" SOURCE_COMMIT)
-echo "== done: $OUT"
+
+# the portable game folder, as on Windows (build\win-x64): build/macos-arm64 holds only what the game needs to run.
+# The compiler's files stay in build/obj/macos-arm64. Folders the player's game creates there (main and zone with the
+# imported game files, launcher settings, players) are left alone; main receives the shipped data files.
+RUN="$SRC/build/macos-$ARCH"
+mkdir -p "$RUN/main" "$RUN/mods"
+cp -f "$STAGE/BO1Zombies" "$STAGE/Play.command" "$RUN/"
+rm -rf "$RUN/lib" && cp -R "$STAGE/lib" "$RUN/lib"
+[ -f localization.txt ] && cp -f localization.txt "$RUN/"
+[ -d data/main ] && cp -R data/main/. "$RUN/main/"
+[ -d mods ] && cp -R mods/. "$RUN/mods/"
+cp -f "$STAGE/../SOURCE_COMMIT" "$RUN/SOURCE_COMMIT"
+rm -rf "$SRC/stage"
+echo "== done: $OUT (game folder: $RUN)"

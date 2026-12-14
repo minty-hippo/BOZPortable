@@ -69,6 +69,7 @@
     {
       "name": "macos-arm64",
       "displayName": "macOS arm64 (Apple Silicon, needs third_party/sse2neon)",
+      "binaryDir": "${sourceDir}/build/obj/${presetName}",
       "inherits": "base",
       "generator": "Ninja",
       "cacheVariables": {
