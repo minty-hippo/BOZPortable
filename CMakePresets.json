@@ -19,6 +19,7 @@
     {
       "name": "win-x64",
       "displayName": "Windows x64 (clang-cl + vcpkg: sdl3, ffmpeg, libvpx)",
+      "binaryDir": "${sourceDir}/build/obj/${presetName}",
       "inherits": "base",
       "generator": "Ninja",
       "cacheVariables": {

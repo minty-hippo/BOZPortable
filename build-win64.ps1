@@ -130,8 +130,8 @@ if ($missing.Count -gt 0) {
 }
 
 # 5. Configure & Build win-x64 preset
-if ($Clean -and (Test-Path "build\win-x64")) {
-    Remove-Item -Recurse -Force "build\win-x64"
+if ($Clean -and (Test-Path "build\obj\win-x64")) {
+    Remove-Item -Recurse -Force "build\obj\win-x64"
 }
 
 # Native tools write warnings to stderr; with "Stop" PowerShell would abort on the first one (for example when
@@ -147,6 +147,35 @@ if ($rc -ne 0) { Write-Host "Configure failed ($rc); see $log" -ForegroundColor 
 Write-Host "`n=== Building win-x64 preset ===" -ForegroundColor Cyan
 & cmake --build --preset win-x64 -- -k 0 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log -Append
 $rc = $LASTEXITCODE
-if ($rc -ne 0) { Write-Host "Build failed ($rc); errors are in $log (search for 'error:')" -ForegroundColor Red }
-else { Write-Host "Build OK: build\win-x64\BO1Zombies.exe" -ForegroundColor Green }
-exit $rc
+if ($rc -ne 0) { Write-Host "Build failed ($rc); errors are in $log (search for 'error:')" -ForegroundColor Red; exit $rc }
+
+# 6. The portable game folder: build\win-x64 holds only what the game needs to run (the program, its DLLs, the
+# shipped data and mods). The compiler's files stay in build\obj\win-x64. Folders the player's game creates there
+# (main and zone with the imported game files, launcher settings, players) are left alone.
+$obj = Join-Path $PSScriptRoot "build\obj\win-x64"
+$run = Join-Path $PSScriptRoot "build\win-x64"
+New-Item -ItemType Directory -Force -Path $run | Out-Null
+Get-ChildItem -Path $obj -File | Where-Object { $_.Extension -in ".exe", ".dll" } | ForEach-Object {
+    $dest = Join-Path $run $_.Name
+    try { Copy-Item -Force $_.FullName $dest }
+    catch {
+        # a running game cannot be overwritten, but it can be renamed out of the way
+        Move-Item -Force $dest "$dest.old" -ErrorAction SilentlyContinue
+        Copy-Item -Force $_.FullName $dest
+    }
+}
+foreach ($f in @("localization.txt")) {
+    $srcFile = Join-Path $PSScriptRoot $f
+    if (Test-Path $srcFile) { Copy-Item -Force $srcFile (Join-Path $run $f) }
+}
+foreach ($pair in @(@("data\main", "main"), @("mods", "mods"))) {
+    $from = Join-Path $PSScriptRoot $pair[0]
+    if (Test-Path $from) {
+        $to = Join-Path $run $pair[1]
+        New-Item -ItemType Directory -Force -Path $to | Out-Null
+        Copy-Item -Recurse -Force (Join-Path $from "*") $to
+    }
+}
+git -C $PSScriptRoot rev-parse HEAD 2>$null | Set-Content -Encoding ascii (Join-Path $run "SOURCE_COMMIT")
+Write-Host "Build OK: build\win-x64\BO1Zombies.exe (portable folder)" -ForegroundColor Green
+exit 0
