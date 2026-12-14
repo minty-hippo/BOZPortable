@@ -11417,7 +11417,7 @@ static bool s_videoConfirmActive(int localClientNum)
 static void BO1_VideoMessage(const char *msg)
 {
     s_videoMessage = msg;
-    s_videoMessageUntil = Sys_Milliseconds() + 3000;
+    s_videoMessageUntil = (int)Sys_Milliseconds() + 3000;
 }
 
 static void BO1_ApplyVideoSettings(int localClientNum)
@@ -11979,7 +11979,7 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     UI_DrawText(scrPlace, va(footer, apply), 0x7FFFFFFF, font, x0 + 18.0f, y0 + panelH - 12.0f, 2, 2, 0.22f, dimCol, 3);
 
     // a short notice ("Video settings applied.")
-    if ( s_videoMessageUntil && Sys_Milliseconds() < s_videoMessageUntil )
+    if ( s_videoMessageUntil && (int)Sys_Milliseconds() < s_videoMessageUntil )
     {
         const float mw = (float)UI_TextWidth(s_videoMessage, 0, font, 0.26f);
         UI_DrawText(scrPlace, (char *)s_videoMessage, 0x7FFFFFFF, font, x0 + panelW - 20.0f - mw, y0 + 58.0f, 2, 2, 0.26f, goldCol, 3);
@@ -11994,11 +11994,11 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
             // the restart happens in a later frame: start the countdown once frames are being drawn again
             if ( ++s_framesSinceApply >= 3 )
             {
-                s_videoConfirmUntil = Sys_Milliseconds() + 15000;
+                s_videoConfirmUntil = (int)Sys_Milliseconds() + 15000;
                 s_framesSinceApply = 0;
             }
         }
-        else if ( Sys_Milliseconds() >= s_videoConfirmUntil )
+        else if ( (int)Sys_Milliseconds() >= s_videoConfirmUntil )
             BO1_VideoRevert(s_videoConfirmClient);
         if ( s_videoConfirm )
         {
@@ -12010,7 +12010,7 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
             const char *title = "Keep these video settings?";
             const float tw = (float)UI_TextWidth(title, 0, hdrFont, 0.34f);
             UI_DrawText(scrPlace, (char *)title, 0x7FFFFFFF, hdrFont, -tw * 0.5f, by + 30.0f, 2, 2, 0.34f, goldCol, 3);
-            const int left = s_videoConfirmUntil ? std::max(0, (s_videoConfirmUntil - Sys_Milliseconds() + 999) / 1000) : 15;
+            const int left = s_videoConfirmUntil ? std::max(0, (int)(s_videoConfirmUntil - (int)Sys_Milliseconds() + 999) / 1000) : 15;
             const char *keep = padStyleFooter == BO1PAD_STYLE_PLAYSTATION ? "Cross" : (padStyleFooter == BO1PAD_STYLE_NINTENDO ? "B" : "A");
             const char *back = padStyleFooter == BO1PAD_STYLE_PLAYSTATION ? "Circle" : (padStyleFooter == BO1PAD_STYLE_NINTENDO ? "A" : "B");
             const char *line = va("Reverting in %d s", left);
