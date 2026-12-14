@@ -221,7 +221,12 @@ if (-not (Test-Path $dxvkDll)) {
         Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/doitsujin/dxvk/releases/download/v$dxvkVersion/dxvk-$dxvkVersion.tar.gz" -OutFile $tgz
         & tar.exe -xzf $tgz -C (Join-Path $PSScriptRoot "build\obj")
         Remove-Item -Force $tgz -ErrorAction SilentlyContinue
-    } catch { Write-Host "[!!] DXVK download failed: the Vulkan (DXVK) renderer falls back to Direct3D 9 ($_)" -ForegroundColor Yellow }
+        if (-not (Test-Path $dxvkDll)) { throw "the archive has no x64\d3d9.dll" }
+    } catch {
+        $msg = "[!!] DXVK download failed: the Vulkan (DXVK) renderer falls back to Direct3D 9 ($_)"
+        Write-Host $msg -ForegroundColor Yellow
+        $msg | Out-File -Append -FilePath $log
+    }
 }
 if (Test-Path $dxvkDll) {
     $dxvkDir = Join-Path $run "dxvk"
