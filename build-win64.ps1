@@ -219,7 +219,10 @@ if (-not (Test-Path $dxvkDll)) {
         $tgz = Join-Path $PSScriptRoot "build\obj\dxvk-$dxvkVersion.tar.gz"
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/doitsujin/dxvk/releases/download/v$dxvkVersion/dxvk-$dxvkVersion.tar.gz" -OutFile $tgz
-        & tar.exe -xzf $tgz -C (Join-Path $PSScriptRoot "build\obj")
+        # Windows' own tar (bsdtar): a GNU tar first on PATH (Git's) reads "C:\..." as a remote host
+        $tarExe = Join-Path $env:SystemRoot "System32\tar.exe"
+        if (Test-Path $tarExe) { & $tarExe -xzf $tgz -C (Join-Path $PSScriptRoot "build\obj") }
+        else { & tar --force-local -xzf $tgz -C (Join-Path $PSScriptRoot "build\obj") }
         Remove-Item -Force $tgz -ErrorAction SilentlyContinue
         if (-not (Test-Path $dxvkDll)) { throw "the archive has no x64\d3d9.dll" }
     } catch {
