@@ -11224,9 +11224,56 @@ static void BO1_TestSettingsFrame(int localClientNum)
     }
 }
 
+// test hook: +set bo1_testseq "<ms> <command>|<ms> <command>|..." runs each console command that many milliseconds after
+// the level started (e.g. turning with +right / -right and taking screenshots, with no one at the controls)
+static void BO1_TestSequenceFrame(int localClientNum)
+{
+    static int s_activeSince, s_next;
+    const dvar_s *d = Dvar_FindVar("bo1_testseq");
+    if ( localClientNum != 0 || !d )
+        return;
+    const char *seq = Dvar_DisplayableValue(d);
+    if ( !seq || !*seq )
+        return;
+    if ( CL_GetLocalClientConnectionState(0) != CA_ACTIVE )
+    {
+        s_activeSince = 0;
+        return;
+    }
+    const int now = (int)Sys_Milliseconds();
+    if ( !s_activeSince )
+        s_activeSince = now;
+    const int t = now - s_activeSince;
+    int index = 0;
+    for ( const char *p = seq; *p; ++index )
+    {
+        const char *end = strchr(p, '|');
+        const size_t len = end ? (size_t)(end - p) : strlen(p);
+        if ( index == s_next )
+        {
+            char item[256];
+            const size_t n = len < sizeof(item) - 1 ? len : sizeof(item) - 1;
+            memcpy(item, p, n);
+            item[n] = 0;
+            char *cmd = nullptr;
+            const int at = (int)strtol(item, &cmd, 10);
+            if ( t < at )
+                return;
+            while ( cmd && *cmd == ' ' )
+                ++cmd;
+            Com_Printf(14, "bo1_testseq %d: %s\n", at, cmd ? cmd : "");
+            if ( cmd && *cmd )
+                Cbuf_AddText(0, va("%s\n", cmd));
+            ++s_next;
+        }
+        p = end ? end + 1 : p + len;
+    }
+}
+
 void BO1_NativePortableOptionsFrame(int localClientNum)
 {
     BO1_TestSettingsFrame(localClientNum);
+    BO1_TestSequenceFrame(localClientNum);
     if ( localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS && s_videoConfirmActive(localClientNum) )
     {
         // the renderer restart closes the pause menu: reopen it with the settings for the keep / revert question
