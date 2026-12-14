@@ -1693,14 +1693,14 @@ void DrawLobby()
         for (char &c : name)
             c = (char)toupper((unsigned char)c);
         const float big = ImGui::GetStyle().FontSizeBase * 1.7f * g_scale;
-        const float small = ImGui::GetStyle().FontSizeBase * 1.05f * g_scale;
+        const float subSize = ImGui::GetStyle().FontSizeBase * 1.05f * g_scale;
         const ImVec2 nameSz = g_fontHead->CalcTextSizeA(big, FLT_MAX, 0.0f, name.c_str());
-        const ImVec2 subSz = g_fontHead->CalcTextSizeA(small, FLT_MAX, 0.0f, "ZOMBIES");
+        const ImVec2 subSz = g_fontHead->CalcTextSizeA(subSize, FLT_MAX, 0.0f, "ZOMBIES");
         const float pad = 14.0f * g_scale;
         const ImVec2 np(p1.x - pad - nameSz.x, p1.y - pad - subSz.y - nameSz.y);
         dl->AddText(g_fontHead, big, ImVec2(np.x + 2, np.y + 2), IM_COL32(0, 0, 0, 200), name.c_str());
         dl->AddText(g_fontHead, big, np, IM_COL32(255, 255, 255, 255), name.c_str());
-        dl->AddText(g_fontHead, small, ImVec2(p1.x - pad - subSz.x, p1.y - pad - subSz.y), ImGui::GetColorU32(kGold),
+        dl->AddText(g_fontHead, subSize, ImVec2(p1.x - pad - subSz.x, p1.y - pad - subSz.y), ImGui::GetColorU32(kGold),
                     "ZOMBIES");
     }
 
