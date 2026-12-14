@@ -5653,7 +5653,8 @@ void RB_UpscaleScene()
 #ifdef _WIN32
     // Vulkan (DXVK) with an upscaler: the upscale runs on DXVK's own Vulkan device
     if ( r_backend && r_backend->current.integer == 2 && r_vk_upscale && r_vk_upscale->current.integer != 0
-         && R_DxvkUpscaleScene(dx.device, sceneSurf, srcRect, bb, sw, sh, dw, dh) )
+         && R_DxvkUpscaleScene(dx.device, sceneSurf, srcRect, bb, sw, sh, dw, dh,
+                                r_vk_upscale->current.integer >= 1 && r_vk_upscale->current.integer <= 6) )
     {
         bb->Release();
         return;

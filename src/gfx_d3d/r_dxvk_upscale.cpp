@@ -23,6 +23,9 @@
 
 #include <cstring>
 #include <vector>
+#ifdef BO1Z_HAS_XESS
+#include <xess_vk.h>
+#endif
 
 // ---- DXVK's Direct3D 9 interop interfaces (DXVK 2.6, src/d3d9/d3d9_interfaces.h; zlib licence)
 struct __declspec(uuid("3461a81b-ce41-485b-b6b5-fcf08ba6a6bd")) ID3D9VkInteropInterface : public IUnknown
@@ -106,6 +109,7 @@ struct Target
     VkImage image = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageView view = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
     UINT w = 0, h = 0;
 };
 
@@ -128,6 +132,15 @@ struct State
     VkDescriptorPool descPool = VK_NULL_HANDLE;
     VkDescriptorSet set = VK_NULL_HANDLE;
     Target in, out;
+#ifdef BO1Z_HAS_XESS
+    // XeSS on DXVK's device: no motion vectors / depth yet (zero images, history reset each frame), as the
+    // presenter's XeSS: a high-quality spatial upscale
+    xess_context_handle_t xess = nullptr;
+    bool xessFailed = false, xessReady = false;
+    UINT xessInW = 0, xessInH = 0, xessOutW = 0, xessOutH = 0;
+    Target velocity, depth;
+    bool zeroed = false;
+#endif
 } g;
 
 void DestroyTarget(Target &t)
@@ -173,6 +186,7 @@ bool MakeTarget(Target &t, UINT w, UINT h, D3DFORMAT format, VkImageUsageFlags e
     vci.image = t.image;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = info.format;
+    t.format = info.format;
     vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     if (vkCreateImageView(g.device, &vci, nullptr, &t.view) != VK_SUCCESS)
         return false;
@@ -291,11 +305,87 @@ VkImageMemoryBarrier Barrier(const Target &t, VkImageLayout from, VkImageLayout 
     b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     return b;
 }
+#ifdef BO1Z_HAS_XESS
+// XeSS on DXVK's device, for this input / output size; false: use the FSR pass
+bool XessPrepare(UINT inW, UINT inH, UINT outW, UINT outH)
+{
+    if (g.xessFailed)
+        return false;
+    if (!g.xess)
+    {
+        VkInstance inst = VK_NULL_HANDLE;
+        VkPhysicalDevice phys = VK_NULL_HANDLE;
+        VkDevice dev = VK_NULL_HANDLE;
+        g.interop->GetVulkanHandles(&inst, &phys, &dev);
+        const xess_result_t r = xessVKCreateContext(inst, phys, dev, &g.xess);
+        if (r != XESS_RESULT_SUCCESS || !g.xess)
+        {
+            Com_PrintWarning(8, "DXVK upscaler: XeSS could not start on DXVK's Vulkan device (%d); using FSR\n", (int)r);
+            g.xess = nullptr;
+            g.xessFailed = true;
+            return false;
+        }
+    }
+    if (!g.velocity.tex)
+    {
+        // the zero motion vectors and depth XeSS is given
+        if (!MakeTarget(g.velocity, inW, inH, D3DFMT_G16R16F, 0) || !MakeTarget(g.depth, inW, inH, D3DFMT_R32F, 0))
+        {
+            Com_PrintWarning(8, "DXVK upscaler: no XeSS input images; using FSR\n");
+            g.xessFailed = true;
+            return false;
+        }
+        g.d3d->ColorFill(g.velocity.surf, nullptr, 0);
+        g.d3d->ColorFill(g.depth.surf, nullptr, 0);
+    }
+    if (!g.xessReady || g.xessInW != inW || g.xessInH != inH || g.xessOutW != outW || g.xessOutH != outH)
+    {
+        WaitIdle();
+        xess_vk_init_params_t xip = {};
+        xip.outputResolution = { outW, outH };
+        const float ratio = (float)outW / (float)inW;
+        xip.qualitySetting = ratio <= 1.01f ? XESS_QUALITY_SETTING_AA
+                           : ratio < 1.5f   ? XESS_QUALITY_SETTING_ULTRA_QUALITY
+                           : ratio < 1.7f   ? XESS_QUALITY_SETTING_QUALITY
+                           : ratio < 2.0f   ? XESS_QUALITY_SETTING_BALANCED
+                           : ratio < 3.0f   ? XESS_QUALITY_SETTING_PERFORMANCE
+                                            : XESS_QUALITY_SETTING_ULTRA_PERFORMANCE;
+        xip.initFlags = XESS_INIT_FLAG_LDR_INPUT_COLOR | XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
+        xessVKBuildPipelines(g.xess, VK_NULL_HANDLE, true, xip.initFlags);
+        const xess_result_t r = xessVKInit(g.xess, &xip);
+        g.xessReady = r == XESS_RESULT_SUCCESS;
+        Com_Printf(8, "DXVK upscaler: XeSS %ux%u -> %ux%u: %s (%d)\n", inW, inH, outW, outH, g.xessReady ? "ready" : "failed",
+                   (int)r);
+        if (!g.xessReady)
+        {
+            g.xessFailed = true;
+            return false;
+        }
+        g.xessInW = inW;
+        g.xessInH = inH;
+        g.xessOutW = outW;
+        g.xessOutH = outH;
+    }
+    return true;
+}
+
+xess_vk_image_view_info ViewInfo(const Target &t, VkFormat format)
+{
+    xess_vk_image_view_info v = {};
+    v.imageView = t.view;
+    v.image = t.image;
+    v.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    v.format = format;
+    v.width = t.w;
+    v.height = t.h;
+    return v;
+}
+#endif
 } // namespace
 
 bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, const RECT *sceneRect,
                         IDirect3DSurface9 *backBuffer, unsigned int sceneW, unsigned int sceneH, unsigned int displayW,
-                        unsigned int displayH)
+                        unsigned int displayH, bool wantXess)
 {
     if (g.failed)
         return false;
@@ -315,6 +405,10 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
         WaitIdle();
         DestroyTarget(g.in);
         DestroyTarget(g.out);
+#ifdef BO1Z_HAS_XESS
+        DestroyTarget(g.velocity);
+        DestroyTarget(g.depth);
+#endif
         D3DSURFACE_DESC bbDesc = {};
         backBuffer->GetDesc(&bbDesc);
         // the output is RGBA (a storage image every GPU can write); the copy to the back buffer converts
@@ -342,6 +436,11 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
         return false;
 
     // 2. the upscale on DXVK's queue, after everything DXVK has recorded so far
+#ifdef BO1Z_HAS_XESS
+    const bool useXess = wantXess && XessPrepare(sceneW, sceneH, displayW, displayH);
+#else
+    (void)wantXess;
+#endif
     const int f = g.frame++ & 1;
     vkWaitForFences(g.device, 1, &g.fence[f], VK_TRUE, UINT64_MAX);
     vkResetFences(g.device, 1, &g.fence[f]);
@@ -355,13 +454,47 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
         Barrier(g.out, g.out.layout, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT),
     };
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 2, pre);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipeLayout, 0, 1, &g.set, 0, nullptr);
-    struct { int inRes[2]; int outRes[2]; float sharpness; int pad; } pc = {
-        { (int)sceneW, (int)sceneH }, { (int)displayW, (int)displayH }, r_vk_sharpness ? r_vk_sharpness->current.value : 0.5f, 0
-    };
-    vkCmdPushConstants(cmd, g.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-    vkCmdDispatch(cmd, (displayW + 7) / 8, (displayH + 7) / 8, 1);
+    bool done = false;
+#ifdef BO1Z_HAS_XESS
+    if (useXess)
+    {
+        VkImageMemoryBarrier aux[2] = {
+            Barrier(g.velocity, g.velocity.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT),
+            Barrier(g.depth, g.depth.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT),
+        };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 2, aux);
+        xess_vk_execute_params_t xp = {};
+        xp.colorTexture = ViewInfo(g.in, g.in.format);
+        xp.velocityTexture = ViewInfo(g.velocity, g.velocity.format);
+        xp.depthTexture = ViewInfo(g.depth, g.depth.format);
+        xp.outputTexture = ViewInfo(g.out, g.out.format);
+        xp.exposureScale = 1.0f;
+        xp.resetHistory = 1;
+        xp.inputWidth = sceneW;
+        xp.inputHeight = sceneH;
+        done = xessVKExecute(g.xess, cmd, &xp) == XESS_RESULT_SUCCESS;
+        VkImageMemoryBarrier auxBack[2] = {
+            Barrier(g.velocity, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, g.velocity.layout, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT),
+            Barrier(g.depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, g.depth.layout, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT),
+        };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 2, auxBack);
+        if (!done)
+        {
+            Com_PrintWarning(8, "DXVK upscaler: XeSS failed to run; using FSR\n");
+            g.xessFailed = true;
+        }
+    }
+#endif
+    if (!done)
+    {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipeLayout, 0, 1, &g.set, 0, nullptr);
+        struct { int inRes[2]; int outRes[2]; float sharpness; int pad; } pc = {
+            { (int)sceneW, (int)sceneH }, { (int)displayW, (int)displayH }, r_vk_sharpness ? r_vk_sharpness->current.value : 0.5f, 0
+        };
+        vkCmdPushConstants(cmd, g.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cmd, (displayW + 7) / 8, (displayH + 7) / 8, 1);
+    }
     // back to the layouts DXVK keeps them in
     VkImageMemoryBarrier post[2] = {
         Barrier(g.in, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, g.in.layout, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT),
@@ -390,6 +523,12 @@ void R_DxvkUpscaleRelease()
     WaitIdle();
     DestroyTarget(g.in);
     DestroyTarget(g.out);
+#ifdef BO1Z_HAS_XESS
+    DestroyTarget(g.velocity);
+    DestroyTarget(g.depth);
+    g.xessReady = false;
+    g.zeroed = false;
+#endif
 }
 
 void R_DxvkUpscaleShutdown()
@@ -399,6 +538,12 @@ void R_DxvkUpscaleShutdown()
         WaitIdle();
         DestroyTarget(g.in);
         DestroyTarget(g.out);
+#ifdef BO1Z_HAS_XESS
+        DestroyTarget(g.velocity);
+        DestroyTarget(g.depth);
+        if (g.xess)
+            xessDestroyContext(g.xess);
+#endif
         if (g.descPool) vkDestroyDescriptorPool(g.device, g.descPool, nullptr);
         if (g.pipeline) vkDestroyPipeline(g.device, g.pipeline, nullptr);
         if (g.pipeLayout) vkDestroyPipelineLayout(g.device, g.pipeLayout, nullptr);
@@ -418,7 +563,7 @@ void R_DxvkUpscaleShutdown()
 #else
 
 bool R_DxvkUpscaleScene(IDirect3DDevice9 *, IDirect3DSurface9 *, const RECT *, IDirect3DSurface9 *, unsigned int, unsigned int,
-                        unsigned int, unsigned int)
+                        unsigned int, unsigned int, bool)
 {
     return false;
 }
