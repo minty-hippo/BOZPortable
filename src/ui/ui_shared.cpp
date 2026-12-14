@@ -11153,9 +11153,9 @@ static void BO1_TestSettingsFrame(int localClientNum)
     switch ( s_step++ )
     {
     case 0: Cbuf_AddText(0, "openmenu pausedmenu\n"); break;
-    case 1: Cbuf_AddText(0, "openmenu options\n"); break;
+    case 1: BO1_OpenNativePortableOptions(0); break; // as the pause menu's Options item does
     case 2: Cbuf_AddText(0, "screenshot\n"); break;
-    case 3: BO1_TestShowTab(1, 8); break; // Display, on the Upscaler row
+    case 3: BO1_TestShowTab(1, 8); BO1_OpenNativePortableOptions(0); break; // Display, on the Upscaler row
     case 4: Cbuf_AddText(0, "screenshot\n"); break;
     default: break;
     }
