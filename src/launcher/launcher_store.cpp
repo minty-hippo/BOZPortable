@@ -229,8 +229,9 @@ const std::vector<Setting> &Settings()
               "Native AA: full resolution with the upscaler's anti-aliasing. The others draw fewer pixels for more "
               "frames per second.");
         slider("r_renderScale", "Render Resolution", "Display", G, 0.5f, 1.0f, 0.01f, "pct", "1",
-               "Borderless Window: draws at this share of your monitor's resolution and scales it up (faster on a "
-               "4K screen; 50% is 1080p). Fullscreen uses Resolution instead.");
+               "Vulkan (DXVK): the 3D scene at this share of the resolution, upscaled, with the HUD and menus sharp at "
+               "full size (any display mode). Other renderers, Borderless Window: the whole frame at this share of the "
+               "monitor (50% of 4K is 1080p).");
         slider("r_vk_sharpness", "Upscaler Sharpness", "Display", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.5");
 #endif
         toggle("bo1_crosshair", "Crosshair", "Display", P, "1",

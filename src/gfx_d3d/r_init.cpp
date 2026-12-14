@@ -609,9 +609,22 @@ int __cdecl R_GetDeviceType()
 static bool s_borderlessWindow; // borderless: the game window is the borderless one now
 // r_sceneScale (experimental): the 3D scene at this share of the display, the HUD / menus at full size. The engine
 // sizes its scene viewports and full-screen scene targets by vidConfig.sceneWidth / sceneHeight (a console feature).
+// Vulkan (DXVK): Render Resolution scales only the 3D scene (the HUD and menus stay at the full back buffer size)
+static bool R_RenderScaleIs3DOnly()
+{
+    return r_backend && r_backend->current.integer == 2;
+}
+
+static float s_appliedRenderScale = -1.0f;
+
 static void R_ApplySceneScale(GfxWindowParms *wndParms)
 {
-    const float s = r_sceneScale ? r_sceneScale->current.value : 1.0f;
+    float s = r_sceneScale ? r_sceneScale->current.value : 1.0f;
+    if ( R_RenderScaleIs3DOnly() && r_renderScale )
+    {
+        s = r_renderScale->current.value < s ? r_renderScale->current.value : s;
+        s_appliedRenderScale = r_renderScale->current.value;
+    }
     if ( s >= 0.995f )
         return;
     wndParms->sceneWidth = ((int)((float)wndParms->displayWidth * s + 0.5f)) & ~1;
@@ -620,8 +633,8 @@ static void R_ApplySceneScale(GfxWindowParms *wndParms)
                wndParms->displayWidth, wndParms->displayHeight);
 }
 
-// the r_renderScale the back buffer was last sized with: a different one makes vid_restart resize (Apply Video)
-static float s_appliedRenderScale = -1.0f;
+// s_appliedRenderScale: the r_renderScale the back buffer / scene was last sized with: a different one makes
+// vid_restart resize (Apply Video)
 
 // borderless + r_renderScale: the window covers the monitor (these), the back buffer is the smaller drawing resolution
 static int s_borderlessWindowW, s_borderlessWindowH;
@@ -739,8 +752,9 @@ static void R_BorderlessSetWndParms(GfxWindowParms *wndParms)
     s_borderlessWindowW = mi.rcMonitor.right - mi.rcMonitor.left;
     s_borderlessWindowH = mi.rcMonitor.bottom - mi.rcMonitor.top;
     // the back buffer: the monitor scaled by r_renderScale (even sizes); presenting stretches it over the window
-    const float scale = r_renderScale ? r_renderScale->current.value : 1.0f;
-    s_appliedRenderScale = scale;
+    // (Vulkan (DXVK): the back buffer stays the monitor's size; R_ApplySceneScale scales the 3D scene instead)
+    const float scale = R_RenderScaleIs3DOnly() ? 1.0f : (r_renderScale ? r_renderScale->current.value : 1.0f);
+    s_appliedRenderScale = r_renderScale ? r_renderScale->current.value : 1.0f;
     wndParms->displayWidth = s_borderlessWindowW;
     wndParms->displayHeight = s_borderlessWindowH;
     if ( scale < 0.995f )
@@ -819,7 +833,7 @@ void __cdecl R_CheckResizeWindow()
         || Dvar_HasLatchedValue(r_vsync)
         || Dvar_HasLatchedValue(r_fullscreen)
         || Dvar_HasLatchedValue(r_borderless) // borderless: vid_restart applies a changed r_borderless
-        || (r_borderless && r_borderless->current.enabled && r_renderScale && s_appliedRenderScale > 0.0f
+        || (r_renderScale && s_appliedRenderScale > 0.0f
             && fabsf(r_renderScale->current.value - s_appliedRenderScale) > 0.001f) ) // a new render resolution
     {
         dx.resizeWindow = 1;
