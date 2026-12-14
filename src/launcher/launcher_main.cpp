@@ -8,6 +8,7 @@
 #include "launcher_net.h"
 #include "launcher_nat.h"
 #include "launcher_update.h"
+#include "launcher_mapimage.h"
 #include <portable/bo1_import.h>
 #include <mutex>
 
@@ -147,6 +148,7 @@ struct HeldKey
     Uint64 next = 0;
 };
 HeldKey g_heldDpad;
+Uint64 g_lastInputAt; // the last event: the main loop slows down when there is none for a while
 
 // ---------------------------------------------------------------------------------------------------------------------
 // state
@@ -1141,6 +1143,130 @@ bool ButtonRow(int index, const char *label, bool enabled = true)
     return Row(index, label, nullptr, enabled);
 }
 
+// shared by the custom rows: the hit area, hover / mouse selection and the selected look. Returns activated.
+bool RowFrame(int index, float h, bool enabled, ImVec2 &p, float &w, bool &selected)
+{
+    w = ImGui::GetContentRegionAvail().x;
+    p = ImGui::GetCursorScreenPos();
+    ImGui::PushID(index);
+    const bool clicked = ImGui::InvisibleButton("row", ImVec2(w, h));
+    ImGui::PopID();
+    const bool hovered = ImGui::IsItemHovered();
+    const ImGuiIO &io = ImGui::GetIO();
+    if (index >= 0 && hovered && io.MouseDelta.x * io.MouseDelta.x + io.MouseDelta.y * io.MouseDelta.y > 0)
+    {
+        g_rowSel = index;
+        g_inContent = true;
+    }
+    selected = index >= 0 && g_inContent && g_rowSel == index;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (selected)
+    {
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), kSelBg);
+        dl->AddRectFilled(p, ImVec2(p.x + 3.0f * g_scale, p.y + h), kBorder);
+        ImGui::SetScrollHereY(0.5f);
+    }
+    else if (hovered && index >= 0)
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), kHoverBg);
+    if (clicked && index >= 0)
+        g_rowSel = index, g_inContent = true;
+    return index >= 0 && enabled && (clicked || (selected && g_act.accept));
+}
+
+// the main action of a screen: larger, bold yellow
+bool BigRow(int index, const char *label, const char *note, bool enabled)
+{
+    ImVec2 p;
+    float w;
+    bool selected;
+    const float h = 48.0f * g_scale;
+    const bool activated = RowFrame(index, h, enabled, p, w, selected);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const float fs = ImGui::GetStyle().FontSizeBase * 1.45f * g_scale;
+    const ImU32 col = !enabled ? IM_COL32(150, 120, 60, 160) : selected ? IM_COL32(255, 222, 60, 255) : ImGui::GetColorU32(kGold);
+    const float ty = p.y + (h - fs) * 0.5f;
+    dl->AddText(g_fontHead, fs, ImVec2(p.x + 14.0f * g_scale + 1.0f, ty), col, label); // drawn twice: heavier
+    dl->AddText(g_fontHead, fs, ImVec2(p.x + 14.0f * g_scale, ty), col, label);
+    if (note && *note)
+    {
+        const ImVec2 sz = ImGui::CalcTextSize(note);
+        dl->AddText(ImVec2(p.x + w - sz.x - 14.0f * g_scale, p.y + (h - sz.y) * 0.5f), ImGui::GetColorU32(kDim), note);
+    }
+    return activated;
+}
+
+// a speaker: lit with sound waves while talking, grey and struck through when muted
+void DrawSpeaker(ImDrawList *dl, ImVec2 c, float s, bool talking, bool muted)
+{
+    const ImU32 col = muted ? IM_COL32(150, 140, 140, 220) : talking ? IM_COL32(110, 235, 120, 255) : IM_COL32(200, 200, 200, 120);
+    dl->AddRectFilled(ImVec2(c.x - s * 0.5f, c.y - s * 0.22f), ImVec2(c.x - s * 0.18f, c.y + s * 0.22f), col);
+    dl->AddTriangleFilled(ImVec2(c.x - s * 0.22f, c.y - s * 0.22f), ImVec2(c.x + s * 0.12f, c.y - s * 0.5f),
+                          ImVec2(c.x + s * 0.12f, c.y + s * 0.5f), col);
+    dl->AddTriangleFilled(ImVec2(c.x - s * 0.22f, c.y - s * 0.22f), ImVec2(c.x + s * 0.12f, c.y + s * 0.5f),
+                          ImVec2(c.x - s * 0.22f, c.y + s * 0.22f), col);
+    if (talking && !muted)
+    {
+        // waves pulse while the player speaks
+        const float t = (float)(SDL_GetTicks() % 600) / 600.0f;
+        for (int k = 0; k < 2; ++k)
+        {
+            const float r = s * (0.38f + 0.22f * k);
+            const int alpha = (int)(255 * (k == 0 ? 1.0f : 0.55f + 0.45f * t));
+            dl->PathArcTo(ImVec2(c.x + s * 0.12f, c.y), r, -0.9f, 0.9f, 10);
+            dl->PathStroke(IM_COL32(110, 235, 120, alpha), 0, 2.0f * g_scale);
+        }
+    }
+    if (muted)
+        dl->AddLine(ImVec2(c.x - s * 0.55f, c.y + s * 0.55f), ImVec2(c.x + s * 0.55f, c.y - s * 0.55f),
+                    IM_COL32(230, 60, 50, 255), 2.5f * g_scale);
+}
+
+// one player in the lobby list, like the game's: a red / green ready light, the name, a speaker while they talk
+bool PlayerRow(int index, const net::Member &m, int slot)
+{
+    ImVec2 p;
+    float w;
+    bool selected;
+    const float h = 38.0f * g_scale;
+    const bool activated = RowFrame(index, h, index >= 0 && !m.you, p, w, selected);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (!selected)
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h),
+                          m.you ? IM_COL32(199, 153, 46, 40) : slot % 2 ? IM_COL32(255, 255, 255, 14) : IM_COL32(255, 255, 255, 26));
+    const float cy = p.y + h * 0.5f;
+    const float rad = 9.0f * g_scale;
+    const ImVec2 dot(p.x + 22.0f * g_scale, cy);
+    const bool ready = m.ready || m.host;
+    dl->AddCircleFilled(dot, rad + 2.0f * g_scale, IM_COL32(20, 6, 6, 255));
+    dl->AddCircleFilled(dot, rad, ready ? IM_COL32(60, 200, 85, 255) : IM_COL32(205, 40, 36, 255));
+    dl->AddCircleFilled(ImVec2(dot.x - rad * 0.3f, dot.y - rad * 0.35f), rad * 0.35f, IM_COL32(255, 255, 255, 70));
+    const float fs = ImGui::GetStyle().FontSizeBase * 1.1f * g_scale;
+    float x = p.x + 44.0f * g_scale;
+    const ImU32 nameCol = index < 0 ? ImGui::GetColorU32(kDim) : ImGui::GetColorU32(kText);
+    dl->AddText(g_fontBody, fs, ImVec2(x, cy - fs * 0.5f), nameCol, m.name.c_str());
+    x += g_fontBody->CalcTextSizeA(fs, FLT_MAX, 0.0f, m.name.c_str()).x + 10.0f * g_scale;
+    if (m.localPlayers > 1)
+    {
+        const std::string extra = "+" + std::to_string(m.localPlayers - 1);
+        dl->AddText(ImVec2(x, cy - ImGui::GetFontSize() * 0.5f), ImGui::GetColorU32(kDim), extra.c_str());
+        x += ImGui::CalcTextSize(extra.c_str()).x + 10.0f * g_scale;
+    }
+    if (m.talking || m.muted)
+        DrawSpeaker(dl, ImVec2(x + 10.0f * g_scale, cy), 18.0f * g_scale, m.talking, m.muted);
+    // right: host tag or ping
+    std::string right = m.host ? "HOST" : (m.pingMs >= 0 && !m.you) ? std::to_string(m.pingMs) + " ms" : "";
+    if (m.you)
+        right = m.host ? "HOST  (you)" : "(you)";
+    if (!right.empty())
+    {
+        const ImVec2 sz = ImGui::CalcTextSize(right.c_str());
+        dl->AddText(ImVec2(p.x + w - sz.x - 14.0f * g_scale, cy - sz.y * 0.5f),
+                    ImGui::GetColorU32(m.host ? kGold : kDim), right.c_str());
+    }
+    ImGui::Dummy(ImVec2(0, 3.0f * g_scale)); // a gap between the bars
+    return activated;
+}
+
 void SectionTitle(const char *title)
 {
     ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
@@ -1400,7 +1526,8 @@ void DrawLobby()
         return;
     }
 
-    // in a lobby
+    // in a lobby: laid out like the original game's lobby -- what you can do on the left with the map's picture
+    // under it, the players (ready lights, who is talking) top right
     {
         ImGui::PushFont(g_fontHead, ImGui::GetStyle().FontSizeBase * 1.6f);
         // the code holds the host's internet address: "Hide Room Code" (for streaming) masks it on screen
@@ -1425,13 +1552,27 @@ void DrawLobby()
             ImGui::TextColored(v.hostWarn ? ImVec4(1.0f, 0.65f, 0.3f, 1.0f) : kDim, "%s", v.hostStatus.c_str());
             ImGui::PopTextWrapPos();
         }
-        const char *phase = v.phase == net::Phase::Starting ? "The host's game is loading..."
-                            : v.phase == net::Phase::InGame ? "Match in progress"
-                                                            : (v.isHost ? "Waiting for players to ready up" : "Waiting for the host");
-        ImGui::TextColored(kDim, "%s   |   %s   |   %d / 4 players", phase, v.transport.c_str(), v.totalPlayers);
+        ImGui::Dummy(ImVec2(0, 4.0f * g_scale));
     }
     const bool host = v.isHost;
     const bool lobbyPhase = v.phase == net::Phase::Lobby;
+    int notReady = 0;
+    for (const net::Member &m : v.members)
+        if (!m.host && !m.ready)
+            ++notReady;
+
+    const ImVec2 area = ImGui::GetCursorScreenPos();
+    const float areaW = ImGui::GetContentRegionAvail().x;
+    const float areaH = std::max(240.0f * g_scale, g_contentMax.y - area.y - 6.0f * g_scale);
+    const float gap = 28.0f * g_scale;
+    const float leftW = std::floor(areaW * 0.42f);
+    const float rightW = areaW - leftW - gap;
+    const float picW = leftW, picH = std::min(leftW * 9.0f / 16.0f, areaH * 0.48f);
+    const float actionsH = areaH - picH - 14.0f * g_scale;
+    const ImGuiWindowFlags childFlags = ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar;
+
+    // ---- left: what can be done
+    ImGui::BeginChild("lobbyActions", ImVec2(leftW, actionsH), 0, childFlags);
     {
         const bool sel = g_inContent && g_rowSel == r;
         if (Row(r, "Map", MapLabel(v.map), host && lobbyPhase) && host)
@@ -1469,29 +1610,121 @@ void DrawLobby()
             net::SetBots(v.bots <= 0 ? maxBots : v.bots - 1);
         ++r;
     }
-    SectionTitle("PLAYERS");
-    bool allReady = true;
+    if (host)
+    {
+        const std::string note = notReady ? std::to_string(notReady) + " not ready" : "";
+        if (BigRow(r++, "START MATCH", note.c_str(), lobbyPhase))
+        {
+            if (!g_maps[g_mapIdx].installed)
+                SetStatus("That map is not installed.");
+            else
+                net::StartMatch();
+        }
+    }
+    else
+    {
+        bool me = false;
+        for (const net::Member &m : v.members)
+            if (m.you)
+                me = m.ready;
+        if (BigRow(r++, me ? "READY" : "READY UP", me ? "select to cancel" : "", lobbyPhase))
+            net::SetReady(!me);
+    }
+    {
+        // voice
+        const std::string mode = g_store.Get("_voicemode");
+        std::string val = mode == "off" ? "Off" : mode == "open" ? "Open Mic" : "Push to Talk: " + PttLabel();
+        if (!v.hasMic && mode != "off")
+            val = "No microphone found";
+        if (Row(r++, "Voice Chat", val.c_str()))
+        {
+            const Setting *s = FindSetting("_voicemode");
+            if (s)
+                OpenSettingDropdown(*s);
+        }
+        // the microphone level, under the label
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        const float x0 = mn.x + 14.0f * g_scale, x1 = mn.x + (mx.x - mn.x) * 0.3f;
+        const float lvl = std::clamp(std::sqrt(v.micLevel) * 3.0f, 0.0f, 1.0f);
+        const float y = mx.y - 5.0f * g_scale;
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + 3.0f * g_scale), IM_COL32(255, 255, 255, 25));
+        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * lvl, y + 3.0f * g_scale),
+                          v.micTalking ? IM_COL32(90, 220, 90, 230) : IM_COL32(150, 150, 150, 160));
+    }
+    if (v.online && !v.code.empty() && v.code != "OFFLINE")
+    {
+        if (ButtonRow(r++, "Copy Room Code"))
+            SDL_SetClipboardText(v.code.c_str());
+        const bool hide = g_store.GetGlobal("_hidecode", "0") == "1";
+        if (Row(r++, "Hide Room Code", hide ? "On" : "Off", true,
+                "Masks the code on screen (it contains the host's internet address): for streaming or recording."))
+        {
+            g_store.SetGlobal("_hidecode", hide ? "0" : "1");
+            g_store.Save();
+        }
+    }
+    if (host && lobbyPhase)
+    {
+        if (Row(r++, "New Players", v.locked ? "Not allowed" : "Allowed", true,
+                "Lock the lobby once everyone is in: anyone else who tries the code is turned away."))
+            net::SetLocked(!v.locked);
+    }
+    if (ButtonRow(r++, host ? "Close Lobby" : "Leave Lobby"))
+        OpenConfirm(host ? "Close the lobby for everyone?" : "Leave the lobby?", [] { net::Leave(); });
+    ImGui::EndChild();
+
+    // ---- bottom left: the map's picture with its name, as the game's lobby shows it
+    {
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        const ImVec2 p0(area.x, area.y + areaH - picH), p1(area.x + picW, area.y + areaH);
+        const float round = 8.0f * g_scale;
+        if (SDL_Texture *tex = mapimage::Get(g_renderer, v.map))
+            dl->AddImageRounded(ImTextureRef((ImTextureID)(intptr_t)tex), p0, p1, ImVec2(0, 0), ImVec2(1, 1),
+                                IM_COL32_WHITE, round);
+        else
+            dl->AddRectFilledMultiColor(p0, p1, IM_COL32(40, 14, 16, 255), IM_COL32(40, 14, 16, 255),
+                                        IM_COL32(14, 5, 6, 255), IM_COL32(14, 5, 6, 255));
+        // darken the bottom for the caption
+        dl->AddRectFilledMultiColor(ImVec2(p0.x, p1.y - picH * 0.4f), p1, IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0),
+                                    IM_COL32(0, 0, 0, 200), IM_COL32(0, 0, 0, 200));
+        dl->AddRect(p0, p1, kBorder, round, 0, 2.0f * g_scale);
+        std::string name = MapLabel(v.map);
+        for (char &c : name)
+            c = (char)toupper((unsigned char)c);
+        const float big = ImGui::GetStyle().FontSizeBase * 1.7f * g_scale;
+        const float small = ImGui::GetStyle().FontSizeBase * 1.05f * g_scale;
+        const ImVec2 nameSz = g_fontHead->CalcTextSizeA(big, FLT_MAX, 0.0f, name.c_str());
+        const ImVec2 subSz = g_fontHead->CalcTextSizeA(small, FLT_MAX, 0.0f, "ZOMBIES");
+        const float pad = 14.0f * g_scale;
+        const ImVec2 np(p1.x - pad - nameSz.x, p1.y - pad - subSz.y - nameSz.y);
+        dl->AddText(g_fontHead, big, ImVec2(np.x + 2, np.y + 2), IM_COL32(0, 0, 0, 200), name.c_str());
+        dl->AddText(g_fontHead, big, np, IM_COL32(255, 255, 255, 255), name.c_str());
+        dl->AddText(g_fontHead, small, ImVec2(p1.x - pad - subSz.x, p1.y - pad - subSz.y), ImGui::GetColorU32(kGold),
+                    "ZOMBIES");
+    }
+
+    // ---- top right: the players
+    ImGui::SetCursorScreenPos(ImVec2(area.x + leftW + gap, area.y));
+    ImGui::BeginChild("lobbyPlayers", ImVec2(rightW, areaH), 0, childFlags);
+    {
+        const char *head = v.phase == net::Phase::Starting ? "The host's game is loading..."
+                           : v.phase == net::Phase::InGame ? "Match in progress"
+                           : notReady == 1                  ? "Need 1 player to be ready..."
+                           : notReady > 1                   ? nullptr
+                           : host                           ? "Everyone is ready"
+                                                            : "Waiting for the host to start";
+        const std::string need = "Need " + std::to_string(notReady) + " players to be ready...";
+        ImGui::PushFont(g_fontHead, 0.0f);
+        ImGui::TextColored(kText, "%s", head ? head : need.c_str());
+        ImGui::PopFont();
+        ImGui::TextColored(kDim, "%s", v.transport.c_str());
+        ImGui::Dummy(ImVec2(0, 2.0f * g_scale));
+    }
+    int shown = 0;
     for (const net::Member &m : v.members)
     {
-        if (!m.host && !m.ready)
-            allReady = false;
-        std::string label = m.name;
-        if (m.localPlayers > 1)
-            label += "  (+" + std::to_string(m.localPlayers - 1) + " splitscreen)";
-        if (m.host)
-            label += "   [HOST]";
-        if (m.you)
-            label += "   (you)";
-        std::string val;
-        if (m.talking)
-            val += "((( talking )))   ";
-        if (m.muted)
-            val += "MUTED   ";
-        if (!m.host)
-            val += m.ready ? "READY" : "not ready";
-        if (m.pingMs >= 0 && !m.you && !m.host)
-            val += "   " + std::to_string(m.pingMs) + " ms";
-        if (Row(r++, label.c_str(), val.c_str(), !m.you) && !m.you)
+        if (PlayerRow(r++, m, shown++) && !m.you)
         {
             // what can be done to this player: mute (anyone), remove / block (the host)
             const int id = m.id;
@@ -1516,71 +1749,19 @@ void DrawLobby()
             };
         }
     }
-    ImGui::TextColored(kDim, host ? "Select a player to mute, remove or block them." : "Select a player to mute or unmute them.");
-    ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
-    if (host)
+    for (int b = 0; b < v.bots; ++b)
     {
-        const std::string label = allReady ? ">>  START MATCH" : ">>  START MATCH  (not everyone is ready)";
-        if (ButtonRow(r++, label.c_str(), lobbyPhase))
-        {
-            if (!g_maps[g_mapIdx].installed)
-                SetStatus("That map is not installed.");
-            else
-                net::StartMatch();
-        }
+        net::Member bot;
+        bot.name = "Bot " + std::to_string(b + 1);
+        bot.ready = true;
+        PlayerRow(-1, bot, shown++);
     }
-    else
-    {
-        bool me = false;
-        for (const net::Member &m : v.members)
-            if (m.you)
-                me = m.ready;
-        if (Row(r++, "Ready", me ? "Yes" : "No", lobbyPhase))
-            net::SetReady(!me);
-    }
-    {
-        // voice
-        const std::string mode = g_store.Get("_voicemode");
-        std::string val = mode == "off" ? "Off" : mode == "open" ? "Open Mic" : "Push to Talk: " + PttLabel();
-        if (!v.hasMic && mode != "off")
-            val = "No microphone found";
-        if (Row(r++, "Voice Chat", val.c_str()))
-        {
-            const Setting *s = FindSetting("_voicemode");
-            if (s)
-                OpenSettingDropdown(*s);
-        }
-        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-        const float x0 = mn.x + (mx.x - mn.x) * 0.25f, x1 = mn.x + (mx.x - mn.x) * 0.5f;
-        const float lvl = std::clamp(std::sqrt(v.micLevel) * 3.0f, 0.0f, 1.0f);
-        const float y = (mn.y + mx.y) * 0.5f - 3.0f * g_scale;
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + 6.0f * g_scale), IM_COL32(255, 255, 255, 25));
-        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + (x1 - x0) * lvl, y + 6.0f * g_scale),
-                          v.micTalking ? IM_COL32(90, 220, 90, 230) : IM_COL32(150, 150, 150, 160));
-    }
-    if (v.online && !v.code.empty() && v.code != "OFFLINE")
-    {
-        if (ButtonRow(r++, "Copy Room Code"))
-            SDL_SetClipboardText(v.code.c_str());
-        const bool hide = g_store.GetGlobal("_hidecode", "0") == "1";
-        if (Row(r++, "Hide Room Code", hide ? "On" : "Off", true,
-                "Masks the code on screen (it contains the host's internet address): for streaming or recording."))
-        {
-            g_store.SetGlobal("_hidecode", hide ? "0" : "1");
-            g_store.Save();
-        }
-    }
-    if (host && lobbyPhase)
-    {
-        if (Row(r++, "New Players", v.locked ? "Not allowed" : "Allowed", true,
-                "Lock the lobby once everyone is in: anyone else who tries the code is turned away."))
-            net::SetLocked(!v.locked);
-    }
+    ImGui::TextColored(kDim, host ? "Select a player to mute, remove or block them."
+                                   : "Select a player to mute or unmute them.");
     {
         // lobby chat (the host passes every line to everyone)
         SectionTitle("CHAT");
-        const size_t first = v.chat.size() > 8 ? v.chat.size() - 8 : 0;
+        const size_t first = v.chat.size() > 6 ? v.chat.size() - 6 : 0;
         if (v.chat.empty())
             ImGui::TextColored(kDim, "No messages yet.");
         ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX());
@@ -1600,8 +1781,17 @@ void DrawLobby()
         if (ButtonRow(r++, "Send a Message..."))
             OpenKeyboard("Message", "", [](const std::string &t) { net::SendChat(t); }, 0, 120);
     }
-    if (ButtonRow(r++, host ? "Close Lobby" : "Leave Lobby"))
-        OpenConfirm(host ? "Close the lobby for everyone?" : "Leave the lobby?", [] { net::Leave(); });
+    {
+        // "3/4 PLAYERS", large and faint in the corner
+        char count[32];
+        snprintf(count, sizeof(count), "%d/4 PLAYERS", v.totalPlayers);
+        const float fs = ImGui::GetStyle().FontSizeBase * 2.3f * g_scale;
+        const ImVec2 sz = g_fontHead->CalcTextSizeA(fs, FLT_MAX, 0.0f, count);
+        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+        ImGui::GetWindowDrawList()->AddText(g_fontHead, fs, ImVec2(wp.x + ws.x - sz.x - 6.0f * g_scale, wp.y + ws.y - sz.y),
+                                            IM_COL32(255, 255, 255, 60), count);
+    }
+    ImGui::EndChild();
     g_rowCount = r;
 }
 
@@ -1863,6 +2053,7 @@ void RescanFiles()
 {
     g_haveCoreFiles = bo1import::HasCoreFiles(g_store.gameDir);
     g_archiveBytes = bo1import::ArchiveBytes(g_store.gameDir);
+    mapimage::Start(g_store.gameDir); // the lobby's map pictures, from the (new) game files
     g_installs = bo1import::FindInstalls();
     ScanMaps(g_store.gameDir);
 }
@@ -2937,10 +3128,32 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         }
         SDL_Event e;
         const bool hidden = g_childRunning;
-        if (hidden ? SDL_WaitEventTimeout(&e, 100) : SDL_PollEvent(&e))
+        // nothing to animate: sleep until input instead of drawing every refresh (~30 fps after a moment without
+        // input, ~10 fps in the background or minimized); a held stick / d-pad keeps full speed for its repeat
+        int waitMs = hidden ? 100 : 0;
+        if (!hidden)
+        {
+            Uint64 &s_lastInput = g_lastInputAt;
+            bool held = g_heldDpad.dir != 0;
+            for (const PadState &p : g_pads)
+                held |= p.heldDir != 0;
+            const SDL_WindowFlags wf = SDL_GetWindowFlags(g_window);
+            const bool focused = (wf & SDL_WINDOW_INPUT_FOCUS) != 0;
+            const Uint64 now = SDL_GetTicks();
+            if (held || ImGui::GetIO().MouseDown[0])
+                s_lastInput = now;
+            if (wf & SDL_WINDOW_MINIMIZED)
+                waitMs = 250;
+            else if (!focused)
+                waitMs = 100;
+            else if (now - s_lastInput > 1500)
+                waitMs = 25;
+        }
+        if (waitMs ? SDL_WaitEventTimeout(&e, waitMs) : SDL_PollEvent(&e))
         {
             do
             {
+                g_lastInputAt = SDL_GetTicks();
                 if (!hidden)
                     ImGui_ImplSDL3_ProcessEvent(&e);
                 if (!hidden || e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED)
@@ -3163,6 +3376,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     net::Shutdown();
     update::Shutdown();
     bo1import::Shutdown();
+    mapimage::Shutdown();
     {
         int w = 0, h = 0;
         SDL_GetWindowSize(g_window, &w, &h);

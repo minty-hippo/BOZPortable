@@ -2660,6 +2660,7 @@ set(SRC_UI
 	"${SRC_DIR}/launcher/launcher_main.cpp"
 	"${SRC_DIR}/launcher/launcher_store.cpp"
 	"${SRC_DIR}/launcher/launcher_net.h"
+	"${SRC_DIR}/launcher/launcher_mapimage.cpp"
 	"${SRC_DIR}/launcher/launcher_net.cpp"
 	"${SRC_DIR}/launcher/launcher_nat.cpp"
 	"${SRC_DIR}/launcher/launcher_voice.cpp"
