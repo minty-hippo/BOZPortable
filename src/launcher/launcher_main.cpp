@@ -1250,8 +1250,26 @@ void DrawMapPicture(ImVec2 p0, ImVec2 p1, const std::string &map)
     const float round = 8.0f * g_scale;
     const float picH = p1.y - p0.y;
     if (SDL_Texture *tex = mapimage::Get(g_renderer, map))
-        dl->AddImageRounded(ImTextureRef((ImTextureID)(intptr_t)tex), p0, p1, ImVec2(0, 0), ImVec2(1, 1),
-                            IM_COL32_WHITE, round);
+    {
+        // fill the frame without stretching: crop the picture's middle to the frame's shape
+        float tw = 1.0f, th = 1.0f;
+        SDL_GetTextureSize(tex, &tw, &th);
+        ImVec2 uv0(0, 0), uv1(1, 1);
+        const float frameAspect = (p1.x - p0.x) / std::max(1.0f, picH), picAspect = tw / std::max(1.0f, th);
+        if (frameAspect > picAspect)
+        {
+            const float v = picAspect / frameAspect;
+            uv0.y = (1.0f - v) * 0.5f;
+            uv1.y = uv0.y + v;
+        }
+        else
+        {
+            const float u = frameAspect / picAspect;
+            uv0.x = (1.0f - u) * 0.5f;
+            uv1.x = uv0.x + u;
+        }
+        dl->AddImageRounded(ImTextureRef((ImTextureID)(intptr_t)tex), p0, p1, uv0, uv1, IM_COL32_WHITE, round);
+    }
     else
         dl->AddRectFilledMultiColor(p0, p1, IM_COL32(40, 14, 16, 255), IM_COL32(40, 14, 16, 255),
                                     IM_COL32(14, 5, 6, 255), IM_COL32(14, 5, 6, 255));

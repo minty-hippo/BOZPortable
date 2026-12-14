@@ -2993,6 +2993,39 @@ double __cdecl lerp(float from, float to, float t)
     return (to - from) * t + from;
 }
 
+// BOZportable: temporal upscaling (XeSS on DXVK, r_dxvk_upscale.cpp) builds each frame from earlier ones, which needs the
+// scene drawn with a different sub-pixel offset every frame. The backend sets this while that upscale runs; the offset
+// rides in the projection matrix (m[2][0] / m[2][1], zero otherwise), where the backend reads it back.
+volatile bool g_bo1UpscaleTemporal = false;
+
+static float R_Halton(unsigned int index, unsigned int base)
+{
+    float f = 1.0f, r = 0.0f;
+    for ( ; index; index /= base )
+    {
+        f /= (float)base;
+        r += f * (float)(index % base);
+    }
+    return r;
+}
+
+static void R_ApplyUpscaleJitter(const refdef_s *refdef, GfxViewParms *viewParms)
+{
+    if ( !g_bo1UpscaleTemporal )
+        return;
+    const unsigned int sw = vidConfig.sceneWidth, sh = vidConfig.sceneHeight;
+    if ( !sw || !sh || (sw >= vidConfig.displayWidth && sh >= vidConfig.displayHeight) )
+        return;
+    if ( refdef->width != (int)vidConfig.displayWidth || refdef->height != (int)vidConfig.displayHeight )
+        return; // splitscreen views: no temporal upscale
+    static unsigned int s_phase;
+    s_phase = s_phase % 32u + 1u;
+    const float jx = R_Halton(s_phase, 2) - 0.5f, jy = R_Halton(s_phase, 3) - 0.5f; // pixels
+    viewParms->projectionMatrix.m[2][0] += 2.0f * jx / (float)sw;
+    viewParms->projectionMatrix.m[2][1] -= 2.0f * jy / (float)sh;
+    R_SetupViewProjectionMatrices(viewParms, 0);
+}
+
 void __cdecl R_SetViewParmsForScene(const refdef_s *refdef, GfxViewParms *viewParms)
 {
     float v2; // [esp+Ch] [ebp-28h]
@@ -3266,6 +3299,7 @@ void __cdecl R_RenderScene(refdef_s *refdef, int frameTime)
             R_CheckShadowMapVolumes(refdef->vieworg);
         viewParms = R_AllocViewParms();
         R_SetViewParmsForScene(refdef, viewParms);
+        R_ApplyUpscaleJitter(refdef, viewParms);
         R_SetSceneParms(refdef, &sceneParms);
         R_CorrectLodScale(refdef);
         R_WorldLod_FrameUpdate(scene.def.floatTime, viewParms->origin, refdef->localClientNum);

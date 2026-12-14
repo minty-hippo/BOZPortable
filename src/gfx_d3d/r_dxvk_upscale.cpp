@@ -5,6 +5,11 @@
 // FSR) writes a display-sized texture on DXVK's VkDevice and queue, and that is copied over the back buffer before
 // the HUD is drawn. DXVK's interop interface (src/d3d9/d3d9_interfaces.h in DXVK 2.6) gives the Vulkan handles of the
 // device and of those two textures; the textures are made through it so the output one can be a storage image.
+//
+// XeSS (temporal): the scene is drawn with a different sub-pixel jitter each frame (r_scene.cpp), and XeSS gets the
+// camera's motion vectors and the depth, worked out here from the scene's depth (the engine's INTZ copy) and this and the
+// last frame's camera. Those two images are this file's own (DXVK's Direct3D 9 device has no extended storage formats:
+// the R16G16 motion vectors are written through a 32-bit view).
 #include "r_dxvk_upscale.h"
 
 #ifdef _WIN32
@@ -21,6 +26,7 @@
 #include "r_vulkan.h"
 #include <qcommon/common.h>
 
+#include <cmath>
 #include <cstring>
 #include <vector>
 #ifdef BO1Z_HAS_XESS
@@ -102,6 +108,47 @@ void main() {
 }
 )GLSL";
 
+// camera motion vectors + depth for XeSS: each pixel's depth puts it back in the world (with this frame's jittered
+// camera), the last frame's camera puts it on last frame's screen; the viewmodel (depth range [0, 1/64]) moves with the
+// camera
+const char *kMotionGLSL = R"GLSL(
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(push_constant) uniform Params { mat4 toPrev; vec2 jitterNdc; ivec2 res; } p;
+layout(set = 0, binding = 0) uniform sampler2D sceneDepth;
+layout(set = 0, binding = 1, r32ui) uniform writeonly uimage2D outVelocity;
+layout(set = 0, binding = 2, r32f) uniform writeonly image2D outDepth;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= p.res.x || px.y >= p.res.y) return;
+    float d = texelFetch(sceneDepth, px, 0).r;
+    imageStore(outDepth, px, vec4(d, 0.0, 0.0, 0.0));
+    vec2 vel = vec2(0.0);
+    const float kViewmodelFar = 1.0 / 64.0;
+    if (d > kViewmodelFar) {
+        float z = (d - kViewmodelFar) * (64.0 / 63.0);
+        vec2 ndc = vec2((float(px.x) + 0.5) / float(p.res.x) * 2.0 - 1.0, 1.0 - (float(px.y) + 0.5) / float(p.res.y) * 2.0);
+        vec4 prev = p.toPrev * vec4(ndc, z, 1.0);
+        if (prev.w > 1e-6) {
+            vec2 cur = ndc - p.jitterNdc;
+            vel = (prev.xy / prev.w - cur) * vec2(0.5 * float(p.res.x), -0.5 * float(p.res.y));
+        }
+    }
+    imageStore(outVelocity, px, uvec4(packHalf2x16(vel), 0u, 0u, 0u));
+}
+)GLSL";
+
+// an image of this file's own on DXVK's device (not a Direct3D 9 resource)
+struct OwnImage
+{
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView sampleView = VK_NULL_HANDLE, storageView = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    UINT w = 0, h = 0;
+};
+
 struct Target
 {
     IDirect3DTexture9 *tex = nullptr;
@@ -138,9 +185,25 @@ struct State
     xess_context_handle_t xess = nullptr;
     bool xessFailed = false, xessReady = false;
     UINT xessInW = 0, xessInH = 0, xessOutW = 0, xessOutH = 0;
-    Target velocity, depth;
-    bool zeroed = false;
+    OwnImage velocity, depth;
+    // motion vectors
+    bool mvFailed = false;
+    VkSampler pointSampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout mvSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout mvPipeLayout = VK_NULL_HANDLE;
+    VkPipeline mvPipeline = VK_NULL_HANDLE;
+    VkDescriptorPool mvPool = VK_NULL_HANDLE;
+    VkDescriptorSet mvSet[2] = {}; // one per frame in flight
+    VkImage depthSrc = VK_NULL_HANDLE; // the INTZ texture's image the set reads, and its view
+    VkImageView depthSrcView = VK_NULL_HANDLE;
+    VkImageAspectFlags depthSrcAspects = 0;
+    // the camera of the last temporal frame (unjittered view * projection), for the motion vectors
+    double prevViewProj[16] = {};
+    float prevOrigin[3] = {};
+    bool havePrev = false;
 #endif
+    VkPhysicalDevice phys = VK_NULL_HANDLE;
+    bool temporal = false; // the last upscale built its frame from earlier ones
 } g;
 
 void DestroyTarget(Target &t)
@@ -201,8 +264,7 @@ bool Setup(IDirect3DDevice9 *dev)
     if (FAILED(dev->QueryInterface(__uuidof(ID3D9VkInteropDevice), (void **)&g.interop)) || !g.interop)
         return false;
     VkInstance inst = VK_NULL_HANDLE;
-    VkPhysicalDevice phys = VK_NULL_HANDLE;
-    g.interop->GetVulkanHandles(&inst, &phys, &g.device);
+    g.interop->GetVulkanHandles(&inst, &g.phys, &g.device);
     uint32_t queueIndex = 0;
     g.interop->GetSubmissionQueue(&g.queue, &queueIndex, &g.family);
     if (!g.device || !g.queue)
@@ -306,6 +368,264 @@ VkImageMemoryBarrier Barrier(const Target &t, VkImageLayout from, VkImageLayout 
     return b;
 }
 #ifdef BO1Z_HAS_XESS
+void DestroyOwn(OwnImage &t)
+{
+    if (t.sampleView)
+        vkDestroyImageView(g.device, t.sampleView, nullptr);
+    if (t.storageView)
+        vkDestroyImageView(g.device, t.storageView, nullptr);
+    if (t.image)
+        vkDestroyImage(g.device, t.image, nullptr);
+    if (t.memory)
+        vkFreeMemory(g.device, t.memory, nullptr);
+    t = OwnImage();
+}
+
+// format: what XeSS reads; storageFormat: the view the motion-vector pass writes (same size class)
+bool MakeOwn(OwnImage &t, UINT w, UINT h, VkFormat format, VkFormat storageFormat)
+{
+    VkImageCreateInfo ici = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ici.flags = format != storageFormat ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT : 0;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = format;
+    ici.extent = { w, h, 1 };
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(g.device, &ici, nullptr, &t.image) != VK_SUCCESS)
+        return false;
+    VkMemoryRequirements req = {};
+    vkGetImageMemoryRequirements(g.device, t.image, &req);
+    VkPhysicalDeviceMemoryProperties mp = {};
+    vkGetPhysicalDeviceMemoryProperties(g.phys, &mp);
+    uint32_t type = UINT32_MAX;
+    for (uint32_t i = 0; i < mp.memoryTypeCount && type == UINT32_MAX; ++i)
+        if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+            type = i;
+    for (uint32_t i = 0; i < mp.memoryTypeCount && type == UINT32_MAX; ++i)
+        if (req.memoryTypeBits & (1u << i))
+            type = i;
+    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = type;
+    if (type == UINT32_MAX || vkAllocateMemory(g.device, &mai, nullptr, &t.memory) != VK_SUCCESS
+        || vkBindImageMemory(g.device, t.image, t.memory, 0) != VK_SUCCESS)
+        return false;
+    VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vci.image = t.image;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vci.format = format;
+    if (vkCreateImageView(g.device, &vci, nullptr, &t.sampleView) != VK_SUCCESS)
+        return false;
+    vci.format = storageFormat;
+    if (vkCreateImageView(g.device, &vci, nullptr, &t.storageView) != VK_SUCCESS)
+        return false;
+    t.format = format;
+    t.w = w;
+    t.h = h;
+    t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    return true;
+}
+
+VkImageMemoryBarrier OwnBarrier(OwnImage &t, VkImageLayout to, VkAccessFlags srcAccess, VkAccessFlags dstAccess)
+{
+    VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+    b.srcAccessMask = srcAccess;
+    b.dstAccessMask = dstAccess;
+    b.oldLayout = t.layout;
+    b.newLayout = to;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = t.image;
+    b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    t.layout = to;
+    return b;
+}
+
+// the motion-vector pass's pipeline (once)
+bool MotionSetup()
+{
+    if (g.mvPipeline)
+        return true;
+    if (g.mvFailed)
+        return false;
+    g.mvFailed = true;
+    VkSamplerCreateInfo sci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
+    sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    if (vkCreateSampler(g.device, &sci, nullptr, &g.pointSampler) != VK_SUCCESS)
+        return false;
+    VkDescriptorSetLayoutBinding b[3] = {};
+    b[0] = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+    b[1] = { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+    b[2] = { 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+    VkDescriptorSetLayoutCreateInfo dslci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    dslci.bindingCount = 3;
+    dslci.pBindings = b;
+    if (vkCreateDescriptorSetLayout(g.device, &dslci, nullptr, &g.mvSetLayout) != VK_SUCCESS)
+        return false;
+    VkPushConstantRange pcr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 80 };
+    VkPipelineLayoutCreateInfo plci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    plci.setLayoutCount = 1;
+    plci.pSetLayouts = &g.mvSetLayout;
+    plci.pushConstantRangeCount = 1;
+    plci.pPushConstantRanges = &pcr;
+    if (vkCreatePipelineLayout(g.device, &plci, nullptr, &g.mvPipeLayout) != VK_SUCCESS)
+        return false;
+    std::vector<uint32_t> spirv;
+    if (!R_Vk_CompileComputeGLSL(kMotionGLSL, "dxvk_motion_comp", spirv))
+        return false;
+    VkShaderModuleCreateInfo smci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    smci.codeSize = spirv.size() * sizeof(uint32_t);
+    smci.pCode = spirv.data();
+    VkShaderModule mod = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(g.device, &smci, nullptr, &mod) != VK_SUCCESS)
+        return false;
+    VkComputePipelineCreateInfo cpi = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+    cpi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    cpi.stage.module = mod;
+    cpi.stage.pName = "main";
+    cpi.layout = g.mvPipeLayout;
+    const VkResult pr = vkCreateComputePipelines(g.device, VK_NULL_HANDLE, 1, &cpi, nullptr, &g.mvPipeline);
+    vkDestroyShaderModule(g.device, mod, nullptr);
+    if (pr != VK_SUCCESS)
+        return false;
+    VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4 } };
+    VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    dpci.maxSets = 2;
+    dpci.poolSizeCount = 2;
+    dpci.pPoolSizes = sizes;
+    if (vkCreateDescriptorPool(g.device, &dpci, nullptr, &g.mvPool) != VK_SUCCESS)
+        return false;
+    VkDescriptorSetAllocateInfo dsai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    const VkDescriptorSetLayout layouts[2] = { g.mvSetLayout, g.mvSetLayout };
+    dsai.descriptorPool = g.mvPool;
+    dsai.descriptorSetCount = 2;
+    dsai.pSetLayouts = layouts;
+    if (vkAllocateDescriptorSets(g.device, &dsai, g.mvSet) != VK_SUCCESS)
+        return false;
+    g.mvFailed = false;
+    return true;
+}
+
+void MotionShutdown()
+{
+    if (g.depthSrcView)
+        vkDestroyImageView(g.device, g.depthSrcView, nullptr);
+    g.depthSrcView = VK_NULL_HANDLE;
+    g.depthSrc = VK_NULL_HANDLE;
+    if (g.mvPool) vkDestroyDescriptorPool(g.device, g.mvPool, nullptr);
+    if (g.mvPipeline) vkDestroyPipeline(g.device, g.mvPipeline, nullptr);
+    if (g.mvPipeLayout) vkDestroyPipelineLayout(g.device, g.mvPipeLayout, nullptr);
+    if (g.mvSetLayout) vkDestroyDescriptorSetLayout(g.device, g.mvSetLayout, nullptr);
+    if (g.pointSampler) vkDestroySampler(g.device, g.pointSampler, nullptr);
+    g.mvPool = VK_NULL_HANDLE;
+    g.mvPipeline = VK_NULL_HANDLE;
+    g.mvPipeLayout = VK_NULL_HANDLE;
+    g.mvSetLayout = VK_NULL_HANDLE;
+    g.pointSampler = VK_NULL_HANDLE;
+    g.mvSet[0] = g.mvSet[1] = VK_NULL_HANDLE;
+}
+
+// the scene's depth (the INTZ texture) as a sampled depth view for the set; its current image / layout
+bool MotionDepthSource(IDirect3DBaseTexture9 *tex, int f, VkImage &image, VkImageLayout &layout)
+{
+    ID3D9VkInteropTexture *it = nullptr;
+    if (!tex || FAILED(tex->QueryInterface(__uuidof(ID3D9VkInteropTexture), (void **)&it)) || !it)
+        return false;
+    VkImageCreateInfo info = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    it->GetVulkanImageInfo(&image, &layout, &info);
+    it->Release();
+    if (!image)
+        return false;
+    if (image != g.depthSrc)
+    {
+        if (g.depthSrcView)
+            vkDestroyImageView(g.device, g.depthSrcView, nullptr);
+        g.depthSrcView = VK_NULL_HANDLE;
+        g.depthSrc = VK_NULL_HANDLE;
+        const bool stencil = info.format == VK_FORMAT_D24_UNORM_S8_UINT || info.format == VK_FORMAT_D32_SFLOAT_S8_UINT
+                          || info.format == VK_FORMAT_D16_UNORM_S8_UINT;
+        g.depthSrcAspects = VK_IMAGE_ASPECT_DEPTH_BIT | (stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+        VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        vci.image = image;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = info.format;
+        vci.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+        if (vkCreateImageView(g.device, &vci, nullptr, &g.depthSrcView) != VK_SUCCESS)
+        {
+            g.depthSrcView = VK_NULL_HANDLE;
+            return false;
+        }
+        g.depthSrc = image;
+        Com_Printf(8, "DXVK upscaler: motion vectors from the scene depth (%ux%u, Vulkan format %d)\n", info.extent.width,
+                   info.extent.height, (int)info.format);
+    }
+    VkDescriptorImageInfo src = { g.pointSampler, g.depthSrcView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkDescriptorImageInfo vel = { VK_NULL_HANDLE, g.velocity.storageView, VK_IMAGE_LAYOUT_GENERAL };
+    VkDescriptorImageInfo dep = { VK_NULL_HANDLE, g.depth.storageView, VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet w[3] = {};
+    w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, g.mvSet[f], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &src, nullptr, nullptr };
+    w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, g.mvSet[f], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &vel, nullptr, nullptr };
+    w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, g.mvSet[f], 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dep, nullptr, nullptr };
+    vkUpdateDescriptorSets(g.device, 3, w, 0, nullptr);
+    return true;
+}
+
+void Mul44(const double *a, const double *b, double *out)
+{
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+        {
+            double v = 0.0;
+            for (int k = 0; k < 4; ++k)
+                v += a[r * 4 + k] * b[k * 4 + c];
+            out[r * 4 + c] = v;
+        }
+}
+
+bool Inverse44(const double *m, double *out)
+{
+    double a[4][8];
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 8; ++c)
+            a[r][c] = c < 4 ? m[r * 4 + c] : (c - 4 == r ? 1.0 : 0.0);
+    for (int c = 0; c < 4; ++c)
+    {
+        int piv = c;
+        for (int r = c + 1; r < 4; ++r)
+            if (fabs(a[r][c]) > fabs(a[piv][c]))
+                piv = r;
+        if (fabs(a[piv][c]) < 1e-30)
+            return false;
+        if (piv != c)
+            for (int k = 0; k < 8; ++k)
+            {
+                const double t = a[c][k];
+                a[c][k] = a[piv][k];
+                a[piv][k] = t;
+            }
+        const double d = a[c][c];
+        for (int k = 0; k < 8; ++k)
+            a[c][k] /= d;
+        for (int r = 0; r < 4; ++r)
+            if (r != c)
+            {
+                const double f = a[r][c];
+                for (int k = 0; k < 8; ++k)
+                    a[r][k] -= f * a[c][k];
+            }
+    }
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            out[r * 4 + c] = a[r][c + 4];
+    return true;
+}
+
 // XeSS on DXVK's device, for this input / output size; false: use the FSR pass
 bool XessPrepare(UINT inW, UINT inH, UINT outW, UINT outH)
 {
@@ -326,17 +646,22 @@ bool XessPrepare(UINT inW, UINT inH, UINT outW, UINT outH)
             return false;
         }
     }
-    if (!g.velocity.tex)
+    if (!g.velocity.image || g.velocity.w != inW || g.velocity.h != inH)
     {
-        // the zero motion vectors and depth XeSS is given
-        if (!MakeTarget(g.velocity, inW, inH, D3DFMT_G16R16F, 0) || !MakeTarget(g.depth, inW, inH, D3DFMT_R32F, 0))
+        // the motion vectors and depth XeSS is given (written by the motion-vector pass, or cleared)
+        WaitIdle();
+        DestroyOwn(g.velocity);
+        DestroyOwn(g.depth);
+        if (!MakeOwn(g.velocity, inW, inH, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R32_UINT)
+            || !MakeOwn(g.depth, inW, inH, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_SFLOAT))
         {
+            DestroyOwn(g.velocity);
+            DestroyOwn(g.depth);
             Com_PrintWarning(8, "DXVK upscaler: no XeSS input images; using FSR\n");
             g.xessFailed = true;
             return false;
         }
-        g.d3d->ColorFill(g.velocity.surf, nullptr, 0);
-        g.d3d->ColorFill(g.depth.surf, nullptr, 0);
+        g.havePrev = false;
     }
     if (!g.xessReady || g.xessInW != inW || g.xessInH != inH || g.xessOutW != outW || g.xessOutH != outH)
     {
@@ -380,13 +705,26 @@ xess_vk_image_view_info ViewInfo(const Target &t, VkFormat format)
     v.height = t.h;
     return v;
 }
+
+xess_vk_image_view_info ViewInfo(const OwnImage &t)
+{
+    xess_vk_image_view_info v = {};
+    v.imageView = t.sampleView;
+    v.image = t.image;
+    v.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    v.format = t.format;
+    v.width = t.w;
+    v.height = t.h;
+    return v;
+}
 #endif
 } // namespace
 
 bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, const RECT *sceneRect,
                         IDirect3DSurface9 *backBuffer, unsigned int sceneW, unsigned int sceneH, unsigned int displayW,
-                        unsigned int displayH, bool wantXess)
+                        unsigned int displayH, bool wantXess, const R_DxvkTemporalInput *temporal)
 {
+    g.temporal = false;
     if (g.failed)
         return false;
     if (!g.interop || g.d3d != dev)
@@ -405,10 +743,6 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
         WaitIdle();
         DestroyTarget(g.in);
         DestroyTarget(g.out);
-#ifdef BO1Z_HAS_XESS
-        DestroyTarget(g.velocity);
-        DestroyTarget(g.depth);
-#endif
         D3DSURFACE_DESC bbDesc = {};
         backBuffer->GetDesc(&bbDesc);
         // the output is RGBA (a storage image every GPU can write); the copy to the back buffer converts
@@ -458,26 +792,112 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
 #ifdef BO1Z_HAS_XESS
     if (useXess)
     {
-        VkImageMemoryBarrier aux[2] = {
-            Barrier(g.velocity, g.velocity.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT),
-            Barrier(g.depth, g.depth.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT),
+        // this frame's camera: the motion vectors (temporal) or none (a single-frame upscale)
+        bool useMotion = temporal && temporal->depth && MotionSetup();
+        VkImage depthImage = VK_NULL_HANDLE;
+        VkImageLayout depthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        useMotion = useMotion && MotionDepthSource(temporal->depth, f, depthImage, depthLayout);
+        float toPrev[16] = {};
+        float jitterNdc[2] = {}, jitterPx[2] = {};
+        bool reset = true;
+        if (useMotion)
+        {
+            double view[16], proj[16], projUnj[16], vpJit[16], vpUnj[16], invJit[16], toPrevD[16];
+            for (int i = 0; i < 16; ++i)
+            {
+                view[i] = temporal->viewMatrix[i];
+                proj[i] = projUnj[i] = temporal->projectionMatrix[i];
+            }
+            projUnj[2 * 4 + 0] = projUnj[2 * 4 + 1] = 0.0; // the jitter
+            Mul44(view, proj, vpJit);
+            Mul44(view, projUnj, vpUnj);
+            // the camera's position: the view matrix's translation undone (rows 0-2 hold the axes)
+            float origin[3];
+            for (int c = 0; c < 3; ++c)
+                origin[c] = (float)-(view[12] * view[c * 4 + 0] + view[13] * view[c * 4 + 1] + view[14] * view[c * 4 + 2]);
+            const float dx = origin[0] - g.prevOrigin[0], dy = origin[1] - g.prevOrigin[1], dz = origin[2] - g.prevOrigin[2];
+            const bool cut = !g.havePrev || temporal->reset || dx * dx + dy * dy + dz * dz > 256.0f * 256.0f;
+            if (Inverse44(vpJit, invJit))
+            {
+                Mul44(invJit, cut ? vpUnj : g.prevViewProj, toPrevD);
+                for (int i = 0; i < 16; ++i)
+                    toPrev[i] = (float)toPrevD[i]; // row-major here = the transposed (column) matrix GLSL multiplies
+                reset = cut;
+            }
+            else
+                useMotion = false;
+            memcpy(g.prevViewProj, vpUnj, sizeof(vpUnj));
+            memcpy(g.prevOrigin, origin, sizeof(origin));
+            g.havePrev = true;
+            jitterNdc[0] = (float)proj[2 * 4 + 0];
+            jitterNdc[1] = (float)proj[2 * 4 + 1];
+            const int flip = r_vk_xessJitterFlip ? r_vk_xessJitterFlip->current.integer : 0;
+            jitterPx[0] = jitterNdc[0] * 0.5f * (float)sceneW * ((flip & 1) ? -1.0f : 1.0f);
+            jitterPx[1] = -jitterNdc[1] * 0.5f * (float)sceneH * ((flip & 2) ? -1.0f : 1.0f);
+        }
+        if (!useMotion)
+            g.havePrev = false;
+
+        VkImageMemoryBarrier toGeneral[2] = {
+            OwnBarrier(g.velocity, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT),
+            OwnBarrier(g.depth, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT),
         };
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 2, aux);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, 2, toGeneral);
+        if (useMotion)
+        {
+            VkImageMemoryBarrier db = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+            db.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+            db.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            db.oldLayout = depthLayout;
+            db.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            db.image = depthImage;
+            db.subresourceRange = { g.depthSrcAspects, 0, 1, 0, 1 };
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &db);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.mvPipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.mvPipeLayout, 0, 1, &g.mvSet[f], 0, nullptr);
+            struct { float toPrev[16]; float jitterNdc[2]; int res[2]; } pc = {};
+            memcpy(pc.toPrev, toPrev, sizeof(toPrev));
+            pc.jitterNdc[0] = jitterNdc[0];
+            pc.jitterNdc[1] = jitterNdc[1];
+            pc.res[0] = (int)sceneW;
+            pc.res[1] = (int)sceneH;
+            vkCmdPushConstants(cmd, g.mvPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            vkCmdDispatch(cmd, (sceneW + 7) / 8, (sceneH + 7) / 8, 1);
+            db.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            db.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            db.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            db.newLayout = depthLayout;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &db);
+        }
+        else
+        {
+            const VkClearColorValue zero = {};
+            const VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            vkCmdClearColorImage(cmd, g.velocity.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+            vkCmdClearColorImage(cmd, g.depth.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+        }
+        VkImageMemoryBarrier toRead[2] = {
+            OwnBarrier(g.velocity, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT),
+            OwnBarrier(g.depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT),
+        };
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 2, toRead);
+
         xess_vk_execute_params_t xp = {};
         xp.colorTexture = ViewInfo(g.in, g.in.format);
-        xp.velocityTexture = ViewInfo(g.velocity, g.velocity.format);
-        xp.depthTexture = ViewInfo(g.depth, g.depth.format);
+        xp.velocityTexture = ViewInfo(g.velocity);
+        xp.depthTexture = ViewInfo(g.depth);
         xp.outputTexture = ViewInfo(g.out, g.out.format);
         xp.exposureScale = 1.0f;
-        xp.resetHistory = 1;
+        xp.jitterOffsetX = useMotion ? jitterPx[0] : 0.0f;
+        xp.jitterOffsetY = useMotion ? jitterPx[1] : 0.0f;
+        xp.resetHistory = useMotion ? (reset ? 1u : 0u) : 1u;
         xp.inputWidth = sceneW;
         xp.inputHeight = sceneH;
         done = xessVKExecute(g.xess, cmd, &xp) == XESS_RESULT_SUCCESS;
-        VkImageMemoryBarrier auxBack[2] = {
-            Barrier(g.velocity, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, g.velocity.layout, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT),
-            Barrier(g.depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, g.depth.layout, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT),
-        };
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 2, auxBack);
+        g.temporal = done && useMotion;
         if (!done)
         {
             Com_PrintWarning(8, "DXVK upscaler: XeSS failed to run; using FSR\n");
@@ -518,17 +938,27 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
     return true;
 }
 
+bool R_DxvkUpscaleIsTemporal()
+{
+    return g.temporal;
+}
+
 void R_DxvkUpscaleRelease()
 {
     WaitIdle();
     DestroyTarget(g.in);
     DestroyTarget(g.out);
 #ifdef BO1Z_HAS_XESS
-    DestroyTarget(g.velocity);
-    DestroyTarget(g.depth);
+    DestroyOwn(g.velocity);
+    DestroyOwn(g.depth);
+    if (g.depthSrcView)
+        vkDestroyImageView(g.device, g.depthSrcView, nullptr);
+    g.depthSrcView = VK_NULL_HANDLE;
+    g.depthSrc = VK_NULL_HANDLE; // the INTZ texture is made again after a reset
     g.xessReady = false;
-    g.zeroed = false;
+    g.havePrev = false;
 #endif
+    g.temporal = false;
 }
 
 void R_DxvkUpscaleShutdown()
@@ -539,8 +969,9 @@ void R_DxvkUpscaleShutdown()
         DestroyTarget(g.in);
         DestroyTarget(g.out);
 #ifdef BO1Z_HAS_XESS
-        DestroyTarget(g.velocity);
-        DestroyTarget(g.depth);
+        DestroyOwn(g.velocity);
+        DestroyOwn(g.depth);
+        MotionShutdown();
         if (g.xess)
             xessDestroyContext(g.xess);
 #endif
@@ -563,7 +994,11 @@ void R_DxvkUpscaleShutdown()
 #else
 
 bool R_DxvkUpscaleScene(IDirect3DDevice9 *, IDirect3DSurface9 *, const RECT *, IDirect3DSurface9 *, unsigned int, unsigned int,
-                        unsigned int, unsigned int, bool)
+                        unsigned int, unsigned int, bool, const R_DxvkTemporalInput *)
+{
+    return false;
+}
+bool R_DxvkUpscaleIsTemporal()
 {
     return false;
 }

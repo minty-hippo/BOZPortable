@@ -667,10 +667,16 @@ void __cdecl RB_SplitScreenFilter(const Material *material, const GfxViewInfo *v
   if ( tess.indexCount )
     RB_EndTessSurface();
   R_Set2D(&gfxCmdBufSourceState);
-  x = (float)viewInfo->cullViewInfo.displayViewport.x;
-  y = (float)viewInfo->cullViewInfo.displayViewport.y;
-  w = (float)viewInfo->cullViewInfo.displayViewport.width;
-  h = (float)viewInfo->cullViewInfo.displayViewport.height;
+  // 3D-only resolution: a filter drawn into the scene-sized target uses the view's scene viewport (the display
+  // viewport would sample past the bottom/right of the scene for the lower splitscreen views)
+  const GfxViewport *vp = &viewInfo->cullViewInfo.displayViewport;
+  if ( (unsigned int)gfxCmdBufSourceState.renderTargetWidth < vidConfig.displayWidth
+       || (unsigned int)gfxCmdBufSourceState.renderTargetHeight < vidConfig.displayHeight )
+      vp = &viewInfo->cullViewInfo.sceneViewport;
+  x = (float)vp->x;
+  y = (float)vp->y;
+  w = (float)vp->width;
+  h = (float)vp->height;
   RB_SplitScreenTexCoords(x, y, w, h, &s0, &t0, &s1, &t1);
   _s1 = 1.0 / (float)(s1 - s0);
   _t1 = 1.0 / (float)(t1 - t0);
@@ -5635,12 +5641,60 @@ void RB_ReleaseSceneUpscale()
     s_sceneCopyW = s_sceneCopyH = 0;
 }
 
+#ifdef _WIN32
+// XeSS's temporal upscale: the one full-screen view of this frame, with the scene's depth copied (RESZ) into the INTZ
+// texture; false: splitscreen / no INTZ / turned off
+static bool RB_TemporalUpscaleInput(R_DxvkTemporalInput &in)
+{
+    if ( !r_vk_xessTemporal || !r_vk_xessTemporal->current.enabled || !dx.supportsIntZ
+         || !gfxRenderTargets[R_RENDERTARGET_FLOAT_Z].image || !backEndData )
+        return false;
+    const GfxViewInfo *view = nullptr;
+    for ( unsigned int v = 0; v < backEndData->viewInfoCount; ++v )
+    {
+        const GfxViewInfo *vi = &backEndData->viewInfo[v];
+        if ( vi->isMissileCamera )
+            continue;
+        if ( view )
+            return false; // splitscreen
+        view = vi;
+    }
+    if ( !view || !view->isRenderingFullScreen )
+        return false;
+    IDirect3DSurface9 *sceneDepth = gfxRenderTargets[R_RENDERTARGET_SCENE].surface.depthStencil;
+    if ( !sceneDepth )
+        sceneDepth = gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].surface.depthStencil;
+    if ( !sceneDepth )
+        return false;
+    IDirect3DSurface9 *oldDepth = nullptr;
+    dx.device->GetDepthStencilSurface(&oldDepth);
+    dx.device->SetDepthStencilSurface(sceneDepth);
+    R_ResolveIntZ_PC();
+    dx.device->SetDepthStencilSurface(oldDepth);
+    if ( oldDepth )
+        oldDepth->Release();
+    in.viewMatrix = &view->viewParms.viewMatrix.m[0][0];
+    in.projectionMatrix = &view->viewParms.projectionMatrix.m[0][0];
+    in.depth = gfxRenderTargets[R_RENDERTARGET_FLOAT_Z].image->texture.basemap;
+    in.reset = view->playerTeleported != 0;
+    return true;
+}
+#endif
+
 void RB_UpscaleScene()
 {
     const unsigned int sw = vidConfig.sceneWidth, sh = vidConfig.sceneHeight;
     const unsigned int dw = vidConfig.displayWidth, dh = vidConfig.displayHeight;
+#ifdef _WIN32
+    extern volatile bool g_bo1UpscaleTemporal;
+#endif
     if ( !sw || !sh || (sw >= dw && sh >= dh) )
+    {
+#ifdef _WIN32
+        g_bo1UpscaleTemporal = false;
+#endif
         return;
+    }
     IDirect3DSurface9 *bb = nullptr;
     if ( FAILED(dx.device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb )
         return;
@@ -5652,13 +5706,19 @@ void RB_UpscaleScene()
     const RECT *srcRect = sceneSurf == bb ? &sceneRect : nullptr;
 #ifdef _WIN32
     // Vulkan (DXVK) with an upscaler: the upscale runs on DXVK's own Vulkan device
-    if ( r_backend && r_backend->current.integer == 2 && r_vk_upscale && r_vk_upscale->current.integer != 0
-         && R_DxvkUpscaleScene(dx.device, sceneSurf, srcRect, bb, sw, sh, dw, dh,
-                                r_vk_upscale->current.integer >= 1 && r_vk_upscale->current.integer <= 6) )
+    if ( r_backend && r_backend->current.integer == 2 && r_vk_upscale && r_vk_upscale->current.integer != 0 )
     {
-        bb->Release();
-        return;
+        const bool wantXess = r_vk_upscale->current.integer >= 1 && r_vk_upscale->current.integer <= 6;
+        R_DxvkTemporalInput temporal = {};
+        const bool haveTemporal = wantXess && RB_TemporalUpscaleInput(temporal);
+        if ( R_DxvkUpscaleScene(dx.device, sceneSurf, srcRect, bb, sw, sh, dw, dh, wantXess, haveTemporal ? &temporal : nullptr) )
+        {
+            g_bo1UpscaleTemporal = R_DxvkUpscaleIsTemporal();
+            bb->Release();
+            return;
+        }
     }
+    g_bo1UpscaleTemporal = false;
 #endif
     if ( !s_sceneCopySurf || s_sceneCopyW != sw || s_sceneCopyH != sh )
     {

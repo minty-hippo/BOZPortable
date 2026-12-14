@@ -17,6 +17,8 @@ const dvar_s *r_sceneScale;
 const dvar_s *r_vk_upscale;
 const dvar_s *r_vk_sharpness;
 const dvar_s *r_vk_lowLatency;
+const dvar_s *r_vk_xessTemporal;
+const dvar_s *r_vk_xessJitterFlip;
 const dvar_s *r_vk_renderScale;
 const dvar_s *r_vk_dynRes;
 const dvar_s *r_vk_dynResTargetFps;
@@ -1042,6 +1044,11 @@ void __cdecl R_RegisterDvars()
     };
     r_vk_upscale = _Dvar_RegisterEnum("r_vk_upscale", r_vkUpscaleNames, 0, 1u, "Vulkan upscaling / Native AA mode");
     r_vk_sharpness = _Dvar_RegisterFloat("r_vk_sharpness", 0.5f, 0.0f, 1.0f, 1u, "Vulkan FSR/RCAS sharpening strength");
+    r_vk_xessTemporal = _Dvar_RegisterBool("r_vk_xessTemporal", 1, 1u,
+                                           "XeSS on Vulkan (DXVK): build each frame from earlier ones (camera motion vectors, depth, "
+                                           "sub-pixel jitter); 0: a single-frame upscale");
+    r_vk_xessJitterFlip = _Dvar_RegisterInt("r_vk_xessJitterFlip", 0, 0, 3, 0,
+                                            "XeSS jitter sign (bit 0: x, bit 1: y), for testing");
     r_vk_lowLatency = _Dvar_RegisterBool("r_vk_lowLatency", 1, 1u,
                                          "Vulkan: show the frame just drawn (off: the previous one, a few fps faster) and "
                                          "keep one frame in flight; with vsync, present in mailbox mode when available");

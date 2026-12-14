@@ -310,6 +310,8 @@ extern const dvar_s *r_renderScale;
 extern const dvar_s *r_vk_upscale;
 extern const dvar_s *r_vk_sharpness;
 extern const dvar_s *r_vk_lowLatency;
+extern const dvar_s *r_vk_xessTemporal;
+extern const dvar_s *r_vk_xessJitterFlip;
 extern const dvar_s *r_sceneScale;
 extern const dvar_s *r_vk_renderScale;
 extern const dvar_s *r_vk_dynRes;

@@ -1,7 +1,8 @@
-// BOZportable launcher: the maps' loading-screen pictures, read from the game's own .iwd archives.
+// BOZportable launcher: the maps' lobby pictures, read from the game's own .iwd archives.
 //
-// Each Zombies map has a loading screen image, images/loadscreen_zombie_<name>.iwi, in the player's imported game files
-// (nothing of the game ships with the launcher). A background thread walks the archives once (later archives override
+// Each Zombies map has the picture the game's own lobby shows for it (its preview_zombie_* material: images/zombie_theater,
+// zombie_cosmo, ..., and loadscreen_zombie_<map>_mini for the four Rezurrection maps), in the player's imported game
+// files (nothing of the game ships with the launcher). A map without one falls back to its loading screen. A background thread walks the archives once (later archives override
 // earlier ones, as in the game), reads the pictures and decodes them (DXT1/3/5) to RGBA; the render thread turns a
 // decoded picture into a texture the first time it is drawn.
 #include "launcher_mapimage.h"
@@ -37,19 +38,32 @@ std::map<std::string, Picture> g_pictures; // by map zone name
 std::thread g_worker;
 std::atomic<bool> g_stop{ false };
 
-// the zone name -> the picture's name ("zombie_cod5_factory" -> "loadscreen_zombie_factory")
-std::string PictureName(const std::string &ff)
+// the zone name -> the pictures it can use, best first: the lobby preview, then the loading screen
+// ("zombie_cod5_factory" -> "loadscreen_zombie_factory_mini", "loadscreen_zombie_factory")
+std::vector<std::string> PictureNames(const std::string &ff)
 {
+    if (ff == "zombietron")
+        return { "loadscreen_zombie_deadops" };
+    static const std::map<std::string, std::string> kLobby = {
+        { "zombie_theater", "zombie_theater" },     { "zombie_pentagon", "zombie_pentagon" },
+        { "zombie_cosmodrome", "zombie_cosmo" },    { "zombie_coast", "zombie_coast" },
+        { "zombie_temple", "zombie_temple" },       { "zombie_moon", "zombie_moon" },
+    };
     std::string s = ff;
-    if (s == "zombietron")
-        return "loadscreen_zombie_deadops";
+    const bool cod5 = s.rfind("zombie_cod5_", 0) == 0;
     for (const char *prefix : { "zombie_cod5_", "zombie_" })
         if (s.rfind(prefix, 0) == 0)
         {
             s = s.substr(strlen(prefix));
             break;
         }
-    return "loadscreen_zombie_" + s;
+    std::vector<std::string> names;
+    if (auto it = kLobby.find(ff); it != kLobby.end())
+        names.push_back(it->second);
+    if (cod5)
+        names.push_back("loadscreen_zombie_" + s + "_mini");
+    names.push_back("loadscreen_zombie_" + s);
+    return names;
 }
 
 const char *const kMaps[] = { "zombie_theater", "zombie_pentagon", "zombietron", "zombie_cosmodrome", "zombie_coast",
@@ -147,9 +161,19 @@ bool DecodeIwi(const std::vector<uint8_t> &file, Picture &pic)
 
 void Load(std::string gameDir)
 {
-    std::map<std::string, std::string> wanted; // "images/loadscreen_zombie_x.iwi" -> map
+    struct Want
+    {
+        std::string map;
+        int rank; // 0 = the lobby picture
+    };
+    std::map<std::string, Want> wanted; // "images/zombie_cosmo.iwi" -> map, rank
     for (const char *m : kMaps)
-        wanted["images/" + PictureName(m) + ".iwi"] = m;
+    {
+        const auto names = PictureNames(m);
+        for (size_t i = 0; i < names.size(); ++i)
+            wanted["images/" + names[i] + ".iwi"] = { m, (int)i };
+    }
+    std::map<std::string, int> haveRank; // map -> rank of the picture it has
     std::vector<fs::path> iwds;
     std::error_code ec;
     for (const auto &e : fs::directory_iterator(fs::path(gameDir) / "main", ec))
@@ -160,7 +184,7 @@ void Load(std::string gameDir)
             iwds.push_back(e.path());
     }
     std::sort(iwds.begin(), iwds.end());
-    // newest archive first: the first one that has a picture wins
+    // newest archive first: the first one that has a given picture wins; a better-ranked picture replaces a worse one
     for (auto it = iwds.rbegin(); it != iwds.rend() && !wanted.empty() && !g_stop; ++it)
     {
         unzFile z = unzOpen(it->string().c_str());
@@ -183,10 +207,12 @@ void Load(std::string gameDir)
             ok = ok && unzReadCurrentFile(z, file.data(), (unsigned)file.size()) == (int)file.size();
             unzCloseCurrentFile(z);
             Picture pic;
-            if (ok && DecodeIwi(file, pic))
+            auto have = haveRank.find(w->second.map);
+            if (ok && (have == haveRank.end() || w->second.rank < have->second) && DecodeIwi(file, pic))
             {
+                haveRank[w->second.map] = w->second.rank;
                 std::lock_guard<std::mutex> lk(g_mx);
-                g_pictures[w->second] = std::move(pic);
+                g_pictures[w->second.map] = std::move(pic);
             }
             wanted.erase(w);
         }
