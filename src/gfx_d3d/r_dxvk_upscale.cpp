@@ -920,7 +920,18 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
     if (useXess)
     {
         // this frame's camera: the motion vectors (temporal) or none (a single-frame upscale)
-        bool useMotion = temporal && temporal->depth && MotionSetup();
+        // the temporal pass needs device features DXVK does not turn on by itself (bo1z_vklayer.dll adds them)
+        static int s_layer = -1;
+        if (s_layer < 0)
+        {
+            char v[16] = {};
+            s_layer = GetEnvironmentVariableA("BO1Z_VKLAYER_XESS", v, sizeof(v)) && !strcmp(v, "1") ? 1 : 0;
+            Com_Printf(8, "DXVK upscaler: XeSS temporal upscale %s\n",
+                       s_layer ? "available (bo1z_vklayer gave DXVK's device XeSS's features)"
+                               : "not available (DXVK's device lacks XeSS's features: bo1z_vklayer.dll missing or the GPU "
+                                 "lacks them); single-frame XeSS");
+        }
+        bool useMotion = s_layer == 1 && temporal && temporal->depth && MotionSetup();
         VkImage depthImage = VK_NULL_HANDLE;
         VkImageLayout depthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         useMotion = useMotion && MotionDepthSource(temporal->depth, f, depthImage, depthLayout);

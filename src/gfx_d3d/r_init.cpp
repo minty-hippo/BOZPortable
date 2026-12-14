@@ -1317,6 +1317,49 @@ char __cdecl R_PreCreateWindow()
 }
 
 #if defined(_WIN32) && !defined(BO1Z_METAL)
+// the game's own Vulkan layer (bo1z_vklayer.dll, next to the game): it adds the device features Intel XeSS needs to the
+// device DXVK makes. Turned on for this process only, through the Vulkan loader's environment variables and a manifest
+// written into dxvk\ (the layer's path in it is this folder's)
+static void R_EnableDxvkLayer(const std::wstring &dir)
+{
+    const std::wstring dll = dir + L"bo1z_vklayer.dll";
+    if ( GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES )
+        return;
+    std::string path;
+    for ( wchar_t c : dll )
+    {
+        if ( c == L'\\' )
+            path += "\\\\";
+        else if ( c < 0x80 )
+            path += (char)c;
+        else
+        {
+            char utf8[8] = {};
+            const int n = WideCharToMultiByte(CP_UTF8, 0, &c, 1, utf8, sizeof(utf8), nullptr, nullptr);
+            path.append(utf8, n > 0 ? n : 0);
+        }
+    }
+    const std::string json = "{\n  \"file_format_version\": \"1.2.0\",\n  \"layer\": {\n"
+                             "    \"name\": \"VK_LAYER_BOZPORTABLE_xess\",\n    \"type\": \"GLOBAL\",\n"
+                             "    \"library_path\": \"" + path + "\",\n    \"api_version\": \"1.3.0\",\n"
+                             "    \"implementation_version\": \"1\",\n"
+                             "    \"description\": \"BOZportable: Intel XeSS's device features on DXVK's Vulkan device\"\n  }\n}\n";
+    const std::wstring layerDir = dir + L"dxvk";
+    const std::wstring manifest = layerDir + L"\\bo1z_vklayer.json";
+    HANDLE f = CreateFileW(manifest.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if ( f == INVALID_HANDLE_VALUE )
+        return;
+    DWORD written = 0;
+    WriteFile(f, json.data(), (DWORD)json.size(), &written, nullptr);
+    CloseHandle(f);
+    SetEnvironmentVariableW(L"VK_ADD_LAYER_PATH", layerDir.c_str());
+    wchar_t existing[1024] = {};
+    std::wstring layers = L"VK_LAYER_BOZPORTABLE_xess";
+    if ( GetEnvironmentVariableW(L"VK_INSTANCE_LAYERS", existing, 1024) && existing[0] )
+        layers = std::wstring(existing) + L";" + layers;
+    SetEnvironmentVariableW(L"VK_INSTANCE_LAYERS", layers.c_str());
+}
+
 // DXVK's Direct3D 9 (Vulkan), loaded from the game folder's dxvk\ subfolder; null (Windows' Direct3D 9 is used) when
 // it is missing or has no Vulkan device to run on
 IDirect3D9 *R_CreateDxvk()
@@ -1333,6 +1376,7 @@ IDirect3D9 *R_CreateDxvk()
         SetEnvironmentVariableW(L"DXVK_LOG_PATH", logDir.c_str());
         if ( !GetEnvironmentVariableW(L"DXVK_LOG_LEVEL", nullptr, 0) )
             SetEnvironmentVariableW(L"DXVK_LOG_LEVEL", L"warn");
+        R_EnableDxvkLayer(dir);
         s_dxvk = LoadLibraryExW((dir + L"dxvk\\d3d9.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     }
     if ( !s_dxvk )
