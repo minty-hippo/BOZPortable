@@ -5666,13 +5666,16 @@ static bool RB_TemporalUpscaleInput(R_DxvkTemporalInput &in)
         sceneDepth = gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].surface.depthStencil;
     if ( !sceneDepth )
         return false;
-    IDirect3DSurface9 *oldDepth = nullptr;
-    dx.device->GetDepthStencilSurface(&oldDepth);
-    dx.device->SetDepthStencilSurface(sceneDepth);
-    R_ResolveIntZ_PC();
-    dx.device->SetDepthStencilSurface(oldDepth);
-    if ( oldDepth )
-        oldDepth->Release();
+    if ( !(r_vk_xessExperiment && (r_vk_xessExperiment->current.integer & 16)) )
+    {
+        IDirect3DSurface9 *oldDepth = nullptr;
+        dx.device->GetDepthStencilSurface(&oldDepth);
+        dx.device->SetDepthStencilSurface(sceneDepth);
+        R_ResolveIntZ_PC();
+        dx.device->SetDepthStencilSurface(oldDepth);
+        if ( oldDepth )
+            oldDepth->Release();
+    }
     in.viewMatrix = &view->viewParms.viewMatrix.m[0][0];
     in.projectionMatrix = &view->viewParms.projectionMatrix.m[0][0];
     in.depth = gfxRenderTargets[R_RENDERTARGET_FLOAT_Z].image->texture.basemap;

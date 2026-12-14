@@ -935,6 +935,11 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
                                  "lacks them); single-frame XeSS");
         }
         bool useMotion = s_layer == 1 && temporal && temporal->depth && MotionSetup();
+        if (exper & 32)
+        {
+            g.temporal = useMotion; // keep the jitter going
+            useMotion = false;
+        }
         const bool zeroMotion = (exper & 4) != 0;
         VkImage depthImage = VK_NULL_HANDLE;
         VkImageLayout depthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1059,7 +1064,7 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
         xp.inputWidth = sceneW;
         xp.inputHeight = sceneH;
         done = xessVKExecute(g.xess, cmd, &xp) == XESS_RESULT_SUCCESS;
-        g.temporal = done && useMotion;
+        g.temporal = done && (useMotion || ((exper & 32) && g.temporal));
         if (!done)
         {
             Com_PrintWarning(8, "DXVK upscaler: XeSS failed to run; using FSR\n");
