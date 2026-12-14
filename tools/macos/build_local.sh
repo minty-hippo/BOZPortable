@@ -42,6 +42,12 @@ rm -rf "deps/macos-$ARCH"
 ln -s "$DXVK" "deps/macos-$ARCH"
 
 echo "== building the game"
+# a build folder made in another place (this folder copied or moved) has a CMake cache for that place: start it again
+CACHE="build/obj/macos-$ARCH/CMakeCache.txt"
+if [ -f "$CACHE" ] && ! grep -q "^CMAKE_HOME_DIRECTORY:INTERNAL=$SRC\$" "$CACHE"; then
+  echo "== the build folder was made elsewhere: starting it again"
+  rm -rf "build/obj/macos-$ARCH"
+fi
 cmake --preset "macos-$ARCH" -DCMAKE_PREFIX_PATH="$(brew --prefix)"
 cmake --build --preset "macos-$ARCH"
 
