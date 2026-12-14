@@ -795,8 +795,9 @@ void __cdecl R_Resolve(GfxCmdBufContext context, GfxImage *image)
     IDirect3DSurface9 *imageSurface; // [esp+78h] [ebp-8h]
 
     iassert(image);
-    iassert(image->width == gfxRenderTargets[context.state->renderTargetId].width);
-    iassert(image->height == gfxRenderTargets[context.state->renderTargetId].height);
+    // the image may be smaller with a 3D-only resolution (the scene part of a display-sized target is resolved)
+    iassert(image->width <= gfxRenderTargets[context.state->renderTargetId].width);
+    iassert(image->height <= gfxRenderTargets[context.state->renderTargetId].height);
     iassert(image != gfxRenderTargets[context.state->renderTargetId].image);
 
     imageSurface = Image_GetSurface(image);
@@ -897,7 +898,17 @@ void __cdecl R_Resolve(GfxCmdBufContext context, GfxImage *image)
         if (r_logFile && r_logFile->current.integer)
             RB_LogPrint(
                 "context.state->prim.device->StretchRect( gfxRenderTargets[context.state->renderTargetId].surface.color, 0, imageSurface, 0, D3DTEXF_NONE)\n");
-        v10 = context.state->prim.device->StretchRect(gfxRenderTargets[context.state->renderTargetId].surface.color, 0, imageSurface, 0, D3DTEXF_NONE);
+        // BOZportable 3D-only resolution (r_sceneScale): the scene fills only the top-left of a display-sized target;
+        // copy that part (not the whole target squeezed, which brought the unused area into the post effects' edges)
+        const RECT *srcRect = 0;
+        RECT sceneRect;
+        if ( gfxRenderTargets[context.state->renderTargetId].width > image->width
+            || gfxRenderTargets[context.state->renderTargetId].height > image->height )
+        {
+            sceneRect = { 0, 0, (LONG)image->width, (LONG)image->height };
+            srcRect = &sceneRect;
+        }
+        v10 = context.state->prim.device->StretchRect(gfxRenderTargets[context.state->renderTargetId].surface.color, srcRect, imageSurface, 0, D3DTEXF_NONE);
         if (v10 < 0)
         {
             ++g_disableRendering;
