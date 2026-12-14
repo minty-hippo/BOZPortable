@@ -3251,6 +3251,16 @@ bool BO1_LauncherChildLeaving()
     {
         s_queued = true;
         Com_Printf(14, "launcher: match over, returning to the launcher\n");
+        // a host tells the other players the match is over first: ending the process here left them on the final
+        // scoreboard, waiting for a server that was gone, until their connection timed out
+        if ( com_sv_running && com_sv_running->current.enabled && Sys_IsMainThread() )
+        {
+            extern void __cdecl SV_FinalMessage(const char *message);
+            SV_FinalMessage("EXE_SERVERQUIT");
+            Sleep(250); // the packets leave through the launcher's tunnel
+            SV_FinalMessage("EXE_SERVERQUIT");
+            Sleep(100);
+        }
         extern void BO1_HideGameWindow();
         BO1_HideGameWindow();
         // the full shutdown (unloading every zone, the loading screen while it runs) is what drew stray icons
