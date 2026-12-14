@@ -7,6 +7,10 @@
 // device and of those two textures; the textures are made through it so the output one can be a storage image.
 #include "r_dxvk_upscale.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #if defined(_WIN32) && defined(BO1Z_HAS_VULKAN)
 
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -289,8 +293,9 @@ VkImageMemoryBarrier Barrier(const Target &t, VkImageLayout from, VkImageLayout 
 }
 } // namespace
 
-bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *backBuffer, unsigned int sceneW, unsigned int sceneH,
-                        unsigned int displayW, unsigned int displayH)
+bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, const RECT *sceneRect,
+                        IDirect3DSurface9 *backBuffer, unsigned int sceneW, unsigned int sceneH, unsigned int displayW,
+                        unsigned int displayH)
 {
     if (g.failed)
         return false;
@@ -332,9 +337,8 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *backBuffer, un
         Com_Printf(8, "DXVK upscaler: %ux%u -> %ux%u\n", sceneW, sceneH, displayW, displayH);
     }
 
-    // 1. the scene (top-left of the back buffer) into the input image (Direct3D 9, i.e. DXVK's own commands)
-    const RECT scene = { 0, 0, (LONG)sceneW, (LONG)sceneH };
-    if (FAILED(dev->StretchRect(backBuffer, &scene, g.in.surf, nullptr, D3DTEXF_NONE)))
+    // 1. the scene into the input image (Direct3D 9, i.e. DXVK's own commands; resolves multisampling)
+    if (FAILED(dev->StretchRect(sceneSurf, sceneRect, g.in.surf, nullptr, D3DTEXF_NONE)))
         return false;
 
     // 2. the upscale on DXVK's queue, after everything DXVK has recorded so far
@@ -413,7 +417,8 @@ void R_DxvkUpscaleShutdown()
 
 #else
 
-bool R_DxvkUpscaleScene(IDirect3DDevice9 *, IDirect3DSurface9 *, unsigned int, unsigned int, unsigned int, unsigned int)
+bool R_DxvkUpscaleScene(IDirect3DDevice9 *, IDirect3DSurface9 *, const RECT *, IDirect3DSurface9 *, unsigned int, unsigned int,
+                        unsigned int, unsigned int)
 {
     return false;
 }

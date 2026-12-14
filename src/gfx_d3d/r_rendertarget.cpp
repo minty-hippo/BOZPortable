@@ -90,6 +90,8 @@ void __cdecl R_InitRenderTargets()
     R_InitRenderTargets_PC();
 }
 
+bool R_InitSeparateSceneRenderTarget();
+
 void R_InitRenderTargets_PC()
 {
     _D3DFORMAT backBufferFormat; // [esp+0h] [ebp-4h]
@@ -698,7 +700,14 @@ _D3DFORMAT __cdecl R_InitFrameBufferRenderTarget()
     else
     {
         R_InitFrameBufferRenderTarget_Win32(&gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER]);
-        R_ShareRenderTarget(R_RENDERTARGET_FRAME_BUFFER, R_RENDERTARGET_SCENE);
+        // BOZportable 3D-only resolution (r_sceneScale): the scene gets its own scene-sized colour surface (as on the
+        // consoles), with the frame buffer's depth and multisampling; it is upscaled into the frame buffer before the
+        // HUD (RB_UpscaleScene). Otherwise the scene is the frame buffer, as retail PC.
+        if ( (vidConfig.sceneWidth < vidConfig.displayWidth || vidConfig.sceneHeight < vidConfig.displayHeight)
+             && !g_allocateMinimalResources && R_InitSeparateSceneRenderTarget() )
+            ;
+        else
+            R_ShareRenderTarget(R_RENDERTARGET_FRAME_BUFFER, R_RENDERTARGET_SCENE);
         v2 = R_DescribeFormat(D3DFMT_A8R8G8B8);
         Com_Printf(8, "Requested frame buffer to be %s\n", v2);
         gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].surface.color->GetDesc(&surfaceDesc);
@@ -760,6 +769,38 @@ const char *__cdecl R_DescribeFormat(_D3DFORMAT format)
             break;
     }
     return result;
+}
+
+bool R_InitSeparateSceneRenderTarget()
+{
+    const GfxRenderTarget &fb = gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER];
+    GfxRenderTarget &scene = gfxRenderTargets[R_RENDERTARGET_SCENE];
+    D3DSURFACE_DESC desc = {};
+    fb.surface.color->GetDesc(&desc);
+    IDirect3DSurface9 *color = nullptr;
+    if ( FAILED(dx.device->CreateRenderTarget(vidConfig.sceneWidth, vidConfig.sceneHeight, desc.Format, dx.multiSampleType,
+                                              dx.multiSampleQuality, FALSE, &color, nullptr)) || !color )
+    {
+        Com_PrintWarning(8, "r_sceneScale: no %ux%u scene surface; drawing the scene at full size\n", vidConfig.sceneWidth,
+                         vidConfig.sceneHeight);
+        return false;
+    }
+    scene = fb;
+    scene.image = nullptr;
+    scene.width = vidConfig.sceneWidth;
+    scene.height = vidConfig.sceneHeight;
+    scene.surface.color = color;
+    if ( scene.surface.depthStencil )
+        scene.surface.depthStencil->AddRef(); // the frame buffer's (larger, same multisampling: allowed)
+    Com_Printf(8, "r_sceneScale: scene drawn at %ux%u, upscaled to %ux%u\n", vidConfig.sceneWidth, vidConfig.sceneHeight,
+               vidConfig.displayWidth, vidConfig.displayHeight);
+    return true;
+}
+
+bool R_SceneIsSeparate()
+{
+    return gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color
+        && gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color != gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].surface.color;
 }
 
 void __cdecl R_InitFrameBufferRenderTarget_Win32(GfxRenderTarget *renderTarget)

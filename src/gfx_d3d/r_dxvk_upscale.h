@@ -6,8 +6,10 @@ struct IDirect3DSurface9;
 
 // upscales the scene (top-left sceneW x sceneH of the back buffer) over the whole back buffer on DXVK's Vulkan device;
 // false: not running on DXVK (or set-up failed): the caller does a plain stretch
-bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *backBuffer, unsigned int sceneW, unsigned int sceneH,
-                        unsigned int displayW, unsigned int displayH);
+// sceneRect: the part of scene to use (null: all of it)
+bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *scene, const struct tagRECT *sceneRect,
+                        IDirect3DSurface9 *backBuffer, unsigned int sceneW, unsigned int sceneH, unsigned int displayW,
+                        unsigned int displayH);
 // the Direct3D textures it uses (a device reset): made again on the next frame
 void R_DxvkUpscaleRelease();
 // everything (the device goes away)

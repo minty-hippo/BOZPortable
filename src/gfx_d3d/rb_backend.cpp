@@ -5644,10 +5644,16 @@ void RB_UpscaleScene()
     IDirect3DSurface9 *bb = nullptr;
     if ( FAILED(dx.device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb )
         return;
+    // the scene: its own surface (R_InitSeparateSceneRenderTarget) or, if that could not be made, the top-left of the
+    // back buffer
+    extern bool R_SceneIsSeparate();
+    IDirect3DSurface9 *sceneSurf = R_SceneIsSeparate() ? gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color : bb;
+    const RECT sceneRect = { 0, 0, (LONG)sw, (LONG)sh };
+    const RECT *srcRect = sceneSurf == bb ? &sceneRect : nullptr;
 #ifdef _WIN32
     // Vulkan (DXVK) with an upscaler: the upscale runs on DXVK's own Vulkan device
     if ( r_backend && r_backend->current.integer == 2 && r_vk_upscale && r_vk_upscale->current.integer != 0
-         && R_DxvkUpscaleScene(dx.device, bb, sw, sh, dw, dh) )
+         && R_DxvkUpscaleScene(dx.device, sceneSurf, srcRect, bb, sw, sh, dw, dh) )
     {
         bb->Release();
         return;
@@ -5665,8 +5671,7 @@ void RB_UpscaleScene()
     }
     if ( s_sceneCopySurf )
     {
-        const RECT scene = { 0, 0, (LONG)sw, (LONG)sh };
-        if ( SUCCEEDED(dx.device->StretchRect(bb, &scene, s_sceneCopySurf, nullptr, D3DTEXF_NONE)) )
+        if ( SUCCEEDED(dx.device->StretchRect(sceneSurf, srcRect, s_sceneCopySurf, nullptr, D3DTEXF_NONE)) )
             dx.device->StretchRect(s_sceneCopySurf, nullptr, bb, nullptr, D3DTEXF_LINEAR);
     }
     bb->Release();

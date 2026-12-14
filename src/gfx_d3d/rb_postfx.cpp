@@ -2658,8 +2658,9 @@ void    RB_ApplyDepthOfField(const GfxViewInfo *viewInfo)
         1.0 / (float)(1.0 - mediumFrac),
         -mediumFrac / (float)(1.0 - mediumFrac));
     RB_GetDepthOfFieldInputImages(viewInfo->dof.nearBlur);
-    R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_FRAME_BUFFER);
-    R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_FRAME_BUFFER);
+    // the scene (the frame buffer on retail PC; its own surface with a 3D-only resolution)
+    R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_SCENE);
+    R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_SCENE);
     if (dx.supportsIntZ)
         RB_Filter(rgp.postFxDofNvIntzMaterial, viewInfo);
     else
