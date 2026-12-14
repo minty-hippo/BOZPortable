@@ -155,15 +155,30 @@ if ($rc -ne 0) { Write-Host "Build failed ($rc); errors are in $log (search for 
 $obj = Join-Path $PSScriptRoot "build\obj\win-x64"
 $run = Join-Path $PSScriptRoot "build\win-x64"
 New-Item -ItemType Directory -Force -Path $run | Out-Null
+# leftovers of an earlier update (files that were in use then)
+Get-ChildItem -Path $run -Filter *.old -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+$stageFailed = $false
 Get-ChildItem -Path $obj -File | Where-Object { $_.Extension -in ".exe", ".dll" } | ForEach-Object {
+    $src  = $_.FullName
     $dest = Join-Path $run $_.Name
-    try { Copy-Item -Force $_.FullName $dest }
+    try { [System.IO.File]::Copy($src, $dest, $true) }
     catch {
-        # a running game cannot be overwritten, but it can be renamed out of the way
-        Move-Item -Force $dest "$dest.old" -ErrorAction SilentlyContinue
-        Copy-Item -Force $_.FullName $dest
+        # in use (the launcher that runs this update is BO1Zombies.exe and has these DLLs loaded): a file in use can
+        # be renamed, so move it aside and copy the new one in; if that fails too, put the old one back
+        $old = "$dest.old"
+        try {
+            if (Test-Path $old) { Remove-Item -Force $old -ErrorAction SilentlyContinue }
+            [System.IO.File]::Move($dest, $old)
+            [System.IO.File]::Copy($src, $dest, $true)
+        } catch {
+            if (-not (Test-Path $dest) -and (Test-Path $old)) { [System.IO.File]::Move($old, $dest) }
+            Write-Host "Could not install $($_.Exception.Message)" -ForegroundColor Red
+            $script:stageFailed = $true
+        }
     }
+    if (-not (Test-Path $dest)) { $script:stageFailed = $true }
 }
+if ($stageFailed) { Write-Host "Copying the game into build\win-x64 failed (see above)" -ForegroundColor Red; exit 3 }
 foreach ($f in @("localization.txt")) {
     $srcFile = Join-Path $PSScriptRoot $f
     if (Test-Path $srcFile) { Copy-Item -Force $srcFile (Join-Path $run $f) }
