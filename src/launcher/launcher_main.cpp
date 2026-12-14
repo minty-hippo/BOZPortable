@@ -1061,6 +1061,10 @@ void StartLobbyGame(const net::StartOrder &o)
                                       "+set", "net_ip", "127.0.0.1", "+set", "bo1_voiceport", std::to_string(o.voicePort),
                                       "+set", "bo1_ptt", g_store.Get("_pttbutton") };
     AddLocalPlayerArgs(args, players);
+    // the name the lobby gave this player (unique in the lobby: a repeated profile name gets " 2"), not the profile's
+    for (const net::Member &m : net::GetView().members)
+        if (m.you && !m.name.empty())
+            args.insert(args.end(), { "+set", "name", m.name });
     if (o.host)
     {
         // the level waits for every player in the lobby (the guests' splitscreen players included), not only ours;

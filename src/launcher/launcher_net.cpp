@@ -612,6 +612,24 @@ void HostChat(Peer *from, const std::string &raw)
         SendText(p, 'T', line);
 }
 
+
+// Lobby names are unique: two players with the same profile name became one player to the game (the second one's
+// connection took the first one's place), and the match never started. A repeated name gets " 2", " 3", ...
+static std::string UniqueLobbyName(const std::string &wanted, int selfId)
+{
+    const std::string base = wanted.empty() ? "Player" : wanted;
+    for (int n = 1;; ++n)
+    {
+        const std::string candidate = n == 1 ? base : base + " " + std::to_string(n);
+        bool taken = Clean(g_name) == candidate;
+        for (const Peer &other : g_peers)
+            if (other.id != selfId && other.name == candidate)
+                taken = true;
+        if (!taken)
+            return candidate;
+    }
+}
+
 void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t *d, int n)
 {
     const std::string text(reinterpret_cast<const char *>(d), (size_t)n);
@@ -725,12 +743,10 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
             p = &g_peers.back();
             Log("lobby: %s joined from %s%s", f.size() > 1 ? f[1].c_str() : "?", AddrText(from).c_str(),
                 viaRelay ? " (relay)" : "");
-            p->name = f.size() > 1 ? Clean(f[1]) : "Player";
-            if (p->name.empty())
-                p->name = "Player";
+            p->name = UniqueLobbyName(f.size() > 1 ? Clean(f[1]) : "Player", p->id);
             Notice(p->name + " joined");
         }
-        p->name = f.size() > 1 && !Clean(f[1]).empty() ? Clean(f[1]) : "Player";
+        p->name = UniqueLobbyName(f.size() > 1 && !Clean(f[1]).empty() ? Clean(f[1]) : "Player", p->id);
         p->localPlayers = lp;
         SendText(*p, 'W', std::to_string(p->id));
         g_bots = std::min(g_bots, std::max(0, 4 - TotalPlayers()));
