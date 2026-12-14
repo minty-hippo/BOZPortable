@@ -19,6 +19,7 @@
 #include <universal/com_expressions_eval.h>
 #include <win32/win_shared.h>
 #include <gfx_d3d/rb_draw3d.h>
+#include <client/client.h>
 #include <gfx_d3d/r_rendercmds.h>
 #include <client_mp/cl_scrn_mp.h>
 #include "ui_feeders.h"
@@ -11127,8 +11128,42 @@ void BO1_OpenNativePortableOptions(int localClientNum)
 // every client frame (CL_CoopPause_Check): keeps the pause menu up under a settings panel that was just opened
 static bool s_videoConfirmActive(int localClientNum);
 
+// test hook: +set bo1_testsettings <seconds> opens the pause menu and the settings that long into a level and takes
+// screenshots of the Graphics and Display tabs (for checking the panel without someone at the controller)
+static void BO1_TestShowTab(int tab, int sel);
+
+static void BO1_TestSettingsFrame(int localClientNum)
+{
+    static int s_activeSince, s_step;
+    const dvar_s *d = Dvar_FindVar("bo1_testsettings");
+    if ( localClientNum != 0 || !d || atoi(Dvar_DisplayableValue(d)) <= 0 || s_step >= 6 )
+        return;
+    if ( CL_GetLocalClientConnectionState(0) != CA_ACTIVE )
+    {
+        s_activeSince = 0;
+        return;
+    }
+    const int now = (int)Sys_Milliseconds();
+    if ( !s_activeSince )
+        s_activeSince = now;
+    const int t = now - s_activeSince - atoi(Dvar_DisplayableValue(d)) * 1000;
+    static const int kAt[] = { 0, 1000, 2500, 3000, 4500, 5000 };
+    if ( t < kAt[s_step] )
+        return;
+    switch ( s_step++ )
+    {
+    case 0: Cbuf_AddText(0, "openmenu pausedmenu\n"); break;
+    case 1: Cbuf_AddText(0, "openmenu options\n"); break;
+    case 2: Cbuf_AddText(0, "screenshot\n"); break;
+    case 3: BO1_TestShowTab(1, 8); break; // Display, on the Upscaler row
+    case 4: Cbuf_AddText(0, "screenshot\n"); break;
+    default: break;
+    }
+}
+
 void BO1_NativePortableOptionsFrame(int localClientNum)
 {
+    BO1_TestSettingsFrame(localClientNum);
     if ( localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS && s_videoConfirmActive(localClientNum) )
     {
         // the renderer restart closes the pause menu: reopen it with the settings for the keep / revert question
@@ -11638,6 +11673,12 @@ void PortGenericAdjust(int localClientNum, const PortGeneric &g, int dir)
     }
 }
 } // namespace
+
+static void BO1_TestShowTab(int tab, int sel)
+{
+    s_portTab[0] = tab;
+    s_nativePortableSel[0] = sel;
+}
 
 bool BO1_HandleNativePortableOptionsKey(int localClientNum, int key, int down)
 {
