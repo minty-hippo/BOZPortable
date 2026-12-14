@@ -22,6 +22,18 @@
 // (outermost entry only) and on all other threads, read and cleared once per frame by G_SP_FramePerfEnd.
 #include <intrin.h>
 
+// The current thread's id, read from the TEB (no Windows header here). 32-bit Windows keeps it at fs:[0x24]; on x64
+// the TEB is at gs and the id at 0x48 - reading fs:[0x24] there is an access violation at address 0x24, which crashed
+// every profiled thread the moment bo1_frameperf turned the profiler on. Linux / macOS: compat.h's thread id.
+inline unsigned long BO1_ProfThreadId()
+{
+#if defined(_WIN64)
+    return __readgsdword(0x48);
+#else
+    return __readfsdword(0x24);
+#endif
+}
+
 struct BO1ProfZone
 {
     Ptr32<const char> name;
@@ -110,7 +122,7 @@ struct BO1ProfScope
         if (!z->registered)
             BO1_ProfRegister(z);
         zone = z;
-        main = __readfsdword(0x24) == g_bo1ProfMainThread;
+        main = BO1_ProfThreadId() == g_bo1ProfMainThread;
         if (!main || !z->mainDepth++)
             start = __rdtsc();
     }
@@ -185,7 +197,7 @@ struct SvProfScope
     bool on;
     explicit SvProfScope(int cat)
     {
-        on = g_svProfOn && __readfsdword(0x24) == g_svProfThread && g_svProfDepth < 63;
+        on = g_svProfOn && BO1_ProfThreadId() == g_svProfThread && g_svProfDepth < 63;
         if (!on)
             return;
         const unsigned long long now = __rdtsc();
