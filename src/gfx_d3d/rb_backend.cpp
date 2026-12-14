@@ -5666,6 +5666,19 @@ static bool RB_TemporalUpscaleInput(R_DxvkTemporalInput &in)
         sceneDepth = gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].surface.depthStencil;
     if ( !sceneDepth )
         return false;
+    // the depth copy (RESZ) is only safe between a depth buffer and an INTZ texture of the same size (a larger depth
+    // buffer overruns the texture and corrupts other GPU memory)
+    D3DSURFACE_DESC depthDesc = {};
+    sceneDepth->GetDesc(&depthDesc);
+    const GfxImage *floatZ = gfxRenderTargets[R_RENDERTARGET_FLOAT_Z].image;
+    if ( depthDesc.Width != floatZ->width || depthDesc.Height != floatZ->height )
+    {
+        static int s_warned;
+        if ( s_warned++ < 3 )
+            Com_Printf(8, "XeSS temporal: scene depth %ux%u != float-z %ux%u: no motion vectors this frame\n", depthDesc.Width,
+                       depthDesc.Height, (unsigned)floatZ->width, (unsigned)floatZ->height);
+        return false;
+    }
     if ( !(r_vk_xessExperiment && (r_vk_xessExperiment->current.integer & 16)) )
     {
         IDirect3DSurface9 *oldDepth = nullptr;
