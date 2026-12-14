@@ -4,12 +4,19 @@
 // not, find a retail install (Steam on Windows, or ask with a folder picker), then copy (or hard-link, when on the same
 // drive) the Zombies files into the game folder with a small progress window. Uses SDL3 only, so the same code runs
 // on Windows and macOS. Mirrors pack_zombies.py / zombies_manifest.json.
+//
+// The .iwd archives are not linked or copied whole: they are written again with only the images and sounds the
+// Zombies fastfiles use (bo1_iwdtrim.cpp), ~3 GB of the retail ~7 GB.
+#include "bo1_iwdtrim.h"
+
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <vector>
 #ifdef _WIN32
@@ -249,67 +256,160 @@ void DropDanglingLinks(const fs::path &dest)
     }
 }
 
-bool RunImport(const fs::path &retail, const fs::path &dest)
+using Report = std::function<void(const std::string &current, uint64_t done, uint64_t total, int files, int totalFiles)>;
+
+bool IsIwd(const fs::path &p)
+{
+    return Lower(p.extension().string()) == ".iwd";
+}
+
+// Trims the archives `iwds` (source -> target pairs) by what the fastfiles `ffs` use. Archives with nothing left are
+// removed from the target. *done advances by the fastfile and archive sizes.
+bool TrimArchives(const std::vector<std::pair<fs::path, fs::path>> &iwds, const std::vector<fs::path> &ffs,
+                  uint64_t &done, uint64_t total, int &files, int totalFiles, const Report &report, std::string &err)
+{
+    bo1trim::Trimmer trimmer;
+    for (const auto &w : iwds)
+        if (!trimmer.AddArchive(w.first, err))
+            return false;
+    std::error_code ec;
+    for (const fs::path &ff : ffs)
+    {
+        const uint64_t base = done;
+        const std::string label = "Checking what the maps use: " + ff.filename().string();
+        report(label, done, total, files, totalFiles);
+        if (!trimmer.ScanFastfile(ff, [&](uint64_t read) { report(label, base + read, total, files, totalFiles); }, err))
+            return false;
+        done = base + fs::file_size(ff, ec);
+        report(label, done, total, ++files, totalFiles);
+    }
+    uint64_t kept = 0;
+    for (const auto &w : iwds)
+    {
+        report("Writing " + w.second.filename().string(), done, total, files, totalFiles);
+        const uint64_t size = fs::file_size(w.first, ec);
+        int entries = 0;
+        uint64_t bytes = 0;
+        fs::create_directories(w.second.parent_path(), ec);
+        if (!trimmer.Write(w.first, w.second, entries, bytes, err))
+            return false;
+        if (entries == 0)
+            fs::remove(w.second, ec); // nothing the maps use (an earlier full import's copy goes too)
+        kept += bytes;
+        done += size;
+        report(w.second.filename().string(), done, total, ++files, totalFiles);
+    }
+    SDL_Log("import: game archives trimmed to %.2f GB", kept / 1073741824.0);
+    return true;
+}
+
+// Links (same drive) or copies the files, trimming the archives. linked counts the hard links made.
+bool ImportJobs(const std::vector<Job> &jobs, const fs::path &dest, const Report &report, std::string &err, int &linked)
 {
     DropDanglingLinks(dest);
-    const std::vector<Job> jobs = PlanImport(retail);
-    uintmax_t total = 0;
+    uint64_t total = 0, done = 0;
     for (const Job &j : jobs)
         total += j.size;
-    SDL_Window *window = SDL_CreateWindow("BO1 Zombies - importing game files", 640, 160, 0);
-    SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
-    uintmax_t done = 0;
-    std::error_code ec;
-    bool ok = true;
-    for (size_t i = 0; i < jobs.size() && ok; ++i)
+    std::vector<std::pair<fs::path, fs::path>> iwds;
+    std::vector<fs::path> ffs;
+    for (const Job &j : jobs)
     {
-        const Job &j = jobs[i];
+        if (IsIwd(j.src))
+            iwds.emplace_back(j.src, dest / j.rel);
+        else if (Lower(j.src.extension().string()) == ".ff" && bo1trim::ScanThisFastfile(j.src.stem().string()))
+        {
+            ffs.push_back(j.src);
+            total += j.size; // read a second time, for the trim
+        }
+    }
+    const int totalFiles = (int)(jobs.size() + ffs.size());
+    int files = 0;
+    std::error_code ec;
+    for (const Job &j : jobs)
+    {
+        if (IsIwd(j.src))
+            continue;
+        report(j.rel.string(), done, total, files, totalFiles);
         const fs::path target = dest / j.rel;
         fs::create_directories(target.parent_path(), ec);
-        fs::remove(target, ec);
-        ec.clear();
-        fs::create_hard_link(j.src, target, ec); // same drive: instant and no extra space
-        if (ec)
+        std::error_code e2;
+        // already there with the same size (a re-import): keep it
+        if (!(fs::exists(target, e2) && fs::file_size(target, e2) == j.size && !e2))
         {
+            fs::remove(target, ec);
             ec.clear();
-            fs::copy_file(j.src, target, fs::copy_options::overwrite_existing, ec);
-            if (ec)
+            fs::create_hard_link(j.src, target, ec); // same drive: instant, no extra space
+            if (!ec)
+                ++linked;
+            else
             {
-                SDL_Log("import: %s: %s", j.rel.string().c_str(), ec.message().c_str());
-                ok = false;
+                ec.clear();
+                fs::copy_file(j.src, target, fs::copy_options::overwrite_existing, ec);
+                if (ec)
+                {
+                    err = j.rel.string() + ": " + ec.message();
+                    return false;
+                }
             }
         }
         done += j.size;
+        report(j.rel.string(), done, total, ++files, totalFiles);
+    }
+    if (!TrimArchives(iwds, ffs, done, total, files, totalFiles, report, err))
+        return false;
+    if (!HasCoreFiles(dest))
+    {
+        err = "The import finished but the core files are still missing.";
+        return false;
+    }
+    return true;
+}
+
+bool RunImport(const fs::path &retail, const fs::path &dest)
+{
+    const std::vector<Job> jobs = PlanImport(retail);
+    SDL_Window *window = SDL_CreateWindow("BO1 Zombies - importing game files", 640, 160, 0);
+    SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, nullptr) : nullptr;
+    uint64_t lastDraw = 0;
+    const Report report = [&](const std::string &current, uint64_t done, uint64_t total, int files, int totalFiles) {
+        const uint64_t now = SDL_GetTicks();
+        if (now - lastDraw < 33 && files < totalFiles)
+            return;
+        lastDraw = now;
         SDL_Event ev;
         while (SDL_PollEvent(&ev))
         {
         }
-        if (renderer)
-        {
-            SDL_SetRenderDrawColor(renderer, 14, 12, 12, 255);
-            SDL_RenderClear(renderer);
-            SDL_SetRenderDrawColor(renderer, 220, 210, 190, 255);
-            SDL_RenderDebugText(renderer, 20, 24, "Importing Black Ops Zombies files from your install...");
-            SDL_RenderDebugText(renderer, 20, 44, j.rel.string().c_str());
-            SDL_FRect bg = { 20, 80, 600, 24 };
-            SDL_SetRenderDrawColor(renderer, 60, 20, 18, 255);
-            SDL_RenderFillRect(renderer, &bg);
-            SDL_FRect bar = { 20, 80, total ? 600.0f * (float)((double)done / (double)total) : 600.0f, 24 };
-            SDL_SetRenderDrawColor(renderer, 170, 30, 22, 255);
-            SDL_RenderFillRect(renderer, &bar);
-            char line[96];
-            snprintf(line, sizeof(line), "%zu / %zu files  (%.1f / %.1f GB)", i + 1, jobs.size(), done / 1073741824.0,
-                     total / 1073741824.0);
-            SDL_SetRenderDrawColor(renderer, 220, 210, 190, 255);
-            SDL_RenderDebugText(renderer, 20, 120, line);
-            SDL_RenderPresent(renderer);
-        }
-    }
+        if (!renderer)
+            return;
+        SDL_SetRenderDrawColor(renderer, 14, 12, 12, 255);
+        SDL_RenderClear(renderer);
+        SDL_SetRenderDrawColor(renderer, 220, 210, 190, 255);
+        SDL_RenderDebugText(renderer, 20, 24, "Importing Black Ops Zombies files from your install...");
+        SDL_RenderDebugText(renderer, 20, 44, current.c_str());
+        SDL_FRect bg = { 20, 80, 600, 24 };
+        SDL_SetRenderDrawColor(renderer, 60, 20, 18, 255);
+        SDL_RenderFillRect(renderer, &bg);
+        SDL_FRect bar = { 20, 80, total ? 600.0f * (float)((double)done / (double)total) : 600.0f, 24 };
+        SDL_SetRenderDrawColor(renderer, 170, 30, 22, 255);
+        SDL_RenderFillRect(renderer, &bar);
+        char line[96];
+        snprintf(line, sizeof(line), "%d / %d files  (%.1f / %.1f GB)", files, totalFiles, done / 1073741824.0,
+                 total / 1073741824.0);
+        SDL_SetRenderDrawColor(renderer, 220, 210, 190, 255);
+        SDL_RenderDebugText(renderer, 20, 120, line);
+        SDL_RenderPresent(renderer);
+    };
+    std::string err;
+    int linked = 0;
+    const bool ok = !jobs.empty() && ImportJobs(jobs, dest, report, err, linked);
+    if (!ok)
+        SDL_Log("import: %s", err.c_str());
     if (renderer)
         SDL_DestroyRenderer(renderer);
     if (window)
         SDL_DestroyWindow(window);
-    return ok && HasCoreFiles(dest);
+    return ok;
 }
 } // namespace
 
@@ -404,6 +504,18 @@ static std::mutex s_mx;
 static std::thread s_worker;
 static Status s_status;
 
+static Report Reporter()
+{
+    return [](const std::string &current, uint64_t done, uint64_t total, int files, int totalFiles) {
+        std::lock_guard<std::mutex> lk(s_mx);
+        s_status.current = current;
+        s_status.doneBytes = done;
+        s_status.totalBytes = total;
+        s_status.files = files;
+        s_status.totalFiles = totalFiles;
+    };
+}
+
 Status Get()
 {
     std::lock_guard<std::mutex> lk(s_mx);
@@ -429,64 +541,10 @@ void Start(const std::string &source, const std::string &dest)
         s_status.source = source;
     }
     s_worker = std::thread([source, dest] {
-        DropDanglingLinks(fs::path(dest));
         const std::vector<Job> jobs = PlanImport(fs::path(source));
-        uint64_t total = 0;
-        for (const Job &j : jobs)
-            total += j.size;
-        {
-            std::lock_guard<std::mutex> lk(s_mx);
-            s_status.totalFiles = (int)jobs.size();
-            s_status.totalBytes = total;
-        }
-        bool ok = !jobs.empty();
         std::string err = jobs.empty() ? "No Black Ops files found in that folder." : "";
-        uint64_t done = 0;
-        std::error_code ec;
         int linked = 0;
-        for (size_t i = 0; i < jobs.size() && ok; ++i)
-        {
-            const Job &j = jobs[i];
-            {
-                std::lock_guard<std::mutex> lk(s_mx);
-                s_status.current = j.rel.string();
-            }
-            const fs::path target = fs::path(dest) / j.rel;
-            fs::create_directories(target.parent_path(), ec);
-            // already there with the same size (a re-import): keep it
-            std::error_code e2;
-            if (fs::exists(target, e2) && fs::file_size(target, e2) == j.size && !e2)
-            {
-                done += j.size;
-            }
-            else
-            {
-                fs::remove(target, ec);
-                ec.clear();
-                fs::create_hard_link(j.src, target, ec); // same drive: instant, no extra space
-                if (!ec)
-                    ++linked;
-                else
-                {
-                    ec.clear();
-                    fs::copy_file(j.src, target, fs::copy_options::overwrite_existing, ec);
-                    if (ec)
-                    {
-                        err = j.rel.string() + ": " + ec.message();
-                        ok = false;
-                    }
-                }
-                done += j.size;
-            }
-            std::lock_guard<std::mutex> lk(s_mx);
-            s_status.files = (int)i + 1;
-            s_status.doneBytes = done;
-        }
-        if (ok && !::HasCoreFiles(fs::path(dest)))
-        {
-            ok = false;
-            err = "The import finished but the core files are still missing.";
-        }
+        const bool ok = !jobs.empty() && ImportJobs(jobs, fs::path(dest), Reporter(), err, linked);
         std::lock_guard<std::mutex> lk(s_mx);
         s_status.running = false;
         s_status.finished = true;
@@ -494,6 +552,69 @@ void Start(const std::string &source, const std::string &dest)
         s_status.error = err;
         s_status.linked = linked;
     });
+}
+
+void StartTrim(const std::string &dest)
+{
+    if (Busy())
+        return;
+    if (s_worker.joinable())
+        s_worker.join();
+    {
+        std::lock_guard<std::mutex> lk(s_mx);
+        s_status = Status();
+        s_status.running = true;
+        s_status.trimming = true;
+        s_status.source = dest;
+    }
+    s_worker = std::thread([dest] {
+        // the game folder's own files, trimmed in place
+        std::error_code ec;
+        std::vector<std::pair<fs::path, fs::path>> iwds;
+        std::vector<fs::path> ffs;
+        uint64_t total = 0, done = 0;
+        if (const fs::path main = Child(fs::path(dest), "main"); !main.empty())
+            for (const auto &f : fs::directory_iterator(main, ec))
+                if (f.is_regular_file(ec) && IsIwd(f.path()))
+                {
+                    iwds.emplace_back(f.path(), f.path());
+                    total += f.file_size(ec);
+                }
+        if (const fs::path zone = Child(fs::path(dest), "zone"); !zone.empty())
+            for (const auto &sub : fs::directory_iterator(zone, ec))
+                for (const auto &ff : fs::directory_iterator(sub.path(), ec))
+                    if (ff.is_regular_file(ec) && Lower(ff.path().extension().string()) == ".ff" &&
+                        bo1trim::ScanThisFastfile(ff.path().stem().string()))
+                    {
+                        ffs.push_back(ff.path());
+                        total += ff.file_size(ec);
+                    }
+        std::sort(iwds.begin(), iwds.end());
+        std::sort(ffs.begin(), ffs.end());
+        int files = 0;
+        std::string err;
+        bool ok = !iwds.empty() && !ffs.empty();
+        if (!ok)
+            err = "No game files to trim.";
+        else
+            ok = TrimArchives(iwds, ffs, done, total, files, (int)(iwds.size() + ffs.size()), Reporter(), err);
+        std::lock_guard<std::mutex> lk(s_mx);
+        s_status.running = false;
+        s_status.finished = true;
+        s_status.ok = ok;
+        s_status.error = err;
+    });
+}
+
+uint64_t ArchiveBytes(const std::string &dir)
+{
+    uint64_t total = 0;
+    std::error_code ec;
+    if (const fs::path main = Child(fs::path(dir), "main"); !main.empty())
+        for (const auto &f : fs::directory_iterator(main, ec))
+            if (f.is_regular_file(ec) && IsIwd(f.path()))
+                total += f.file_size(ec);
+    return total;
 }
 
 void Shutdown()

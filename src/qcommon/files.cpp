@@ -453,6 +453,11 @@ FS_SERVER_COMPARE_RESULT __cdecl FS_CompareIwds(char *needediwds, int len, int d
     for ( i = 0; i < fs_numServerReferencedIwds; ++i )
     {
         haveiwd = 0;
+        // BOZportable: the official archives (main/iw_NN, localized_*_iwNN) can't be downloaded and are trimmed to what
+        // the Zombies maps use when imported, so a host with the full retail ones has other checksums: not a reason
+        // to refuse the match (every player has the retail files the maps need).
+        if ( fs_serverReferencedIwdNames[i] && FS_iwIwd((char *)fs_serverReferencedIwdNames[i], (char *)"main") )
+            continue;
         if ( isBaseDir || !FS_serverPak(fs_serverReferencedIwdNames[i]) )
         {
             v4 = -(I_strnicmp(fs_serverReferencedIwdNames[i], "usermaps", 8) != 0);

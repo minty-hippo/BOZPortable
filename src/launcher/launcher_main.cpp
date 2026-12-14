@@ -1846,6 +1846,7 @@ void DrawUpdates()
 
 // ---- game files: check / import the retail Black Ops files (Steam install found automatically, or a folder picked)
 bool g_haveCoreFiles = true;
+uint64_t g_archiveBytes = 0; // the game folder's .iwd archives
 std::vector<std::string> g_installs;
 std::mutex g_pickMx;
 std::string g_pickedFolder;
@@ -1861,6 +1862,7 @@ void SDLCALL OnFolderPicked(void *, const char *const *files, int)
 void RescanFiles()
 {
     g_haveCoreFiles = bo1import::HasCoreFiles(g_store.gameDir);
+    g_archiveBytes = bo1import::ArchiveBytes(g_store.gameDir);
     g_installs = bo1import::FindInstalls();
     ScanMaps(g_store.gameDir);
 }
@@ -1911,15 +1913,18 @@ void DrawFiles()
     else
         ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f),
                            "The game needs the files from your copy of Call of Duty: Black Ops. Import them below.");
-    ImGui::TextColored(kDim, "Only the Zombies files are imported. On the same drive they are linked, not copied, so they "
-                             "take no extra space.");
+    ImGui::TextColored(kDim, "Only the Zombies files are imported, and the game archives (.iwd) are rewritten with just the "
+                             "images and sounds the Zombies maps use: about 3 GB instead of 7.");
     ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
 
     if (st.running)
     {
         const float frac = st.totalBytes ? (float)((double)st.doneBytes / (double)st.totalBytes) : 0.0f;
-        ImGui::Text("Importing from %s", st.source.c_str());
+        if (st.trimming)
+            ImGui::Text("Trimming the game archives in %s", st.source.c_str());
+        else
+            ImGui::Text("Importing from %s", st.source.c_str());
         ImGui::TextColored(kDim, "%d / %d files  (%.1f / %.1f GB)   %s", st.files, st.totalFiles,
                            st.doneBytes / 1073741824.0, st.totalBytes / 1073741824.0, st.current.c_str());
         const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -1933,16 +1938,31 @@ void DrawFiles()
     }
     if (st.finished)
     {
-        if (st.ok)
+        if (st.ok && st.trimming)
+            ImGui::TextColored(kGold, "Trimmed the game archives to %.1f GB.", g_archiveBytes / 1073741824.0);
+        else if (st.ok)
             ImGui::TextColored(kGold, "Imported %d files from %s.", st.totalFiles, st.source.c_str());
         else
-            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "Import failed: %s", st.error.c_str());
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s failed: %s", st.trimming ? "Trimming" : "Import",
+                               st.error.c_str());
     }
     for (const std::string &inst : g_installs)
     {
         const std::string label = std::string(g_haveCoreFiles ? "Re-import from " : "Import from ") + inst;
         if (ButtonRow(r++, label.c_str()))
             StartImport(inst);
+    }
+    if (g_haveCoreFiles && g_archiveBytes > 0)
+    {
+        char label[96];
+        snprintf(label, sizeof(label), "Trim Game Files (archives: %.1f GB)", g_archiveBytes / 1073741824.0);
+        if (ButtonRow(r++, label))
+            OpenConfirm("Rewrite the game archives with only the images and sounds the Zombies maps use? Unused files "
+                        "are removed from this folder (your Black Ops install is not changed; re-importing restores them).",
+                        [] {
+                            Log("import: trimming %s", g_store.gameDir.c_str());
+                            bo1import::StartTrim(g_store.gameDir);
+                        });
     }
     if (ButtonRow(r++, g_pickPending ? "Waiting for the folder dialog..." : "Choose Black Ops Folder...", !g_pickPending))
     {
