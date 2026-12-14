@@ -81,6 +81,8 @@ struct Trimmer::Impl
     std::unordered_map<std::string, Archive> archives; // by path
     // every name an entry can be referred to by -> the entries (archive path, index)
     std::unordered_map<std::string, std::vector<std::pair<Archive *, uint32_t>>> names;
+    bool nameLength[513] = {}; // the lengths names come in (to skip lookups no name can match)
+    std::string probe;
 
     void AddNames(Archive *a, uint32_t index, const std::string &name)
     {
@@ -105,22 +107,32 @@ struct Trimmer::Impl
         if (slash != std::string::npos)
             forms.push_back(back.substr(slash + 1));
         for (const std::string &f : forms)
-            if (f.size() >= 3)
+            if (f.size() >= 3 && f.size() <= 512)
             {
+                nameLength[f.size()] = true;
                 auto &list = names[f];
                 if (list.empty() || list.back() != std::make_pair(a, index))
                     list.emplace_back(a, index);
             }
     }
 
+    // s: a run of printable characters ending at a 0 or other binary byte. A name ends where its 0 terminator is, but
+    // the byte before it may be printable too (the last byte of a size or flags field: "jgamefonts_pc"), so every
+    // tail of the run is a candidate.
     void Hit(const std::string &s)
     {
-        auto it = names.find(s);
-        if (it == names.end())
-            return;
-        for (auto &e : it->second)
-            e.first->entries[e.second].referenced = true;
-        names.erase(it); // found once is enough
+        for (size_t start = 0; start + 3 <= s.size(); ++start)
+        {
+            if (!nameLength[s.size() - start])
+                continue;
+            probe.assign(s, start, std::string::npos);
+            auto it = names.find(probe);
+            if (it == names.end())
+                continue;
+            for (auto &e : it->second)
+                e.first->entries[e.second].referenced = true;
+            names.erase(it); // found once is enough
+        }
     }
 };
 
@@ -247,8 +259,9 @@ bool Trimmer::ScanFastfile(const fs::path &ff, const std::function<void(uint64_t
                 const unsigned char ch = dst[i];
                 if (ch >= 0x20 && ch < 0x7f)
                 {
-                    if (run.size() < 512)
-                        run.push_back((char)tolower(ch));
+                    if (run.size() >= 512) // keep the tail: that is where a name is
+                        run.erase(0, 256);
+                    run.push_back((char)tolower(ch));
                 }
                 else
                 {
