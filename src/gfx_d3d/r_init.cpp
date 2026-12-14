@@ -607,6 +607,19 @@ int __cdecl R_GetDeviceType()
 // the window loses focus (Alt+Tab, a click on another monitor) and the display mode never changes. r_fullscreen 1 is
 // still exclusive full screen; r_fullscreen 0 + r_borderless 0 the normal window.
 static bool s_borderlessWindow; // borderless: the game window is the borderless one now
+// r_sceneScale (experimental): the 3D scene at this share of the display, the HUD / menus at full size. The engine
+// sizes its scene viewports and full-screen scene targets by vidConfig.sceneWidth / sceneHeight (a console feature).
+static void R_ApplySceneScale(GfxWindowParms *wndParms)
+{
+    const float s = r_sceneScale ? r_sceneScale->current.value : 1.0f;
+    if ( s >= 0.995f )
+        return;
+    wndParms->sceneWidth = ((int)((float)wndParms->displayWidth * s + 0.5f)) & ~1;
+    wndParms->sceneHeight = ((int)((float)wndParms->displayHeight * s + 0.5f)) & ~1;
+    Com_Printf(8, "r_sceneScale %.2f: scene %i x %i, display %i x %i\n", s, wndParms->sceneWidth, wndParms->sceneHeight,
+               wndParms->displayWidth, wndParms->displayHeight);
+}
+
 // the r_renderScale the back buffer was last sized with: a different one makes vid_restart resize (Apply Video)
 static float s_appliedRenderScale = -1.0f;
 
@@ -739,6 +752,7 @@ static void R_BorderlessSetWndParms(GfxWindowParms *wndParms)
     }
     wndParms->sceneWidth = wndParms->displayWidth;
     wndParms->sceneHeight = wndParms->displayHeight;
+    R_ApplySceneScale(wndParms);
     R_BorderlessSyncMode(wndParms->displayWidth, wndParms->displayHeight);
     wndParms->hz = 60;
     wndParms->x = mi.rcMonitor.left;
@@ -1033,6 +1047,7 @@ void __cdecl R_SetWndParms(GfxWindowParms *wndParms)
     }
     wndParms->sceneWidth = wndParms->displayWidth;
     wndParms->sceneHeight = wndParms->displayHeight;
+    R_ApplySceneScale(wndParms);
     if ( wndParms->fullscreen )
     {
         refreshRateString = Dvar_EnumToString(r_displayRefresh);

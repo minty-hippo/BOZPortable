@@ -13,6 +13,7 @@
 const dvar_s *r_ignore;
 const dvar_s *r_backend;
 const dvar_s *r_renderScale;
+const dvar_s *r_sceneScale;
 const dvar_s *r_vk_upscale;
 const dvar_s *r_vk_sharpness;
 const dvar_s *r_vk_lowLatency;
@@ -1018,6 +1019,8 @@ void __cdecl R_RegisterDvars()
     // BOZportable: the game's drawing resolution as a fraction of the borderless window (the monitor). Everything is
     // drawn at the lower resolution and stretched to the window (the Vulkan path upscales it with XeSS / FSR), so the
     // cost follows the drawing resolution, not the monitor's. Read when the window is made (vid_restart).
+    r_sceneScale = _Dvar_RegisterFloat("r_sceneScale", 1.0f, 0.5f, 1.0f, 0u,
+                                       "Experimental: the 3D scene at this share of the display (HUD / menus full size)");
     r_renderScale = _Dvar_RegisterFloat("r_renderScale", 1.0f, 0.5f, 1.0f, 1u,
         "Borderless window: draw at this fraction of the monitor's resolution and scale up to it");
     static const char *r_vkUpscaleNames[] = {
