@@ -1,6 +1,15 @@
 cmake_minimum_required(VERSION 3.24)
 project(BO1Zombies LANGUAGES C CXX)
 
+# Released binaries carry no build-machine paths: __FILE__ (asserts, error messages) is relative to the source tree.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        add_compile_options("/clang:-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=")
+    else()
+        add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=")
+    endif()
+endif()
+
 set(BIN_NAME "BO1Zombies")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
