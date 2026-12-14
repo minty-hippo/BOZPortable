@@ -1015,7 +1015,8 @@ void __cdecl R_RegisterDvars()
     // d3d9: Windows' Direct3D 9. vulkan: Direct3D 9 with its frames copied to a Vulkan presenter (XeSS / FSR).
     // dxvk: the whole renderer on Vulkan (DXVK's Direct3D 9, dxvk\d3d9.dll in the game folder).
     static const char *r_backendNames[] = { "d3d9", "vulkan", "dxvk", NULL };
-    r_backend = _Dvar_RegisterEnum("r_backend", r_backendNames, 1, 1u, "Graphics backend (d3d9, vulkan or dxvk)");
+    // default: dxvk (the whole renderer on Vulkan, its own upscalers); without dxvk\d3d9.dll it falls back to d3d9
+    r_backend = _Dvar_RegisterEnum("r_backend", r_backendNames, 2, 1u, "Graphics backend (d3d9, vulkan or dxvk)");
     // BOZportable: the game's drawing resolution as a fraction of the borderless window (the monitor). Everything is
     // drawn at the lower resolution and stretched to the window (the Vulkan path upscales it with XeSS / FSR), so the
     // cost follows the drawing resolution, not the monitor's. Read when the window is made (vid_restart).

@@ -182,9 +182,9 @@ const std::vector<Setting> &Settings()
               "Sets the options below at once; change any of them afterwards to fine-tune.");
 #if defined(_WIN32)
         combo("r_backend", "Renderer", "Graphics", G, { "0", "1", "2" },
-              { "Direct3D 9", "D3D9 + Vulkan Upscalers", "Vulkan (DXVK)" }, "1", nullptr,
-              "Vulkan (DXVK): the whole renderer on Vulkan, lowest latency (no upscalers yet). D3D9 + Vulkan Upscalers: "
-              "Direct3D 9 frames handed to Vulkan for XeSS / FSR.");
+              { "Direct3D 9", "D3D9 + Vulkan Upscalers", "Vulkan (DXVK)" }, "2", nullptr,
+              "Vulkan (DXVK): the whole renderer on Vulkan with XeSS / FSR, the lowest latency and a sharp HUD at any "
+              "Render Resolution. D3D9 + Vulkan Upscalers: the older path, Direct3D 9 frames copied to Vulkan.");
 #endif
         combo("r_picmip", "Texture Quality", "Graphics", G, { "0", "1", "2", "3" }, { "Extra", "High", "Normal", "Low" },
               "0", "seta r_picmip_manual \"1\"\nseta r_picmip_bump \"$v\"\nseta r_picmip_spec \"$v\"\n");
