@@ -152,6 +152,7 @@ elseif(WIN32 AND BO1Z_64BIT)
         "${SRC_DIR}/win32/win_sdl_gamepad.cpp"
         "${SRC_DIR}/gfx_d3d/rb_padglyphs.cpp"
         "${SRC_DIR}/gfx_d3d/r_vulkan.cpp"
+        "${SRC_DIR}/gfx_d3d/r_dxvk_upscale.cpp"
         "${SRC_DIR}/gfx_d3d/r_vulkan_sm3.cpp"
         "${IMGUI_DIR}/imgui.cpp"
         "${IMGUI_DIR}/imgui_draw.cpp"

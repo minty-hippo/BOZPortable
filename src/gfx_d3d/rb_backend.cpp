@@ -5621,8 +5621,15 @@ static IDirect3DTexture9 *s_sceneCopyTex;
 static IDirect3DSurface9 *s_sceneCopySurf;
 static unsigned int s_sceneCopyW, s_sceneCopyH;
 
+#ifdef _WIN32
+#include "r_dxvk_upscale.h"
+#endif
+
 void RB_ReleaseSceneUpscale()
 {
+#ifdef _WIN32
+    R_DxvkUpscaleRelease();
+#endif
     if ( s_sceneCopySurf ) { s_sceneCopySurf->Release(); s_sceneCopySurf = nullptr; }
     if ( s_sceneCopyTex ) { s_sceneCopyTex->Release(); s_sceneCopyTex = nullptr; }
     s_sceneCopyW = s_sceneCopyH = 0;
@@ -5637,6 +5644,15 @@ void RB_UpscaleScene()
     IDirect3DSurface9 *bb = nullptr;
     if ( FAILED(dx.device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb )
         return;
+#ifdef _WIN32
+    // Vulkan (DXVK) with an upscaler: the upscale runs on DXVK's own Vulkan device
+    if ( r_backend && r_backend->current.integer == 2 && r_vk_upscale && r_vk_upscale->current.integer != 0
+         && R_DxvkUpscaleScene(dx.device, bb, sw, sh, dw, dh) )
+    {
+        bb->Release();
+        return;
+    }
+#endif
     if ( !s_sceneCopySurf || s_sceneCopyW != sw || s_sceneCopyH != sh )
     {
         RB_ReleaseSceneUpscale();

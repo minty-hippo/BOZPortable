@@ -2166,6 +2166,10 @@ void R_ShutdownDirect3DInternal()
         dx.nvStereoHandle = 0;
         extern void RB_ReleaseSceneUpscale();
         RB_ReleaseSceneUpscale();
+#ifdef _WIN32
+        extern void R_DxvkUpscaleShutdown();
+        R_DxvkUpscaleShutdown(); // its Vulkan objects live on DXVK's device, which goes with this one
+#endif
         //((void(__thiscall *)(IDirect3DDevice9 *, IDirect3DDevice9 *))dx.device->Release)(dx.device, dx.device);
         dx.device->Release();
         dx.device = 0;
