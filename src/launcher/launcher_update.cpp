@@ -656,6 +656,14 @@ void DoUpdate()
                     return;
                 }
         }
+        // DXVK (the Vulkan renderer) lives in its own subfolder
+        if (fs::is_directory(built / "dxvk", ec))
+        {
+            fs::create_directories(fs::path(g_gameDir) / "dxvk", ec);
+            for (const auto &e : fs::directory_iterator(built / "dxvk", ec))
+                if (e.is_regular_file(ec))
+                    Replace(e.path(), fs::path(g_gameDir) / "dxvk" / e.path().filename());
+        }
     }
 #else
     const fs::path zip = fs::temp_directory_path(ec) / "bozportable_update.zip";

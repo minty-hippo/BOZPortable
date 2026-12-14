@@ -208,6 +208,29 @@ foreach ($pair in @(@("data\main", "main"), @("mods", "mods"))) {
         Copy-Item -Recurse -Force (Join-Path $from "*") $to
     }
 }
+# DXVK (Direct3D 9 on Vulkan) for r_backend dxvk: the official release, downloaded once into build\obj and staged as
+# dxvk\d3d9.dll (the game loads it from there only when that renderer is chosen)
+$dxvkVersion = "2.6.1"
+$dxvkCache = Join-Path $PSScriptRoot "build\obj\dxvk-$dxvkVersion"
+$dxvkDll = Join-Path $dxvkCache "x64\d3d9.dll"
+if (-not (Test-Path $dxvkDll)) {
+    Write-Host "[..] Downloading DXVK $dxvkVersion (Vulkan renderer)" -ForegroundColor Yellow
+    try {
+        $tgz = Join-Path $PSScriptRoot "build\obj\dxvk-$dxvkVersion.tar.gz"
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/doitsujin/dxvk/releases/download/v$dxvkVersion/dxvk-$dxvkVersion.tar.gz" -OutFile $tgz
+        & tar.exe -xzf $tgz -C (Join-Path $PSScriptRoot "build\obj")
+        Remove-Item -Force $tgz -ErrorAction SilentlyContinue
+    } catch { Write-Host "[!!] DXVK download failed: the Vulkan (DXVK) renderer falls back to Direct3D 9 ($_)" -ForegroundColor Yellow }
+}
+if (Test-Path $dxvkDll) {
+    $dxvkDir = Join-Path $run "dxvk"
+    New-Item -ItemType Directory -Force -Path $dxvkDir | Out-Null
+    try { [System.IO.File]::Copy($dxvkDll, (Join-Path $dxvkDir "d3d9.dll"), $true) } catch { Write-Host "[!!] dxvk\d3d9.dll is in use: kept the old one" -ForegroundColor Yellow }
+    "DXVK $dxvkVersion (https://github.com/doitsujin/dxvk, zlib licence): Direct3D 9 on Vulkan, used when Renderer is Vulkan (DXVK)." |
+        Set-Content -Encoding ascii (Join-Path $dxvkDir "README.txt")
+    Write-Host "[OK] DXVK $dxvkVersion staged (dxvk\d3d9.dll)" -ForegroundColor Green
+}
 git -C $PSScriptRoot rev-parse HEAD 2>$null | Set-Content -Encoding ascii (Join-Path $run "SOURCE_COMMIT")
 Write-Host "Build OK: build\win-x64\BO1Zombies.exe (portable folder)" -ForegroundColor Green
 exit 0

@@ -20,9 +20,13 @@
 
 #include <dxerr.h>
 #include <d3d9.h>
+#include <string>
 #include "rb_backend.h"
 #include "r_dvars.h"
 #include "r_vulkan.h"
+#if defined(_WIN32) && !defined(BO1Z_METAL)
+IDirect3D9 *R_CreateDxvk();
+#endif
 #include <database/db_registry.h>
 #include "rb_logfile.h"
 #include "r_buffers.h"
@@ -1250,6 +1254,12 @@ char __cdecl R_PreCreateWindow()
                 dx.d3d9 = BO1Metal_Create9();
             if ( !dx.d3d9 )
 #endif
+#if defined(_WIN32) && !defined(BO1Z_METAL)
+            // r_backend dxvk: the whole renderer on Vulkan through DXVK's Direct3D 9 (dxvk\d3d9.dll next to the game)
+            if ( r_backend && r_backend->current.integer == 2 )
+                dx.d3d9 = R_CreateDxvk();
+            if ( !dx.d3d9 )
+#endif
             dx.d3d9 = Direct3DCreate9(0x20u);
         }
         if ( !dx.d3d9 )
@@ -1270,6 +1280,41 @@ char __cdecl R_PreCreateWindow()
     }
     return 1;
 }
+
+#if defined(_WIN32) && !defined(BO1Z_METAL)
+// DXVK's Direct3D 9 (Vulkan), loaded from the game folder's dxvk\ subfolder; null (Windows' Direct3D 9 is used) when
+// it is missing or has no Vulkan device to run on
+IDirect3D9 *R_CreateDxvk()
+{
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dir = exe;
+    dir = dir.substr(0, dir.find_last_of(L"\\/") + 1);
+    static HMODULE s_dxvk;
+    if ( !s_dxvk )
+    {
+        // its log goes to main\ (not next to the game), errors and warnings only
+        const std::wstring logDir = dir + L"main";
+        SetEnvironmentVariableW(L"DXVK_LOG_PATH", logDir.c_str());
+        if ( !GetEnvironmentVariableW(L"DXVK_LOG_LEVEL", nullptr, 0) )
+            SetEnvironmentVariableW(L"DXVK_LOG_LEVEL", L"warn");
+        s_dxvk = LoadLibraryExW((dir + L"dxvk\\d3d9.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    }
+    if ( !s_dxvk )
+    {
+        Com_PrintWarning(8, "r_backend dxvk: dxvk\\d3d9.dll is missing (rebuild the game); using Direct3D 9\n");
+        return nullptr;
+    }
+    typedef IDirect3D9 *(WINAPI * CreateFn)(UINT);
+    CreateFn create = (CreateFn)GetProcAddress(s_dxvk, "Direct3DCreate9");
+    IDirect3D9 *d3d = create ? create(D3D_SDK_VERSION) : nullptr;
+    if ( d3d )
+        Com_Printf(8, "Renderer: Vulkan (DXVK Direct3D 9)\n");
+    else
+        Com_PrintWarning(8, "r_backend dxvk: DXVK found no Vulkan device; using Direct3D 9\n");
+    return d3d;
+}
+#endif
 
 void __cdecl R_StoreDirect3DCaps(unsigned int adapterIndex)
 {

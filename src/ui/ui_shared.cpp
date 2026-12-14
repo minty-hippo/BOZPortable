@@ -11248,8 +11248,9 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
     {
         case 0: // Graphics Backend (D3D9 / Vulkan)
         {
-            const int cur = Dvar_GetInt("r_backend");
-            Cbuf_AddText(localClientNum, va("set r_backend %s\n", (cur == 0) ? "vulkan" : "d3d9"));
+            static const char *const kBackends[] = { "d3d9", "vulkan", "dxvk" };
+            const int cur = std::clamp(Dvar_GetInt("r_backend"), 0, 2);
+            Cbuf_AddText(localClientNum, va("set r_backend %s\n", kBackends[(cur + dir + 3) % 3]));
             break;
         }
         case 1: // Upscaler: Off / XeSS / FSR (live; the quality follows the render resolution)
@@ -11876,7 +11877,7 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     struct Row { const char *label; char val[48]; };
     Row rows[25] = {};
     rows[0].label = "Renderer";
-    Com_sprintf(rows[0].val, 48, "%s%s", Dvar_GetInt("r_backend") == 1 ? "Vulkan" : "Direct3D 9",
+    Com_sprintf(rows[0].val, 48, "%s%s", Dvar_GetInt("r_backend") == 2 ? "Vulkan (DXVK)" : Dvar_GetInt("r_backend") == 1 ? "D3D9 + Vulkan Upscalers" : "Direct3D 9",
                 BO1_VideoSettingPending("r_backend") ? " *" : "");
     rows[1].label = "Upscaler";
     Com_sprintf(rows[1].val, 48, "%s", upIdx >= 7 ? "AMD FSR" : upIdx >= 1 ? "Intel XeSS" : "Off");
