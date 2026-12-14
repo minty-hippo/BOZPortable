@@ -11225,7 +11225,7 @@ static void BO1_TestSettingsFrame(int localClientNum)
 }
 
 // test hook: +set bo1_testseq "<ms> <command>|<ms> <command>|..." runs each console command that many milliseconds after
-// the level started (e.g. turning with +right / -right and taking screenshots, with no one at the controls)
+// the level started (e.g. turning with @right / -right and taking screenshots, with no one at the controls; '@' = '+')
 static void BO1_TestSequenceFrame(int localClientNum)
 {
     static int s_activeSince, s_next;
@@ -11262,6 +11262,10 @@ static void BO1_TestSequenceFrame(int localClientNum)
             while ( cmd && *cmd == ' ' )
                 ++cmd;
             Com_Printf(14, "bo1_testseq %d: %s\n", at, cmd ? cmd : "");
+            // '@' stands for '+' (a '+' would start a new command on the command line): "@right" turns
+            for ( char *c = cmd; c && *c; ++c )
+                if ( *c == '@' )
+                    *c = '+';
             if ( cmd && *cmd )
                 Cbuf_AddText(0, va("%s\n", cmd));
             ++s_next;
