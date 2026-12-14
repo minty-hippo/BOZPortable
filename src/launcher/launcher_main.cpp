@@ -458,6 +458,17 @@ void ApplyPreset(const std::string &p)
 void ChangeSetting(const Setting &s, const std::string &v)
 {
     g_store.Set(s.key, v);
+    // the upscaler quality modes are render resolutions; a resolution no mode has is Custom
+    if (!strcmp(s.key, "_upscalequality") && v != "custom")
+        g_store.Set("r_renderScale", v);
+    else if (!strcmp(s.key, "r_renderScale"))
+    {
+        std::string mode = "custom";
+        for (const char *m : { "1", "0.77", "0.67", "0.59", "0.5" })
+            if (std::fabs(atof(m) - atof(v.c_str())) < 0.005)
+                mode = m;
+        g_store.Set("_upscalequality", mode);
+    }
     if (!strcmp(s.key, "_preset"))
         ApplyPreset(v);
     else if (!strcmp(s.tab, "Graphics"))
@@ -477,7 +488,10 @@ std::string ValueLabel(const Setting &s)
     case Kind::Slider:
     {
         char buf[64];
-        snprintf(buf, sizeof(buf), s.fmt ? s.fmt : "%.2f", atof(v.c_str()));
+        if (s.fmt && !strcmp(s.fmt, "pct")) // a share: 0.67 -> 67%
+            snprintf(buf, sizeof(buf), "%.0f%%", atof(v.c_str()) * 100.0);
+        else
+            snprintf(buf, sizeof(buf), s.fmt ? s.fmt : "%.2f", atof(v.c_str()));
         return buf;
     }
     case Kind::Combo:
@@ -1229,14 +1243,47 @@ void DrawSpeaker(ImDrawList *dl, ImVec2 c, float s, bool talking, bool muted)
                     IM_COL32(230, 60, 50, 255), 2.5f * g_scale);
 }
 
+// a map's loading-screen picture with its name over it, framed (the lobby / play screens, bottom left)
+void DrawMapPicture(ImVec2 p0, ImVec2 p1, const std::string &map)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const float round = 8.0f * g_scale;
+    const float picH = p1.y - p0.y;
+    if (SDL_Texture *tex = mapimage::Get(g_renderer, map))
+        dl->AddImageRounded(ImTextureRef((ImTextureID)(intptr_t)tex), p0, p1, ImVec2(0, 0), ImVec2(1, 1),
+                            IM_COL32_WHITE, round);
+    else
+        dl->AddRectFilledMultiColor(p0, p1, IM_COL32(40, 14, 16, 255), IM_COL32(40, 14, 16, 255),
+                                    IM_COL32(14, 5, 6, 255), IM_COL32(14, 5, 6, 255));
+    // darken the bottom for the caption
+    dl->AddRectFilledMultiColor(ImVec2(p0.x, p1.y - picH * 0.4f), p1, IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0),
+                                IM_COL32(0, 0, 0, 200), IM_COL32(0, 0, 0, 200));
+    dl->AddRect(p0, p1, kBorder, round, 0, 2.0f * g_scale);
+    std::string name = MapLabel(map);
+    for (char &c : name)
+        c = (char)toupper((unsigned char)c);
+    const float big = ImGui::GetStyle().FontSizeBase * 1.7f * g_scale;
+    const float subSize = ImGui::GetStyle().FontSizeBase * 1.05f * g_scale;
+    const ImVec2 nameSz = g_fontHead->CalcTextSizeA(big, FLT_MAX, 0.0f, name.c_str());
+    const ImVec2 subSz = g_fontHead->CalcTextSizeA(subSize, FLT_MAX, 0.0f, "ZOMBIES");
+    const float pad = 14.0f * g_scale;
+    const ImVec2 np(p1.x - pad - nameSz.x, p1.y - pad - subSz.y - nameSz.y);
+    dl->AddText(g_fontHead, big, ImVec2(np.x + 2, np.y + 2), IM_COL32(0, 0, 0, 200), name.c_str());
+    dl->AddText(g_fontHead, big, np, IM_COL32(255, 255, 255, 255), name.c_str());
+    dl->AddText(g_fontHead, subSize, ImVec2(p1.x - pad - subSz.x, p1.y - pad - subSz.y), ImGui::GetColorU32(kGold),
+                "ZOMBIES");
+}
+
 // one player in the lobby list, like the game's: a red / green ready light, the name, a speaker while they talk
-bool PlayerRow(int index, const net::Member &m, int slot)
+// light: -1 from the member (ready / host), 0 none, 1 green, 2 red, 3 grey; right: replaces the host / ping text
+bool PlayerRow(int index, const net::Member &m, int slot, int light = -1, const char *right = nullptr,
+               bool selectable = true)
 {
     ImVec2 p;
     float w;
     bool selected;
     const float h = 38.0f * g_scale;
-    const bool activated = RowFrame(index, h, index >= 0 && !m.you, p, w, selected);
+    const bool activated = RowFrame(index, h, index >= 0 && !m.you && selectable, p, w, selected);
     ImDrawList *dl = ImGui::GetWindowDrawList();
     if (!selected)
         dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h),
@@ -1244,10 +1291,15 @@ bool PlayerRow(int index, const net::Member &m, int slot)
     const float cy = p.y + h * 0.5f;
     const float rad = 9.0f * g_scale;
     const ImVec2 dot(p.x + 22.0f * g_scale, cy);
-    const bool ready = m.ready || m.host;
-    dl->AddCircleFilled(dot, rad + 2.0f * g_scale, IM_COL32(20, 6, 6, 255));
-    dl->AddCircleFilled(dot, rad, ready ? IM_COL32(60, 200, 85, 255) : IM_COL32(205, 40, 36, 255));
-    dl->AddCircleFilled(ImVec2(dot.x - rad * 0.3f, dot.y - rad * 0.35f), rad * 0.35f, IM_COL32(255, 255, 255, 70));
+    if (light < 0)
+        light = m.ready || m.host ? 1 : 2;
+    if (light)
+    {
+        const ImU32 fill = light == 1 ? IM_COL32(60, 200, 85, 255) : light == 2 ? IM_COL32(205, 40, 36, 255) : IM_COL32(90, 80, 80, 255);
+        dl->AddCircleFilled(dot, rad + 2.0f * g_scale, IM_COL32(20, 6, 6, 255));
+        dl->AddCircleFilled(dot, rad, fill);
+        dl->AddCircleFilled(ImVec2(dot.x - rad * 0.3f, dot.y - rad * 0.35f), rad * 0.35f, IM_COL32(255, 255, 255, 70));
+    }
     const float fs = ImGui::GetStyle().FontSizeBase * 1.1f * g_scale;
     float x = p.x + 44.0f * g_scale;
     const ImU32 nameCol = index < 0 ? ImGui::GetColorU32(kDim) : ImGui::GetColorU32(kText);
@@ -1262,14 +1314,16 @@ bool PlayerRow(int index, const net::Member &m, int slot)
     if (m.talking || m.muted)
         DrawSpeaker(dl, ImVec2(x + 10.0f * g_scale, cy), 18.0f * g_scale, m.talking, m.muted);
     // right: host tag or ping
-    std::string right = m.host ? "HOST" : (m.pingMs >= 0 && !m.you) ? std::to_string(m.pingMs) + " ms" : "";
+    std::string rt = m.host ? "HOST" : (m.pingMs >= 0 && !m.you) ? std::to_string(m.pingMs) + " ms" : "";
     if (m.you)
-        right = m.host ? "HOST  (you)" : "(you)";
-    if (!right.empty())
+        rt = m.host ? "HOST  (you)" : "(you)";
+    if (right)
+        rt = right;
+    if (!rt.empty())
     {
-        const ImVec2 sz = ImGui::CalcTextSize(right.c_str());
+        const ImVec2 sz = ImGui::CalcTextSize(rt.c_str());
         dl->AddText(ImVec2(p.x + w - sz.x - 14.0f * g_scale, cy - sz.y * 0.5f),
-                    ImGui::GetColorU32(m.host ? kGold : kDim), right.c_str());
+                    ImGui::GetColorU32(m.host && !right ? kGold : kDim), rt.c_str());
     }
     ImGui::Dummy(ImVec2(0, 3.0f * g_scale)); // a gap between the bars
     return activated;
@@ -1336,7 +1390,23 @@ void SettingRow(int index, const Setting &s)
 void DrawPlay()
 {
     int r = 0;
-    SectionTitle("SOLO / LOCAL SPLITSCREEN");
+    ImGui::PushFont(g_fontHead, ImGui::GetStyle().FontSizeBase * 1.6f);
+    ImGui::TextColored(kGold, "SOLO / SPLITSCREEN");
+    ImGui::PopFont();
+    ImGui::TextColored(kDim, "Up to 4 players on this computer: press START on another controller to join.");
+    ImGui::Dummy(ImVec2(0, 4.0f * g_scale));
+
+    // the lobby's layout: what to set on the left with the map's picture under it, the players top right
+    const ImVec2 area = ImGui::GetCursorScreenPos();
+    const float areaW = ImGui::GetContentRegionAvail().x;
+    const float areaH = std::max(240.0f * g_scale, ImGui::GetContentRegionAvail().y - 24.0f * g_scale);
+    const float gap = 28.0f * g_scale;
+    const float leftW = std::floor(areaW * 0.42f);
+    const float rightW = areaW - leftW - gap;
+    const float picH = std::min(leftW * 9.0f / 16.0f, areaH * 0.48f);
+    const ImGuiWindowFlags childFlags = ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar;
+
+    ImGui::BeginChild("playActions", ImVec2(leftW, areaH - picH - 14.0f * g_scale), 0, childFlags);
     {
         const MapInfo &m = g_maps[g_mapIdx];
         const std::string v = std::string(m.label) + (m.installed ? "" : "  (not installed)");
@@ -1380,34 +1450,50 @@ void DrawPlay()
             g_bots = g_bots <= 0 ? maxBots : g_bots - 1;
         ++r;
     }
-    SectionTitle("PLAYERS");
+    if (BigRow(r++, "START MATCH", g_maps[g_mapIdx].installed ? "" : "map not installed", true))
+        StartMatch();
+    ImGui::EndChild();
+
+    DrawMapPicture(ImVec2(area.x, area.y + areaH - picH), ImVec2(area.x + leftW, area.y + areaH), g_maps[g_mapIdx].ff);
+
+    ImGui::SetCursorScreenPos(ImVec2(area.x + leftW + gap, area.y));
+    ImGui::BeginChild("playPlayers", ImVec2(rightW, areaH), 0, childFlags);
+    ImGui::PushFont(g_fontHead, 0.0f);
+    ImGui::TextColored(kText, "PLAYERS");
+    ImGui::PopFont();
+    ImGui::TextColored(kDim, "Select a player to choose their profile.");
+    ImGui::Dummy(ImVec2(0, 2.0f * g_scale));
+    int shown = 0;
     for (int slot = 0; slot < 4; ++slot)
     {
-        std::string label, value;
-        bool enabled = true;
+        net::Member m;
+        std::string device;
+        int light = 1;
+        bool selectable = true;
         if (slot == 0)
         {
-            label = "1.  " + g_store.Active().name;
+            m.name = g_store.Active().name;
+            m.you = true;
             const PadState *p = FindPad(g_lastPad);
-            value = p ? SDL_GetGamepadName(p->pad) : "Keyboard & Mouse";
-            enabled = false;
+            device = p ? SDL_GetGamepadName(p->pad) : "Keyboard & Mouse";
+            selectable = false;
         }
         else if (g_joined[slot])
         {
             const int pi = g_slotProfile[slot];
-            label = std::to_string(slot + 1) + ".  " +
-                    (pi >= 0 && pi < (int)g_store.profiles.size() ? g_store.profiles[pi].name : "Player " + std::to_string(slot + 1));
+            m.name = pi >= 0 && pi < (int)g_store.profiles.size() ? g_store.profiles[pi].name : "Player " + std::to_string(slot + 1);
             const PadState *p = FindPad(g_joined[slot]);
-            value = p ? SDL_GetGamepadName(p->pad) : "Controller";
+            device = p ? SDL_GetGamepadName(p->pad) : "Controller";
         }
         else if (slot == JoinedCount())
         {
-            label = std::to_string(slot + 1) + ".  Press START on another controller to join";
-            enabled = false;
+            m.name = "Press START to join";
+            light = 3;
+            selectable = false;
         }
         else
             continue;
-        if (Row(r, label.c_str(), value.c_str(), enabled) && slot > 0)
+        if (PlayerRow(selectable ? r : -1, m, shown++, light, device.c_str(), selectable) && slot > 0)
         {
             // pick this player's profile (name)
             const int s = slot;
@@ -1420,12 +1506,25 @@ void DrawPlay()
             g_list.sel = g_slotProfile[slot] + 1;
             g_list.onPick = [s](int i) { g_slotProfile[s] = i - 1; };
         }
-        ++r;
+        if (selectable)
+            ++r;
     }
-    ImGui::Dummy(ImVec2(0, 8.0f * g_scale));
-    if (ButtonRow(r, ">>  START MATCH"))
-        StartMatch();
-    ++r;
+    for (int b = 0; b < g_bots; ++b)
+    {
+        net::Member bot;
+        bot.name = "Bot " + std::to_string(b + 1);
+        PlayerRow(-1, bot, shown++, 1, "Bot", false);
+    }
+    {
+        char count[32];
+        snprintf(count, sizeof(count), "%d/4 PLAYERS", JoinedCount() + g_bots);
+        const float fs = ImGui::GetStyle().FontSizeBase * 2.3f * g_scale;
+        const ImVec2 sz = g_fontHead->CalcTextSizeA(fs, FLT_MAX, 0.0f, count);
+        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+        ImGui::GetWindowDrawList()->AddText(g_fontHead, fs, ImVec2(wp.x + ws.x - sz.x - 6.0f * g_scale, wp.y + ws.y - sz.y),
+                                            IM_COL32(255, 255, 255, 60), count);
+    }
+    ImGui::EndChild();
     g_rowCount = r;
 }
 
@@ -1686,34 +1785,7 @@ void DrawLobby()
     ImGui::EndChild();
 
     // ---- bottom left: the map's picture with its name, as the game's lobby shows it
-    {
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        const ImVec2 p0(area.x, area.y + areaH - picH), p1(area.x + picW, area.y + areaH);
-        const float round = 8.0f * g_scale;
-        if (SDL_Texture *tex = mapimage::Get(g_renderer, v.map))
-            dl->AddImageRounded(ImTextureRef((ImTextureID)(intptr_t)tex), p0, p1, ImVec2(0, 0), ImVec2(1, 1),
-                                IM_COL32_WHITE, round);
-        else
-            dl->AddRectFilledMultiColor(p0, p1, IM_COL32(40, 14, 16, 255), IM_COL32(40, 14, 16, 255),
-                                        IM_COL32(14, 5, 6, 255), IM_COL32(14, 5, 6, 255));
-        // darken the bottom for the caption
-        dl->AddRectFilledMultiColor(ImVec2(p0.x, p1.y - picH * 0.4f), p1, IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0),
-                                    IM_COL32(0, 0, 0, 200), IM_COL32(0, 0, 0, 200));
-        dl->AddRect(p0, p1, kBorder, round, 0, 2.0f * g_scale);
-        std::string name = MapLabel(v.map);
-        for (char &c : name)
-            c = (char)toupper((unsigned char)c);
-        const float big = ImGui::GetStyle().FontSizeBase * 1.7f * g_scale;
-        const float subSize = ImGui::GetStyle().FontSizeBase * 1.05f * g_scale;
-        const ImVec2 nameSz = g_fontHead->CalcTextSizeA(big, FLT_MAX, 0.0f, name.c_str());
-        const ImVec2 subSz = g_fontHead->CalcTextSizeA(subSize, FLT_MAX, 0.0f, "ZOMBIES");
-        const float pad = 14.0f * g_scale;
-        const ImVec2 np(p1.x - pad - nameSz.x, p1.y - pad - subSz.y - nameSz.y);
-        dl->AddText(g_fontHead, big, ImVec2(np.x + 2, np.y + 2), IM_COL32(0, 0, 0, 200), name.c_str());
-        dl->AddText(g_fontHead, big, np, IM_COL32(255, 255, 255, 255), name.c_str());
-        dl->AddText(g_fontHead, subSize, ImVec2(p1.x - pad - subSz.x, p1.y - pad - subSz.y), ImGui::GetColorU32(kGold),
-                    "ZOMBIES");
-    }
+    DrawMapPicture(ImVec2(area.x, area.y + areaH - picH), ImVec2(area.x + picW, area.y + areaH), v.map);
 
     // ---- top right: the players
     ImGui::SetCursorScreenPos(ImVec2(area.x + leftW + gap, area.y));

@@ -309,6 +309,7 @@ extern const dvar_s *r_backend;
 extern const dvar_s *r_renderScale;
 extern const dvar_s *r_vk_upscale;
 extern const dvar_s *r_vk_sharpness;
+extern const dvar_s *r_vk_lowLatency;
 extern const dvar_s *r_vk_renderScale;
 extern const dvar_s *r_vk_dynRes;
 extern const dvar_s *r_vk_dynResTargetFps;

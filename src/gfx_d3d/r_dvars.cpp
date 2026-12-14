@@ -15,6 +15,7 @@ const dvar_s *r_backend;
 const dvar_s *r_renderScale;
 const dvar_s *r_vk_upscale;
 const dvar_s *r_vk_sharpness;
+const dvar_s *r_vk_lowLatency;
 const dvar_s *r_vk_renderScale;
 const dvar_s *r_vk_dynRes;
 const dvar_s *r_vk_dynResTargetFps;
@@ -1035,6 +1036,9 @@ void __cdecl R_RegisterDvars()
     };
     r_vk_upscale = _Dvar_RegisterEnum("r_vk_upscale", r_vkUpscaleNames, 0, 1u, "Vulkan upscaling / Native AA mode");
     r_vk_sharpness = _Dvar_RegisterFloat("r_vk_sharpness", 0.5f, 0.0f, 1.0f, 1u, "Vulkan FSR/RCAS sharpening strength");
+    r_vk_lowLatency = _Dvar_RegisterBool("r_vk_lowLatency", 1, 1u,
+                                         "Vulkan: show the frame just drawn (off: the previous one, a few fps faster) and "
+                                         "keep one frame in flight; with vsync, present in mailbox mode when available");
     r_vk_renderScale = _Dvar_RegisterFloat("r_vk_renderScale", 1.0f, 0.5f, 1.0f, 1u, "Vulkan internal render resolution scale (0.50 to 1.00)");
     r_vk_dynRes = _Dvar_RegisterBool("r_vk_dynRes", 0, 1u, "Enable dynamic 3D resolution scaling to hit target FPS");
     r_vk_dynResTargetFps = _Dvar_RegisterInt("r_vk_dynResTargetFps", 60, 30, 240, 1u, "Target frame rate for dynamic resolution");

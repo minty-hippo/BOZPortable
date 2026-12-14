@@ -182,10 +182,6 @@ const std::vector<Setting> &Settings()
               "Sets the options below at once; change any of them afterwards to fine-tune.");
 #if defined(_WIN32)
         combo("r_backend", "Renderer", "Graphics", G, { "0", "1" }, { "Direct3D 9", "Vulkan" }, "1");
-        combo("r_vk_upscale", "Upscaler (Vulkan)", "Graphics", G, { "off", "xess_on", "fsr_on" }, { "Off", "Intel XeSS", "AMD FSR" },
-              "off", nullptr,
-              "Scales the game's frame up to the window (see Display > Render Resolution). Off: a plain stretch.");
-        slider("r_vk_sharpness", "Upscaler Sharpness", "Graphics", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.5");
 #endif
         combo("r_picmip", "Texture Quality", "Graphics", G, { "0", "1", "2", "3" }, { "Extra", "High", "Normal", "Low" },
               "0", "seta r_picmip_manual \"1\"\nseta r_picmip_bump \"$v\"\nseta r_picmip_spec \"$v\"\n");
@@ -219,10 +215,20 @@ const std::vector<Setting> &Settings()
               { "30", "60", "90", "120", "144", "165", "240", "Unlimited" }, "0");
         slider("r_gamma", "Brightness", "Display", G, 0.5f, 2.0f, 0.05f, "%.2f", "1");
 #if defined(_WIN32)
-        combo("r_renderScale", "Render Resolution", "Display", G, { "1", "0.9", "0.8", "0.75", "0.67", "0.6", "0.5" },
-              { "100%", "90%", "80%", "75%", "67%", "60%", "50%" }, "1", nullptr,
-              "Borderless Window: draws at this share of your monitor's resolution and scales it up (faster on a "
-              "4K screen; 50% is 1080p). Fullscreen uses Resolution instead.");
+        // upscaling: the quality modes set the render resolution; the slider fine-tunes it (Custom)
+        combo("r_vk_upscale", "Upscaler", "Display", G, { "off", "xess_on", "fsr_on" }, { "Off", "Intel XeSS", "AMD FSR" },
+              "off", nullptr,
+              "Vulkan renderer: scales the frame drawn at Render Resolution up to the window. Off: a plain stretch.");
+        combo("_upscalequality", "Upscaler Quality", "Display", G, { "1", "0.77", "0.67", "0.59", "0.5", "custom" },
+              { "Native AA (100%)", "Ultra Quality (77%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)",
+                "Custom" },
+              "1", nullptr,
+              "Native AA: full resolution with the upscaler's anti-aliasing. The others draw fewer pixels for more "
+              "frames per second.");
+        slider("r_renderScale", "Render Resolution", "Display", G, 0.5f, 1.0f, 0.01f, "pct", "1",
+               "Borderless Window: draws at this share of your monitor's resolution and scales it up (faster on a "
+               "4K screen; 50% is 1080p). Fullscreen uses Resolution instead.");
+        slider("r_vk_sharpness", "Upscaler Sharpness", "Display", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.5");
 #endif
         toggle("bo1_crosshair", "Crosshair", "Display", P, "1",
                "Shows the weapon crosshair in game (saved per profile).");

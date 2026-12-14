@@ -10984,6 +10984,10 @@ void __cdecl Menu_PaintAll(int localClientNum, UiContext *dc)
             UI3DOverrideId = -1;
             if (menuIndexc < blurFocus)
                 UI3DOverrideId = 0;
+            // BOZportable: the settings panel replaces the menu it was opened from (the pause menu) on screen
+            extern bool BO1_PortableOptionsHidesMenu(int localClientNum, UiContext *dc, const menuDef_t *menu);
+            if (BO1_PortableOptionsHidesMenu(localClientNum, dc, menuc))
+                continue;
             v14 = localClientNum;
             if (Menu_DoesMenuOrParentsHaveControlFlag(dc, dc->menuStack[menuIndexc].menu, 3))
                 v14 = dc->menuStack[menuIndexc].localClientNum;
@@ -11070,6 +11074,13 @@ bool BO1_ShouldKeepPausedMenuOpen(int localClientNum, const menuDef_t *menu, con
     return menuName && !I_stricmp(menuName, "pausedmenu");
 }
 
+bool BO1_PortableOptionsHidesMenu(int localClientNum, UiContext *dc, const menuDef_t *menu)
+{
+    if ( localClientNum < 0 || localClientNum >= MAX_LOCAL_CLIENTS || !s_nativePortableOpen[localClientNum] || !menu )
+        return false;
+    return menu == Menu_GetFocused(dc) && menu->window.name && !I_stricmp(menu->window.name, "pausedmenu");
+}
+
 static void BO1_EnsurePausedMenuOpen(int localClientNum)
 {
     if ( localClientNum < 0 || localClientNum >= MAX_LOCAL_CLIENTS )
@@ -11114,8 +11125,18 @@ void BO1_OpenNativePortableOptions(int localClientNum)
 }
 
 // every client frame (CL_CoopPause_Check): keeps the pause menu up under a settings panel that was just opened
+static bool s_videoConfirmActive(int localClientNum);
+
 void BO1_NativePortableOptionsFrame(int localClientNum)
 {
+    if ( localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS && s_videoConfirmActive(localClientNum) )
+    {
+        // the renderer restart closes the pause menu: reopen it with the settings for the keep / revert question
+        UiContext *dc = &UI_GetInfo(localClientNum)->uiDC;
+        menuDef_t *pause = Menus_FindByName(dc, "pausedmenu");
+        if ( pause && (!Menus_MenuIsInStack(dc, pause) || !s_nativePortableOpen[localClientNum]) )
+            BO1_OpenNativePortableOptions(localClientNum);
+    }
     if ( localClientNum < 0 || localClientNum >= MAX_LOCAL_CLIENTS || s_nativePortableKeepPause[localClientNum] <= 0 )
         return;
     --s_nativePortableKeepPause[localClientNum];
@@ -11157,16 +11178,10 @@ static bool BO1_IsInPausedMenu(UiContext *dc)
     return inFrontEnd && (!I_stricmp(focused->window.name, "main_text") || !I_stricmp(focused->window.name, "main_online"));
 }
 
+static void BO1_ApplyVideoSettings(int localClientNum);
+
 static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
 {
-    static const char *const kUpscaleNames[] = {
-        "off", "xess_on", "xess_aa", "xess_ultra_quality", "xess_quality", "xess_balanced", "xess_performance",
-        "fsr_on", "fsr_aa", "fsr_ultra_quality", "fsr_quality", "fsr_balanced", "fsr_performance"
-    };
-    static const float kTierScales[] = {
-        -1.0f, -1.0f, 1.00f, 0.77f, 0.67f, 0.59f, 0.50f,
-        -1.0f, 1.00f, 0.77f, 0.67f, 0.59f, 0.50f
-    };
     switch ( row )
     {
         case 0: // Graphics Backend (D3D9 / Vulkan)
@@ -11175,26 +11190,25 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
             Cbuf_AddText(localClientNum, va("set r_backend %s\n", (cur == 0) ? "vulkan" : "d3d9"));
             break;
         }
-        case 1: // Upscaling / AA
+        case 1: // Upscaler: Off / XeSS / FSR (live; the quality follows the render resolution)
         {
-            int cur = Dvar_GetInt("r_vk_upscale");
-            cur = (cur + dir + 13) % 13;
-            Cbuf_AddText(localClientNum, va("set r_vk_upscale %s\n", kUpscaleNames[cur]));
-            if ( kTierScales[cur] > 0.0f )
-                Cbuf_AddText(localClientNum, va("set r_vk_renderScale %.2f\n", kTierScales[cur]));
+            const int cur = Dvar_GetInt("r_vk_upscale");
+            int family = cur >= 7 ? 2 : cur >= 1 ? 1 : 0;
+            family = (family + dir + 3) % 3;
+            static const char *const kFamilies[] = { "off", "xess_on", "fsr_on" };
+            Cbuf_AddText(localClientNum, va("set r_vk_upscale %s\n", kFamilies[family]));
             break;
         }
-        case 2: // 3D Render Scale
+        case 2: // Upscaler Quality: a render resolution (Apply Video)
         {
-            float s = (float)Dvar_GetFloat("r_vk_renderScale") + 0.05f * (float)dir;
-            if ( s < 0.50f ) s = 0.50f;
-            if ( s > 1.00f ) s = 1.00f;
-            Cbuf_AddText(localClientNum, va("set r_vk_renderScale %.2f\n", s));
-            const int up = Dvar_GetInt("r_vk_upscale");
-            if ( up >= 2 && up <= 6 )
-                Cbuf_AddText(localClientNum, "set r_vk_upscale xess_on\n");
-            else if ( up >= 8 && up <= 12 )
-                Cbuf_AddText(localClientNum, "set r_vk_upscale fsr_on\n");
+            static const float kModes[] = { 1.00f, 0.77f, 0.67f, 0.59f, 0.50f };
+            const float cur = (float)Dvar_GetFloat("r_renderScale");
+            int at = -1;
+            for ( int k = 0; k < 5; ++k )
+                if ( fabsf(kModes[k] - cur) < 0.005f )
+                    at = k;
+            at = at < 0 ? (dir > 0 ? 0 : 4) : (at + dir + 5) % 5;
+            Cbuf_AddText(localClientNum, va("set r_renderScale %.2f\n", kModes[at]));
             break;
         }
         case 3: // Dynamic Resolution
@@ -11297,9 +11311,8 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
             if ( dir >= 0 )
                 Cbuf_AddText(0, localClientNum > 0 ? va("splitscreen_leave_bot %d\n", localClientNum + 1) : "splitscreen_leave_bot\n");
             break;
-        case 19: // Apply Video (vid_restart)
-            Cbuf_AddText(localClientNum, "vid_restart\n");
-            s_nativePortableOpen[localClientNum] = false;
+        case 19: // Apply Video Settings (vid_restart, then keep / revert)
+            BO1_ApplyVideoSettings(localClientNum);
             break;
         case 20: // Display Mode: windowed / borderless / fullscreen (latched: Apply Video)
         {
@@ -11344,6 +11357,108 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Video settings that take effect when the renderer restarts: their values as the running renderer uses them (taken
+// the first time the settings panel is drawn, and after every apply), what differs is pending. Applying restarts the
+// renderer and asks to keep the change; no answer in 15 seconds puts the old values back.
+static const char *const kApplyDvars[] = { "r_backend", "r_fullscreen", "r_borderless", "r_monitor", "r_mode",
+                                           "r_aspectRatio", "r_displayRefresh", "r_renderScale", "r_aaSamples",
+                                           "r_picmip", "r_picmip_bump", "r_picmip_spec" };
+static constexpr int kApplyCount = (int)(sizeof(kApplyDvars) / sizeof(kApplyDvars[0]));
+static std::string s_videoRunning[kApplyCount]; // as the renderer runs
+static std::string s_videoPrevious[kApplyCount]; // before the last apply (to revert to)
+static bool s_videoRunningValid;
+static bool s_videoConfirm;           // asking whether to keep the applied settings
+static int s_videoConfirmUntil;       // Sys_Milliseconds deadline, 0: not started (the restart is still running)
+static int s_videoConfirmClient;
+static int s_videoMessageUntil;
+static const char *s_videoMessage = "";
+
+static std::string BO1_VideoValue(const char *name)
+{
+    const dvar_s *d = Dvar_FindVar(name);
+    return d ? Dvar_DisplayableLatchedValue(d) : "";
+}
+
+static void BO1_VideoTakeRunning()
+{
+    for ( int i = 0; i < kApplyCount; ++i )
+        s_videoRunning[i] = BO1_VideoValue(kApplyDvars[i]);
+    s_videoRunningValid = true;
+}
+
+static bool BO1_VideoSettingPending(const char *name)
+{
+    if ( !s_videoRunningValid )
+        return false;
+    for ( int i = 0; i < kApplyCount; ++i )
+        if ( !I_stricmp(kApplyDvars[i], name) )
+            return BO1_VideoValue(name) != s_videoRunning[i];
+    return false;
+}
+
+static int BO1_VideoPendingCount()
+{
+    if ( !s_videoRunningValid )
+        return 0;
+    int n = 0;
+    for ( int i = 0; i < kApplyCount; ++i )
+        if ( i != 2 && i <= 9 && BO1_VideoValue(kApplyDvars[i]) != s_videoRunning[i] ) // display mode counted once
+            ++n;
+    if ( BO1_VideoValue("r_borderless") != s_videoRunning[2] && BO1_VideoValue("r_fullscreen") == s_videoRunning[1] )
+        ++n;
+    return n;
+}
+
+static bool s_videoConfirmActive(int localClientNum)
+{
+    return s_videoConfirm && s_videoConfirmClient == localClientNum;
+}
+
+static void BO1_VideoMessage(const char *msg)
+{
+    s_videoMessage = msg;
+    s_videoMessageUntil = Sys_Milliseconds() + 3000;
+}
+
+static void BO1_ApplyVideoSettings(int localClientNum)
+{
+    if ( s_videoConfirm )
+        return;
+    if ( !BO1_VideoPendingCount() )
+    {
+        BO1_VideoMessage("No video changes to apply.");
+        return;
+    }
+    for ( int i = 0; i < kApplyCount; ++i )
+        s_videoPrevious[i] = s_videoRunning[i];
+    s_videoConfirm = true;
+    s_videoConfirmUntil = 0;
+    s_videoConfirmClient = localClientNum;
+    Cbuf_AddText(localClientNum, "vid_restart\n");
+}
+
+static void BO1_VideoKeep()
+{
+    s_videoConfirm = false;
+    BO1_VideoTakeRunning();
+    BO1_VideoMessage("Video settings applied.");
+}
+
+static void BO1_VideoRevert(int localClientNum)
+{
+    s_videoConfirm = false;
+    std::string cmd;
+    for ( int i = 0; i < kApplyCount; ++i )
+        if ( !s_videoPrevious[i].empty() )
+            cmd += va("set %s \"%s\"\n", kApplyDvars[i], s_videoPrevious[i].c_str());
+    cmd += "vid_restart\n";
+    Cbuf_AddText(localClientNum, cmd.c_str());
+    for ( int i = 0; i < kApplyCount; ++i )
+        s_videoRunning[i] = s_videoPrevious[i];
+    BO1_VideoMessage("Video settings reverted.");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Portable settings: tabs (Graphics / Display / Audio / Controls / Game). Rows 0..24 are the original hand-made options
 // (BO1_AdjustNativePortableOption); rows from 100 are plain dvar settings described by the table below.
 namespace
@@ -11379,9 +11494,10 @@ const PortGeneric kGeneric[] = {
     { 109, "Shell Casings", "cg_brass", PK_BOOL, 0, 0, 0, nullptr, nullptr, false },
     { 110, "Brightness", "r_gamma", PK_FLOAT, 0.5f, 2.0f, 0.05f, nullptr, nullptr, false },
     { 111, "Show FPS", "cg_drawFPS", PK_ENUM, 0, 0, 0, nullptr, nullptr, false },
-    { 120, "Resolution (Apply Video)", "r_mode", PK_ENUM, 0, 0, 0, nullptr, nullptr, true },
-    { 121, "Aspect Ratio (Apply Video)", "r_aspectRatio", PK_ENUM, 0, 0, 0, nullptr, nullptr, true },
-    { 122, "Refresh Rate (Apply Video)", "r_displayRefresh", PK_ENUM, 0, 0, 0, nullptr, nullptr, true },
+    { 120, "Resolution", "r_mode", PK_ENUM, 0, 0, 0, nullptr, nullptr, true },
+    { 121, "Aspect Ratio", "r_aspectRatio", PK_ENUM, 0, 0, 0, nullptr, nullptr, true },
+    { 122, "Refresh Rate", "r_displayRefresh", PK_ENUM, 0, 0, 0, nullptr, nullptr, true },
+    { 125, "Render Resolution", "r_renderScale", PK_FLOAT, 0.5f, 1.0f, 0.05f, nullptr, nullptr, true },
     { 130, "Master Volume", "snd_menu_master", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
     { 131, "Music Volume", "snd_menu_music", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
     { 132, "Effects Volume", "snd_menu_sfx", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
@@ -11402,12 +11518,13 @@ const std::vector<PortTab> &PortTabs()
 {
     static const std::vector<PortTab> tabs = {
 #if defined(_WIN32)
-        { "Graphics", { 0, 1, 2, 3, 4, 5, 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 108, 109, 110, 6, 111 } },
+        { "Graphics", { 0, 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 108, 109, 6, 111 } },
+        { "Display", { 20, 120, 21, 121, 122, 7, 22, 110, 1, 2, 125, 5, 123, 124, 19 } },
 #else
         // no Shader Warming on macOS: compiling every Metal pipeline at once stalls the game for minutes
-        { "Graphics", { 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 109, 110, 6, 111 } },
+        { "Graphics", { 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 109, 6, 111 } },
+        { "Display", { 20, 120, 21, 121, 122, 7, 22, 110, 123, 124, 19 } },
 #endif
-        { "Display", { 120, 20, 21, 121, 122, 7, 22, 123, 124, 19 } },
         { "Audio", { 130, 131, 132, 133, 134, 15 } },
         { "Controls", { 140, 141, 142, 143, 11, 12, 13, 14, 144, 145, 23 } },
         { "Game", { 17, 16, 18, 24 } },
@@ -11452,14 +11569,14 @@ void PortGenericValue(const PortGeneric &g, char *out, int outSize)
     case PK_INT: Com_sprintf(out, outSize, "%d", d->current.integer); break;
     case PK_ENUM:
     {
-        const int i = d->current.integer;
+        const int i = g.latched ? d->latched.integer : d->current.integer;
         Com_sprintf(out, outSize, "%s", (i >= 0 && i < d->domain.enumeration.stringCount) ? d->domain.enumeration.strings[i] : "?");
         break;
     }
     case PK_LIST:
     {
         const int n = PortListCount(g.list);
-        const char *cur = Dvar_DisplayableValue(d);
+        const char *cur = g.latched ? Dvar_DisplayableLatchedValue(d) : Dvar_DisplayableValue(d);
         Com_sprintf(out, outSize, "%s", cur);
         for (int i = 0; i < n; ++i)
             if (!I_stricmp(g.list[i], cur))
@@ -11467,7 +11584,7 @@ void PortGenericValue(const PortGeneric &g, char *out, int outSize)
         break;
     }
     }
-    if (g.latched && d->latched.integer != d->current.integer)
+    if (g.latched && BO1_VideoSettingPending(g.dvar))
         I_strncat(out, outSize, " *");
 }
 
@@ -11502,7 +11619,7 @@ void PortGenericAdjust(int localClientNum, const PortGeneric &g, int dir)
     case PK_LIST:
     {
         const int n = PortListCount(g.list);
-        const char *cur = Dvar_DisplayableValue(d);
+        const char *cur = g.latched ? Dvar_DisplayableLatchedValue(d) : Dvar_DisplayableValue(d);
         int at = 0;
         for (int i = 0; i < n; ++i)
             if (!I_stricmp(g.list[i], cur))
@@ -11532,7 +11649,19 @@ bool BO1_HandleNativePortableOptionsKey(int localClientNum, int key, int down)
         s_nativePortableOpen[localClientNum] = false;
         return false;
     }
-    if ( key == 4 || key == 168 ) // BUTTON_Y or F2 while paused
+    // keep the video settings just applied? A / Enter keeps them, B / Esc puts the old ones back
+    if ( s_videoConfirm )
+    {
+        if ( s_videoConfirmUntil && (key == 1 || key == 13 || key == 14) )
+            BO1_VideoKeep();
+        else if ( s_videoConfirmUntil && (key == 2 || key == 27) )
+            BO1_VideoRevert(localClientNum);
+        return true;
+    }
+    // Y / F2 opens the settings from the front end's main menus only: in game the pause menu's Options item does
+    const menuDef_t *focusedMenu = Menu_GetFocused(dc);
+    const bool pauseMenu = focusedMenu && focusedMenu->window.name && !I_stricmp(focusedMenu->window.name, "pausedmenu");
+    if ( (key == 4 || key == 168) && !pauseMenu ) // BUTTON_Y or F2 in the front end
     {
         s_nativePortableOpen[localClientNum] = !s_nativePortableOpen[localClientNum];
         if ( !s_nativePortableOpen[localClientNum] )
@@ -11583,6 +11712,11 @@ bool BO1_HandleNativePortableOptionsKey(int localClientNum, int key, int down)
             PortGenericAdjust(localClientNum, *g, dir);
         else
             BO1_AdjustNativePortableOption(localClientNum, row, dir);
+        return true;
+    }
+    if ( key == 3 ) // BUTTON_X: apply the video settings from any row
+    {
+        BO1_ApplyVideoSettings(localClientNum);
         return true;
     }
     if ( key == 2 || key == 27 ) // BUTTON_B / ESC closes panel back to pausedmenu
@@ -11639,6 +11773,10 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
 
     if ( !s_nativePortableOpen[localClientNum] )
     {
+        // the Y / F2 hint: the front end's main menus only (in game, the pause menu's Options item opens the settings)
+        const menuDef_t *focusedMenu = Menu_GetFocused(dc);
+        if ( focusedMenu && focusedMenu->window.name && !I_stricmp(focusedMenu->window.name, "pausedmenu") )
+            return;
         const float bg[4] = { 0.04f, 0.05f, 0.07f, 0.80f };
         const float gold[4] = { 1.0f, 0.82f, 0.25f, 0.95f };
         const BO1PadStyle padStyle = BO1Pad_Style();
@@ -11651,19 +11789,14 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
         return;
     }
 
-    static const char *const kUpscaleLabels[] = {
-        "Off (Custom)", "XeSS On (Custom)", "XeSS Native AA", "XeSS Ultra Quality",
-        "XeSS Quality", "XeSS Balanced", "XeSS Performance",
-        "FSR On (Custom)", "FSR Native AA", "FSR Ultra Quality",
-        "FSR Quality", "FSR Balanced", "FSR Performance"
-    };
+    if ( !s_videoRunningValid )
+        BO1_VideoTakeRunning();
     static const char *const kAimLabels[] = { "Off", "Slowdown", "Console Default" };
     static const char *const kGyroLabels[] = { "Off", "Always On", "ADS Only" };
 
     const int upIdx = std::clamp(Dvar_GetInt("r_vk_upscale"), 0, 12);
     const int aimIdx = std::clamp(Dvar_GetInt("gpad_aimassist"), 0, 2);
     const int gyroIdx = std::clamp(Dvar_GetInt("gpad_gyro"), 0, 2);
-    const int scalePct = (int)(Dvar_GetFloat("r_vk_renderScale") * 100.0 + 0.5);
 
     extern int __cdecl SV_GetZombiesCoopBotCount();
     extern float R_Vk_GetDynamicRenderScale();
@@ -11673,12 +11806,21 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
 
     struct Row { const char *label; char val[48]; };
     Row rows[25] = {};
-    rows[0].label = "Graphics Backend (Apply)";
-    Com_sprintf(rows[0].val, 48, "%s", Dvar_GetInt("r_backend") == 1 ? "Vulkan" : "D3D9");
-    rows[1].label = "Vulkan Upscaling / AA";
-    Com_sprintf(rows[1].val, 48, "%s", kUpscaleLabels[upIdx]);
-    rows[2].label = "3D Render Scale";
-    Com_sprintf(rows[2].val, 48, "%d%%", scalePct);
+    rows[0].label = "Renderer";
+    Com_sprintf(rows[0].val, 48, "%s%s", Dvar_GetInt("r_backend") == 1 ? "Vulkan" : "Direct3D 9",
+                BO1_VideoSettingPending("r_backend") ? " *" : "");
+    rows[1].label = "Upscaler";
+    Com_sprintf(rows[1].val, 48, "%s", upIdx >= 7 ? "AMD FSR" : upIdx >= 1 ? "Intel XeSS" : "Off");
+    rows[2].label = "Upscaler Quality";
+    {
+        static const float kModes[] = { 1.00f, 0.77f, 0.67f, 0.59f, 0.50f };
+        static const char *const kModeNames[] = { "Native AA", "Ultra Quality", "Quality", "Balanced", "Performance" };
+        const char *mode = "Custom";
+        for ( int k = 0; k < 5; ++k )
+            if ( fabsf(kModes[k] - (float)Dvar_GetFloat("r_renderScale")) < 0.005f )
+                mode = kModeNames[k];
+        Com_sprintf(rows[2].val, 48, "%s%s", mode, BO1_VideoSettingPending("r_renderScale") ? " *" : "");
+    }
     rows[3].label = "Dynamic Resolution";
     Com_sprintf(rows[3].val, 48, dynOn ? "On (%d%%)" : "Off", dynPct);
     rows[4].label = "Dynamic Target FPS";
@@ -11720,15 +11862,22 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     }
     rows[18].label = "Drop Splitscreen -> Bot";
     Com_sprintf(rows[18].val, 48, CL_LocalClient_GetActiveCount() > 1 ? "[Press A / Enter]" : "Solo Only");
-    rows[19].label = "Apply Video (vid_restart)";
-    Com_sprintf(rows[19].val, 48, "[Press A / Enter]");
+    rows[19].label = "Apply Video Settings";
+    {
+        const int pending = BO1_VideoPendingCount();
+        if ( pending )
+            Com_sprintf(rows[19].val, 48, "%d change%s  [A / X]", pending, pending == 1 ? "" : "s");
+        else
+            Com_sprintf(rows[19].val, 48, "No changes");
+    }
     {
         static const char *const kDisplayModes[] = { "Windowed", "Borderless", "Fullscreen" };
         const int mode = Dvar_GetBool("r_fullscreen") ? 2 : (Dvar_GetBool("r_borderless") ? 1 : 0);
-        rows[20].label = "Display Mode (Apply Video)";
-        Com_sprintf(rows[20].val, 48, "%s", kDisplayModes[mode]);
-        rows[21].label = "Monitor (Apply Video)";
-        Com_sprintf(rows[21].val, 48, "%d", Dvar_GetInt("r_monitor") + 1);
+        rows[20].label = "Display Mode";
+        Com_sprintf(rows[20].val, 48, "%s%s", kDisplayModes[mode],
+                    BO1_VideoSettingPending("r_fullscreen") || BO1_VideoSettingPending("r_borderless") ? " *" : "");
+        rows[21].label = "Monitor";
+        Com_sprintf(rows[21].val, 48, "%d%s", Dvar_GetInt("r_monitor") + 1, BO1_VideoSettingPending("r_monitor") ? " *" : "");
         rows[22].label = "Max FPS";
         const int maxFps = Dvar_GetInt("com_maxfps");
         Com_sprintf(rows[22].val, 48, maxFps > 0 ? "%d" : "Unlimited", maxFps);
@@ -11746,38 +11895,44 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     const int tab = std::clamp(s_portTab[localClientNum], 0, (int)tabs.size() - 1);
     const std::vector<int> &tabRows = tabs[tab].rows;
     const int nRows = (int)tabRows.size();
-    const int kMaxRows = 22;
-    const float panelW = 380.0f;
-    const float rowH = 13.5f;
-    const float panelH = 56.0f + (float)kMaxRows * rowH + 20.0f;
+    // the pause menu is hidden while the panel is open: the panel takes most of the screen
+    const int kMaxRows = 17;
+    const float panelW = 600.0f;
+    const float rowH = 21.0f;
+    const float textScale = 0.30f;
+    const float headerH = 78.0f;
+    const float panelH = headerH + (float)kMaxRows * rowH + 34.0f;
     const float x0 = -panelW * 0.5f;
     const float y0 = -panelH * 0.5f;
-    const float panelBg[4] = { 0.03f, 0.04f, 0.06f, 0.92f };
+    const float panelBg[4] = { 0.03f, 0.03f, 0.04f, 0.94f };
     const float borderCol[4] = { 0.78f, 0.60f, 0.18f, 0.90f };
     const float selBg[4] = { 0.75f, 0.55f, 0.12f, 0.35f };
     const float tabBg[4] = { 0.75f, 0.55f, 0.12f, 0.55f };
     const float goldCol[4] = { 1.0f, 0.85f, 0.28f, 1.0f };
     const float whiteCol[4] = { 0.92f, 0.92f, 0.92f, 0.95f };
     const float dimCol[4] = { 0.60f, 0.60f, 0.60f, 0.90f };
+    const float shade[4] = { 0.0f, 0.0f, 0.0f, 0.55f };
 
+    // darken the game behind the panel
+    UI_DrawHandlePic(scrPlace, -427.0f, -240.0f, 854.0f, 480.0f, 2, 2, shade, whiteMat);
     UI_DrawHandlePic(scrPlace, x0, y0, panelW, panelH, 2, 2, panelBg, whiteMat);
     UI_DrawHandlePic(scrPlace, x0, y0, panelW, 2.0f, 2, 2, borderCol, whiteMat);
     UI_DrawHandlePic(scrPlace, x0, y0 + panelH - 2.0f, panelW, 2.0f, 2, 2, borderCol, whiteMat);
-    UI_DrawText(scrPlace, (char *)"SETTINGS", 0x7FFFFFFF, hdrFont, x0 + 14.0f, y0 + 21.0f, 2, 2, 0.31f, goldCol, 3);
+    UI_DrawText(scrPlace, (char *)"SETTINGS", 0x7FFFFFFF, hdrFont, x0 + 18.0f, y0 + 30.0f, 2, 2, 0.42f, goldCol, 3);
 
     // tab strip
     {
-        float tx = x0 + 14.0f;
-        const float ty = y0 + 40.0f;
+        float tx = x0 + 18.0f;
+        const float ty = y0 + 58.0f;
         for ( int t = 0; t < (int)tabs.size(); ++t )
         {
-            const float tw = (float)UI_TextWidth(tabs[t].name, 0, font, 0.24f) + 14.0f;
+            const float tw = (float)UI_TextWidth(tabs[t].name, 0, font, textScale) + 18.0f;
             if ( t == tab )
-                UI_DrawHandlePic(scrPlace, tx - 2.0f, ty - 12.0f, tw, 15.0f, 2, 2, tabBg, whiteMat);
-            UI_DrawText(scrPlace, (char *)tabs[t].name, 0x7FFFFFFF, font, tx + 5.0f, ty, 2, 2, 0.24f, t == tab ? goldCol : dimCol, 3);
-            tx += tw + 4.0f;
+                UI_DrawHandlePic(scrPlace, tx - 2.0f, ty - 16.0f, tw, 21.0f, 2, 2, tabBg, whiteMat);
+            UI_DrawText(scrPlace, (char *)tabs[t].name, 0x7FFFFFFF, font, tx + 7.0f, ty, 2, 2, textScale, t == tab ? goldCol : dimCol, 3);
+            tx += tw + 6.0f;
         }
-        UI_DrawHandlePic(scrPlace, x0 + 12.0f, ty + 5.0f, panelW - 24.0f, 1.0f, 2, 2, borderCol, whiteMat);
+        UI_DrawHandlePic(scrPlace, x0 + 14.0f, ty + 8.0f, panelW - 28.0f, 1.0f, 2, 2, borderCol, whiteMat);
     }
 
     const int sel = std::clamp(s_nativePortableSel[localClientNum], 0, nRows - 1);
@@ -11799,22 +11954,73 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
             Com_sprintf(valBuf, sizeof(valBuf), "%s", rows[id].val);
             adjustable = id < 18 || (id >= 20 && id < 24);
         }
-        const float ry = y0 + 60.0f + (float)(i - first) * rowH;
+        const float ry = y0 + headerH + 16.0f + (float)(i - first) * rowH;
         if ( i == sel )
-            UI_DrawHandlePic(scrPlace, x0 + 8.0f, ry - 11.0f, panelW - 16.0f, rowH - 1.0f, 2, 2, selBg, whiteMat);
-        const float *col = (i == sel) ? goldCol : whiteCol;
-        UI_DrawText(scrPlace, (char *)label, 0x7FFFFFFF, font, x0 + 14.0f, ry, 2, 2, 0.225f, col, 3);
+            UI_DrawHandlePic(scrPlace, x0 + 10.0f, ry - 16.0f, panelW - 20.0f, rowH - 1.0f, 2, 2, selBg, whiteMat);
+        const float *col = (i == sel) ? goldCol : (id == 19 && BO1_VideoPendingCount() ? goldCol : whiteCol);
+        UI_DrawText(scrPlace, (char *)label, 0x7FFFFFFF, font, x0 + 20.0f, ry, 2, 2, textScale, col, 3);
         const char *valStr = (i == sel && adjustable) ? va("< %s >", valBuf) : va("%s", valBuf);
-        const float vw = (float)UI_TextWidth(valStr, 0, font, 0.225f);
-        UI_DrawText(scrPlace, (char *)valStr, 0x7FFFFFFF, font, x0 + panelW - 14.0f - vw, ry, 2, 2, 0.225f, col, 3);
+        const float vw = (float)UI_TextWidth(valStr, 0, font, textScale);
+        UI_DrawText(scrPlace, (char *)valStr, 0x7FFFFFFF, font, x0 + panelW - 20.0f - vw, ry, 2, 2, textScale, col, 3);
+    }
+    if ( nRows > kMaxRows )
+    {
+        const char *more = va("%d / %d", sel + 1, nRows);
+        const float mw = (float)UI_TextWidth(more, 0, font, 0.22f);
+        UI_DrawText(scrPlace, (char *)more, 0x7FFFFFFF, font, x0 + panelW - 18.0f - mw, y0 + 30.0f, 2, 2, 0.22f, dimCol, 3);
     }
     const BO1PadStyle padStyleFooter = BO1Pad_Style();
+    const char *apply = padStyleFooter == BO1PAD_STYLE_PLAYSTATION ? "Square" : (padStyleFooter == BO1PAD_STYLE_NINTENDO ? "Y" : "X");
     const char *footer = padStyleFooter == BO1PAD_STYLE_PLAYSTATION
-        ? "L1 / R1 / Q / E: Tab   |   D-Pad / Arrows: Adjust   |   Circle / Esc: Back   |   * = Apply Video"
+        ? "L1 / R1: Tab    D-Pad: Adjust    %s: Apply Video    Circle / Esc: Back    * = applies with Apply Video"
         : (padStyleFooter == BO1PAD_STYLE_NINTENDO
-            ? "L / R / Q / E: Tab   |   D-Pad / Arrows: Adjust   |   A / Esc: Back   |   * = Apply Video"
-            : "LB / RB / Q / E: Tab   |   D-Pad / Arrows: Adjust   |   B / Esc: Back   |   * = Apply Video");
-    UI_DrawText(scrPlace, (char *)footer, 0x7FFFFFFF, font, x0 + 14.0f, y0 + panelH - 6.0f, 2, 2, 0.19f, whiteCol, 3);
+            ? "L / R: Tab    D-Pad: Adjust    %s: Apply Video    A / Esc: Back    * = applies with Apply Video"
+            : "LB / RB / Q / E: Tab    D-Pad / Arrows: Adjust    %s: Apply Video    B / Esc: Back    * = applies with Apply Video");
+    UI_DrawText(scrPlace, va(footer, apply), 0x7FFFFFFF, font, x0 + 18.0f, y0 + panelH - 12.0f, 2, 2, 0.22f, dimCol, 3);
+
+    // a short notice ("Video settings applied.")
+    if ( s_videoMessageUntil && Sys_Milliseconds() < s_videoMessageUntil )
+    {
+        const float mw = (float)UI_TextWidth(s_videoMessage, 0, font, 0.26f);
+        UI_DrawText(scrPlace, (char *)s_videoMessage, 0x7FFFFFFF, font, x0 + panelW - 20.0f - mw, y0 + 58.0f, 2, 2, 0.26f, goldCol, 3);
+    }
+
+    // keep the applied video settings?
+    if ( s_videoConfirm )
+    {
+        static int s_framesSinceApply;
+        if ( !s_videoConfirmUntil )
+        {
+            // the restart happens in a later frame: start the countdown once frames are being drawn again
+            if ( ++s_framesSinceApply >= 3 )
+            {
+                s_videoConfirmUntil = Sys_Milliseconds() + 15000;
+                s_framesSinceApply = 0;
+            }
+        }
+        else if ( Sys_Milliseconds() >= s_videoConfirmUntil )
+            BO1_VideoRevert(s_videoConfirmClient);
+        if ( s_videoConfirm )
+        {
+            const float bw = 380.0f, bh = 92.0f;
+            const float bx = -bw * 0.5f, by = -bh * 0.5f;
+            const float boxBg[4] = { 0.02f, 0.02f, 0.03f, 0.98f };
+            UI_DrawHandlePic(scrPlace, bx - 4.0f, by - 4.0f, bw + 8.0f, bh + 8.0f, 2, 2, borderCol, whiteMat);
+            UI_DrawHandlePic(scrPlace, bx, by, bw, bh, 2, 2, boxBg, whiteMat);
+            const char *title = "Keep these video settings?";
+            const float tw = (float)UI_TextWidth(title, 0, hdrFont, 0.34f);
+            UI_DrawText(scrPlace, (char *)title, 0x7FFFFFFF, hdrFont, -tw * 0.5f, by + 30.0f, 2, 2, 0.34f, goldCol, 3);
+            const int left = s_videoConfirmUntil ? std::max(0, (s_videoConfirmUntil - Sys_Milliseconds() + 999) / 1000) : 15;
+            const char *keep = padStyleFooter == BO1PAD_STYLE_PLAYSTATION ? "Cross" : (padStyleFooter == BO1PAD_STYLE_NINTENDO ? "B" : "A");
+            const char *back = padStyleFooter == BO1PAD_STYLE_PLAYSTATION ? "Circle" : (padStyleFooter == BO1PAD_STYLE_NINTENDO ? "A" : "B");
+            const char *line = va("Reverting in %d s", left);
+            const float lw = (float)UI_TextWidth(line, 0, font, 0.28f);
+            UI_DrawText(scrPlace, (char *)line, 0x7FFFFFFF, font, -lw * 0.5f, by + 54.0f, 2, 2, 0.28f, whiteCol, 3);
+            const char *keys = va("%s / Enter: Keep        %s / Esc: Revert", keep, back);
+            const float kw = (float)UI_TextWidth(keys, 0, font, 0.26f);
+            UI_DrawText(scrPlace, (char *)keys, 0x7FFFFFFF, font, -kw * 0.5f, by + 78.0f, 2, 2, 0.26f, dimCol, 3);
+        }
+    }
 }
 
 int __cdecl GetBlurFocus(int localClientNum, UiContext *dc)

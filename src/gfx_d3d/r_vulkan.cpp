@@ -277,6 +277,13 @@ namespace
                 }
             }
         }
+        else if (r_vk_lowLatency && r_vk_lowLatency->current.enabled)
+        {
+            // vsync without a queue of finished frames waiting for their turn: no tearing, a frame less of latency
+            for (VkPresentModeKHR m : modes)
+                if (m == VK_PRESENT_MODE_MAILBOX_KHR)
+                    chosenMode = m;
+        }
 
         VkExtent2D extent = caps.currentExtent;
         if (extent.width == UINT32_MAX)
@@ -1647,7 +1654,10 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
     }
 
     const uint32_t f = g_vk.currentFrame;
-    vkWaitForFences(g_vk.device, 1, &g_vk.inFlight[f], VK_TRUE, UINT64_MAX);
+    const bool lowLatency = r_vk_lowLatency && r_vk_lowLatency->current.enabled;
+    // low latency: every earlier frame finished (one in flight), else only this slot's
+    vkWaitForFences(g_vk.device, lowLatency ? kMaxFramesInFlight : 1, lowLatency ? &g_vk.inFlight[0] : &g_vk.inFlight[f],
+                    VK_TRUE, UINT64_MAX);
 
     bool copied = false;
     if (g_vk.d3dSharedSurf && g_vk.d3dSysMemSurf && g_vk.presentMapped[f])
@@ -1656,7 +1666,7 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
         // of delay, no stall); with one (or on the first frame) the frame just copied is read
         IDirect3DSurface9 *copyTarget = g_vk.d3dSharedSurf;
         IDirect3DSurface9 *readSource = g_vk.d3dSharedSurf;
-        if (g_vk.d3dSharedSurf2)
+        if (g_vk.d3dSharedSurf2 && !lowLatency)
         {
             IDirect3DSurface9 *targets[2] = { g_vk.d3dSharedSurf, g_vk.d3dSharedSurf2 };
             copyTarget = targets[g_vk.d3dCopyIndex & 1];
@@ -1683,7 +1693,7 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
                 }
                 copied = true;
                 g_vk.d3dSysMemSurf->UnlockRect();
-                if (g_vk.d3dSharedSurf2)
+                if (g_vk.d3dSharedSurf2 && !lowLatency)
                 {
                     ++g_vk.d3dCopyIndex;
                     g_vk.d3dPrevCopyValid = true;
