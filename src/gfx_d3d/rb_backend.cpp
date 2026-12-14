@@ -5647,7 +5647,7 @@ void RB_UpscaleScene()
     // the scene: its own surface (R_InitSeparateSceneRenderTarget) or, if that could not be made, the top-left of the
     // back buffer
     extern bool R_SceneIsSeparate();
-    IDirect3DSurface9 *sceneSurf = R_SceneIsSeparate() ? gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color : bb;
+    IDirect3DSurface9 *sceneSurf = R_SceneIsSeparate() ? (IDirect3DSurface9 *)gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color : bb;
     const RECT sceneRect = { 0, 0, (LONG)sw, (LONG)sh };
     const RECT *srcRect = sceneSurf == bb ? &sceneRect : nullptr;
 #ifdef _WIN32
