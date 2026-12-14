@@ -228,6 +228,7 @@ struct ConfirmPopup
     std::string text;
     int sel = 1; // 0 yes 1 no
     std::function<void()> onYes;
+    std::function<void()> onNo; // optional
 };
 ConfirmPopup g_confirm;
 
@@ -552,6 +553,7 @@ void OpenConfirm(const std::string &text, std::function<void()> yes)
     g_confirm.text = text;
     g_confirm.sel = 1;
     g_confirm.onYes = std::move(yes);
+    g_confirm.onNo = nullptr;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -761,6 +763,7 @@ struct Precompile
     Uint64 mapStarted = 0;
     bool running = false;
     bool skipAsked = false;
+    bool markWhenDone = true; // all maps: no more asking until the next update
 #if defined(_WIN32)
     HANDLE proc = nullptr;
 #else
@@ -903,14 +906,16 @@ bool PrecompileStartMap(const MapInfo &m)
     return true;
 }
 
-void PrecompileBegin()
+// onlyMap: one g_maps index, or -1 for every installed map
+void PrecompileBegin(int onlyMap = -1)
 {
     g_pc = Precompile();
     for (int i = 0; i < kMapCount; ++i)
     {
-        if (g_maps[i].installed)
+        if (g_maps[i].installed && (onlyMap < 0 || onlyMap == i))
             g_pc.maps.push_back(i);
     }
+    g_pc.markWhenDone = onlyMap < 0;
     if (g_pc.maps.empty())
         return;
     g_pc.total = g_pc.maps.size();
@@ -927,14 +932,14 @@ void PrecompileTick()
     if (g_pc.skipAsked)
     {
         PrecompileKill();
-        PrecompileFinish(true); // skipped: not asked again until the next update
+        PrecompileFinish(g_pc.markWhenDone); // skipped: not asked again until the next update
         return;
     }
     if (!g_pc.running)
     {
         if (g_pc.index >= g_pc.maps.size())
         {
-            PrecompileFinish(true);
+            PrecompileFinish(g_pc.markWhenDone);
             return;
         }
         if (!PrecompileStartMap(g_maps[g_pc.maps[g_pc.index]]))
@@ -1700,6 +1705,37 @@ void DrawSettings()
     for (const Setting &s : Settings())
         if (!strcmp(s.tab, tab))
             SettingRow(r++, s);
+    if (!strcmp(tab, "Graphics"))
+    {
+        // build the shaders of one map or all of them (PrecompileBegin), any time
+        static int s_shaderMap = -1; // -1 all maps
+        const bool sel = g_inContent && g_rowSel == r;
+        if (sel && (g_act.left || g_act.right))
+        {
+            for (int t = 0; t <= kMapCount; ++t)
+            {
+                s_shaderMap += g_act.right ? 1 : -1;
+                if (s_shaderMap >= kMapCount)
+                    s_shaderMap = -1;
+                if (s_shaderMap < -1)
+                    s_shaderMap = kMapCount - 1;
+                if (s_shaderMap < 0 || g_maps[s_shaderMap].installed)
+                    break;
+            }
+        }
+        if (s_shaderMap >= 0 && !g_maps[s_shaderMap].installed)
+            s_shaderMap = -1;
+        Row(r++, "Build Shaders For", s_shaderMap < 0 ? "All maps" : g_maps[s_shaderMap].label, true,
+            "Which maps the Build Shaders Now row compiles. Left / Right to change.");
+        if (Row(r++, "Build Shaders Now", "", true,
+                "Loads the chosen maps once so their shaders are compiled before you play (no stutter on first sight)."))
+        {
+            const int m = s_shaderMap;
+            OpenConfirm(m < 0 ? "Compile the shaders of every installed map now? This takes a few minutes."
+                              : std::string("Compile the shaders of ") + g_maps[m].label + " now?",
+                        [m] { PrecompileBegin(m); });
+        }
+    }
     g_rowCount = r;
     ImGui::EndChild();
 }
@@ -2157,6 +2193,8 @@ void DrawConfirmPopup()
         g_confirm.open = false;
         if (picked == 0 && g_confirm.onYes)
             g_confirm.onYes();
+        else if (picked == 1 && g_confirm.onNo)
+            g_confirm.onNo();
     }
 }
 
@@ -2812,7 +2850,13 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     }
     // the first run (and the first after an update or a renderer change) compiles the maps' shaders
     if (g_haveCoreFiles && !g_selfTest && PrecompileNeeded())
-        PrecompileBegin();
+    {
+        // asked, not required: No is remembered until the next update (Settings > Graphics can build them any time)
+        OpenConfirm("New build: compile the maps' shaders now? Each installed map is loaded once (a few minutes) so "
+                    "the first match doesn't stutter. You can also do it later in Settings > Graphics.",
+                    [] { PrecompileBegin(-1); });
+        g_confirm.onNo = [] { PrecompileFinish(true); };
+    }
     update::Init(gameDir, exePath, g_store.GetGlobal("_repo", kDefaultRepo), [](const char *l) { Log("%s", l); });
     update::SetChannel(g_store.GetGlobal("_channel", "main"));
     Log("startup: updater ready");
