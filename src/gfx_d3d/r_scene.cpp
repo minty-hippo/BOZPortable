@@ -3011,7 +3011,7 @@ static float R_Halton(unsigned int index, unsigned int base)
 
 static void R_ApplyUpscaleJitter(const refdef_s *refdef, GfxViewParms *viewParms)
 {
-    if ( !g_bo1UpscaleTemporal )
+    if ( !g_bo1UpscaleTemporal || (r_vk_xessExperiment && (r_vk_xessExperiment->current.integer & 1)) )
         return;
     const unsigned int sw = vidConfig.sceneWidth, sh = vidConfig.sceneHeight;
     if ( !sw || !sh || (sw >= vidConfig.displayWidth && sh >= vidConfig.displayHeight) )

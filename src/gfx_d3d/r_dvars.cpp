@@ -20,6 +20,7 @@ const dvar_s *r_vk_lowLatency;
 const dvar_s *r_vk_xessTemporal;
 const dvar_s *r_vk_xessJitterFlip;
 const dvar_s *r_vk_xessDebug;
+const dvar_s *r_vk_xessExperiment;
 const dvar_s *r_vk_renderScale;
 const dvar_s *r_vk_dynRes;
 const dvar_s *r_vk_dynResTargetFps;
@@ -1051,6 +1052,8 @@ void __cdecl R_RegisterDvars()
     r_vk_xessJitterFlip = _Dvar_RegisterInt("r_vk_xessJitterFlip", 0, 0, 3, 0,
                                             "XeSS jitter sign (bit 0: x, bit 1: y), for testing");
     r_vk_xessDebug = _Dvar_RegisterBool("r_vk_xessDebug", 0, 0, "XeSS on Vulkan (DXVK): print the motion vectors' and depth's spread now and then");
+    r_vk_xessExperiment = _Dvar_RegisterInt("r_vk_xessExperiment", 0, 0, 255, 0,
+                                            "XeSS temporal testing: 1 no jitter, 2 reset every frame, 4 no motion vectors, 8 wait for the GPU first");
     r_vk_lowLatency = _Dvar_RegisterBool("r_vk_lowLatency", 1, 1u,
                                          "Vulkan: show the frame just drawn (off: the previous one, a few fps faster) and "
                                          "keep one frame in flight; with vsync, present in mailbox mode when available");

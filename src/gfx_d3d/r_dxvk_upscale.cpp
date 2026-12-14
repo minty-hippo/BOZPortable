@@ -895,6 +895,9 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
 #else
     (void)wantXess;
 #endif
+    const int exper = r_vk_xessExperiment ? r_vk_xessExperiment->current.integer : 0;
+    if (exper & 8)
+        WaitIdle();
     const int f = g.frame++ & 1;
     vkWaitForFences(g.device, 1, &g.fence[f], VK_TRUE, UINT64_MAX);
 #ifdef BO1Z_HAS_XESS
@@ -932,6 +935,7 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
                                  "lacks them); single-frame XeSS");
         }
         bool useMotion = s_layer == 1 && temporal && temporal->depth && MotionSetup();
+        const bool zeroMotion = (exper & 4) != 0;
         VkImage depthImage = VK_NULL_HANDLE;
         VkImageLayout depthLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         useMotion = useMotion && MotionDepthSource(temporal->depth, f, depthImage, depthLayout);
@@ -982,7 +986,7 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
         };
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 0, nullptr, 0, nullptr, 2, toGeneral);
-        if (useMotion)
+        if (useMotion && !zeroMotion)
         {
             VkImageMemoryBarrier db = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
             db.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
@@ -1051,7 +1055,7 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
         xp.exposureScale = 1.0f;
         xp.jitterOffsetX = useMotion ? jitterPx[0] : 0.0f;
         xp.jitterOffsetY = useMotion ? jitterPx[1] : 0.0f;
-        xp.resetHistory = useMotion ? (reset ? 1u : 0u) : 1u;
+        xp.resetHistory = useMotion && !(exper & 2) ? (reset ? 1u : 0u) : 1u;
         xp.inputWidth = sceneW;
         xp.inputHeight = sceneH;
         done = xessVKExecute(g.xess, cmd, &xp) == XESS_RESULT_SUCCESS;
