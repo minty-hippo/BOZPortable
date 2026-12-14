@@ -11196,7 +11196,7 @@ static void BO1_TestSettingsFrame(int localClientNum)
             {
                 // splitscreen test: a second local player joins, then the screenshots show both views
                 Cbuf_AddText(0, "splitscreen_join 2\n");
-                s_activeSince -= 3000; // give the join a moment before the pause menu
+                s_activeSince += 4000; // give the join a moment before the next steps
                 break;
             }
         Cbuf_AddText(0, "openmenu pausedmenu\n");
