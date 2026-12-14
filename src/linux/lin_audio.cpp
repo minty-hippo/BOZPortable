@@ -633,7 +633,7 @@ std::unordered_map<std::string, IwdEntry> g_iwdIndex;
 std::filesystem::path GameMainDir() {
     // fs_basepath when the engine has it; otherwise the working directory (the launchers start the game there)
     std::error_code ec;
-    const char* base = Dvar_GetString("fs_basepath");
+    const char* base = Dvar_GetString("fs_b"); // fs_basepath is registered as "fs_b" in this engine
     std::filesystem::path root = (base && *base) ? std::filesystem::path(base) : std::filesystem::current_path(ec);
     if (!std::filesystem::is_directory(root / "main", ec))
         root = std::filesystem::current_path(ec);
