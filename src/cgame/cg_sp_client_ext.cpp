@@ -1,3 +1,4 @@
+#include <portable/bo1_diag.h>
 #include "cg_sp_client_ext.h"
 #include <cgame_mp/cg_local_mp.h>
 #include <qcommon/common.h>
@@ -144,8 +145,12 @@ void CG_SP_InitVisionSets(int localClientNum)
         return;
     // BOZportable: the level's scripts turn the crosshair off for moments (the game-over screen, cutscenes) and SP
     // reset it with every level; here cg_drawCrosshair is an archived MP dvar, so a match that closed while it was off
-    // (a launcher match saves its settings as it quits) left the crosshair hidden from then on. Each level starts with it.
-    Dvar_SetBoolByName("cg_drawCrosshair", true);
+    // (a launcher match saves its settings as it quits) left the crosshair hidden from then on. Each level starts with the player's setting.
+    // The player's own choice is bo1_crosshair (the launcher's Display > Crosshair, per profile; on when unset).
+    {
+        const dvar_s *pref = Dvar_FindVar("bo1_crosshair");
+        Dvar_SetBoolByName("cg_drawCrosshair", !pref || BO1_DvarOn("bo1_crosshair"));
+    }
     I_strncpyz(ext->visionName[SP_VISIONSET_LASTSTAND - SP_VISIONSET_FIRST], "laststand", 64);
     I_strncpyz(ext->visionName[SP_VISIONSET_DEATH - SP_VISIONSET_FIRST], "death", 64);
     I_strncpyz(ext->visionName[SP_VISIONSET_LOWHEALTH - SP_VISIONSET_FIRST], "low_health", 64);

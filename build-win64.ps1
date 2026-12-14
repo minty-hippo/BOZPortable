@@ -179,6 +179,17 @@ Get-ChildItem -Path $obj -File | Where-Object { $_.Extension -in ".exe", ".dll" 
     if (-not (Test-Path $dest)) { $script:stageFailed = $true }
 }
 if ($stageFailed) { Write-Host "Copying the game into build\win-x64 failed (see above)" -ForegroundColor Red; exit 3 }
+# the Visual C++ runtime next to the game (Microsoft's app-local deployment), so the folder runs on a PC without the
+# VC++ Redistributable installed
+if ($env:VCToolsRedistDir) {
+    $crt = Get-ChildItem -Path (Join-Path $env:VCToolsRedistDir "x64") -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($crt) {
+        Get-ChildItem -Path $crt.FullName -Filter *.dll | ForEach-Object {
+            try { [System.IO.File]::Copy($_.FullName, (Join-Path $run $_.Name), $true) } catch { }
+        }
+    } else { Write-Host "[!!] Visual C++ runtime DLLs not found under $env:VCToolsRedistDir" -ForegroundColor Yellow }
+}
 foreach ($f in @("localization.txt")) {
     $srcFile = Join-Path $PSScriptRoot $f
     if (Test-Path $srcFile) { Copy-Item -Force $srcFile (Join-Path $run $f) }

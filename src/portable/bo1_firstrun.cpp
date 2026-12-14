@@ -236,8 +236,22 @@ int Ask(const char *title, const char *text, const char *const *buttons, int cou
     return pressed;
 }
 
+// A game folder copied to another PC keeps its main / zone links (the build folder links them to the source
+// checkout's): pointing nowhere, they block the import from creating real folders. Drop a dangling link.
+void DropDanglingLinks(const fs::path &dest)
+{
+    for (const char *name : { "main", "zone" })
+    {
+        std::error_code ec;
+        const fs::path p = dest / name;
+        if (fs::exists(fs::symlink_status(p, ec)) && !fs::exists(p, ec))
+            fs::remove(p, ec);
+    }
+}
+
 bool RunImport(const fs::path &retail, const fs::path &dest)
 {
+    DropDanglingLinks(dest);
     const std::vector<Job> jobs = PlanImport(retail);
     uintmax_t total = 0;
     for (const Job &j : jobs)
@@ -415,6 +429,7 @@ void Start(const std::string &source, const std::string &dest)
         s_status.source = source;
     }
     s_worker = std::thread([source, dest] {
+        DropDanglingLinks(fs::path(dest));
         const std::vector<Job> jobs = PlanImport(fs::path(source));
         uint64_t total = 0;
         for (const Job &j : jobs)
