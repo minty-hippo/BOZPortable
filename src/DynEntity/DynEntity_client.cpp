@@ -1477,7 +1477,7 @@ void DynEntCl_CleanUpOldModels()
     unsigned __int16 id; // [esp+28h] [ebp-24h]
     cg_s *cgameGlob; // [esp+2Ch] [ebp-20h]
     int localClientNum; // [esp+30h] [ebp-1Ch]
-    float playerPositions[3]; // [esp+34h] [ebp-18h] BYREF
+    float playerPositions[3 * MAX_LOCAL_CLIENTS]; // [esp+34h] [ebp-18h] BYREF
     float furthestDistSq; // [esp+40h] [ebp-Ch]
     int numPlayers; // [esp+44h] [ebp-8h]
     unsigned __int16 furthestId; // [esp+48h] [ebp-4h]
