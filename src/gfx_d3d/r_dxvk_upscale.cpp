@@ -726,6 +726,37 @@ bool XessPrepare(UINT inW, UINT inH, UINT outW, UINT outH)
         VkPhysicalDevice phys = VK_NULL_HANDLE;
         VkDevice dev = VK_NULL_HANDLE;
         g.interop->GetVulkanHandles(&inst, &phys, &dev);
+        // what XeSS asks of the device (DXVK made it for Direct3D 9, not for XeSS): logged for diagnosis
+        {
+            uint32_t n = 0;
+            const char *const *exts = nullptr;
+            if (xessVKGetRequiredDeviceExtensions(inst, phys, &n, &exts) == XESS_RESULT_SUCCESS)
+                for (uint32_t i = 0; i < n; ++i)
+                    Com_Printf(8, "DXVK upscaler: XeSS wants device extension %s\n", exts[i]);
+            void *feat = nullptr;
+            if (xessVKGetRequiredDeviceFeatures(inst, phys, &feat) == XESS_RESULT_SUCCESS && feat)
+            {
+                for (const VkBaseInStructure *f = (const VkBaseInStructure *)feat; f; f = f->pNext)
+                {
+                    Com_Printf(8, "DXVK upscaler: XeSS wants features struct sType %d\n", (int)f->sType);
+                    if (f->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
+                    {
+                        const VkBool32 *b = (const VkBool32 *)&((const VkPhysicalDeviceFeatures2 *)f)->features;
+                        for (size_t k = 0; k < sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32); ++k)
+                            if (b[k])
+                                Com_Printf(8, "DXVK upscaler: XeSS wants core feature #%zu\n", k);
+                    }
+                    else
+                    {
+                        // feature structs: sType, pNext, then VkBool32s
+                        const VkBool32 *b = (const VkBool32 *)((const uint8_t *)f + sizeof(VkBaseInStructure));
+                        for (size_t k = 0; k < 64 && (b[k] == 0 || b[k] == 1); ++k)
+                            if (b[k])
+                                Com_Printf(8, "DXVK upscaler: XeSS wants sType %d feature #%zu\n", (int)f->sType, k);
+                    }
+                }
+            }
+        }
         const xess_result_t r = xessVKCreateContext(inst, phys, dev, &g.xess);
         if (r != XESS_RESULT_SUCCESS || !g.xess)
         {
