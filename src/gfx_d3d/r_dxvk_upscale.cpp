@@ -174,6 +174,7 @@ struct State
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd[2] = {};
     VkFence fence[2] = {};
+    bool inFlight[2] = {}; // submitted and not yet waited for
     int frame = 0;
     VkSampler sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
@@ -402,10 +403,17 @@ bool Setup(IDirect3DDevice9 *dev)
     return true;
 }
 
+// our submitted work is done (a fence that was reset for the frame being recorded is not waited for)
 void WaitIdle()
 {
-    if (g.device && g.fence[0])
-        vkWaitForFences(g.device, 2, g.fence, VK_TRUE, UINT64_MAX);
+    if (!g.device)
+        return;
+    for (int i = 0; i < 2; ++i)
+        if (g.fence[i] && g.inFlight[i])
+        {
+            vkWaitForFences(g.device, 1, &g.fence[i], VK_TRUE, UINT64_MAX);
+            g.inFlight[i] = false;
+        }
 }
 
 VkImageMemoryBarrier Barrier(const Target &t, VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess, VkAccessFlags dstAccess)
@@ -939,7 +947,9 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
     if (exper & 8)
         WaitIdle();
     const int f = g.frame++ & 1;
-    vkWaitForFences(g.device, 1, &g.fence[f], VK_TRUE, UINT64_MAX);
+    if (g.inFlight[f])
+        vkWaitForFences(g.device, 1, &g.fence[f], VK_TRUE, UINT64_MAX);
+    g.inFlight[f] = false;
 #ifdef BO1Z_HAS_XESS
     if (g.dbgPendingFrame == f)
     {
@@ -947,7 +957,6 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
         DebugReport();
     }
 #endif
-    vkResetFences(g.device, 1, &g.fence[f]);
     // the images' current Vulkan handles and layouts (DXVK owns them)
     if (RefreshTarget(g.in) | RefreshTarget(g.out))
         WriteUpscaleSet();
@@ -1134,12 +1143,14 @@ bool R_DxvkUpscaleScene(IDirect3DDevice9 *dev, IDirect3DSurface9 *sceneSurf, con
     vkEndCommandBuffer(cmd);
 
     g.interop->FlushRenderingCommands(); // DXVK submits the copy above first
+    vkResetFences(g.device, 1, &g.fence[f]);
     g.interop->LockSubmissionQueue();
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
     const VkResult sr = vkQueueSubmit(g.queue, 1, &si, g.fence[f]);
     g.interop->ReleaseSubmissionQueue();
+    g.inFlight[f] = sr == VK_SUCCESS;
     if (sr != VK_SUCCESS)
         return false;
 
