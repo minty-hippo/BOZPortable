@@ -785,12 +785,26 @@ bool R_InitSeparateSceneRenderTarget()
                          vidConfig.sceneHeight);
         return false;
     }
+    // its own scene-sized depth too: the depth copy for float-z / temporal upscaling (RESZ into the scene-sized INTZ
+    // texture) must come from a depth buffer of the same size (the frame buffer's larger one overran it)
+    IDirect3DSurface9 *depth = nullptr;
+    if ( fb.surface.depthStencil )
+    {
+        D3DSURFACE_DESC depthDesc = {};
+        fb.surface.depthStencil->GetDesc(&depthDesc);
+        if ( FAILED(dx.device->CreateDepthStencilSurface(vidConfig.sceneWidth, vidConfig.sceneHeight, depthDesc.Format,
+                                                         depthDesc.MultiSampleType, depthDesc.MultiSampleQuality, FALSE,
+                                                         &depth, nullptr)) )
+            depth = nullptr;
+    }
     scene = fb;
     scene.image = nullptr;
     scene.width = vidConfig.sceneWidth;
     scene.height = vidConfig.sceneHeight;
     scene.surface.color = color;
-    if ( scene.surface.depthStencil )
+    if ( depth )
+        scene.surface.depthStencil = depth;
+    else if ( scene.surface.depthStencil )
         scene.surface.depthStencil->AddRef(); // the frame buffer's (larger, same multisampling: allowed)
     Com_Printf(8, "r_sceneScale: scene drawn at %ux%u, upscaled to %ux%u\n", vidConfig.sceneWidth, vidConfig.sceneHeight,
                vidConfig.displayWidth, vidConfig.displayHeight);
