@@ -142,6 +142,10 @@ void CG_SP_InitVisionSets(int localClientNum)
     s_visualDumpsDone[localClientNum] = 0;
     if (!zombiemode || !zombiemode->current.enabled)
         return;
+    // BOZportable: the level's scripts turn the crosshair off for moments (the game-over screen, cutscenes) and SP
+    // reset it with every level; here cg_drawCrosshair is an archived MP dvar, so a match that closed while it was off
+    // (a launcher match saves its settings as it quits) left the crosshair hidden from then on. Each level starts with it.
+    Dvar_SetBoolByName("cg_drawCrosshair", true);
     I_strncpyz(ext->visionName[SP_VISIONSET_LASTSTAND - SP_VISIONSET_FIRST], "laststand", 64);
     I_strncpyz(ext->visionName[SP_VISIONSET_DEATH - SP_VISIONSET_FIRST], "death", 64);
     I_strncpyz(ext->visionName[SP_VISIONSET_LOWHEALTH - SP_VISIONSET_FIRST], "low_health", 64);
