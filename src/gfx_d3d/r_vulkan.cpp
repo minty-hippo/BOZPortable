@@ -1473,7 +1473,11 @@ static float GetEffectiveRenderScale(int upscaleMode)
 
 void R_Vk_Apply3DRenderScale(void *d3dDevice9)
 {
-    if (!d3dDevice9)
+    // BOZportable: off. This shrank the finished frame and stretched it back (blur, no time saved: the game had
+    // already drawn at full size). r_renderScale now lowers the back buffer itself, and the upscalers below take
+    // that smaller frame up to the window.
+    (void)d3dDevice9;
+    if (d3dDevice9)
         return;
     const int upscaleMode = r_vk_upscale ? r_vk_upscale->current.integer : 0;
     const float scale = GetEffectiveRenderScale(upscaleMode);
@@ -1558,8 +1562,9 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
         upscaleMode = upscaleMode + 6;
     else if (upscaleMode == 0 && r_vk_dynRes && r_vk_dynRes->current.enabled && renderScale < 0.98f)
         upscaleMode = 7; // fsr_on spatial pass when dynamic resolution scales down
-    const int inW = std::clamp(static_cast<int>(static_cast<float>(w) * renderScale + 0.5f), 64, w);
-    const int inH = std::clamp(static_cast<int>(static_cast<float>(h) * renderScale + 0.5f), 64, h);
+    (void)renderScale; // the back buffer is already the drawing resolution (r_renderScale)
+    const int inW = w;
+    const int inH = h;
 
     // Keep presentSrcImg at full native output resolution so 2D HUD & UI stay crisp;
     // 3D-only resolution scaling was already applied in R_Vk_Apply3DRenderScale().
@@ -1693,13 +1698,21 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
     VkImage finalSrcImg = reinterpret_cast<VkImage>(g_vk.presentSrcImg.handle);
     bool usedUpscaler = false;
 
-    if (upscaleMode > 0 && (g_vk.upscaleW != w || g_vk.upscaleH != h))
+    // the upscalers write the window's size (the swapchain): the back buffer may be smaller (r_renderScale)
+    const int outW = std::max(w, static_cast<int>(g_vk.swapchainExtent.width));
+    const int outH = std::max(h, static_cast<int>(g_vk.swapchainExtent.height));
+    static int s_upscaleOutW, s_upscaleOutH;
+    static int s_xessOutW, s_xessOutH;
+    (void)s_xessOutW; (void)s_xessOutH;
+    if (upscaleMode > 0 && (g_vk.upscaleW != w || g_vk.upscaleH != h || s_upscaleOutW != outW || s_upscaleOutH != outH))
     {
+        s_upscaleOutW = outW;
+        s_upscaleOutH = outH;
         vkDeviceWaitIdle(g_vk.device);
         R_Vk_DestroyImage(g_vk.upscaleOutImg);
         R_Vk_DestroyImage(g_vk.depthFallbackImg);
         R_Vk_DestroyImage(g_vk.motionVectorImage);
-        R_Vk_CreateImage(static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1, VK_FORMAT_R8G8B8A8_UNORM,
+        R_Vk_CreateImage(static_cast<uint32_t>(outW), static_cast<uint32_t>(outH), 1, VK_FORMAT_R8G8B8A8_UNORM,
                          VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                          VK_IMAGE_ASPECT_COLOR_BIT, g_vk.upscaleOutImg);
         R_Vk_CreateImage(static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1, VK_FORMAT_R16G16_SFLOAT,
@@ -1719,19 +1732,31 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
 #ifdef BO1Z_HAS_XESS
     if (upscaleMode >= 1 && upscaleMode <= 6 && g_vk.xessCtx && g_vk.upscaleOutImg.handle && g_vk.motionVectorImage.handle && g_vk.depthFallbackImg.handle)
     {
-        if (!g_vk.xessReady || g_vk.xessMode != upscaleMode || g_vk.xessW != w || g_vk.xessH != h)
+        if (!g_vk.xessReady || g_vk.xessMode != upscaleMode || g_vk.xessW != w || g_vk.xessH != h
+            || s_xessOutW != outW || s_xessOutH != outH)
         {
             vkDeviceWaitIdle(g_vk.device);
+            s_xessOutW = outW;
+            s_xessOutH = outH;
             xess_vk_init_params_t xip = {};
-            xip.outputResolution = { static_cast<uint32_t>(w), static_cast<uint32_t>(h) };
+            xip.outputResolution = { static_cast<uint32_t>(outW), static_cast<uint32_t>(outH) };
             // 3D resolution scaling already ran in R_Vk_Apply3DRenderScale() while UI stayed at native w x h;
             // running XeSS at AA quality with LDR_INPUT_COLOR + prebuilt XMX/DP4a pipelines keeps UI crisp.
-            xip.qualitySetting = XESS_QUALITY_SETTING_AA;
+            // the quality setting whose ratio is at most the real one (its largest input is at least ours)
+            {
+                const float ratio = static_cast<float>(outW) / static_cast<float>(w);
+                xip.qualitySetting = ratio <= 1.01f   ? XESS_QUALITY_SETTING_AA
+                                   : ratio < 1.5f     ? XESS_QUALITY_SETTING_ULTRA_QUALITY
+                                   : ratio < 1.7f     ? XESS_QUALITY_SETTING_QUALITY
+                                   : ratio < 2.0f     ? XESS_QUALITY_SETTING_BALANCED
+                                   : ratio < 3.0f     ? XESS_QUALITY_SETTING_PERFORMANCE
+                                                      : XESS_QUALITY_SETTING_ULTRA_PERFORMANCE;
+            }
             xip.initFlags = XESS_INIT_FLAG_LDR_INPUT_COLOR | XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
             xessVKBuildPipelines(g_vk.xessCtx, VK_NULL_HANDLE, true, xip.initFlags);
             const xess_result_t initRes = xessVKInit(g_vk.xessCtx, &xip);
             g_vk.xessReady = (initRes == XESS_RESULT_SUCCESS);
-            Com_Printf(8, "Vulkan XeSS init: mode=%d %dx%d res=%d\n", upscaleMode, w, h, static_cast<int>(initRes));
+            Com_Printf(8, "Vulkan XeSS init: mode=%d %dx%d -> %dx%d res=%d\n", upscaleMode, w, h, outW, outH, static_cast<int>(initRes));
             g_vk.xessMode = upscaleMode;
             g_vk.xessW = w;
             g_vk.xessH = h;
@@ -1795,7 +1820,7 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
             xp.colorTexture = { reinterpret_cast<VkImageView>(g_vk.presentSrcImg.view), reinterpret_cast<VkImage>(g_vk.presentSrcImg.handle), { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }, VK_FORMAT_B8G8R8A8_UNORM, static_cast<uint32_t>(w), static_cast<uint32_t>(h) };
             xp.velocityTexture = { reinterpret_cast<VkImageView>(g_vk.motionVectorImage.view), reinterpret_cast<VkImage>(g_vk.motionVectorImage.handle), { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }, VK_FORMAT_R16G16_SFLOAT, static_cast<uint32_t>(w), static_cast<uint32_t>(h) };
             xp.depthTexture = { reinterpret_cast<VkImageView>(g_vk.depthFallbackImg.view), reinterpret_cast<VkImage>(g_vk.depthFallbackImg.handle), { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }, VK_FORMAT_R32_SFLOAT, static_cast<uint32_t>(w), static_cast<uint32_t>(h) };
-            xp.outputTexture = { reinterpret_cast<VkImageView>(g_vk.upscaleOutImg.view), reinterpret_cast<VkImage>(g_vk.upscaleOutImg.handle), { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }, VK_FORMAT_R8G8B8A8_UNORM, static_cast<uint32_t>(w), static_cast<uint32_t>(h) };
+            xp.outputTexture = { reinterpret_cast<VkImageView>(g_vk.upscaleOutImg.view), reinterpret_cast<VkImage>(g_vk.upscaleOutImg.handle), { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }, VK_FORMAT_R8G8B8A8_UNORM, static_cast<uint32_t>(outW), static_cast<uint32_t>(outH) };
             xp.exposureScale = 1.0f;
             xp.resetHistory = 1;
             xp.inputWidth = static_cast<uint32_t>(w);
@@ -1829,7 +1854,7 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
         {
             const int fsrShaderMode = (upscaleMode == 8) ? 6 : 5;
             struct { int inRes[2]; int outRes[2]; float sharp; int mode; float pad[2]; } params = {
-                { inW, inH }, { w, h }, r_vk_sharpness ? r_vk_sharpness->current.value : 0.5f, fsrShaderMode, { 0.0f, 0.0f }
+                { inW, inH }, { outW, outH }, r_vk_sharpness ? r_vk_sharpness->current.value : 0.5f, fsrShaderMode, { 0.0f, 0.0f }
             };
             std::memcpy(g_vk.fsrParamsMapped[f], &params, sizeof(params));
 
@@ -1859,7 +1884,7 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
 
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_vk.fsrComputePipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_vk.fsrPipelineLayout, 0, 1, &g_vk.fsrDescSets[f], 0, nullptr);
-            vkCmdDispatch(cmd, static_cast<uint32_t>((w + 7) / 8), static_cast<uint32_t>((h + 7) / 8), 1);
+            vkCmdDispatch(cmd, static_cast<uint32_t>((outW + 7) / 8), static_cast<uint32_t>((outH + 7) / 8), 1);
 
             finalSrcImg = reinterpret_cast<VkImage>(g_vk.upscaleOutImg.handle);
             usedUpscaler = true;
@@ -1885,14 +1910,16 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, barriers);
 
     // 4. Copy or Blit finalSrcImg -> swapchain image
-    if (!usedUpscaler && static_cast<uint32_t>(w) == g_vk.swapchainExtent.width &&
-        static_cast<uint32_t>(h) == g_vk.swapchainExtent.height &&
+    const int finalW = usedUpscaler ? outW : w;
+    const int finalH = usedUpscaler ? outH : h;
+    if (!usedUpscaler && static_cast<uint32_t>(finalW) == g_vk.swapchainExtent.width &&
+        static_cast<uint32_t>(finalH) == g_vk.swapchainExtent.height &&
         g_vk.swapchainFormat == VK_FORMAT_B8G8R8A8_UNORM)
     {
         VkImageCopy copy = {};
         copy.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
         copy.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-        copy.extent = { static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1 };
+        copy.extent = { static_cast<uint32_t>(finalW), static_cast<uint32_t>(finalH), 1 };
         vkCmdCopyImage(cmd, finalSrcImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        g_vk.swapchainImages[imageIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     }
@@ -1900,7 +1927,7 @@ bool R_Vk_PresentD3D9Backbuffer(void *d3dDevice9)
     {
         VkImageBlit blit = {};
         blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-        blit.srcOffsets[1] = { w, h, 1 };
+        blit.srcOffsets[1] = { finalW, finalH, 1 };
         blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
         blit.dstOffsets[1] = { static_cast<int32_t>(g_vk.swapchainExtent.width), static_cast<int32_t>(g_vk.swapchainExtent.height), 1 };
         vkCmdBlitImage(cmd, finalSrcImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,

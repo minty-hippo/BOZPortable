@@ -346,6 +346,16 @@ void IN_MouseMove()
         if ( v0 * v0 + dy * dy > 64 )
             BO1Pad_NoteInput(false); // a real mouse move (not jitter)
         ScreenToClient(g_wv.hWnd, &curPos);
+        {
+            // borderless + r_renderScale: the window is larger than the back buffer the UI works in; map the cursor
+            RECT client;
+            if ( GetClientRect(g_wv.hWnd, &client) && client.right > 0 && client.bottom > 0
+                 && (client.right != (LONG)vidConfig.displayWidth || client.bottom != (LONG)vidConfig.displayHeight) )
+            {
+                curPos.x = (LONG)((long long)curPos.x * vidConfig.displayWidth / client.right);
+                curPos.y = (LONG)((long long)curPos.y * vidConfig.displayHeight / client.bottom);
+            }
+        }
         g_wv.recenterMouse = CL_MouseEvent(curPos.x, curPos.y, v0, dy);
         if ( g_wv.recenterMouse && (v0 || dy) )
         {

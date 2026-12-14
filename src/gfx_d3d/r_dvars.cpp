@@ -12,6 +12,7 @@
 
 const dvar_s *r_ignore;
 const dvar_s *r_backend;
+const dvar_s *r_renderScale;
 const dvar_s *r_vk_upscale;
 const dvar_s *r_vk_sharpness;
 const dvar_s *r_vk_renderScale;
@@ -1011,6 +1012,11 @@ void __cdecl R_RegisterDvars()
                             "Enable v-sync before drawing the next frame to avoid 'tearing' artifacts.");
     static const char *r_backendNames[] = { "d3d9", "vulkan", NULL };
     r_backend = _Dvar_RegisterEnum("r_backend", r_backendNames, 1, 1u, "Graphics backend (d3d9 or vulkan)");
+    // BOZportable: the game's drawing resolution as a fraction of the borderless window (the monitor). Everything is
+    // drawn at the lower resolution and stretched to the window (the Vulkan path upscales it with XeSS / FSR), so the
+    // cost follows the drawing resolution, not the monitor's. Read when the window is made (vid_restart).
+    r_renderScale = _Dvar_RegisterFloat("r_renderScale", 1.0f, 0.5f, 1.0f, 1u,
+        "Borderless window: draw at this fraction of the monitor's resolution and scale up to it");
     static const char *r_vkUpscaleNames[] = {
         "off",
         "xess_on",

@@ -182,16 +182,9 @@ const std::vector<Setting> &Settings()
               "Sets the options below at once; change any of them afterwards to fine-tune.");
 #if defined(_WIN32)
         combo("r_backend", "Renderer", "Graphics", G, { "0", "1" }, { "Direct3D 9", "Vulkan" }, "1");
-        combo("r_vk_upscale", "Upscaling / AA (Vulkan)", "Graphics", G, Range(0, 12),
-              { "Off", "XeSS (Custom)", "XeSS Native AA", "XeSS Ultra Quality", "XeSS Quality", "XeSS Balanced",
-                "XeSS Performance", "FSR (Custom)", "FSR Native AA", "FSR Ultra Quality", "FSR Quality",
-                "FSR Balanced", "FSR Performance" },
-              "0");
-        slider("r_vk_renderScale", "Render Scale (Vulkan)", "Graphics", G, 0.5f, 2.0f, 0.05f, "%.2fx", "1");
-        toggle("r_vk_dynRes", "Dynamic Resolution (Vulkan)", "Graphics", G, "0");
-        combo("r_vk_dynResTargetFps", "Dynamic Resolution Target", "Graphics", G,
-              { "30", "45", "60", "75", "90", "120", "144" },
-              { "30 FPS", "45 FPS", "60 FPS", "75 FPS", "90 FPS", "120 FPS", "144 FPS" }, "60");
+        combo("r_vk_upscale", "Upscaler (Vulkan)", "Graphics", G, { "off", "xess_on", "fsr_on" }, { "Off", "Intel XeSS", "AMD FSR" },
+              "off", nullptr,
+              "Scales the game's frame up to the window (see Display > Render Resolution). Off: a plain stretch.");
         slider("r_vk_sharpness", "Upscaler Sharpness", "Graphics", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.5");
 #endif
         combo("r_picmip", "Texture Quality", "Graphics", G, { "0", "1", "2", "3" }, { "Extra", "High", "Normal", "Low" },
@@ -225,6 +218,12 @@ const std::vector<Setting> &Settings()
         combo("com_maxfps", "Frame Rate Limit", "Display", G, { "30", "60", "90", "120", "144", "165", "240", "0" },
               { "30", "60", "90", "120", "144", "165", "240", "Unlimited" }, "0");
         slider("r_gamma", "Brightness", "Display", G, 0.5f, 2.0f, 0.05f, "%.2f", "1");
+#if defined(_WIN32)
+        combo("r_renderScale", "Render Resolution", "Display", G, { "1", "0.9", "0.8", "0.75", "0.67", "0.6", "0.5" },
+              { "100%", "90%", "80%", "75%", "67%", "60%", "50%" }, "1", nullptr,
+              "Borderless Window: draws at this share of your monitor's resolution and scales it up (faster on a "
+              "4K screen; 50% is 1080p). Fullscreen uses Resolution instead.");
+#endif
         toggle("bo1_crosshair", "Crosshair", "Display", P, "1",
                "Shows the weapon crosshair in game (saved per profile).");
         slider("safeArea_horizontal", "HUD Safe Zone (Width)", "Display", P, 0.80f, 1.0f, 0.01f, "%.2f", "1",

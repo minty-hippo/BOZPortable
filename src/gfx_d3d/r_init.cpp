@@ -603,6 +603,11 @@ int __cdecl R_GetDeviceType()
 // the window loses focus (Alt+Tab, a click on another monitor) and the display mode never changes. r_fullscreen 1 is
 // still exclusive full screen; r_fullscreen 0 + r_borderless 0 the normal window.
 static bool s_borderlessWindow; // borderless: the game window is the borderless one now
+// borderless + r_renderScale: the window covers the monitor (these), the back buffer is the smaller drawing resolution
+static int s_borderlessWindowW, s_borderlessWindowH;
+
+int R_BorderlessWindowWidth() { return s_borderlessWindowW; }
+int R_BorderlessWindowHeight() { return s_borderlessWindowH; }
 static int s_borderlessDpiAware = -1; // borderless: -1 not tried, else the result of R_BorderlessMakeDpiAware
 
 bool __cdecl R_IsBorderlessWindow()
@@ -711,8 +716,19 @@ static void R_BorderlessSetWndParms(GfxWindowParms *wndParms)
         mi.rcMonitor.right = GetSystemMetrics(SM_CXSCREEN);
         mi.rcMonitor.bottom = GetSystemMetrics(SM_CYSCREEN);
     }
-    wndParms->displayWidth = mi.rcMonitor.right - mi.rcMonitor.left;
-    wndParms->displayHeight = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    s_borderlessWindowW = mi.rcMonitor.right - mi.rcMonitor.left;
+    s_borderlessWindowH = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    // the back buffer: the monitor scaled by r_renderScale (even sizes); presenting stretches it over the window
+    const float scale = r_renderScale ? r_renderScale->current.value : 1.0f;
+    wndParms->displayWidth = s_borderlessWindowW;
+    wndParms->displayHeight = s_borderlessWindowH;
+    if ( scale < 0.995f )
+    {
+        wndParms->displayWidth = ((int)((float)s_borderlessWindowW * scale + 0.5f)) & ~1;
+        wndParms->displayHeight = ((int)((float)s_borderlessWindowH * scale + 0.5f)) & ~1;
+        Com_Printf(8, "borderless: drawing at %i x %i (r_renderScale %.2f), window %i x %i\n", wndParms->displayWidth,
+                   wndParms->displayHeight, scale, s_borderlessWindowW, s_borderlessWindowH);
+    }
     wndParms->sceneWidth = wndParms->displayWidth;
     wndParms->sceneHeight = wndParms->displayHeight;
     R_BorderlessSyncMode(wndParms->displayWidth, wndParms->displayHeight);
@@ -836,6 +852,11 @@ void __cdecl R_ResizeWindow()
     rc.right = wndParms.displayWidth;
     rc.top = 0;
     rc.bottom = wndParms.displayHeight;
+    if ( wndParms.borderless && s_borderlessWindowW > 0 )
+    {
+        rc.right = s_borderlessWindowW; // the monitor; the back buffer may be smaller (r_renderScale)
+        rc.bottom = s_borderlessWindowH;
+    }
     AdjustWindowRectEx(&rc, style, 0, exStyle);
     SetWindowLongA(hwnd, -16, style);
     SetWindowPos(
@@ -1895,6 +1916,11 @@ char __cdecl R_CreateWindow(GfxWindowParms *wndParms)
     rc.right = wndParms->displayWidth;
     rc.top = 0;
     rc.bottom = wndParms->displayHeight;
+    if ( wndParms->borderless && s_borderlessWindowW > 0 )
+    {
+        rc.right = s_borderlessWindowW; // the monitor; the back buffer may be smaller (r_renderScale)
+        rc.bottom = s_borderlessWindowH;
+    }
     AdjustWindowRectEx(&rc, style, 0, exStyle);
     hinst = GetModuleHandleA(0);
     v6 = rc.bottom - rc.top;
@@ -2308,7 +2334,8 @@ char __cdecl R_ResetDevice()
     else if (wndParms.borderless)
     {
         // borderless: no frame to add - the window stays exactly the back buffer's (the monitor's) size, not topmost
-        SetWindowPos(wndParms.hwnd, HWND_NOTOPMOST, 0, 0, wndParms.displayWidth, wndParms.displayHeight, 0x62u);
+        SetWindowPos(wndParms.hwnd, HWND_NOTOPMOST, 0, 0, s_borderlessWindowW > 0 ? s_borderlessWindowW : wndParms.displayWidth,
+                     s_borderlessWindowH > 0 ? s_borderlessWindowH : wndParms.displayHeight, 0x62u);
     }
     else
     {
