@@ -1124,7 +1124,15 @@ bool Row(int index, const char *label, const char *value, bool enabled = true, c
     dl->AddText(ImVec2(p.x + 14.0f * g_scale, ty), ImGui::GetColorU32(enabled ? kText : kDim), label);
     if (value && *value)
     {
-        const std::string v = selected && enabled ? std::string("<  ") + value + "  >" : std::string(value);
+        std::string v = selected && enabled ? std::string("<  ") + value + "  >" : std::string(value);
+        // a narrow row: shorten the value rather than draw it over the label
+        const float room = w - ImGui::CalcTextSize(label).x - 48.0f * g_scale;
+        if (ImGui::CalcTextSize(v.c_str()).x > room)
+        {
+            while (v.size() > 4 && ImGui::CalcTextSize((v + "...").c_str()).x > room)
+                v.pop_back();
+            v += "...";
+        }
         const ImVec2 sz = ImGui::CalcTextSize(v.c_str());
         dl->AddText(ImVec2(p.x + w - sz.x - 14.0f * g_scale, ty), ImGui::GetColorU32(selected ? kGold : kText), v.c_str());
     }
@@ -1563,7 +1571,7 @@ void DrawLobby()
 
     const ImVec2 area = ImGui::GetCursorScreenPos();
     const float areaW = ImGui::GetContentRegionAvail().x;
-    const float areaH = std::max(240.0f * g_scale, g_contentMax.y - area.y - 6.0f * g_scale);
+    const float areaH = std::max(240.0f * g_scale, ImGui::GetContentRegionAvail().y - 24.0f * g_scale);
     const float gap = 28.0f * g_scale;
     const float leftW = std::floor(areaW * 0.42f);
     const float rightW = areaW - leftW - gap;
@@ -1633,7 +1641,10 @@ void DrawLobby()
     {
         // voice
         const std::string mode = g_store.Get("_voicemode");
-        std::string val = mode == "off" ? "Off" : mode == "open" ? "Open Mic" : "Push to Talk: " + PttLabel();
+        std::string ptt = PttLabel();
+        if (const size_t colon = ptt.find(": "); colon != std::string::npos)
+            ptt = ptt.substr(colon + 2); // "Controller: D-Pad Down" -> "D-Pad Down"
+        std::string val = mode == "off" ? "Off" : mode == "open" ? "Open Mic" : "Push to Talk (" + ptt + ")";
         if (!v.hasMic && mode != "off")
             val = "No microphone found";
         if (Row(r++, "Voice Chat", val.c_str()))
