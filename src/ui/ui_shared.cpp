@@ -11190,7 +11190,17 @@ static void BO1_TestSettingsFrame(int localClientNum)
         return;
     switch ( s_step++ )
     {
-    case 0: Cbuf_AddText(0, "openmenu pausedmenu\n"); break;
+    case 0:
+        if ( const dvar_s *split = Dvar_FindVar("bo1_testsplit") )
+            if ( atoi(Dvar_DisplayableValue(split)) > 0 )
+            {
+                // splitscreen test: a second local player joins, then the screenshots show both views
+                Cbuf_AddText(0, "splitscreen_join 2\n");
+                s_activeSince -= 3000; // give the join a moment before the pause menu
+                break;
+            }
+        Cbuf_AddText(0, "openmenu pausedmenu\n");
+        break;
     case 1: BO1_OpenNativePortableOptions(0); break; // as the pause menu's Options item does
     case 2: Cbuf_AddText(0, "screenshot\n"); break;
     case 3: BO1_TestShowTab(1, 8); BO1_OpenNativePortableOptions(0); break; // Display, on the Upscaler row
