@@ -2403,7 +2403,9 @@ char __cdecl R_ReleaseLostDeviceAssets2()
     R_ReleaseLostImages();
     // BOZportable: the Vulkan presenter's copy surfaces are default-pool resources too: Reset failed (and retried
     // forever, a hang) while they existed
-    R_Vk_ReleaseD3DResources();
+#ifdef _WIN32
+    R_Vk_ReleaseD3DResources(); // the presenter exists on Windows only
+#endif
     extern void RB_ReleaseSceneUpscale();
     RB_ReleaseSceneUpscale();
     Com_Printf(8, "R_ReleaseWorld()...\n");
