@@ -298,6 +298,8 @@ bool __cdecl AimTarget_IsTargetValid(const cg_s *cgameGlob, const centity_s *tar
             __debugbreak();
         }
         playerInfoTeam = playerInfo->team;
+        if ( zombiemode && zombiemode->current.enabled )
+            return 0;
         if ( localTargetInfo->team == playerInfoTeam && playerInfoTeam )
             return 0;
     }

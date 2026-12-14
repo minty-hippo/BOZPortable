@@ -295,11 +295,11 @@ int IconFor(BO1PadStyle style, unsigned letter)
 
 // Replacement material + texture coordinates for pad glyph 'letter' drawn with font material 'fontMaterial',
 // or nullptr to draw the font's own glyph. Render thread only.
-const Material *RB_PadGlyphSubst(const Material *fontMaterial, unsigned letter, float *s0, float *t0, float *s1, float *t1)
+const Material *RB_PadGlyphSubst(const Material *fontMaterial, unsigned letter, int localClientNum, float *s0, float *t0, float *s1, float *t1)
 {
     if (!fontMaterial || letter == 0 || letter > 31)
         return nullptr;
-    const int icon = IconFor(BO1Pad_Style(), letter);
+    const int icon = IconFor(BO1Pad_StyleForClient(localClientNum), letter);
     if (icon < 0 || !EnsureTexture())
         return nullptr;
     const Material *mat = CloneFor(fontMaterial);

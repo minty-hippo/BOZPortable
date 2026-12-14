@@ -558,6 +558,11 @@ void __cdecl AimAssist_UpdateScreenTargets(
     aaGlob = &aaGlobArray[localClientNum];
     if ( aaGlob->initialized )
     {
+        if ( scrPlaceView[localClientNum].realViewportSize[0] > 0.0f && scrPlaceView[localClientNum].realViewportSize[1] > 0.0f )
+        {
+            aaGlob->screenWidth = scrPlaceView[localClientNum].realViewportSize[0];
+            aaGlob->screenHeight = scrPlaceView[localClientNum].realViewportSize[1];
+        }
         viewOrigin = aaGlob->viewOrigin;
         aaGlob->viewOrigin[0] = *viewOrg;
         viewOrigin[1] = viewOrg[1];
@@ -902,6 +907,15 @@ int __cdecl AimAssist_CalcAimPos(
     }
     if ( targetEnt->nextState.eType == 1 )
         return AimTarget_GetTagPos(localClientNum, targetEnt, scr_const.aim_bone, aimPos);
+    if ( targetEnt->nextState.eType == 17 )
+    {
+        DObj *dobj = Com_GetClientDObj(targetEnt->nextState.number, localClientNum);
+        if ( dobj && (CG_DObjGetWorldTagPos(&targetEnt->pose, dobj, scr_const.aim_vis_bone, aimPos)
+                   || CG_DObjGetWorldTagPos(&targetEnt->pose, dobj, scr_const.aim_bone, aimPos)) )
+        {
+            return 1;
+        }
+    }
     if ( !target )
         return 0;
     center_4 = (float)(target->mins[1] + target->maxs[1]) * 0.5;

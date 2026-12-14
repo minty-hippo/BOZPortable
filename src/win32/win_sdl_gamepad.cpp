@@ -34,6 +34,7 @@
 // online splitscreen (cl_main_pc_mp.cpp): a launcher lobby guest's tunnel ports, and whether player 1 is in the match
 int CL_SplitscreenTunnelPort(int localClientNum);
 bool CL_SplitscreenPlayerOneInMatch();
+int __cdecl Com_LocalClient_GetControllerIndex(int localClientNum);
 #include <cstdlib>
 #include <cmath>
 
@@ -919,14 +920,20 @@ bool BO1Pad_PromptsUseGamepad()
     return s_pad && s_lastInputPad;
 }
 
-BO1PadStyle BO1Pad_Style()
+BO1PadStyle BO1Pad_StyleForClient(int localClientNum)
 {
     const int forced = DvarInt("gpad_glyphs", 0); // 0 auto, 1 xbox, 2 playstation, 3 nintendo
     if (forced >= 1 && forced <= 3)
         return static_cast<BO1PadStyle>(forced - 1);
-    if (!s_pad)
+    const int lc = CurPlayer(localClientNum);
+    SDL_Gamepad *pad = (CL_LocalClient_GetActiveCount() <= 1)
+        ? s_fx[0].pad
+        : Pad(Com_LocalClient_GetControllerIndex(lc));
+    if (!pad)
+        pad = s_fx[lc].pad;
+    if (!pad)
         return BO1PAD_STYLE_XBOX;
-    switch (SDL_GetGamepadType(s_pad))
+    switch (SDL_GetGamepadType(pad))
     {
     case SDL_GAMEPAD_TYPE_PS3:
     case SDL_GAMEPAD_TYPE_PS4:
@@ -939,12 +946,12 @@ BO1PadStyle BO1Pad_Style()
         return BO1PAD_STYLE_NINTENDO;
     default:
     {
-        const Uint16 vendor = SDL_GetGamepadVendor(s_pad);
+        const Uint16 vendor = SDL_GetGamepadVendor(pad);
         if (vendor == 0x054C) // Sony
             return BO1PAD_STYLE_PLAYSTATION;
         if (vendor == 0x057E) // Nintendo
             return BO1PAD_STYLE_NINTENDO;
-        if (const char *name = SDL_GetGamepadName(s_pad))
+        if (const char *name = SDL_GetGamepadName(pad))
         {
             auto has = [name](const char *sub) {
                 for (const char *p = name; *p; ++p)
@@ -965,6 +972,11 @@ BO1PadStyle BO1Pad_Style()
         return BO1PAD_STYLE_XBOX;
     }
     }
+}
+
+BO1PadStyle BO1Pad_Style()
+{
+    return BO1Pad_StyleForClient(0);
 }
 
 int BO1Pad_GetCount()

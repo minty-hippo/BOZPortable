@@ -2,7 +2,9 @@
 #include <portable/bo1_diag.h>
 #include "rb_backend.h"
 #include "r_vulkan.h"
-const Material *RB_PadGlyphSubst(const Material *fontMaterial, unsigned letter, float *s0, float *t0, float *s1, float *t1); // rb_padglyphs.cpp
+#include <client/screen_placement.h>
+#include <client/splitscreen.h>
+const Material *RB_PadGlyphSubst(const Material *fontMaterial, unsigned letter, int localClientNum, float *s0, float *t0, float *s1, float *t1); // rb_padglyphs.cpp
 #if defined(__LINUX__) || defined(_WIN64)
 #include <linux/lin_overlay.h>
 #endif
@@ -3274,8 +3276,25 @@ void __cdecl DrawText2D(
                         const Material *glyphMaterial = material; // BOZportable: pad glyphs per controller family
                         Glyph padGlyph;
                         {
+                            int padClient = 0;
+                            if ( CL_LocalClient_GetActiveCount() > 1 )
+                            {
+                                for ( int lc = 0; lc < MAX_LOCAL_CLIENTS; ++lc )
+                                {
+                                    if ( !CL_LocalClient_IsActive(lc) )
+                                        continue;
+                                    const ScreenPlacement &sp = scrPlaceView[lc];
+                                    if ( sp.realViewportSize[0] > 0.0f && sp.realViewportSize[1] > 0.0f
+                                        && x >= sp.realViewportBase[0] - 1.0f && x < sp.realViewportBase[0] + sp.realViewportSize[0] + 1.0f
+                                        && y >= sp.realViewportBase[1] - 1.0f && y < sp.realViewportBase[1] + sp.realViewportSize[1] + 1.0f )
+                                    {
+                                        padClient = lc;
+                                        break;
+                                    }
+                                }
+                            }
                             float ps0, pt0, ps1, pt1;
-                            if ( const Material *padMaterial = RB_PadGlyphSubst(material, letter, &ps0, &pt0, &ps1, &pt1) )
+                            if ( const Material *padMaterial = RB_PadGlyphSubst(material, letter, padClient, &ps0, &pt0, &ps1, &pt1) )
                             {
                                 padGlyph = *glyph;
                                 padGlyph.s0 = ps0;

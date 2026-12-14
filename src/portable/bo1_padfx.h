@@ -34,6 +34,7 @@ bool BO1Pad_PromptsUseGamepad();
 
 // Which glyph family the connected pad wants.
 BO1PadStyle BO1Pad_Style();
+BO1PadStyle BO1Pad_StyleForClient(int localClientNum);
 
 // Test hook: run due bo1_padscript steps (called every frame, independent of window focus).
 void BO1Pad_RunScript();
