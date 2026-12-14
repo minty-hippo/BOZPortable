@@ -2061,6 +2061,22 @@ void R_Vk_DestroyShaderModule(uint64_t shaderModuleHandle)
         vkDestroyShaderModule(g_vk.device, reinterpret_cast<VkShaderModule>(shaderModuleHandle), nullptr);
 }
 
+void R_Vk_ReleaseD3DResources()
+{
+    if (g_vk.device != VK_NULL_HANDLE)
+        vkDeviceWaitIdle(g_vk.device);
+    if (g_vk.d3d3dSurf) { g_vk.d3d3dSurf->Release(); g_vk.d3d3dSurf = nullptr; }
+    if (g_vk.d3d3dTex) { g_vk.d3d3dTex->Release(); g_vk.d3d3dTex = nullptr; }
+    if (g_vk.d3dSysMemSurf) { g_vk.d3dSysMemSurf->Release(); g_vk.d3dSysMemSurf = nullptr; }
+    if (g_vk.d3dSharedSurf) { g_vk.d3dSharedSurf->Release(); g_vk.d3dSharedSurf = nullptr; }
+    if (g_vk.d3dSharedTex) { g_vk.d3dSharedTex->Release(); g_vk.d3dSharedTex = nullptr; }
+    if (g_vk.d3dSharedSurf2) { g_vk.d3dSharedSurf2->Release(); g_vk.d3dSharedSurf2 = nullptr; }
+    if (g_vk.d3dSharedTex2) { g_vk.d3dSharedTex2->Release(); g_vk.d3dSharedTex2 = nullptr; }
+    g_vk.d3dPrevCopyValid = false;
+    g_vk.presentW = 0; // the next present makes them again
+    g_vk.presentH = 0;
+}
+
 void R_Vk_Shutdown()
 {
     if (g_vk.device != VK_NULL_HANDLE)
@@ -2224,6 +2240,7 @@ bool R_Vk_Init(HWND, int, int) { return false; }
 bool R_Vk_Resize(int, int) { return false; }
 bool R_Vk_RenderClearFrame(float, float, float, float) { return false; }
 void R_Vk_Shutdown() {}
+void R_Vk_ReleaseD3DResources() {}
 const char *R_Vk_GetDeviceName() { return "Unavailable"; }
 uint32_t R_Vk_TranslateD3DFormat(uint32_t) { return 0; }
 bool R_Vk_CreateBuffer(uint64_t, uint32_t, uint32_t, R_Vk_Buffer &) { return false; }

@@ -29,6 +29,9 @@ bool R_Vk_Init(HWND hwnd, int width, int height);
 bool R_Vk_Resize(int width, int height);
 bool R_Vk_RenderClearFrame(float r, float g, float b, float a);
 void R_Vk_Shutdown();
+// releases the Direct3D 9 surfaces the Vulkan presenter copies through (default pool): a device Reset fails while any
+// default-pool resource exists. They are made again on the next present.
+void R_Vk_ReleaseD3DResources();
 const char *R_Vk_GetDeviceName();
 
 // RHI format & resource helpers

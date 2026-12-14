@@ -607,6 +607,9 @@ int __cdecl R_GetDeviceType()
 // the window loses focus (Alt+Tab, a click on another monitor) and the display mode never changes. r_fullscreen 1 is
 // still exclusive full screen; r_fullscreen 0 + r_borderless 0 the normal window.
 static bool s_borderlessWindow; // borderless: the game window is the borderless one now
+// the r_renderScale the back buffer was last sized with: a different one makes vid_restart resize (Apply Video)
+static float s_appliedRenderScale = -1.0f;
+
 // borderless + r_renderScale: the window covers the monitor (these), the back buffer is the smaller drawing resolution
 static int s_borderlessWindowW, s_borderlessWindowH;
 
@@ -724,6 +727,7 @@ static void R_BorderlessSetWndParms(GfxWindowParms *wndParms)
     s_borderlessWindowH = mi.rcMonitor.bottom - mi.rcMonitor.top;
     // the back buffer: the monitor scaled by r_renderScale (even sizes); presenting stretches it over the window
     const float scale = r_renderScale ? r_renderScale->current.value : 1.0f;
+    s_appliedRenderScale = scale;
     wndParms->displayWidth = s_borderlessWindowW;
     wndParms->displayHeight = s_borderlessWindowH;
     if ( scale < 0.995f )
@@ -800,7 +804,9 @@ void __cdecl R_CheckResizeWindow()
         || Dvar_HasLatchedValue(r_displayRefresh)
         || Dvar_HasLatchedValue(r_vsync)
         || Dvar_HasLatchedValue(r_fullscreen)
-        || Dvar_HasLatchedValue(r_borderless) ) // borderless: vid_restart applies a changed r_borderless
+        || Dvar_HasLatchedValue(r_borderless) // borderless: vid_restart applies a changed r_borderless
+        || (r_borderless && r_borderless->current.enabled && r_renderScale && s_appliedRenderScale > 0.0f
+            && fabsf(r_renderScale->current.value - s_appliedRenderScale) > 0.001f) ) // a new render resolution
     {
         dx.resizeWindow = 1;
         while ( dx.resizeWindow )
@@ -2307,6 +2313,9 @@ char __cdecl R_ReleaseLostDeviceAssets2()
     R_ReleaseAllModels();
     Com_Printf(8, "R_ReleaseLostImages()...\n");
     R_ReleaseLostImages();
+    // BOZportable: the Vulkan presenter's copy surfaces are default-pool resources too: Reset failed (and retried
+    // forever, a hang) while they existed
+    R_Vk_ReleaseD3DResources();
     Com_Printf(8, "R_ReleaseWorld()...\n");
     R_ReleaseWorld();
     return 1;

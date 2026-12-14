@@ -10937,6 +10937,10 @@ void __cdecl Menu_PaintAll(int localClientNum, UiContext *dc)
     {
         PROF_SCOPED("blurMenu");
         blurMenu = Menus_FindByName(dc, "UIBlur");
+        // BOZportable: no blur under the settings panel (graphics changes show on the live game)
+        extern bool BO1_PortableOptionsHidesMenu(int localClientNum, UiContext *dc, const menuDef_t *menu);
+        if (blurMenu && BO1_PortableOptionsHidesMenu(localClientNum, dc, blurMenu))
+            blurMenu = nullptr;
         if (blurMenu)
         {
             if ((Window_GetDynamicFlags(dc->contextIndex, &blurMenu->window) & 4) == 0)
@@ -11075,10 +11079,17 @@ bool BO1_ShouldKeepPausedMenuOpen(int localClientNum, const menuDef_t *menu, con
     return menuName && !I_stricmp(menuName, "pausedmenu");
 }
 
+// in game, the settings panel replaces everything the pause screen draws (the pause menu, its dark backdrop, the
+// blur), so graphics changes are seen on the live game; in the front end only the menu it was opened from is hidden
 bool BO1_PortableOptionsHidesMenu(int localClientNum, UiContext *dc, const menuDef_t *menu)
 {
     if ( localClientNum < 0 || localClientNum >= MAX_LOCAL_CLIENTS || !s_nativePortableOpen[localClientNum] || !menu )
         return false;
+    const dvar_s *mapname = Dvar_FindVar("mapname");
+    const bool inFrontEnd = !mapname || !mapname->current.string || !mapname->current.string[0]
+        || !I_stricmp(mapname->current.string, "frontend") || !I_strnicmp(mapname->current.string, "menu_", 5);
+    if ( !inFrontEnd )
+        return true;
     return menu == Menu_GetFocused(dc) && menu->window.name && !I_stricmp(menu->window.name, "pausedmenu");
 }
 
@@ -11163,7 +11174,7 @@ static void BO1_TestSettingsFrame(int localClientNum)
 {
     static int s_activeSince, s_step;
     const dvar_s *d = Dvar_FindVar("bo1_testsettings");
-    if ( localClientNum != 0 || !d || atoi(Dvar_DisplayableValue(d)) <= 0 || s_step >= 6 )
+    if ( localClientNum != 0 || !d || atoi(Dvar_DisplayableValue(d)) <= 0 || s_step >= 9 )
         return;
     if ( CL_GetLocalClientConnectionState(0) != CA_ACTIVE )
     {
@@ -11174,7 +11185,7 @@ static void BO1_TestSettingsFrame(int localClientNum)
     if ( !s_activeSince )
         s_activeSince = now;
     const int t = now - s_activeSince - atoi(Dvar_DisplayableValue(d)) * 1000;
-    static const int kAt[] = { 0, 1000, 2500, 3000, 4500, 5000 };
+    static const int kAt[] = { 0, 1000, 2500, 3000, 4500, 5000, 6000, 12000, 18000 };
     if ( t < kAt[s_step] )
         return;
     switch ( s_step++ )
@@ -11184,6 +11195,12 @@ static void BO1_TestSettingsFrame(int localClientNum)
     case 2: Cbuf_AddText(0, "screenshot\n"); break;
     case 3: BO1_TestShowTab(1, 8); BO1_OpenNativePortableOptions(0); break; // Display, on the Upscaler row
     case 4: Cbuf_AddText(0, "screenshot\n"); break;
+    // then apply video changes the way the panel does (a device reset with the Vulkan presenter's surfaces around)
+    case 6: Com_Printf(14, "bo1_testsettings: refresh rate + vid_restart\n");
+            Cbuf_AddText(0, "set r_displayRefresh \"60 Hz\"\nvid_restart\n"); break;
+    case 7: Com_Printf(14, "bo1_testsettings: render resolution + vid_restart\n");
+            Cbuf_AddText(0, va("set r_renderScale %.2f\nvid_restart\n", Dvar_GetFloat("r_renderScale") > 0.7f ? 0.67f : 0.77f)); break;
+    case 8: Com_Printf(14, "bo1_testsettings: done\n"); break;
     default: break;
     }
 }
@@ -11241,6 +11258,7 @@ static bool BO1_IsInPausedMenu(UiContext *dc)
 }
 
 static void BO1_ApplyVideoSettings(int localClientNum);
+static std::string BO1_VideoValue(const char *name);
 
 static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
 {
@@ -11304,8 +11322,8 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
             Cbuf_AddText(localClientNum, va("set cg_fov %.0f\n", fov));
             break;
         }
-        case 7: // VSync
-            Cbuf_AddText(localClientNum, va("set r_vsync %d\n", Dvar_GetBool("r_vsync") ? 0 : 1));
+        case 7: // VSync (latched: Apply Video)
+            Cbuf_AddText(localClientNum, va("set r_vsync %d\n", BO1_VideoValue("r_vsync") == "1" ? 0 : 1));
             break;
         case 8: // Dynamic Shadows
             Cbuf_AddText(localClientNum, va("set sm_enable %d\n", Dvar_GetBool("sm_enable") ? 0 : 1));
@@ -11425,7 +11443,7 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
 // renderer and asks to keep the change; no answer in 15 seconds puts the old values back.
 static const char *const kApplyDvars[] = { "r_backend", "r_fullscreen", "r_borderless", "r_monitor", "r_mode",
                                            "r_aspectRatio", "r_displayRefresh", "r_renderScale", "r_aaSamples",
-                                           "r_picmip", "r_picmip_bump", "r_picmip_spec" };
+                                           "r_picmip", "r_picmip_bump", "r_picmip_spec", "r_vsync" };
 static constexpr int kApplyCount = (int)(sizeof(kApplyDvars) / sizeof(kApplyDvars[0]));
 static std::string s_videoRunning[kApplyCount]; // as the renderer runs
 static std::string s_videoPrevious[kApplyCount]; // before the last apply (to revert to)
@@ -11465,7 +11483,7 @@ static int BO1_VideoPendingCount()
         return 0;
     int n = 0;
     for ( int i = 0; i < kApplyCount; ++i )
-        if ( i != 2 && i <= 9 && BO1_VideoValue(kApplyDvars[i]) != s_videoRunning[i] ) // display mode counted once
+        if ( i != 2 && i != 10 && i != 11 && BO1_VideoValue(kApplyDvars[i]) != s_videoRunning[i] ) // display mode counted once
             ++n;
     if ( BO1_VideoValue("r_borderless") != s_videoRunning[2] && BO1_VideoValue("r_fullscreen") == s_videoRunning[1] )
         ++n;
@@ -11900,7 +11918,7 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     rows[6].label = "Field of View";
     Com_sprintf(rows[6].val, 48, "%.0f", Dvar_GetFloat("cg_fov"));
     rows[7].label = "VSync";
-    Com_sprintf(rows[7].val, 48, "%s", Dvar_GetBool("r_vsync") ? "On" : "Off");
+    Com_sprintf(rows[7].val, 48, "%s%s", BO1_VideoValue("r_vsync") == "1" ? "On" : "Off", BO1_VideoSettingPending("r_vsync") ? " *" : "");
     rows[8].label = "Dynamic Shadows";
     Com_sprintf(rows[8].val, 48, "%s", Dvar_GetBool("sm_enable") ? "On" : "Off");
     rows[9].label = "Bloom / Glow";
