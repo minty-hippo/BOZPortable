@@ -384,6 +384,27 @@ bool EnsureBuildTools()
         if (EnvVar("VULKAN_SDK").empty() && !newestSdk().empty())
             SetEnvironmentVariableA("VULKAN_SDK", newestSdk().c_str());
     }
+    // Python: builds the game's own DXVK (tools\windows\build_dxvk.ps1: shaders compiled in the background on the
+    // Vulkan renderer); without it the official DXVK is used. A fresh install is not on this process's PATH yet.
+    {
+        const std::string local = EnvVar("LOCALAPPDATA");
+        auto addPythonDirs = [&local]() {
+            PrependPath(local + "\\Programs\\Python\\Launcher");
+            std::error_code ec;
+            for (const auto &e : fs::directory_iterator(local + "\\Programs\\Python", ec))
+                if (e.is_directory(ec) && fs::exists(e.path() / "python.exe", ec))
+                    PrependPath(e.path().string());
+        };
+        addPythonDirs();
+        if (!HaveCommand("py -3 --version") && !HaveCommand("python --version") && winget)
+        {
+            Progress("Installing Python (to build the Vulkan renderer's DXVK)...", 0.095f, "Installing Python...");
+            if (Winget("Python.Python.3.12", "--scope user"))
+                addPythonDirs();
+            else
+                AddLine("Python did not install: the official DXVK is used (shaders compile as first drawn)");
+        }
+    }
     return true;
 }
 #else
@@ -697,6 +718,35 @@ void DoUpdate()
     if (fs::exists(stage / "Play.command", ec))
         Replace(stage / "Play.command", fs::path(g_gameDir) / "Play.command");
 #endif
+    // the data that ships with the game (the build script stages it in its own folder only): data\main -> main (the
+    // imported retail files there are left alone), the bundled mods, localization.txt
+    {
+        const fs::path game = fs::path(g_gameDir);
+        if (!fs::equivalent(fs::path(src) / "build" / "win-x64", game, ec))
+        {
+            const auto opts = fs::copy_options::recursive | fs::copy_options::overwrite_existing;
+            if (fs::is_directory(fs::path(src) / "data" / "main", ec))
+            {
+                fs::create_directories(game / "main", ec);
+                fs::copy(fs::path(src) / "data" / "main", game / "main", opts, ec);
+                if (ec)
+                    AddLine("could not copy data/main: " + ec.message());
+            }
+            ec.clear();
+            if (fs::is_directory(fs::path(src) / "mods", ec))
+            {
+                fs::create_directories(game / "mods", ec);
+                fs::copy(fs::path(src) / "mods", game / "mods", opts, ec);
+                if (ec)
+                    AddLine("could not copy mods: " + ec.message());
+            }
+            ec.clear();
+            if (fs::exists(fs::path(src) / "localization.txt", ec))
+                fs::copy_file(fs::path(src) / "localization.txt", game / "localization.txt",
+                              fs::copy_options::overwrite_existing, ec);
+            ec.clear();
+        }
+    }
     {
         std::ofstream f(fs::path(g_gameDir) / "SOURCE_COMMIT", std::ios::trunc);
         f << commit << "\n";
