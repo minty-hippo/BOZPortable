@@ -3479,9 +3479,11 @@ void __cdecl SV_AddZombiesCoopBot_f()
         if ( svs.clients[i].header.state >= CS_CONNECTED )
             ++activeCount;
     }
-    if ( activeCount >= 4 )
+    // up to sv_maxclients players (4 retail, 8 with the 8-player option); a server set below 4 still takes 4
+    const int maxPlayers = std::clamp(sv_maxclients ? sv_maxclients->current.integer : 4, 4, 8);
+    if ( activeCount >= maxPlayers )
     {
-        Com_Printf(14, "coop_bot_add: already at 4 players.\n");
+        Com_Printf(14, "coop_bot_add: already at %d players.\n", maxPlayers);
         return;
     }
     if ( const dvar_s *maxCl = Dvar_FindVar("sv_maxclients"); maxCl && maxCl->current.integer < 4 )
