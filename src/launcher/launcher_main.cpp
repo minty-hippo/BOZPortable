@@ -775,8 +775,16 @@ struct Precompile
     size_t index = 0;        // the map running now
     size_t total = 0;
     float mapFraction = 0.0f;
+    int itemsDone = 0;
+    int itemsTotal = 0;
     std::string stage;
+    Uint64 startMs = 0;
     Uint64 mapStarted = 0;
+    Uint64 lastProgressMs = 0;
+    float lastProgressFrac = -1.0f;
+    int lastProgressDone = -1;
+    std::string lastProgressStage;
+    Uint64 doneSeenMs = 0;
     bool running = false;
     bool skipAsked = false;
     bool markWhenDone = true; // all maps: no more asking until the next update
@@ -870,9 +878,10 @@ bool PrecompileStartMap(const MapInfo &m)
         return false;
     std::error_code ec;
     fs::remove(PrecompileProgressFile(), ec);
+    fs::remove(PrecompileProgressFile().string() + ".tmp", ec);
     std::vector<std::string> args = { "+set", "bo1_zombies", "1", "+set", "fs_b", g_store.gameDir, "+set", "fs_h",
                                       g_store.gameDir, "+set", "logfile", "2", "+exec", "bo1_launch.cfg",
-                                      "+set", "r_fullscreen", "0", "+set", "r_shaderWarming", "1",
+                                      "+set", "r_fullscreen", "0", "+set", "r_vsync", "0", "+set", "r_shaderWarming", "1",
                                       "+set", "bo1_precompile", PrecompileProgressFile().string(),
                                       "+set", "zombiemode", "1", "+set", "onlinegame", "0", "+set", "systemlink", "0",
                                       "+set", "sv_maxclients", "1", "+map", m.ff };
@@ -917,7 +926,14 @@ bool PrecompileStartMap(const MapInfo &m)
 #endif
     g_pc.running = true;
     g_pc.mapStarted = SDL_GetTicks();
+    g_pc.lastProgressMs = g_pc.mapStarted;
+    g_pc.lastProgressFrac = -1.0f;
+    g_pc.lastProgressDone = -1;
+    g_pc.lastProgressStage.clear();
+    g_pc.doneSeenMs = 0;
     g_pc.mapFraction = 0.0f;
+    g_pc.itemsDone = 0;
+    g_pc.itemsTotal = 0;
     g_pc.stage = "Starting";
     return true;
 }
@@ -935,6 +951,7 @@ void PrecompileBegin(int onlyMap = -1)
     if (g_pc.maps.empty())
         return;
     g_pc.total = g_pc.maps.size();
+    g_pc.startMs = SDL_GetTicks();
     g_pc.open = true;
     SDL_SetWindowAlwaysOnTop(g_window, true);
     Log("shader precompile: %d maps", (int)g_pc.total);
@@ -969,13 +986,33 @@ void PrecompileTick()
         std::ifstream in(PrecompileProgressFile());
         std::string stage;
         float frac = 0.0f;
+        int done = 0, total = 0;
         if (in >> stage >> frac)
         {
-            g_pc.stage = stage == "loading" ? "Loading" : stage == "warming" ? "Compiling shaders" : "Done";
-            // a map is loading 0 - 60 %, compiling 60 - 100 %
-            g_pc.mapFraction = stage == "loading" ? 0.6f * std::clamp(frac, 0.0f, 1.0f)
-                               : stage == "warming" ? 0.6f + 0.4f * std::clamp(frac, 0.0f, 1.0f)
+            if (!(in >> done >> total))
+                done = total = 0;
+            g_pc.stage = stage == "loading" ? "Loading map" : stage == "warming" ? "Compiling shaders" : "Done";
+            // map loading is 0 - 15 %, compiling shaders is 15 - 100 %
+            g_pc.mapFraction = stage == "loading" ? 0.15f * std::clamp(frac, 0.0f, 1.0f)
+                               : stage == "warming" ? 0.15f + 0.85f * std::clamp(frac, 0.0f, 1.0f)
                                                     : 1.0f;
+            if (stage == "warming" && total > 0)
+            {
+                g_pc.itemsDone = std::clamp(done, 0, total);
+                g_pc.itemsTotal = total;
+            }
+            else if (stage == "done")
+            {
+                g_pc.itemsDone = g_pc.itemsTotal;
+            }
+            if (stage != g_pc.lastProgressStage || done != g_pc.lastProgressDone ||
+                std::fabs(frac - g_pc.lastProgressFrac) >= 0.001f)
+            {
+                g_pc.lastProgressStage = stage;
+                g_pc.lastProgressDone = done;
+                g_pc.lastProgressFrac = frac;
+                g_pc.lastProgressMs = SDL_GetTicks();
+            }
         }
     }
     if (PrecompileProcessDone())
@@ -985,24 +1022,24 @@ void PrecompileTick()
         return;
     }
     // the game quits by itself once its level is done; one that reported done but lingers is closed
-    static Uint64 s_doneSeen;
-    if (g_pc.mapFraction >= 1.0f)
+    if (g_pc.mapFraction >= 1.0f && g_pc.stage == "Done")
     {
-        if (!s_doneSeen)
-            s_doneSeen = SDL_GetTicks();
-        else if (SDL_GetTicks() - s_doneSeen > 5000)
+        if (!g_pc.doneSeenMs)
+            g_pc.doneSeenMs = SDL_GetTicks();
+        else if (SDL_GetTicks() - g_pc.doneSeenMs > 5000)
         {
-            s_doneSeen = 0;
+            g_pc.doneSeenMs = 0;
             PrecompileKill();
             ++g_pc.index;
             return;
         }
     }
     else
-        s_doneSeen = 0;
-    if (SDL_GetTicks() - g_pc.mapStarted > 240000) // a map that hangs is skipped after 4 minutes
+        g_pc.doneSeenMs = 0;
+    const Uint64 now = SDL_GetTicks();
+    if (now - g_pc.lastProgressMs > 120000 || now - g_pc.mapStarted > 1800000)
     {
-        Log("shader precompile: %s took too long, skipping it", g_maps[g_pc.maps[g_pc.index]].ff);
+        Log("shader precompile: %s stalled or timed out, skipping it", g_maps[g_pc.maps[g_pc.index]].ff);
         PrecompileKill();
         ++g_pc.index;
     }
@@ -2531,7 +2568,7 @@ void DrawPrecompilePopup()
     if (!g_pc.open)
         return;
     ImGuiIO &io = ImGui::GetIO();
-    const float w = 560.0f * g_scale, h = 190.0f * g_scale;
+    const float w = 580.0f * g_scale, h = 250.0f * g_scale;
     ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - w) * 0.5f, (io.DisplaySize.y - h) * 0.5f));
     ImGui::SetNextWindowSize(ImVec2(w, h));
     ImGui::SetNextWindowFocus();
@@ -2553,21 +2590,55 @@ void DrawPrecompilePopup()
     ImGui::PopTextWrapPos();
     const size_t shown = std::min(g_pc.index, g_pc.total ? g_pc.total - 1 : 0);
     const char *mapLabel = g_pc.total ? g_maps[g_pc.maps[shown]].label : "";
-    const float overall = g_pc.total ? std::clamp((static_cast<float>(g_pc.index) + (g_pc.running ? g_pc.mapFraction : 0.0f)) /
+    const float mapFrac = g_pc.running ? std::clamp(g_pc.mapFraction, 0.0f, 1.0f) : (g_pc.index >= g_pc.total ? 1.0f : 0.0f);
+    const float overall = g_pc.total ? std::clamp((static_cast<float>(g_pc.index) + (g_pc.running ? mapFrac : 0.0f)) /
                                                       static_cast<float>(g_pc.total), 0.0f, 1.0f)
                                      : 1.0f;
-    ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
+    const Uint64 now = SDL_GetTicks();
+    const int totalSec = g_pc.startMs ? (int)((now - g_pc.startMs) / 1000) : 0;
+    const int mapSec = g_pc.mapStarted ? (int)((now - g_pc.mapStarted) / 1000) : 0;
+    const float bw = w - 40.0f * g_scale;
+
+    // Primary overall progress bar
+    ImGui::Dummy(ImVec2(0, 8.0f * g_scale));
     ImGui::SetCursorPosX(20.0f * g_scale);
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float bw = w - 40.0f * g_scale, bh = 14.0f * g_scale;
-    dl->AddRectFilled(p, ImVec2(p.x + bw, p.y + bh), IM_COL32(45, 14, 17, 220), 2.0f);
-    dl->AddRectFilled(p, ImVec2(p.x + bw * overall, p.y + bh), kBorder, 2.0f);
-    ImGui::Dummy(ImVec2(bw, bh + 4.0f * g_scale));
+    ImGui::TextColored(kText, "Overall: Map %d of %d (%d%%)   -   Elapsed %d:%02d",
+                       (int)shown + 1, (int)g_pc.total, (int)(overall * 100.0f + 0.5f), totalSec / 60, totalSec % 60);
     ImGui::SetCursorPosX(20.0f * g_scale);
-    ImGui::TextColored(kText, "%s  -  %s (%d of %d)  %d%%", mapLabel, g_pc.stage.c_str(), (int)shown + 1, (int)g_pc.total,
-                       (int)(overall * 100.0f + 0.5f));
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float bh = 14.0f * g_scale;
+        dl->AddRectFilled(p, ImVec2(p.x + bw, p.y + bh), IM_COL32(45, 14, 17, 220), 2.0f);
+        dl->AddRectFilled(p, ImVec2(p.x + bw * overall, p.y + bh), kBorder, 2.0f);
+        ImGui::Dummy(ImVec2(bw, bh + 8.0f * g_scale));
+    }
+
+    // Secondary granular per-map progress bar
     ImGui::SetCursorPosX(20.0f * g_scale);
+    if (g_pc.itemsTotal > 0)
+        ImGui::TextColored(kGold, "%s: %s  (%d / %d, %d%%)   -   %d:%02d",
+                           mapLabel, g_pc.stage.c_str(), g_pc.itemsDone, g_pc.itemsTotal,
+                           (int)(mapFrac * 100.0f + 0.5f), mapSec / 60, mapSec % 60);
+    else
+        ImGui::TextColored(kGold, "%s: %s  (%d%%)   -   %d:%02d",
+                           mapLabel, g_pc.stage.c_str(), (int)(mapFrac * 100.0f + 0.5f), mapSec / 60, mapSec % 60);
+    ImGui::SetCursorPosX(20.0f * g_scale);
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float bh = 10.0f * g_scale;
+        dl->AddRectFilled(p, ImVec2(p.x + bw, p.y + bh), IM_COL32(45, 14, 17, 220), 2.0f);
+        dl->AddRectFilled(p, ImVec2(p.x + bw * mapFrac, p.y + bh), IM_COL32(232, 178, 56, 255), 2.0f);
+        ImGui::Dummy(ImVec2(bw, bh + 8.0f * g_scale));
+    }
+
+    ImGui::SetCursorPosX(20.0f * g_scale);
+#ifdef __APPLE__
+    const bool isMetal = g_store.GetGlobal("_renderer", "dxvk") == "metal";
+    ImGui::TextColored(kDim, "[B] Skip     |     Renderer: %s",
+                       isMetal ? "Metal (native)" : "Vulkan (DXVK + MoltenVK) - tip: Metal compiles ~10x faster");
+#else
     ImGui::TextColored(kDim, "[B] Skip");
+#endif
     ImGui::End();
     if (g_act.back)
         g_pc.skipAsked = true;

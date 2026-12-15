@@ -27,6 +27,15 @@
 #include "r_shade.h"
 #include <win32/win_main.h>
 #include <win32/win_shared.h>
+#include <algorithm>
+#include <unordered_set>
+#include <vector>
+#ifdef __APPLE__
+#include <metal/mtl_d3d9.h>
+#endif
+
+extern bool BO1_Precompiling();
+extern void BO1_Precompile_SetShaderProgress(int done, int total);
 
 float r_cloudArea[4] = { 0.0, 0.0, 1.0e7, 0.0 };
 
@@ -583,18 +592,275 @@ void __cdecl R_DrawDebugShaderEmissiveCallback(const void *userData, GfxCmdBufCo
 
 extern bool Use_R_SetVertexShaderConstantFromCode_New; // r_shade.cpp
 static int s_shaderWarmingPasses; // KB log only: passes drawn by the last warm
-// BOZportable: the warm is spread over frames. A renderer that compiles each shader variant when it is first drawn
-// (Metal: ~100 ms each) spent minutes in the one warm frame and the game looked frozen. Each frame warms materials
-// until bo1_warm_budget ms (default 40) have passed; the next frame carries on from g_bo1WarmNext.
-int g_bo1WarmNext;         // the next material to warm (rgp.sortedMaterials index)
-int g_bo1WarmTotal;        // rgp.materialCount when the warm began
+// BOZportable: deduplicated, full-coverage shader warming across frames.
+// Scans loaded materials once into unique (vs, ps, decl, stateBits, renderTarget) work items,
+// draws with D3DPT_TRIANGLELIST (matching real geometry so Metal/DXVK PSOs hit in play),
+// parallel-compiles Metal batches, and adapts DXVK batch size so progress never stalls.
+int g_bo1WarmNext;         // the next item index in s_warmQueue
+int g_bo1WarmTotal;        // total unique items in s_warmQueue
 static const void *s_warmWorld;
 static int s_warmStartMs;
 
+namespace
+{
+struct WarmItem
+{
+    int materialIndex;
+    unsigned int techType;
+    unsigned int passIndex;
+    unsigned int vertDeclType;
+    GfxRenderTargetId rtId;
+};
+std::vector<WarmItem> s_warmQueue;
+int s_warmMetalBase = 0;
+int s_warmMetalChunk = 0;
+int s_dxvkBatchSize = 8;
+int s_dxvkLastEndMs = 0;
+
+void WarmMetalProgressCb(int done, int total)
+{
+    const int cur = s_warmMetalBase + (total > 0 ? static_cast<int>((long long)s_warmMetalChunk * done / total) : s_warmMetalChunk);
+    BO1_Precompile_SetShaderProgress(cur, g_bo1WarmTotal);
+}
+
+bool WarmRtValid(GfxRenderTargetId id)
+{
+    const GfxRenderTarget &rt = gfxRenderTargets[id];
+    return rt.width > 0 && rt.height > 0 && (rt.surface.color || rt.surface.depthStencil);
+}
+
+uint64_t WarmHashItem(const MaterialVertexShader *vs, const MaterialPixelShader *ps, const void *decl,
+                      unsigned int sb0, GfxRenderTargetId rtId)
+{
+    const uint64_t parts[5] = {
+        (uint64_t)(uintptr_t)vs, (uint64_t)(uintptr_t)ps, (uint64_t)(uintptr_t)decl,
+        (uint64_t)sb0, (uint64_t)rtId
+    };
+    uint64_t h = 14695981039346656037ull;
+    for ( uint64_t p : parts )
+    {
+        h ^= p;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+void BuildWarmQueue(const GfxViewInfo *viewInfo)
+{
+    s_warmQueue.clear();
+    std::unordered_set<uint64_t> seen;
+    seen.reserve(8192);
+
+    std::unordered_set<const Material *> worldMaterials;
+    if ( rgp.world && rgp.world->dpvs.surfaces && rgp.world->surfaceCount > 0 )
+    {
+        worldMaterials.reserve(512);
+        for ( unsigned int si = 0; si < rgp.world->surfaceCount; ++si )
+        {
+            const Material *wm = rgp.world->dpvs.surfaces[si].material;
+            if ( wm )
+                worldMaterials.insert(wm);
+        }
+    }
+
+    const GfxRenderTargetId rtMsaa = viewInfo->sceneComposition.mainSceneMSAA;
+    const GfxRenderTargetId rtScene = R_RENDERTARGET_SCENE;
+    const bool haveSeparateScene = (rtMsaa != rtScene) && WarmRtValid(rtScene);
+    GfxRenderTargetId rtDepth = dx.supportsSceneNullRenderTarget ? R_RENDERTARGET_SCENE_NULLCOLOR : R_RENDERTARGET_SCENE;
+    if ( !WarmRtValid(rtDepth) )
+        rtDepth = rtScene;
+    const bool haveDepth = WarmRtValid(rtDepth);
+    const bool haveFloatZ = WarmRtValid(R_RENDERTARGET_FLOAT_Z);
+    const bool haveShadow = sm_enable && sm_enable->current.enabled && WarmRtValid(R_RENDERTARGET_SHADOWMAP_SPOT);
+    const bool intZ = dx.supportsIntZ != 0;
+    bool isMetalBackend = false;
+#ifdef __APPLE__
+    isMetalBackend = BO1Metal_Wanted();
+#endif
+
+    // Mask out dynamic states (cull mode 0xC000, wireframe 0x80000000) and depth/stencil (sb1) that do not split PSOs.
+    constexpr unsigned int kWarmSb0PipeMask = 0x1FFF3FFFu;
+
+    // Determine which primary light slots (0=none, 1=sun, 2=spot, 3=omni, 4=sun_shadow, 5=spot_shadow, 6=omni_shadow)
+    // actually exist in this map's shadowableLights (see R_UpdateDrawMethod in r_draw_method.cpp).
+    unsigned int lightSlotMask = 1u; // slot 0 (unlit primary) is always possible
+    if ( backEndData && backEndData->shadowableLightCount > 0 )
+    {
+        for ( unsigned int li = 0; li < backEndData->shadowableLightCount; ++li )
+        {
+            const unsigned int lt = backEndData->shadowableLights[li].type;
+            if ( lt >= 1 && lt <= 3 )
+            {
+                lightSlotMask |= (1u << lt);
+                if ( Com_BitCheckAssert(backEndData->shadowableLightHasShadowMap, li, 32) )
+                    lightSlotMask |= (1u << (lt + 3));
+            }
+        }
+    }
+    else
+    {
+        lightSlotMask = 0x7Fu;
+    }
+    // Technique offset 0..6 maps to primary light slot: {0=none, 1=sun, 4=sun_shadow, 2=spot, 5=spot_shadow, 3=omni, 6=omni_shadow}
+    static constexpr unsigned int kLitOffToSlot[7] = { 0, 1, 4, 2, 5, 3, 6 };
+
+    int cDepth = 0, cFloatZ = 0, cShadow = 0, cEmissive = 0, cLitBase = 0, cDlight = 0, cGlight = 0;
+    int cFadeChar = 0, cInst = 0, cIntz = 0, cLight = 0;
+    int cDeclGen = 0, cDeclPack = 0, cDeclWorld = 0, cDeclOther = 0;
+
+    auto addItem = [&](int matIdx, unsigned int techType, unsigned int passIdx, unsigned int declType, GfxRenderTargetId rtId,
+                       const MaterialPass *pass, unsigned int sb0, int &catCounter) {
+        if ( !WarmRtValid(rtId) )
+            return;
+        const void *declPtr = pass->vertexDecl->routing.decl[declType];
+        const uint64_t key = WarmHashItem(pass->vertexShader, pass->pixelShader, declPtr, sb0 & kWarmSb0PipeMask, rtId);
+        if ( seen.insert(key).second )
+        {
+            s_warmQueue.push_back({ matIdx, techType, passIdx, declType, rtId });
+            ++catCounter;
+            if ( declType == VERTDECL_GENERIC ) ++cDeclGen;
+            else if ( declType == VERTDECL_PACKED ) ++cDeclPack;
+            else if ( declType >= VERTDECL_WORLD && declType <= VERTDECL_WORLD_T4N2 ) ++cDeclWorld;
+            else ++cDeclOther;
+        }
+    };
+
+    for ( int materialIndex = 0; materialIndex < rgp.materialCount; ++materialIndex )
+    {
+        const Material *material = rgp.sortedMaterials[materialIndex];
+        if ( !material || !material->techniqueSet || !material->stateBitsTable )
+            continue;
+        const char *matName = material->info.name;
+        const bool isWorldMat = worldMaterials.count(material) != 0 || (matName && strncmp(matName, "wc/", 3) == 0);
+        const bool isWcOnly = (matName && strncmp(matName, "wc/", 3) == 0);
+        const bool isMcOnly = (matName && strncmp(matName, "mc/", 3) == 0);
+        const bool allowIntzTech = intZ && (material->techniqueSet->techsetFlags & 1) != 0;
+
+        for ( unsigned int techType = 0; techType <= 120; ++techType )
+        {
+            const bool isDepth = (techType == 0);
+            const bool isFloatZ = (techType == 1);
+            const bool isShadow = (techType == 2);
+            const bool isEmissive = (techType >= 4 && techType <= 9);
+            const bool isLitBase = (techType >= 10 && techType <= 37);
+            const bool isLitFadeChar = (techType >= 52 && techType <= 79);
+            const bool isLitIntz = (techType >= 80 && techType <= 114);
+            const bool isLightSpotOmni = (techType >= 115 && techType <= 120);
+            if ( !isDepth && !isFloatZ && !isShadow && !isEmissive && !isLitBase && !isLitFadeChar && !isLitIntz && !isLightSpotOmni )
+                continue;
+            if ( (techType == 7 || techType == 8) && !intZ )
+                continue;
+            if ( isLitIntz && !allowIntzTech )
+                continue;
+            if ( isDepth && !haveDepth )
+                continue;
+            if ( isFloatZ && (intZ || !haveFloatZ) )
+                continue;
+            if ( isShadow && !haveShadow )
+                continue;
+            if ( isWcOnly && ((techType >= 59 && techType <= 79) || (techType >= 108 && techType <= 114) || techType >= 118) )
+                continue;
+            if ( !isMetalBackend )
+            {
+                // On serial DXVK/MoltenVK, skip rare simultaneous combos (dlight+glight 31..37, fade+charred even slots)
+                if ( (techType >= 31 && techType <= 37) || (techType >= 87 && techType <= 107 && ((techType - 80) >= 21)) )
+                    continue;
+                if ( techType >= 60 && techType <= 72 && ((techType - 59) & 1) != 0 )
+                    continue;
+            }
+            // Prune primary light variants that do not exist in this map
+            if ( isLitBase || isLitFadeChar || isLitIntz )
+            {
+                unsigned int off = 0;
+                if ( techType <= 37 )
+                    off = (techType - 10) % 7;
+                else if ( techType <= 58 )
+                    off = techType - 52;
+                else if ( techType <= 72 )
+                    off = (techType - 59) / 2;
+                else if ( techType <= 79 )
+                    off = techType - 73;
+                else
+                    off = (techType - 80) % 7;
+                if ( (lightSlotMask & (1u << kLitOffToSlot[off])) == 0 )
+                    continue;
+            }
+
+            const MaterialTechnique *technique = material->techniqueSet->techniques[techType];
+            if ( !technique )
+                continue;
+            const unsigned int sbBase = material->stateBitsEntry[techType];
+            for ( unsigned int passIndex = 0; passIndex < technique->passCount; ++passIndex )
+            {
+                if ( sbBase + passIndex >= (unsigned int)material->stateBitsCount )
+                    continue;
+                const MaterialPass *pass = &technique->passArray[passIndex];
+                if ( !pass->vertexShader || !pass->pixelShader || !pass->vertexDecl )
+                    continue;
+                const GfxStateBits &sb = material->stateBitsTable[sbBase + passIndex];
+                const unsigned int worldVertDecl = (technique->flags & 8)
+                    ? static_cast<unsigned int>(material->techniqueSet->worldVertFormat) + VERTDECL_WORLD
+                    : static_cast<unsigned int>(VERTDECL_WORLD);
+                const bool isInstancedTech = (techType >= 73 && techType <= 79) || (techType >= 108 && techType <= 114);
+                const bool isWaterMat = (matName && strstr(matName, "water") != nullptr) || material->info.sortKey == 0;
+                const bool isCloudMat = (matName && (strstr(matName, "cloud") != nullptr || strstr(matName, "particle") != nullptr));
+                for ( unsigned int vertDeclType = 0; vertDeclType < 18; ++vertDeclType )
+                {
+                    if ( !pass->vertexDecl->routing.decl[vertDeclType] )
+                        continue;
+                    if ( vertDeclType == VERTDECL_POS_TEX )
+                        continue; // unused by rb_tess.cpp
+                    if ( isWcOnly && (vertDeclType == VERTDECL_PACKED || (vertDeclType == VERTDECL_GENERIC && !isEmissive)) )
+                        continue;
+                    if ( isMcOnly && vertDeclType == VERTDECL_GENERIC && !isEmissive )
+                        continue;
+                    if ( vertDeclType == VERTDECL_STATICMODELCACHE && (isWcOnly || (!isDepth && !isShadow && !isInstancedTech)) )
+                        continue;
+                    if ( vertDeclType == VERTDECL_WATER && (!isEmissive && !isWaterMat) )
+                        continue;
+                    if ( vertDeclType == VERTDECL_PARTICLECLOUD && (!isEmissive || !isCloudMat) )
+                        continue;
+                    if ( vertDeclType >= VERTDECL_WORLD && vertDeclType <= VERTDECL_WORLD_T4N2 )
+                    {
+                        if ( !isWorldMat || vertDeclType != worldVertDecl )
+                            continue;
+                    }
+                    if ( isDepth )
+                        addItem(materialIndex, techType, passIndex, vertDeclType, rtDepth, pass, sb.loadBits[0], cDepth);
+                    else if ( isFloatZ )
+                        addItem(materialIndex, techType, passIndex, vertDeclType, R_RENDERTARGET_FLOAT_Z, pass, sb.loadBits[0], cFloatZ);
+                    else if ( isShadow )
+                        addItem(materialIndex, techType, passIndex, vertDeclType, R_RENDERTARGET_SHADOWMAP_SPOT, pass, sb.loadBits[0], cShadow);
+                    else
+                    {
+                        int &cat = isEmissive ? cEmissive
+                                 : (techType >= 10 && techType <= 16) ? cLitBase
+                                 : (techType >= 17 && techType <= 23) ? cDlight
+                                 : (techType >= 24 && techType <= 37) ? cGlight
+                                 : (techType >= 52 && techType <= 72) ? cFadeChar
+                                 : (techType >= 73 && techType <= 79) ? cInst
+                                 : isLitIntz ? cIntz : cLight;
+                        addItem(materialIndex, techType, passIndex, vertDeclType, rtMsaa, pass, sb.loadBits[0], cat);
+                    }
+                }
+            }
+        }
+    }
+
+    std::stable_sort(s_warmQueue.begin(), s_warmQueue.end(), [](const WarmItem &a, const WarmItem &b) {
+        if ( a.rtId != b.rtId )
+            return a.rtId < b.rtId;
+        return a.techType < b.techType;
+    });
+    g_bo1WarmTotal = static_cast<int>(s_warmQueue.size());
+    Com_Printf(8, "R_ShaderWarming: %d materials -> %d unique passes (lights=0x%x cnt=%u decl gen=%d pack=%d world=%d other=%d | depth=%d shadow=%d emissive=%d lit=%d dlight=%d glight=%d fadeChar=%d inst=%d intz=%d light=%d)\n",
+               rgp.materialCount, g_bo1WarmTotal, lightSlotMask, backEndData ? backEndData->shadowableLightCount : 0u,
+               cDeclGen, cDeclPack, cDeclWorld, cDeclOther,
+               cDepth, cShadow, cEmissive, cLitBase, cDlight, cGlight, cFadeChar, cInst, cIntz, cLight);
+}
+} // namespace
+
 // zombies: SP shader warming draw, the R_DrawCall callback of RB_StandardDrawCommands' warm block (SP 0x00737990).
-// One point per pass of every lit technique (TECHNIQUE_LIT .. TECHNIQUE_LIT_OMNI_GLIGHT without the shadowed spot /
-// omni ones) of every sorted material, from a zeroed 0x80-byte vertex buffer on streams 0-2, so the driver compiles
-// those shaders here instead of at the material's first sight in play.
 static void __cdecl R_ShaderWarmingCallback(const void *userData, GfxCmdBufContext context, GfxCmdBufContext prepassContext)
 {
     const GfxViewInfo *viewInfo = (const GfxViewInfo *)userData;
@@ -603,110 +869,173 @@ static void __cdecl R_ShaderWarmingCallback(const void *userData, GfxCmdBufConte
     _D3DPOOL pool = D3DPOOL_MANAGED;
     unsigned int usage = 0;
 
-    R_SetRenderTarget(context, viewInfo->sceneComposition.mainSceneMSAA);
+    if ( g_bo1WarmNext >= static_cast<int>(s_warmQueue.size()) )
+        return;
+
+    GfxRenderTargetId curRt = viewInfo->sceneComposition.mainSceneMSAA;
+    R_SetRenderTarget(context, curRt);
     // every code constant and matrix counts as set (SP writes version 1 to matrixVersions, then constVersions)
     for ( unsigned int i = 0; i < ARRAY_COUNT(context.source->matrixVersions); ++i )
         context.source->matrixVersions[i] = 1;
     for ( unsigned int i = 0; i < ARRAY_COUNT(context.source->constVersions); ++i )
         context.source->constVersions[i] = 1;
+    auto codeImg = [&](GfxRenderTargetId id) -> const GfxImage * {
+        return gfxRenderTargets[id].image ? gfxRenderTargets[id].image : rgp.blackImage;
+    };
     R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_LIGHT_ATTENUATION, rgp.blackImage);
     context.source->input.codeImageSamplerStates[TEXTURE_SRC_CODE_LIGHT_ATTENUATION] = 0x14;
-    R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_SHADOWMAP_SPOT, gfxRenderTargets[R_RENDERTARGET_SHADOWMAP_SPOT].image);
+    R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_DLIGHT_ATTENUATION, rgp.blackImage);
+    R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_SHADOWMAP_SPOT, codeImg(R_RENDERTARGET_SHADOWMAP_SPOT));
+    R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_SHADOWMAP_SUN, codeImg(R_RENDERTARGET_SHADOWMAP_SUN));
+    R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_FLOATZ, codeImg(R_RENDERTARGET_FLOAT_Z));
+    R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_RAW_FLOATZ, codeImg(R_RENDERTARGET_FLOAT_Z));
+    R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_RESOLVED_SCENE, codeImg(R_RENDERTARGET_RESOLVED_SCENE));
+    R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_RESOLVED_POST_SUN, codeImg(R_RENDERTARGET_RESOLVED_POST_SUN));
     R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_TERRAIN_SCORCH_TEXTURE_0, rgp.blackImage);
     R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_TERRAIN_SCORCH_TEXTURE_1, rgp.blackImage);
     R_SetCodeImageTexture(context.source, TEXTURE_SRC_CODE_TERRAIN_SCORCH_TEXTURE_2, rgp.blackImage);
+    for ( unsigned int ct = 0; ct < TEXTURE_SRC_CODE_COUNT; ++ct )
+    {
+        if ( !context.source->input.codeImages[ct] )
+            R_SetCodeImageTexture(context.source, static_cast<MaterialTextureSource>(ct), rgp.blackImage);
+        if ( (context.source->input.codeImageSamplerStates[ct] & SAMPLER_FILTER_MASK) == 0 )
+            context.source->input.codeImageSamplerStates[ct] = 0x14;
+    }
 
-    // SP: CreateVertexBuffer(0x80, 0, 0, D3DPOOL_MANAGED). KB: the headless client's 9Ex device has no managed pool
-    // (same substitution as r_image.cpp R_HeadlessClientPool), and a failed create skips the pass instead of crashing.
     if ( Sys_IsHeadlessClient() )
     {
         pool = D3DPOOL_DEFAULT;
         usage = D3DUSAGE_DYNAMIC;
     }
-    if ( FAILED(dx.device->CreateVertexBuffer(0x80u, usage, 0, pool, &vb, 0)) || !vb )
+    if ( FAILED(dx.device->CreateVertexBuffer(0x180u, usage, 0, pool, &vb, 0)) || !vb )
     {
         Com_PrintWarning(8, "R_ShaderWarming: CreateVertexBuffer failed, no shader warming\n");
         return;
     }
     if ( SUCCEEDED(vb->Lock(0, 0, &verts, 0)) )
     {
-        memset(verts, 0, 0x80u);
+        memset(verts, 0, 0x180u);
         vb->Unlock();
     }
 
+    const bool precompiling = BO1_Precompiling();
+    bool metalParallel = false;
+#ifdef __APPLE__
+    metalParallel = BO1Metal_Wanted() && precompiling;
+#endif
     const dvar_s *budgetDvar = Dvar_FindVar("bo1_warm_budget");
     const int budgetMs = budgetDvar && budgetDvar->type == DVAR_TYPE_STRING && budgetDvar->current.string[0]
                              ? atoi(budgetDvar->current.string) : 40;
     const int frameStart = (int)Sys_Milliseconds();
-    const int firstIndex = g_bo1WarmNext;
-    for ( int materialIndex = firstIndex; materialIndex < rgp.materialCount; ++materialIndex )
+    const int totalItems = static_cast<int>(s_warmQueue.size());
+    const int firstItem = g_bo1WarmNext;
+    int maxThisFrame = totalItems;
+    if ( metalParallel )
     {
-        if ( budgetMs > 0 && materialIndex > firstIndex && (int)Sys_Milliseconds() - frameStart >= budgetMs )
-            break; // the rest next frame
-        g_bo1WarmNext = materialIndex + 1;
-        Material *material = rgp.sortedMaterials[materialIndex];
-        for ( unsigned int techType = 10; techType <= 30; ++techType ) // TECHNIQUE_LIT .. TECHNIQUE_LIT_OMNI_SHADOW_GLIGHT
+        maxThisFrame = totalItems - firstItem;
+        s_warmMetalBase = firstItem;
+        s_warmMetalChunk = maxThisFrame;
+#ifdef __APPLE__
+        BO1Metal_BeginWarmCollect();
+#endif
+    }
+    else if ( precompiling )
+    {
+        if ( s_dxvkLastEndMs > 0 )
         {
-            // SP skips the shadowed spot / omni techniques (0x0E 0x15 0x1C 0x23 0x10 0x17 0x1E 0x25)
-            if ( techType == 14 || techType == 21 || techType == 28 || techType == 35
-                || techType == 16 || techType == 23 || techType == 30 || techType == 37 )
-                continue;
-            MaterialTechnique *technique = material->techniqueSet->techniques[techType];
-            if ( !technique )
-                continue;
-            context.state->material = material;
-            context.state->techType = techType;
-            context.state->technique = technique;
-            for ( unsigned int passIndex = 0; passIndex < technique->passCount; ++passIndex )
+            const int prevFrameMs = frameStart - s_dxvkLastEndMs;
+            if ( prevFrameMs < 350 )
+                s_dxvkBatchSize = std::min(32, s_dxvkBatchSize * 2);
+            else if ( prevFrameMs > 1200 )
+                s_dxvkBatchSize = std::max(16, s_dxvkBatchSize / 2);
+        }
+        maxThisFrame = s_dxvkBatchSize;
+    }
+
+    int drawnThisFrame = 0;
+    for ( int idx = firstItem; idx < totalItems; ++idx )
+    {
+        if ( metalParallel )
+        {
+            if ( drawnThisFrame >= maxThisFrame )
+                break;
+        }
+        else if ( precompiling )
+        {
+            if ( drawnThisFrame >= maxThisFrame )
+                break;
+        }
+        else
+        {
+            if ( drawnThisFrame > 0 && budgetMs > 0 && (int)Sys_Milliseconds() - frameStart >= budgetMs )
+                break;
+        }
+
+        const WarmItem &item = s_warmQueue[idx];
+        g_bo1WarmNext = idx + 1;
+        if ( item.rtId != curRt )
+        {
+            curRt = item.rtId;
+            R_SetRenderTargetSize(context.source, curRt);
+            R_SetRenderTarget(context, curRt);
+            R_SetViewportValues(context.source, 0, 0, gfxRenderTargets[curRt].width, gfxRenderTargets[curRt].height);
+        }
+
+        Material *material = rgp.sortedMaterials[item.materialIndex];
+        MaterialTechnique *technique = material->techniqueSet->techniques[item.techType];
+        context.state->material = material;
+        context.state->techType = item.techType;
+        context.state->technique = technique;
+        R_SetupPass(context, item.passIndex);
+        const MaterialPass *pass = context.state->pass;
+        context.state->prim.vertDeclType = (MaterialVertexDeclType)item.vertDeclType;
+        R_UpdateVertexDecl(context.state);
+        if ( pass->stableArgCount )
+            R_SetPassShaderStableArguments(
+                context,
+                pass->stableArgCount,
+                &pass->localArgs[pass->perPrimArgCount + pass->perObjArgCount]);
+        if ( pass->perObjArgCount )
+            R_SetPassShaderObjectArguments(context, pass->perObjArgCount, &pass->localArgs[pass->perPrimArgCount]);
+        if ( pass->perPrimArgCount )
+        {
+            const MaterialShaderArgument *arg = pass->localArgs;
+            unsigned int argCount = pass->perPrimArgCount;
+            while ( arg->type == 3 )
             {
-                R_SetupPass(context, passIndex);
-                const MaterialPass *pass = context.state->pass;
-                unsigned int vertDeclType;
-                for ( vertDeclType = 0; vertDeclType < 18; ++vertDeclType )
-                {
-                    if ( pass->vertexDecl->routing.decl[vertDeclType] )
-                        break;
-                }
-                if ( vertDeclType == 18 )
-                    continue;
-                context.state->prim.vertDeclType = (MaterialVertexDeclType)vertDeclType;
-                R_UpdateVertexDecl(context.state);
-                if ( pass->stableArgCount )
-                    R_SetPassShaderStableArguments(
-                        context,
-                        pass->stableArgCount,
-                        &pass->localArgs[pass->perPrimArgCount + pass->perObjArgCount]);
-                if ( pass->perObjArgCount )
-                    R_SetPassShaderObjectArguments(context, pass->perObjArgCount, &pass->localArgs[pass->perPrimArgCount]);
-                if ( pass->perPrimArgCount )
-                {
-                    // SP: the per-prim code constants (type 3) only, stopping at the first other argument
-                    const MaterialShaderArgument *arg = pass->localArgs;
-                    unsigned int argCount = pass->perPrimArgCount;
-                    while ( arg->type == 3 )
-                    {
-                        if ( Use_R_SetVertexShaderConstantFromCode_New )
-                            R_SetVertexShaderConstantFromCode_New(context, arg);
-                        else
-                            R_SetVertexShaderConstantFromCode_Old(context, arg);
-                        ++arg;
-                        if ( !--argCount )
-                            break;
-                    }
-                }
-                dx.device->SetStreamSource(0, vb, 0, 0x80u);
-                dx.device->SetStreamSource(1u, vb, 0, 0x80u);
-                dx.device->SetStreamSource(2u, vb, 0, 0x80u);
-                dx.device->DrawPrimitive(D3DPT_POINTLIST, 0, 1u);
-                ++s_shaderWarmingPasses;
+                if ( Use_R_SetVertexShaderConstantFromCode_New )
+                    R_SetVertexShaderConstantFromCode_New(context, arg);
+                else
+                    R_SetVertexShaderConstantFromCode_Old(context, arg);
+                ++arg;
+                if ( !--argCount )
+                    break;
             }
         }
+        dx.device->SetStreamSource(0, vb, 0, 0x80u);
+        dx.device->SetStreamSource(1u, vb, 0, 0x80u);
+        dx.device->SetStreamSource(2u, vb, 0, 0x80u);
+        dx.device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, 1u);
+        ++s_shaderWarmingPasses;
+        ++drawnThisFrame;
+        if ( precompiling && !metalParallel )
+            BO1_Precompile_SetShaderProgress(g_bo1WarmNext, g_bo1WarmTotal);
     }
+
+#ifdef __APPLE__
+    if ( metalParallel )
+        BO1Metal_EndWarmCollect(WarmMetalProgressCb);
+#endif
+    if ( precompiling )
+    {
+        BO1_Precompile_SetShaderProgress(g_bo1WarmNext, g_bo1WarmTotal);
+        s_dxvkLastEndMs = (int)Sys_Milliseconds();
+    }
+
     dx.device->SetStreamSource(0, 0, 0, 0);
     dx.device->SetStreamSource(1u, 0, 0, 0);
     dx.device->SetStreamSource(2u, 0, 0, 0);
     vb->Release();
-    // SP 0x007248D0 on gfxCmdBufState.prim with all streams 0, then the inlined index buffer reset
     R_ClearAllStreamSources(&gfxCmdBufState.prim);
     if ( gfxCmdBufState.prim.indexBuffer )
         R_ChangeIndices(&gfxCmdBufState.prim, 0);
@@ -720,24 +1049,43 @@ static void RB_ShaderWarming(GfxViewInfo *viewInfo, GfxCmdBuf *cmdBuf)
     int startMs = (int)Sys_Milliseconds();
 
     PROF_SCOPED("R_ShaderWarming");
-    // a new level (or a new warm) starts from the first material
-    if ( s_warmWorld != rgp.world || g_bo1WarmNext > rgp.materialCount || g_bo1WarmNext == 0 )
+    // a new level (or a new warm) starts from the first unique item
+    if ( s_warmWorld != rgp.world || g_bo1WarmNext > static_cast<int>(s_warmQueue.size()) || g_bo1WarmNext == 0 )
     {
         s_warmWorld = rgp.world;
         g_bo1WarmNext = 0;
-        g_bo1WarmTotal = rgp.materialCount;
         s_shaderWarmingPasses = 0;
         s_warmStartMs = startMs;
+        s_dxvkBatchSize = 16;
+        s_dxvkLastEndMs = 0;
+        BuildWarmQueue(viewInfo);
+        if ( BO1_Precompiling() )
+            BO1_Precompile_SetShaderProgress(0, g_bo1WarmTotal);
     }
     R_InitCmdBufSourceState(&source, &viewInfo->input, 1);
     R_SetRenderTargetSize(&source, viewInfo->sceneComposition.mainSceneMSAA);
     R_SetViewportStruct(&source, &viewInfo->cullViewInfo.sceneViewport);
     R_SetDrawLitConstants(&source, viewInfo, &viewInfo->cullViewInfo.viewParms); // SP 0x00737340
     R_DrawCall(R_ShaderWarmingCallback, viewInfo, &source, viewInfo, (GfxDrawSurfListInfo *)0, &viewInfo->cullViewInfo.viewParms, cmdBuf, 0);
-    if ( g_bo1WarmNext < rgp.materialCount )
-        return; // more next frame
+    if ( g_bo1WarmNext < static_cast<int>(s_warmQueue.size()) )
+    {
+#ifdef __APPLE__
+        if ( BO1_Precompiling() && BO1Metal_Wanted() )
+        {
+            while ( g_bo1WarmNext < static_cast<int>(s_warmQueue.size()) )
+                R_DrawCall(R_ShaderWarmingCallback, viewInfo, &source, viewInfo, (GfxDrawSurfListInfo *)0, &viewInfo->cullViewInfo.viewParms, cmdBuf, 0);
+        }
+        else
+#endif
+            return; // more next frame
+    }
     rgp.needMaterialPreload = 0;
-    Com_Printf(8, "R_ShaderWarming: %d materials, %d passes drawn in %d ms\n", rgp.materialCount, s_shaderWarmingPasses, (int)Sys_Milliseconds() - s_warmStartMs);
+#ifdef __APPLE__
+    if ( BO1Metal_Wanted() )
+        BO1Metal_FlushPipelineCache();
+#endif
+    Com_Printf(8, "R_ShaderWarming: %d materials (%d unique passes), %d drawn in %d ms\n",
+               rgp.materialCount, g_bo1WarmTotal, s_shaderWarmingPasses, (int)Sys_Milliseconds() - s_warmStartMs);
     g_bo1WarmNext = 0;
 }
 
@@ -780,6 +1128,22 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
   oldSceneViewport = viewInfo->sceneViewport;
   // BOZportable splitscreen: with several views in one frame each clears only its own part of the shared targets
   const GfxViewport *splitViewport = data->viewInfoCount > 1 ? &viewInfo->sceneViewport : nullptr;
+  if ( BO1_Precompiling() && r_shaderWarming && rgp.needMaterialPreload )
+  {
+    R_InitLocalCmdBufState(&gfxCmdBufState);
+    R_SetRenderTargetSize(&gfxCmdBufSourceState, viewInfo->sceneComposition.mainSceneMSAA);
+    R_SetRenderTarget(gfxCmdBufContext, viewInfo->sceneComposition.mainSceneMSAA);
+    if ( !R_GetClearColor(clearColor) )
+      memset(clearColor, 0, sizeof(clearColor));
+    R_ClearScreen(gfxCmdBufState.prim.device, 7u, clearColor, 1.0, 0, splitViewport);
+    R_InitContext(data, &cmdBuf);
+    RB_ShaderWarming(viewInfo, &cmdBuf);
+    if ( !isMissileCam )
+      RB_EndSceneRendering(gfxCmdBufContext, &viewInfo->input, viewInfo);
+    if ( !isRenderingFullScreen && !isMissileCam )
+      viewInfo->cullViewInfo.sceneViewport = oldSceneViewport;
+    return;
+  }
   if ( dynamicShadowType == SHADOW_MAP )
   {
     if ( Com_BitCheckAssert(data->shadowableLightHasShadowMap, rgp.world->sunPrimaryLightIndex, 32) )

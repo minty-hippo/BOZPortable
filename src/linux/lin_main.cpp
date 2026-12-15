@@ -199,7 +199,8 @@ int main(int argc, char** argv) {
         if (access(mvk.c_str(), R_OK) == 0)
             setenv("SDL_VULKAN_LIBRARY", mvk.c_str(), 0);
     }
-    setenv("MVK_CONFIG_LOG_LEVEL", "2", 0); // MoltenVK: errors and warnings to stderr
+    setenv("MVK_CONFIG_LOG_LEVEL", "1", 0); // MoltenVK: errors only (warnings slow down shader warming)
+    setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 0);
     // pipeline caches next to the game: the second run of a map does not compile its shaders again
     {
         std::string dir = argv[0];

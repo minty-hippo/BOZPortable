@@ -251,7 +251,7 @@ std::string FloatLit(uint32_t bits)
 class Translator
 {
   public:
-    Translator(Program &p, ShaderInfo &info) : m_p(p), m_info(info) {}
+    Translator(Program &p, ShaderInfo &info, int unitId = -1) : m_p(p), m_info(info), m_unitId(unitId) {}
 
     // analysis shared by both stages
     void Analyze()
@@ -398,11 +398,18 @@ class Translator
         }
     }
 
+    std::string Suffix() const { return m_unitId >= 0 ? Fmt("_%d", m_unitId) : std::string(); }
+    std::string FnName() const { return m_unitId >= 0 ? Fmt("fn_%d", m_unitId) : std::string("main0"); }
+
     bool EmitVertex(const VertexVariant &v, std::string &out)
     {
-        std::string s = Header();
+        const std::string sfx = Suffix();
+        const std::string vin = "VIn" + sfx;
+        const std::string vout = "VOut" + sfx;
+        const std::string fn = FnName();
+        std::string s = m_unitId >= 0 ? std::string() : Header();
         // inputs: one attribute per declared input register, typed for its vertex format
-        s += "struct VIn {\n";
+        s += "struct " + vin + " {\n";
         for (size_t k = 0; k < m_info.inputs.size(); ++k)
         {
             const int t = k < v.inputTypes.size() ? v.inputTypes[k] : -1;
@@ -414,7 +421,7 @@ class Translator
         bool anyInput = false;
         for (size_t k = 0; k < m_info.inputs.size(); ++k)
             anyInput |= k < v.inputTypes.size() && v.inputTypes[k] >= 0;
-        s += "struct VOut {\n    float4 pos [[position]];\n";
+        s += "struct " + vout + " {\n    float4 pos [[position]];\n";
         for (const Semantic &sem : m_info.varyings)
             s += Fmt("    float4 %s [[user(%s)]];\n", SemName(sem).c_str(), SemName(sem).c_str());
         if (m_info.writesPointSize)
@@ -422,7 +429,8 @@ class Translator
         s += "};\n";
         if (m_usesRelConst)
             s += RelConstFn();
-        s += anyInput ? "vertex VOut main0(VIn in [[stage_in]], " : "vertex VOut main0(";
+        s += anyInput ? Fmt("vertex %s %s(%s in [[stage_in]], ", vout.c_str(), fn.c_str(), vin.c_str())
+                      : Fmt("vertex %s %s(", vout.c_str(), fn.c_str());
         s += ConstParams();
         s += SamplerParams(true);
         s += ")\n{\n";
@@ -457,7 +465,7 @@ class Translator
         if (!Body(s))
             return false;
         // outputs
-        s += "    VOut out;\n";
+        s += "    " + vout + " out;\n";
         if (m_p.major >= 3)
         {
             std::string pos = "float4(0.0, 0.0, 0.0, 1.0)";
@@ -503,18 +511,22 @@ class Translator
                     return true;
             return false;
         };
-        std::string s = Header();
+        const std::string sfx = Suffix();
+        const std::string pin = "PIn" + sfx;
+        const std::string pout = "POut" + sfx;
+        const std::string fn = FnName();
+        std::string s = m_unitId >= 0 ? std::string() : Header();
         int pinCount = m_usesVPos ? 1 : 0;
         for (const Semantic &sem : m_info.varyings)
             pinCount += provided(sem) ? 1 : 0;
-        s += "struct PIn {\n";
+        s += "struct " + pin + " {\n";
         if (m_usesVPos)
             s += "    float4 fragPos [[position]];\n";
         for (const Semantic &sem : m_info.varyings)
             if (provided(sem))
                 s += Fmt("    float4 %s [[user(%s)]];\n", SemName(sem).c_str(), SemName(sem).c_str());
         s += "};\n";
-        s += "struct POut {\n";
+        s += "struct " + pout + " {\n";
         for (int k = 0; k < 4; ++k)
             if (m_info.colorOutputs & (1u << k))
                 s += Fmt("    float4 c%d [[color(%d)]];\n", k, k);
@@ -525,7 +537,8 @@ class Translator
         s += "};\n";
         if (m_usesRelConst)
             s += RelConstFn();
-        s += pinCount ? "fragment POut main0(PIn in [[stage_in]], " : "fragment POut main0(";
+        s += pinCount ? Fmt("fragment %s %s(%s in [[stage_in]], ", pout.c_str(), fn.c_str(), pin.c_str())
+                      : Fmt("fragment %s %s(", pout.c_str(), fn.c_str());
         s += ConstParams();
         if (m_usesVFace)
             s += ", bool frontFacing [[front_facing]]";
@@ -565,7 +578,7 @@ class Translator
         if (v.srgbWrite)
             for (int k = 0; k < 4; ++k)
                 s += Fmt("    oC%d.xyz = d3dSrgb(oC%d.xyz);\n", k, k);
-        s += "    POut out;\n";
+        s += "    " + pout + " out;\n";
         for (int k = 0; k < 4; ++k)
             if (m_info.colorOutputs & (1u << k))
                 s += Fmt("    out.c%d = oC%d;\n", k, k);
@@ -610,7 +623,7 @@ class Translator
         }
     }
 
-    std::string Header() const
+    static std::string Header()
     {
         return "#include <metal_stdlib>\n"
                "using namespace metal;\n"
@@ -668,8 +681,9 @@ class Translator
     {
         if (m_defF.empty())
             return {};
-        std::string s = Fmt("static inline float4 d3dConstF(%s, int i)\n{\n    switch (i)\n    {\n",
-                            m_info.maxConstF >= 0 ? "constant float4 *cf" : "int");
+        const std::string fn = "d3dConstF" + Suffix();
+        std::string s = Fmt("static inline float4 %s(%s, int i)\n{\n    switch (i)\n    {\n",
+                            fn.c_str(), m_info.maxConstF >= 0 ? "constant float4 *cf" : "int");
         for (auto &kv : m_defF)
             s += Fmt("    case %d: return float4(%s, %s, %s, %s);\n", kv.first, FloatLit(kv.second.imm[0]).c_str(),
                      FloatLit(kv.second.imm[1]).c_str(), FloatLit(kv.second.imm[2]).c_str(),
@@ -762,8 +776,8 @@ class Translator
             {
                 const int cap = m_p.pixel ? 223 : 255;
                 if (!m_defF.empty())
-                    return Fmt("d3dConstF(%s, clamp(%d%s, 0, %d))", m_info.maxConstF >= 0 ? "cf" : "0", idx,
-                               RelIndex(p).c_str(), cap);
+                    return Fmt("d3dConstF%s(%s, clamp(%d%s, 0, %d))", Suffix().c_str(),
+                               m_info.maxConstF >= 0 ? "cf" : "0", idx, RelIndex(p).c_str(), cap);
                 return Fmt("cf[clamp(%d%s, 0, %d)]", idx, RelIndex(p).c_str(), cap);
             }
             return Fmt("cf[%d]", idx);
@@ -1105,6 +1119,7 @@ class Translator
 
     Program &m_p;
     ShaderInfo &m_info;
+    int m_unitId = -1;
     std::vector<Dcl> m_dclOut, m_dclIn, m_dclTex;
     std::map<int, Instr> m_defF, m_defI, m_defB;
     std::map<int, std::pair<size_t, size_t>> m_labels;
@@ -1113,8 +1128,15 @@ class Translator
     bool m_usesA0 = false, m_usesAL = false, m_usesP0 = false, m_usesVPos = false, m_usesVFace = false,
          m_usesRelConst = false;
     uint32_t m_depthSamplers = 0, m_compareSamplers = 0;
+public:
+    static std::string CommonHeader() { return Header(); }
 };
 } // namespace
+
+std::string MslPreamble()
+{
+    return Translator::CommonHeader();
+}
 
 ShaderInfo AnalyzeShader(const uint32_t *code, size_t words)
 {
@@ -1131,7 +1153,8 @@ ShaderInfo AnalyzeShader(const uint32_t *code, size_t words)
     return info;
 }
 
-bool TranslateVertexShader(const uint32_t *code, size_t words, const VertexVariant &v, std::string &msl, ShaderInfo &info)
+bool TranslateVertexShader(const uint32_t *code, size_t words, const VertexVariant &v, std::string &msl,
+                           ShaderInfo &info, int unitId)
 {
     info = ShaderInfo();
     Program prog;
@@ -1140,7 +1163,7 @@ bool TranslateVertexShader(const uint32_t *code, size_t words, const VertexVaria
         info.error = prog.pixel ? "not a vertex shader" : prog.error;
         return false;
     }
-    Translator t(prog, info);
+    Translator t(prog, info, unitId);
     t.Analyze();
     if (!t.EmitVertex(v, msl))
     {
@@ -1151,7 +1174,8 @@ bool TranslateVertexShader(const uint32_t *code, size_t words, const VertexVaria
     return true;
 }
 
-bool TranslatePixelShader(const uint32_t *code, size_t words, const PixelVariant &v, std::string &msl, ShaderInfo &info)
+bool TranslatePixelShader(const uint32_t *code, size_t words, const PixelVariant &v, std::string &msl,
+                          ShaderInfo &info, int unitId)
 {
     info = ShaderInfo();
     Program prog;
@@ -1160,7 +1184,7 @@ bool TranslatePixelShader(const uint32_t *code, size_t words, const PixelVariant
         info.error = !prog.pixel ? "not a pixel shader" : prog.error;
         return false;
     }
-    Translator t(prog, info);
+    Translator t(prog, info, unitId);
     t.Analyze();
     if (!t.EmitPixel(v, msl))
     {

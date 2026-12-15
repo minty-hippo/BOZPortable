@@ -64,11 +64,15 @@ struct PixelVariant
     bool alphaTest = false;          // D3DRS_ALPHATESTENABLE && D3DRS_ALPHAFUNC != D3DCMP_ALWAYS
 };
 
-// translates to an MSL source with entry point "main0". Returns false (and info.error) when it can't.
+// common preamble prepended once when batching multiple translated functions (unitId >= 0) into one MTLLibrary
+std::string MslPreamble();
+
+// translates to an MSL source with entry point "main0" (when unitId < 0) or preamble-free "fn_<unitId>" (when >= 0).
+// Returns false (and info.error) when it can't.
 bool TranslateVertexShader(const uint32_t *code, size_t words, const VertexVariant &v, std::string &msl,
-                           ShaderInfo &info);
+                           ShaderInfo &info, int unitId = -1);
 bool TranslatePixelShader(const uint32_t *code, size_t words, const PixelVariant &v, std::string &msl,
-                          ShaderInfo &info);
+                          ShaderInfo &info, int unitId = -1);
 
 // buffer slots shared with the draw code
 enum : int

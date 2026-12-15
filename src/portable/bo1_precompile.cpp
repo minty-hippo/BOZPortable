@@ -13,11 +13,25 @@
 #include <win32/win_shared.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <metal/mtl_d3d9.h>
+#endif
+
+namespace
+{
+std::mutex s_progMx;
+int s_lastProgWrite = 0;
+int s_warmDone = 0;
+int s_warmTotal = 0;
+} // namespace
 
 bool BO1_Precompiling()
 {
@@ -27,16 +41,38 @@ bool BO1_Precompiling()
     return path && path->type == DVAR_TYPE_STRING && path->current.string && path->current.string[0];
 }
 
-static void BO1_Precompile_Write(const char *stage, float fraction)
+static void BO1_Precompile_Write(const char *stage, float fraction, int done, int total)
 {
     const dvar_s *path = Dvar_FindVar("bo1_precompile");
     if ( !path || !path->current.string || !path->current.string[0] )
         return;
-    FILE *f = fopen(path->current.string, "w");
+    std::lock_guard<std::mutex> lk(s_progMx);
+    const std::string dst = static_cast<const char *>(path->current.string);
+    const std::string tmp = dst + ".tmp";
+    FILE *f = fopen(tmp.c_str(), "w");
     if ( !f )
         return;
-    fprintf(f, "%s %.3f\n", stage, fraction);
+    fprintf(f, "%s %.4f %d %d\n", stage, fraction, done, total);
     fclose(f);
+#ifdef _WIN32
+    MoveFileExA(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+#else
+    rename(tmp.c_str(), dst.c_str());
+#endif
+}
+
+void BO1_Precompile_SetShaderProgress(int done, int total)
+{
+    if ( !BO1_Precompiling() )
+        return;
+    s_warmDone = done;
+    s_warmTotal = total;
+    const int now = static_cast<int>(Sys_Milliseconds());
+    if ( done > 0 && done < total && now - s_lastProgWrite < 120 )
+        return;
+    s_lastProgWrite = now;
+    const float frac = total > 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.0f;
+    BO1_Precompile_Write("warming", frac, done, total);
 }
 
 // once a frame (SCR_DrawScreenField)
@@ -52,6 +88,8 @@ void BO1_Precompile_Frame()
     const bool active = CL_GetLocalClientConnectionState(0) == CA_ACTIVE && rgp.world;
     const char *stage = "loading";
     float fraction = static_cast<float>(DB_GetLoadedFraction());
+    int done = 0;
+    int total = 0;
     if ( active )
     {
         if ( !s_activeSince )
@@ -62,16 +100,24 @@ void BO1_Precompile_Frame()
             s_doneFrames = 0;
             stage = "warming";
             extern int g_bo1WarmNext, g_bo1WarmTotal; // rb_draw3d.cpp: the warm runs over many frames
-            fraction = g_bo1WarmTotal > 0 ? 0.9f * static_cast<float>(g_bo1WarmNext) / static_cast<float>(g_bo1WarmTotal) : 0.5f;
+            done = s_warmDone > g_bo1WarmNext ? s_warmDone : g_bo1WarmNext;
+            total = s_warmTotal > g_bo1WarmTotal ? s_warmTotal : g_bo1WarmTotal;
+            fraction = total > 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.0f;
         }
         else if ( s_sawWarm || now - s_activeSince > 5000 )
         {
             // the warm pass ran (or the level never asked for one): a few more frames, then quit
             stage = "warming";
-            fraction = 0.9f;
+            done = s_warmTotal;
+            total = s_warmTotal;
+            fraction = 1.0f;
             if ( ++s_doneFrames >= 30 )
             {
-                BO1_Precompile_Write("done", 1.0f);
+#ifdef __APPLE__
+                if ( BO1Metal_Wanted() )
+                    BO1Metal_FlushPipelineCache();
+#endif
+                BO1_Precompile_Write("done", 1.0f, total, total);
                 Com_Printf(16, "precompile: shaders for this level are compiled, quitting\n");
                 fflush(nullptr);
 #ifdef _WIN32
@@ -82,9 +128,9 @@ void BO1_Precompile_Frame()
             }
         }
     }
-    if ( now - s_lastWrite >= 250 )
+    if ( now - s_lastWrite >= 200 )
     {
         s_lastWrite = now;
-        BO1_Precompile_Write(stage, fraction);
+        BO1_Precompile_Write(stage, fraction, done, total);
     }
 }
