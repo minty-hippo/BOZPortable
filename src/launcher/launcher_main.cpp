@@ -203,6 +203,7 @@ bool g_childRunning;
 // hides once the game's loading screen is drawn; it comes back as soon as the game hides its window at the end
 enum class ChildPhase { Starting, Playing, Leaving };
 ChildPhase g_childPhase = ChildPhase::Playing;
+Uint64 g_selfTestQuitAt;
 Uint64 g_childStarted;
 
 // dropdown / keyboard popups
@@ -615,6 +616,8 @@ bool StartGame(const std::vector<std::string> &matchArgs)
         args.insert(args.begin(), { "+set", "bo1_renderer", "metal" });
 #endif
     args.insert(args.end(), matchArgs.begin(), matchArgs.end());
+    if (const char *seq = getenv("BO1_LAUNCHER_TESTSEQ")) // self-test: a scripted match (e.g. "40000 disconnect")
+        args.insert(args.end() - (matchArgs.empty() ? 0 : 2), { "+set", "bo1_testseq", seq });
     std::string line;
     for (const std::string &a : args)
         line += (line.empty() ? "" : " ") + QuoteArg(a);
@@ -3406,8 +3409,17 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         {
             OnGameExited(code);
             if (g_selfTest)
-                g_running = false;
+            {
+                // BO1_LAUNCHER_STAYMS: stay up a while after the game (to check the launcher came back to the front)
+                const char *stay = getenv("BO1_LAUNCHER_STAYMS");
+                if (stay && atoi(stay) > 0)
+                    g_selfTestQuitAt = SDL_GetTicks() + (Uint64)atoi(stay);
+                else
+                    g_running = false;
+            }
         }
+        if (g_selfTestQuitAt && SDL_GetTicks() >= g_selfTestQuitAt)
+            g_running = false;
         if (g_childRunning)
         {
             g_act = Actions{};
