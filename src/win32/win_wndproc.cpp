@@ -567,9 +567,11 @@ bool __cdecl IsNumLockAffectedVK(unsigned int wParam)
 }
 
 
-// the launcher child closing after its match: no frames of the front end in between
+// the launcher child closing after its match: no frames of the front end in between. Asynchronous: ShowWindow sends
+// the hide (and its focus messages) to the thread that owns the window and waits; called from the main thread while
+// that thread waited on the main thread, the game froze on its quit (BO1_HANG: main in win32u, render thread waiting)
 void BO1_HideGameWindow()
 {
     if (g_wv.hWnd)
-        ShowWindow(g_wv.hWnd, SW_HIDE);
+        ShowWindowAsync(g_wv.hWnd, SW_HIDE);
 }
