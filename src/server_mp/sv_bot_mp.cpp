@@ -1,4 +1,5 @@
 #include <portable/bo1_diag.h>
+#include <algorithm>
 #include <server/sv_game.h>
 #include <game_mp/g_misc_mp.h>
 #include "sv_bot_mp.h"
@@ -1712,6 +1713,7 @@ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
                     // no zombie close and no target: safe to stop for barricades, shops and power-ups
                     bool safe = (botInfo->threat.enemy == 0) && !Bot_IsInLastStand(bot);
                     bool zombieVeryClose = false;
+                    float nearestZombie = 1e9f;
                     for ( int e = 0; e < level.num_entities; ++e )
                     {
                         const gentity_s *zEnt = &level.gentities[e];
@@ -1720,7 +1722,9 @@ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
                         if ( zEnt->sentient && zEnt->sentient->eTeam == TEAM_ALLIES )
                             continue;
                         const float zd = Vec3DistanceSq(bot->gentity->r.currentOrigin, zEnt->r.currentOrigin);
-                        if ( zd < 350.0f * 350.0f )
+                        nearestZombie = std::min(nearestZombie, zd);
+                        // (350 kept them from ever shopping: the zombies at the windows are always that near)
+                        if ( zd < 230.0f * 230.0f )
                             safe = false;
                         if ( zd < 160.0f * 160.0f )
                             zombieVeryClose = true;
@@ -1753,6 +1757,16 @@ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
                     }
                     if ( !busy )
                         busy = Bot_Shop(bot, botInfo, bClient, clientNum, safe && !s_doorVote.active);
+                    if ( clientNum < 64 && BO1_DvarOn("bo1_botdiag") )
+                    {
+                        static int s_shopLog[64];
+                        if ( svs.time - s_shopLog[clientNum] > 3000 || svs.time < s_shopLog[clientNum] )
+                        {
+                            s_shopLog[clientNum] = svs.time;
+                            Com_Printf(14, "[bot_diag] %s follow: anchor %.0f safe %d zombie %.0f busy %d order %d\n", bot->name,
+                                       sqrtf(anchorDistSq), (int)safe, sqrtf(nearestZombie), (int)busy, s_order.type);
+                        }
+                    }
                     if ( s_doorVote.active && s_doorVote.approved && s_doorVote.botClientNum == (int)clientNum )
                     {
                         SV_BotSetScriptGoal(bot, s_doorVote.doorCenter, 48.0f);
