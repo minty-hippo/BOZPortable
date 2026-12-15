@@ -400,6 +400,8 @@ int __cdecl R_AllocTextureOverride(
                 const GfxImage *img1,
                 GfxImage *img2,
                 int prevOverride);
+// mod: an override that draws the models in modelIndexMask untextured (colour maps white, normal maps flat)
+int __cdecl R_AllocGhostTextureOverride(unsigned __int16 modelIndexMask, int prevOverride);
 int __cdecl R_AllocTextureOverride(
                 const Material *material,
                 unsigned __int16 modelIndexMask,

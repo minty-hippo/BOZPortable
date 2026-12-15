@@ -1130,6 +1130,29 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
     { "maps/_zombiemode_perks.gsc", "perk limit",
       "if ( player.num_perks >= 4 ) { //player iprintln( \"Too many perks already to buy Perk: \" + perk );",
       "if(player.num_perks>=bo1_perklimit()){", true },
+    // 8 players (sv_maxclients 5-8): players 5-8 reuse the four characters (entity_num 0-3 picks the model, the arms,
+    // the voice and the score colour), spawn between the map's four start points, and the co-op difficulty tables
+    // (four columns) use the four-player column
+    { "maps/_loadout.gsc", "8p character",
+      "entity_num = self GetEntityNumber();",
+      "entity_num=self GetEntityNumber()%4;", true },
+    { "maps/_zombiemode_load.gsc", "8p viewmodel",
+      "self.entity_num = self GetEntityNumber();",
+      "self.entity_num=self GetEntityNumber()%4;", true },
+    { "maps/_zombiemode.gsc", "8p entity_num",
+      "player.entity_num = player GetEntityNumber();",
+      "player.entity_num=player GetEntityNumber()%4;", true },
+    { "maps/_zombiemode.gsc", "8p spawn placement",
+      "//chrisp - adding support for overriding the default spawning method players = get_players(); "
+      "for( i = 0; i < players.size; i++ ) { players[i] setorigin( structs[i].origin ); "
+      "players[i] setplayerangles( structs[i].angles ); players[i].spectator_respawn = structs[i];",
+      "players=get_players();for(i=0;i<players.size;i++){n=structs.size;s=structs[i%n];o=s.origin;"
+      "if(i>=n)o=(o+structs[(i+1)%n].origin)*0.5;players[i] setorigin(o);players[i] setplayerangles(s.angles);"
+      "players[i].spectator_respawn=s;", true },
+    { "maps/_gameskill.gsc", "8p coop scaling",
+      "if (numplayers <= 0) { numplayers = 1; } "
+      "// value = ( level.difficultySettings[ msg ][ GetDvar( #\"currentDifficulty\" ) ][numplayers - 1]);",
+      "if(numplayers<=0)numplayers=1;if(numplayers>4)numplayers=4;", true },
 };
 
 static bool Scr_ModIsSpace(char c)

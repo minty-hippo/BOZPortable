@@ -231,6 +231,9 @@ void __cdecl SV_AddOperatorCommands()
         // host option: how many perks a player can hold (retail 4; 0 = no limit). Read by the perk machines' purchase
         // check (bo1_perklimit(), the rewritten check in maps/_zombiemode_perks.gsc, cscr_parser.cpp)
         _Dvar_RegisterInt("bo1_perklimit", 4, 0, 32, 0, "Host: perks a player can hold (retail 4; 0 = no limit)");
+        // 8 players: players 5-8 drawn untextured white with glowing eyes, their lines reversed and pitched down
+        // (cg_players_mp.cpp CG_IsZombiesGhostPlayer, lin_audio.cpp SD_StartAlias)
+        _Dvar_RegisterBool("bo1_8p_ghosts", 1, 1u, "Zombies players 5-8: ghost look and voice");
         Cmd_AddServerCommandInternal("heartbeat", SV_Heartbeat_f, &SV_Heartbeat_f_VAR_SERVER);
         Cmd_AddCommandInternal("onlykick", Cbuf_AddServerText_f, &SV_Drop_f_VAR);
         Cmd_AddServerCommandInternal("onlykick", SV_Drop_f, &SV_Drop_f_VAR_SERVER);

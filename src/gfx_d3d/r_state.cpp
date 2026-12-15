@@ -2348,6 +2348,34 @@ void __cdecl R_TextureOverride(
             && ((unsigned __int16)(1 << modelIndex) & data->textureOverrides[textureOverride].dobjModelMask) != 0
             && data->textureOverrides[textureOverride].img2 )
         {
+            if ( !data->textureOverrides[textureOverride].img1 )
+            {
+                // ghost: every colour map of the material drawn white, every normal map flat
+                for ( int t = 0; material && t < material->textureCount; ++t )
+                {
+                    const MaterialTextureDef *td = &material->textureTable[t];
+                    const int sem = td->semantic;
+                    if ( sem == 11 || !td->u.image )
+                        continue;
+                    const GfxImage *to = 0;
+                    if ( sem == 2 || (sem >= 0xC && sem <= 0x19) || sem == 0x1C )
+                        to = data->textureOverrides[textureOverride].img2;
+                    else if ( sem == 5 )
+                        to = rgp.identityNormalMapImage;
+                    if ( !to )
+                        continue;
+                    for ( i = 0; i < 16; ++i )
+                    {
+                        if ( context.state->samplerTexture[i] == &td->u.image->texture )
+                        {
+                            context.state->samplerTexture[i] = &to->texture;
+                            R_HW_SetSamplerTexture(context.state->prim.device, i, &to->texture);
+                        }
+                    }
+                }
+                textureOverride = data->textureOverrides[textureOverride].prev;
+                continue;
+            }
             for ( i = 0; i < 16; ++i )
             {
                 if ( context.state->samplerTexture[i] == &data->textureOverrides[textureOverride].img1->texture )

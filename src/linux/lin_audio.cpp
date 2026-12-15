@@ -206,6 +206,7 @@ struct LinVoiceState {
     uint32_t frameCount = 0;
     double playPos = 0.0;
     float pitch = 1.0f;
+    float pitchScale = 1.0f; // mod: on top of the engine's pitch (8-player ghost voices)
     float gain[2][2] = { { 1.0f, 0.0f }, { 0.0f, 1.0f } }; // [outCh][inCh]
     long long samplesPlayed = 0;
     std::vector<float> pcm;
@@ -526,7 +527,7 @@ static void SD_MixFrame(float* outInterleaved, int frameCount, int channels) {
             continue;
         }
 
-        const double step = (static_cast<double>(v.sampleRate) * static_cast<double>(v.pitch)) /
+        const double step = (static_cast<double>(v.sampleRate) * static_cast<double>(v.pitch) * v.pitchScale) /
                             static_cast<double>(g_sampleRate);
         const int srcCh = v.channels;
         const uint32_t maxFrame = v.frameCount;
@@ -860,9 +861,25 @@ int SD_StartAlias(SndStartAliasInfo* startAliasInfo, unsigned int voice) {
     }
 
     const bool isLooping = (startAliasInfo->alias->flags & 1) != 0;
+
+    // mod (8 players): Zombies players 5-8 (entities 4-7) speak the four characters' lines reversed and pitched down
+    float pitchScale = 1.0f;
+    {
+        const char* aliasName = startAliasInfo->alias->name;
+        const unsigned int ent = startAliasInfo->sndEnt.field.entIndex;
+        const char* ghosts = Dvar_GetString("bo1_8p_ghosts");
+        if (!isLooping && aliasName && !std::strncmp(aliasName, "vox_plr_", 8) && ent >= 4 && ent <= 7
+            && !std::strcmp(Dvar_GetString("zombiemode"), "1") && !(ghosts && ghosts[0] == '0') && ch > 0) {
+            for (uint32_t a = 0, b = frames ? frames - 1 : 0; a < b; ++a, --b)
+                for (int c = 0; c < ch; ++c)
+                    std::swap(decoded[static_cast<size_t>(a) * ch + c], decoded[static_cast<size_t>(b) * ch + c]);
+            pitchScale = 0.8f;
+        }
+    }
     const unsigned int total_msec = isLooping
         ? 0u
-        : (startAliasInfo->startDelay + static_cast<unsigned int>(static_cast<double>(frames) * 1000.0 / static_cast<double>(rate)));
+        : (startAliasInfo->startDelay
+           + static_cast<unsigned int>(static_cast<double>(frames) * 1000.0 / (static_cast<double>(rate) * pitchScale)));
 
     {
         std::lock_guard<std::mutex> lock(g_voicesMutex);
@@ -876,6 +893,7 @@ int SD_StartAlias(SndStartAliasInfo* startAliasInfo, unsigned int voice) {
         v.frameCount = frames;
         v.playPos = 0.0;
         v.pitch = 1.0f;
+        v.pitchScale = pitchScale;
         v.gain[0][0] = 1.0f;
         v.gain[0][1] = 0.0f;
         v.gain[1][0] = (ch == 1) ? 1.0f : 0.0f;

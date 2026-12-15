@@ -117,6 +117,26 @@ int __cdecl R_AllocTextureOverride(
     return R_AllocTextureOverride(0, modelIndexMask, img1, img2, prevOverride);
 }
 
+int __cdecl R_AllocGhostTextureOverride(unsigned __int16 modelIndexMask, int prevOverride)
+{
+    if ( !rgp.whiteImage || !modelIndexMask )
+        return prevOverride;
+    const __int16 texOver = _InterlockedExchangeAdd(&frontEndDataOut->textureOverrideCount, 1u);
+    if ( (unsigned int)texOver >= 0x100 )
+    {
+        frontEndDataOut->textureOverrideCount = 256;
+        R_WarnOncePerFrame(R_WARN_TEXTURE_OVERRIDES, 256);
+        return prevOverride;
+    }
+    // img1 null marks the ghost entry (R_TextureOverride)
+    frontEndDataOut->textureOverrides[texOver].material = 0;
+    frontEndDataOut->textureOverrides[texOver].img1 = 0;
+    frontEndDataOut->textureOverrides[texOver].img2 = rgp.whiteImage;
+    frontEndDataOut->textureOverrides[texOver].dobjModelMask = modelIndexMask;
+    frontEndDataOut->textureOverrides[texOver].prev = prevOverride;
+    return texOver;
+}
+
 int __cdecl R_AllocTextureOverride(
                 const Material *material,
                 unsigned __int16 modelIndexMask,

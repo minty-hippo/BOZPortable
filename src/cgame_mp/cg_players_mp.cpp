@@ -597,6 +597,85 @@ LABEL_11:
     }
 }
 
+#define BO1_GHOST_MAXCL 32
+// mod (8 players): Zombies players 5-8 (client 4-7) reuse the four characters, drawn untextured white with the
+// zombies' glowing eyes (dvar bo1_8p_ghosts, default on)
+static unsigned int s_ghostEyes[MAX_LOCAL_CLIENTS][BO1_GHOST_MAXCL][2];
+static const DObj *s_ghostEyesObj[MAX_LOCAL_CLIENTS][BO1_GHOST_MAXCL];
+
+static bool CG_IsZombiesGhostPlayer(int clientNum)
+{
+    if ( clientNum < 4 || clientNum >= BO1_GHOST_MAXCL )
+        return false;
+    static const dvar_s *zm;
+    if ( !zm )
+        zm = Dvar_FindVar("zombiemode");
+    if ( !zm || !Dvar_GetBool("zombiemode") )
+        return false;
+    const dvar_s *on = Dvar_FindVar("bo1_8p_ghosts");
+    return !on || Dvar_GetBool("bo1_8p_ghosts");
+}
+
+static void CG_KillGhostEyes(int localClientNum, int clientNum)
+{
+    for ( unsigned int &h : s_ghostEyes[localClientNum][clientNum] )
+    {
+        if ( h )
+            FX_ThroughWithEffect(localClientNum, h, 1);
+        h = 0;
+    }
+    s_ghostEyesObj[localClientNum][clientNum] = 0;
+}
+
+// the character models of the player's DObj (names starting "c_": body, head, gear), not the weapons
+static int CG_GhostModelMask(const DObj *obj)
+{
+    int mask = 0;
+    const int n = DObjGetNumModels(obj);
+    for ( int i = 0; i < n && i < 16; ++i )
+    {
+        const XModel *m = DObjGetModel(obj, i);
+        const char *name = m ? XModelGetName(m) : 0;
+        if ( name && (name[0] == 'c' || name[0] == 'C') && name[1] == '_' )
+            mask |= 1 << i;
+    }
+    return mask;
+}
+
+static void CG_UpdateGhostEyes(int localClientNum, centity_s *cent, const DObj *obj, bool show)
+{
+    const int num = cent->nextState.number;
+    if ( num < 0 || num >= BO1_GHOST_MAXCL )
+        return;
+    if ( !show )
+    {
+        if ( s_ghostEyesObj[localClientNum][num] )
+            CG_KillGhostEyes(localClientNum, num);
+        return;
+    }
+    static const FxEffectDef *eyeFx;
+    if ( !eyeFx )
+        eyeFx = FX_Register("misc/fx_zombie_eye_single");
+    if ( !eyeFx )
+        return;
+    if ( s_ghostEyesObj[localClientNum][num] != obj )
+        CG_KillGhostEyes(localClientNum, num);
+    s_ghostEyesObj[localClientNum][num] = obj;
+    static const char *const tags[2] = { "j_eyeball_le", "j_eyeball_ri" };
+    for ( int e = 0; e < 2; ++e )
+    {
+        unsigned int &h = s_ghostEyes[localClientNum][num][e];
+        if ( h && !FX_IsEffectDone(localClientNum, h) )
+            continue;
+        unsigned char boneIndex = 254;
+        const unsigned int tag = SL_FindString(tags[e], SCRIPTINSTANCE_SERVER);
+        if ( tag && DObjGetBoneIndex(obj, tag, &boneIndex, -1) )
+            h = FX_PlayBoltedEffect(localClientNum, eyeFx, 0, num, boneIndex);
+        else
+            h = 0;
+    }
+}
+
 int delta = 5;
 void __cdecl CG_Player(int localClientNum, centity_s *cent)
 {
@@ -845,6 +924,15 @@ void __cdecl CG_Player(int localClientNum, centity_s *cent)
                                                                              0,
                                                                              0,
                                                                              textureOverrideIndex);
+                        }
+                        if ( CG_IsZombiesGhostPlayer(cent->nextState.number) )
+                        {
+                            textureOverrideIndex = R_AllocGhostTextureOverride(CG_GhostModelMask(obj), textureOverrideIndex);
+                            CG_UpdateGhostEyes(localClientNum, cent, obj, true);
+                        }
+                        else
+                        {
+                            CG_UpdateGhostEyes(localClientNum, cent, obj, false);
                         }
                         renderFxFlags = 4194308;
                         v4 = ci->team == cgameGlob->bgs.clientinfo[cgameGlob->nextSnap->ps.clientNum].team && ci->team;
