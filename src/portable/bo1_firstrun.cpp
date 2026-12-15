@@ -11,6 +11,7 @@
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -154,6 +155,82 @@ std::vector<Job> PlanImport(const fs::path &retail)
     return jobs;
 }
 
+#ifndef _WIN32
+// the drive_c folders of the Wine bottles / prefixes on this Mac (or Linux machine)
+std::vector<fs::path> WineDrives(const fs::path &home)
+{
+    std::vector<fs::path> drives;
+    std::error_code ec;
+    auto addBottles = [&](const fs::path &bottles) {
+        for (const auto &e : fs::directory_iterator(bottles, ec))
+            if (fs::is_directory(e.path() / "drive_c", ec))
+                drives.push_back(e.path() / "drive_c");
+        ec.clear();
+    };
+    addBottles(home / "Library/Application Support/CrossOver/Bottles");
+    addBottles(home / "Library/Containers/com.isaacmarovitz.Whisky/Bottles");
+    addBottles(home / "Library/Application Support/com.isaacmarovitz.Whisky/Bottles");
+    // wrapper apps (Wineskin, Kegworks, Porting Kit): <name>.app/Contents/SharedSupport/prefix/drive_c
+    for (const fs::path &apps : { home / "Applications/Wineskin", home / "Applications/Kegworks", home / "Applications",
+                                  fs::path("/Applications"), home / "Applications/Porting Kit" })
+    {
+        for (const auto &e : fs::directory_iterator(apps, ec))
+        {
+            const fs::path prefix = e.path() / "Contents/SharedSupport/prefix/drive_c";
+            if (e.path().extension() == ".app" && fs::is_directory(prefix, ec))
+                drives.push_back(prefix);
+        }
+        ec.clear();
+    }
+    for (const fs::path &prefix : { home / ".wine", home / "Games/wine", home / ".local/share/wineprefixes" })
+    {
+        if (fs::is_directory(prefix / "drive_c", ec))
+            drives.push_back(prefix / "drive_c");
+        else
+            addBottles(prefix);
+        ec.clear();
+    }
+    return drives;
+}
+
+// the places a Windows install of the game can be inside one drive_c: Steam (with its other library folders, Windows
+// paths mapped through the prefix's dosdevices) and the disc / Activision install folders
+void AddWindowsRoots(const fs::path &driveC, std::vector<fs::path> &roots)
+{
+    std::error_code ec;
+    for (const char *rel : { "Program Files (x86)/Steam", "Program Files/Steam" })
+    {
+        const fs::path steam = driveC / rel;
+        if (!fs::is_directory(steam, ec))
+            continue;
+        roots.push_back(steam / "steamapps" / "common");
+        std::ifstream vdf(steam / "steamapps" / "libraryfolders.vdf");
+        std::string line;
+        while (std::getline(vdf, line))
+        {
+            const size_t key = line.find("\"path\"");
+            if (key == std::string::npos)
+                continue;
+            const size_t a = line.find('"', key + 6);
+            const size_t b = a == std::string::npos ? a : line.find('"', a + 1);
+            if (b == std::string::npos || b < a + 3)
+                continue;
+            // "D:\\Games\\SteamLibrary" -> <prefix>/dosdevices/d:/Games/SteamLibrary
+            std::string path = line.substr(a + 1, b - a - 1), rest;
+            for (size_t i = 2; i < path.size(); ++i)
+                if (!(path[i] == '\\' && i + 1 < path.size() && path[i + 1] == '\\'))
+                    rest += path[i] == '\\' ? '/' : path[i];
+            std::string drive(1, (char)tolower((unsigned char)path[0]));
+            const fs::path mapped = driveC.parent_path() / "dosdevices" / (drive + ":") / fs::path(rest).relative_path();
+            roots.push_back(mapped / "steamapps" / "common");
+        }
+    }
+    for (const char *rel : { "Program Files (x86)/Activision", "Program Files/Activision", "Program Files (x86)",
+                             "Program Files", "Games" })
+        roots.push_back(driveC / rel);
+}
+#endif
+
 std::vector<fs::path> CandidateInstalls()
 {
     std::vector<fs::path> roots;
@@ -189,15 +266,20 @@ std::vector<fs::path> CandidateInstalls()
         roots.push_back(fs::path(home) / "Library/Application Support/Steam/steamapps/common");
         roots.push_back(fs::path(home) / ".steam/steam/steamapps/common");
         roots.push_back(fs::path(home) / ".local/share/Steam/steamapps/common");
+        // Black Ops is a Windows game: on a Mac it is usually installed in a Wine bottle (CrossOver, Whisky, Wineskin /
+        // Kegworks wrappers, Porting Kit, a plain Wine prefix), with Steam for Windows or from the disc
+        for (const fs::path &driveC : WineDrives(fs::path(home)))
+            AddWindowsRoots(driveC, roots);
     }
 #endif
     std::vector<fs::path> found;
     std::error_code ec;
     for (const fs::path &root : roots)
-        for (const char *name : { "Call of Duty Black Ops", "Call of Duty: Black Ops" })
+        for (const char *name : { "Call of Duty Black Ops", "Call of Duty: Black Ops", "Call of Duty - Black Ops" })
         {
             const fs::path dir = root / name;
-            if (fs::is_directory(dir, ec) && HasCoreFiles(dir))
+            if (fs::is_directory(dir, ec) && HasCoreFiles(dir)
+                && std::find(found.begin(), found.end(), dir) == found.end())
                 found.push_back(dir);
         }
     return found;

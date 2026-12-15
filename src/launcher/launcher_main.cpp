@@ -359,7 +359,7 @@ void LoadFonts()
 
 // ---------------------------------------------------------------------------------------------------------------------
 // dynamic setting values (resolutions, monitors)
-std::vector<std::string> g_resValues, g_resLabels, g_monValues, g_monLabels;
+std::vector<std::string> g_resValues, g_resLabels, g_monValues, g_monLabels, g_hzValues, g_hzLabels;
 
 void ScanDisplays()
 {
@@ -367,6 +367,9 @@ void ScanDisplays()
     g_resLabels.clear();
     g_monValues.clear();
     g_monLabels.clear();
+    g_hzValues = { "auto" };
+    g_hzLabels = { "Match Display" };
+    std::vector<int> rates;
     int count = 0;
     SDL_DisplayID *ids = SDL_GetDisplays(&count);
     for (int i = 0; i < count; ++i)
@@ -388,8 +391,17 @@ void ScanDisplays()
                 g_resValues.push_back(v);
                 g_resLabels.push_back(std::to_string(modes[i]->w) + " x " + std::to_string(modes[i]->h));
             }
+            const int hz = (int)(modes[i]->refresh_rate + 0.5f);
+            if (hz > 1 && std::find(rates.begin(), rates.end(), hz) == rates.end())
+                rates.push_back(hz);
         }
         SDL_free(modes);
+    }
+    std::sort(rates.rbegin(), rates.rend());
+    for (int hz : rates)
+    {
+        g_hzValues.push_back(std::to_string(hz));
+        g_hzLabels.push_back(std::to_string(hz) + " Hz");
     }
     SDL_free(ids);
     if (g_resValues.empty())
@@ -408,6 +420,8 @@ const std::vector<std::string> &ComboValues(const Setting &s)
         return g_resValues;
     if (!strcmp(s.key, "r_monitor"))
         return g_monValues;
+    if (!strcmp(s.key, "_refresh"))
+        return g_hzValues;
     return s.values;
 }
 const std::vector<std::string> &ComboLabels(const Setting &s)
@@ -416,6 +430,8 @@ const std::vector<std::string> &ComboLabels(const Setting &s)
         return g_resLabels;
     if (!strcmp(s.key, "r_monitor"))
         return g_monLabels;
+    if (!strcmp(s.key, "_refresh"))
+        return g_hzLabels;
     return s.labels;
 }
 
@@ -610,6 +626,7 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     }
     std::vector<std::string> args = { "+set", "bo1_zombies", "1", "+set", "fs_b", g_store.gameDir, "+set", "fs_h",
                                        g_store.gameDir, "+set", "logfile", "2", "+set", "bo1_launcherchild", "1",
+                                       "+set", "bo1_refreshAuto", g_store.GetGlobal("_refresh", "auto") == "auto" ? "1" : "0",
                                        "+exec", "bo1_launch.cfg" };
 #ifdef __APPLE__
     if (g_store.GetGlobal("_renderer", "dxvk") == "metal")
@@ -2064,6 +2081,14 @@ void DrawProfiles()
     g_rowCount = r;
 }
 
+// rows that only matter with another setting on: the upscaler's quality and sharpness with an upscaler chosen
+bool SettingHidden(const Setting &s)
+{
+    if (!strcmp(s.key, "_upscalequality") || !strcmp(s.key, "r_vk_sharpness"))
+        return g_store.Get("r_vk_upscale") == "off" || g_store.Get("r_vk_upscale").empty();
+    return false;
+}
+
 const char *const kSettingsTabs[] = { "Graphics", "Display", "Audio", "Controls" };
 constexpr int kSettingsTabCount = 4;
 
@@ -2106,7 +2131,7 @@ void DrawSettings()
     if (!strcmp(tab, "Controls"))
         ImGui::TextColored(kDim, "Saved to profile \"%s\".", g_store.Active().name.c_str());
     for (const Setting &s : Settings())
-        if (!strcmp(s.tab, tab))
+        if (!strcmp(s.tab, tab) && !SettingHidden(s))
             SettingRow(r++, s);
     if (!strcmp(tab, "Graphics"))
     {
@@ -3398,6 +3423,21 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
             } while (SDL_PollEvent(&e));
         }
         SyncNet();
+        {
+            // an update was installed: offer the restart that switches to it (the Updates screen keeps its button)
+            static bool s_updateDoneSeen;
+            const bool done = update::Get().state == update::State::Done;
+            if (done && !s_updateDoneSeen && !g_childRunning)
+            {
+                s_updateDoneSeen = true;
+                OpenConfirm("The update is installed. Restart the launcher now to use the new version?", [] {
+                    update::Restart();
+                    g_running = false;
+                });
+            }
+            else if (!done)
+                s_updateDoneSeen = false;
+        }
         {
             net::StartOrder order;
             if (!g_childRunning && !g_pc.open && net::TakeStartOrder(&order))

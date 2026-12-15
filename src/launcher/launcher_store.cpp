@@ -220,6 +220,9 @@ const std::vector<Setting> &Settings()
               { "Windowed", "Borderless Window", "Fullscreen" }, "borderless");
         combo("r_mode", "Resolution", "Display", G, {}, {}, "");
         combo("r_monitor", "Monitor", "Display", G, {}, {}, "0");
+        combo("_refresh", "Refresh Rate", "Display", G, {}, {}, "auto", nullptr,
+              "Fullscreen: the display's refresh rate. Match Display uses the rate the display already runs at, so "
+              "VSync follows it (120 Hz, 144 Hz...) instead of holding the game at 60.");
         combo("r_aspectRatio", "Aspect Ratio", "Display", G, { "auto", "standard", "wide 16:10", "wide 16:9" },
               { "Automatic", "4:3", "16:10", "16:9" }, "auto");
         toggle("r_vsync", "VSync", "Display", G, "1");
@@ -497,6 +500,12 @@ bool Store::WriteLaunchCfg(std::string *error) const
             emit(s, *v);
         else if (s.def && (!strcmp(s.key, "r_shaderWarming") || !strcmp(s.key, "r_asyncShaders")))
             emit(s, s.def); // the default too: the game's own saved value (a precompile run sets warming) must not stick
+    }
+    {
+        // Refresh Rate: a chosen rate (Match Display is passed on the command line: bo1_refreshAuto)
+        const std::string hz = GetGlobal("_refresh", "auto");
+        if (hz != "auto" && atoi(hz.c_str()) > 0)
+            t += "seta r_displayRefresh \"" + std::to_string(atoi(hz.c_str())) + " Hz\"\n";
     }
     const std::string mode = GetGlobal("_displaymode", "");
     if (mode == "windowed")

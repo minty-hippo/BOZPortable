@@ -11668,7 +11668,7 @@ const PortGeneric kGeneric[] = {
 struct PortTab { const char *name; std::vector<int> rows; };
 const std::vector<PortTab> &PortTabs()
 {
-    static const std::vector<PortTab> tabs = {
+    static const std::vector<PortTab> allTabs = {
 #if defined(_WIN32)
         { "Graphics", { 0, 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 108, 109, 6, 111 } },
         { "Display", { 20, 120, 21, 121, 122, 7, 22, 110, 1, 2, 125, 5, 123, 124, 19 } },
@@ -11681,6 +11681,13 @@ const std::vector<PortTab> &PortTabs()
         { "Controls", { 140, 141, 142, 143, 11, 12, 13, 14, 144, 145, 23 } },
         { "Game", { 17, 16, 18, 24 } },
     };
+    // the upscaler's quality (2) and sharpness (5) only with an upscaler on (r_vk_upscale "off" hides them)
+    static std::vector<PortTab> tabs;
+    tabs = allTabs;
+    if ( Dvar_GetInt("r_vk_upscale") == 0 )
+        for ( PortTab &t : tabs )
+            t.rows.erase(std::remove_if(t.rows.begin(), t.rows.end(), [](int id) { return id == 2 || id == 5; }),
+                         t.rows.end());
     return tabs;
 }
 int s_portTab[MAX_LOCAL_CLIENTS];

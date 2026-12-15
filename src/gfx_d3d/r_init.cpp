@@ -1066,6 +1066,13 @@ void __cdecl R_SetWndParms(GfxWindowParms *wndParms)
     {
         refreshRateString = Dvar_EnumToString(r_displayRefresh);
         sscanf(refreshRateString, "%i Hz", &refreshRate);
+        // the launcher's Refresh Rate "Match Display" (the default): the rate the display already runs at
+        {
+            extern int R_DesktopRefreshHz();
+            const int desktopHz = R_DesktopRefreshHz();
+            if ( Dvar_GetBool("bo1_refreshAuto") && desktopHz > 1 )
+                refreshRate = desktopHz;
+        }
         wndParms->hz = R_ClosestRefreshRateForMode(wndParms->displayWidth, wndParms->displayHeight, refreshRate);
     }
     else
@@ -1076,6 +1083,21 @@ void __cdecl R_SetWndParms(GfxWindowParms *wndParms)
     wndParms->y = Dvar_GetInt("vid_ypos");
     wndParms->hwnd = 0;
     wndParms->aaSamples = r_aaSamples->current.integer;
+}
+
+// the refresh rate the primary display runs at now (0: unknown)
+int R_DesktopRefreshHz()
+{
+#ifdef _WIN32
+    DEVMODEA dm = {};
+    dm.dmSize = sizeof(dm);
+    if ( EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1 )
+        return (int)dm.dmDisplayFrequency;
+#else
+    if ( const SDL_DisplayMode *sdm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay()) )
+        return (int)(sdm->refresh_rate + 0.5f);
+#endif
+    return 0;
 }
 
 int __cdecl R_ClosestRefreshRateForMode(unsigned int width, unsigned int height, int refreshRate)
@@ -1655,6 +1677,21 @@ void __cdecl R_EnumDisplayModes(unsigned int adapterIndex)
             defaultRefreshRateIndex = refreshRateIndex;
     }
     dx.refreshRateNameTable[refreshRateIndex] = 0;
+    // BOZportable: the default is the rate the display already runs at (retail took the first one >= 60 Hz, so a
+    // 120 / 144 Hz display went to 60 Hz in fullscreen and VSync held the game at 60 fps)
+    {
+        extern int R_DesktopRefreshHz();
+        const int desktopHz = R_DesktopRefreshHz();
+        if ( desktopHz > 1 && refreshRateCount > 0 )
+        {
+            int best = defaultRefreshRateIndex;
+            for ( int k = 0; k < refreshRateCount; ++k )
+                if ( abs(availableRefreshRates[k] - desktopHz) < abs(availableRefreshRates[best] - desktopHz) )
+                    best = k;
+            defaultRefreshRateIndex = best;
+            Com_Printf(8, "display: %d Hz, default refresh rate %d Hz\n", desktopHz, availableRefreshRates[best]);
+        }
+    }
     static const char *s_refreshRateNames[257];
     for ( int k = 0; k <= refreshRateIndex; ++k )
         s_refreshRateNames[k] = dx.refreshRateNameTable[k];
