@@ -1213,6 +1213,45 @@ void PerkLimitRow(int &r, bool editable)
     ++r;
 }
 
+// match size (match option, saved): 4 is retail; 8 adds players 5-8 (the four characters again, drawn as ghosts)
+int MaxPlayers()
+{
+    return g_store.GetGlobal("_maxplayers", "4") == "8" ? 8 : 4;
+}
+// a "Max Players" row: 4 (Original) / 8
+void MaxPlayersRow(int &r, bool editable)
+{
+    const int cur = MaxPlayers();
+    const bool sel = g_inContent && g_rowSel == r;
+    if ((Row(r, "Max Players", cur == 8 ? "8" : "4 (Original)", editable,
+             "How many players a match holds. With 8, players 5-8 play the four characters again as pale ghosts "
+             "with glowing eyes and reversed voices.") ||
+         (sel && (g_act.right || g_act.left))) &&
+        editable)
+    {
+        g_store.SetGlobal("_maxplayers", cur == 8 ? "4" : "8");
+        g_store.Save();
+    }
+    ++r;
+}
+// "Team Health Bars" (a player's own HUD option, saved): animated health bars for every player in the match
+bool TeamHealthOn()
+{
+    return g_store.GetGlobal("_teamhealth", "0") == "1";
+}
+void TeamHealthRow(int &r)
+{
+    const bool on = TeamHealthOn();
+    const bool sel = g_inContent && g_rowSel == r;
+    if (Row(r, "Team Health Bars", on ? "On" : "Off", true, "Show an animated health bar for each player in the match.") ||
+        (sel && (g_act.right || g_act.left)))
+    {
+        g_store.SetGlobal("_teamhealth", on ? "0" : "1");
+        g_store.Save();
+    }
+    ++r;
+}
+
 void StartMatch()
 {
     const MapInfo &m = g_maps[g_mapIdx];
@@ -1222,11 +1261,12 @@ void StartMatch()
         return;
     }
     const int players = JoinedCount();
-    const int bots = std::clamp(g_bots, 0, 4 - players);
-    const int maxClients = std::clamp(players + bots, 1, 4);
+    const int bots = std::clamp(g_bots, 0, std::max(0, MaxPlayers() - players));
+    const int maxClients = std::clamp(players + bots, 1, MaxPlayers());
     std::vector<std::string> args = { "+set", "zombiemode", "1", "+set", "onlinegame", "0", "+set", "systemlink", "0",
                                       "+set", "sv_maxclients", std::to_string(maxClients), "+set", "bo1_coop_bots",
-                                      std::to_string(bots), "+set", "bo1_perklimit", PerkLimit() };
+                                      std::to_string(bots), "+set", "bo1_perklimit", PerkLimit(),
+                                      "+set", "bo1_teamhealth", TeamHealthOn() ? "1" : "0" };
     AddLocalPlayerArgs(args, players);
     args.insert(args.end(), { "+map", m.ff });
     if (StartGame(args))
@@ -1240,7 +1280,8 @@ void StartLobbyGame(const net::StartOrder &o)
     const int players = JoinedCount();
     std::vector<std::string> args = { "+set", "zombiemode", "1", "+set", "onlinegame", "0", "+set", "systemlink", "1",
                                       "+set", "net_ip", "127.0.0.1", "+set", "bo1_voiceport", std::to_string(o.voicePort),
-                                      "+set", "bo1_ptt", g_store.Get("_pttbutton") };
+                                      "+set", "bo1_ptt", g_store.Get("_pttbutton"),
+                                      "+set", "bo1_teamhealth", TeamHealthOn() ? "1" : "0" };
     AddLocalPlayerArgs(args, players);
     // the name the lobby gave this player (unique in the lobby: a repeated profile name gets " 2"), not the profile's
     for (const net::Member &m : net::GetView().members)
@@ -1249,11 +1290,13 @@ void StartLobbyGame(const net::StartOrder &o)
     if (o.host)
     {
         // the level waits for every player in the lobby (the guests' splitscreen players included), not only ours;
-        // keep sv_maxclients at 4 so mid-game splitscreen/LAN drop-ins are never blocked
+        // keep sv_maxclients at the match size (4, or 8) so mid-game splitscreen/LAN drop-ins are never blocked
+        const int maxPlayers = MaxPlayers();
         args.insert(args.end(), { "+set", "bo1_perklimit", PerkLimit() });
-        args.insert(args.end(), { "+set", "net_port", std::to_string(o.gamePort), "+set", "sv_maxclients", "4",
-                                  "+set", "bo1_coop_bots", std::to_string(o.bots), "+set", "bo1_lobbyplayers",
-                                  std::to_string(std::clamp(o.totalPlayers, 1, 4)), "+map", o.map });
+        args.insert(args.end(), { "+set", "net_port", std::to_string(o.gamePort), "+set", "sv_maxclients",
+                                  std::to_string(maxPlayers), "+set", "bo1_coop_bots", std::to_string(o.bots),
+                                  "+set", "bo1_lobbyplayers", std::to_string(std::clamp(o.totalPlayers, 1, maxPlayers)),
+                                  "+map", o.map });
     }
     else
     {
@@ -1624,7 +1667,7 @@ void DrawPlay()
     }
     {
         const int players = JoinedCount();
-        const int maxBots = 4 - players;
+        const int maxBots = std::max(0, MaxPlayers() - players);
         g_bots = std::clamp(g_bots, 0, maxBots);
         const std::string v = std::to_string(g_bots);
         const bool sel = g_inContent && g_rowSel == r;
@@ -1634,7 +1677,9 @@ void DrawPlay()
             g_bots = g_bots <= 0 ? maxBots : g_bots - 1;
         ++r;
     }
+    MaxPlayersRow(r, true);
     PerkLimitRow(r, true);
+    TeamHealthRow(r);
     if (BigRow(r++, "START MATCH", g_maps[g_mapIdx].installed ? "" : "map not installed", true))
         StartMatch();
     ImGui::EndChild();
@@ -1702,7 +1747,7 @@ void DrawPlay()
     }
     {
         char count[32];
-        snprintf(count, sizeof(count), "%d/4 PLAYERS", JoinedCount() + g_bots);
+        snprintf(count, sizeof(count), "%d/%d PLAYERS", JoinedCount() + g_bots, MaxPlayers());
         const float fs = ImGui::GetStyle().FontSizeBase * 2.3f * g_scale;
         const ImVec2 sz = g_fontHead->CalcTextSizeA(fs, FLT_MAX, 0.0f, count);
         const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
@@ -1893,7 +1938,7 @@ void DrawLobby()
         ++r;
     }
     {
-        const int maxBots = std::max(0, 4 - v.totalPlayers);
+        const int maxBots = std::max(0, v.maxPlayers - v.totalPlayers);
         const bool sel = g_inContent && g_rowSel == r;
         const std::string val = std::to_string(v.bots);
         if ((Row(r, "Co-op Bots", val.c_str(), host && lobbyPhase && maxBots > 0) || (sel && g_act.right)) && host)
@@ -1902,8 +1947,21 @@ void DrawLobby()
             net::SetBots(v.bots <= 0 ? maxBots : v.bots - 1);
         ++r;
     }
+    // the host's match size goes to the lobby (it turns away players past it); sent again for each lobby hosted
+    static int s_sentMax = 0;
+    if (!host)
+        s_sentMax = 0;
+    else if (MaxPlayers() != s_sentMax)
+    {
+        s_sentMax = MaxPlayers();
+        net::SetMaxPlayers(s_sentMax);
+    }
     if (host)
+    {
+        MaxPlayersRow(r, lobbyPhase);
         PerkLimitRow(r, lobbyPhase); // the host runs the match: its own setting applies
+    }
+    TeamHealthRow(r); // each player's own HUD
     if (host)
     {
         const std::string note = notReady ? std::to_string(notReady) + " not ready" : "";
@@ -2054,7 +2112,7 @@ void DrawLobby()
     {
         // "3/4 PLAYERS", large and faint in the corner
         char count[32];
-        snprintf(count, sizeof(count), "%d/4 PLAYERS", v.totalPlayers);
+        snprintf(count, sizeof(count), "%d/%d PLAYERS", v.totalPlayers, v.maxPlayers);
         const float fs = ImGui::GetStyle().FontSizeBase * 2.3f * g_scale;
         const ImVec2 sz = g_fontHead->CalcTextSizeA(fs, FLT_MAX, 0.0f, count);
         const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();

@@ -88,6 +88,7 @@ struct View
     std::string error;
     std::string map;       // map fastfile
     int bots = 0;
+    int maxPlayers = 4;
     std::vector<Member> members;
     std::vector<LanHost> lan;
     std::string transport; // "direct", "relay", "LAN"
@@ -134,6 +135,7 @@ void ScanLan();
 void SetReady(bool ready);
 void SetMap(const std::string &map); // host
 void SetBots(int bots);              // host
+void SetMaxPlayers(int maxPlayers);  // host: 4 or 8
 void SetMuted(int memberId, bool muted);
 void SendChat(const std::string &text);
 void Kick(int memberId, bool block); // host: remove a member (block: for the rest of this lobby)

@@ -99,6 +99,7 @@ std::string g_code;
 std::string g_error;
 std::string g_map = "zombie_theater";
 int g_bots = 0;
+int g_maxPlayers = 4; // the match size (4 retail, 8 with the 8-player option): the host's, sent in the state
 int g_myId = 0;
 bool g_ready = false;
 std::map<int, bool> g_muted;
@@ -581,7 +582,7 @@ std::string StateText()
         t += std::to_string(p.id) + "," + Clean(p.name) + "," + (p.ready ? "1" : "0") + "," +
              std::to_string(p.localPlayers) + "," + std::to_string(p.pingMs) + "," + (now < p.talkingUntil ? "1" : "0") +
              ",0;";
-    return t;
+    return t + "|" + std::to_string(g_maxPlayers); // a field older launchers ignore
 }
 
 void BroadcastState()
@@ -725,7 +726,7 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
                 SendText(tmp, 'F', "The match has already started.");
                 break;
             }
-            if (TotalPlayers() + lp > 4)
+            if (TotalPlayers() + lp > g_maxPlayers)
             {
                 SendText(tmp, 'F', "The lobby is full.");
                 break;
@@ -749,7 +750,7 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
         p->name = UniqueLobbyName(f.size() > 1 && !Clean(f[1]).empty() ? Clean(f[1]) : "Player", p->id);
         p->localPlayers = lp;
         SendText(*p, 'W', std::to_string(p->id));
-        g_bots = std::min(g_bots, std::max(0, 4 - TotalPlayers()));
+        g_bots = std::min(g_bots, std::max(0, g_maxPlayers - TotalPlayers()));
         BroadcastState();
         break;
     }
@@ -958,6 +959,7 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
         g_hostPhase = f[0];
         g_map = f[1];
         g_bots = atoi(f[2].c_str());
+        g_maxPlayers = f.size() > 4 ? std::clamp(atoi(f[4].c_str()), 4, 8) : 4;
         std::vector<Member> ms;
         for (const std::string &m : Split(f[3], ';'))
         {
@@ -1592,6 +1594,7 @@ void Publish()
     v.error = g_error;
     v.map = g_map;
     v.bots = g_bots;
+    v.maxPlayers = g_maxPlayers;
     v.lan = g_lan;
     v.micTalking = g_micTalking;
     v.micLevel = g_voiceOn ? voice::MicLevel() : 0.0f;
@@ -1904,12 +1907,25 @@ void SetMap(const std::string &map)
     });
 }
 
+void SetMaxPlayers(int maxPlayers)
+{
+    Queue([maxPlayers] {
+        if (g_isHost)
+        {
+            // never below the players already in the lobby
+            g_maxPlayers = std::max(std::clamp(maxPlayers, 4, 8), std::min(TotalPlayers(), 8));
+            g_bots = std::min(g_bots, std::max(0, g_maxPlayers - TotalPlayers()));
+            BroadcastState();
+        }
+    });
+}
+
 void SetBots(int bots)
 {
     Queue([bots] {
         if (g_isHost)
         {
-            g_bots = std::clamp(bots, 0, std::max(0, 4 - TotalPlayers()));
+            g_bots = std::clamp(bots, 0, std::max(0, g_maxPlayers - TotalPlayers()));
             BroadcastState();
         }
     });
@@ -1982,7 +1998,7 @@ void StartMatch()
         StartOrder o;
         o.host = true;
         o.map = g_map;
-        o.bots = std::min(g_bots, std::max(0, 4 - TotalPlayers()));
+        o.bots = std::min(g_bots, std::max(0, g_maxPlayers - TotalPlayers()));
         o.totalPlayers = TotalPlayers();
         o.gamePort = 3074;
         o.voicePort = g_ctlPort;

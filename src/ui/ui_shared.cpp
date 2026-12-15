@@ -11446,7 +11446,9 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
             break;
         case 17: // Co-op Bots (Zombies)
         {
-            const int curTarget = std::clamp(Dvar_GetInt("bo1_coop_bots"), 0, 3);
+            // bots fill the match up to sv_maxclients players (4 retail, 8 with the 8-player option)
+            const int botMax = std::clamp(Dvar_GetInt("sv_maxclients"), 4, 8) - 1;
+            const int curTarget = std::clamp(Dvar_GetInt("bo1_coop_bots"), 0, botMax);
             if ( dir < 0 )
             {
                 const int nextTarget = curTarget > 0 ? curTarget - 1 : 0;
@@ -11454,7 +11456,7 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
             }
             else
             {
-                const int nextTarget = curTarget < 3 ? curTarget + 1 : 3;
+                const int nextTarget = curTarget < botMax ? curTarget + 1 : botMax;
                 Cbuf_AddText(0, va("set bo1_coop_bots %d\ncoop_bot_add\n", nextTarget));
             }
             break;
@@ -12020,11 +12022,12 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
         Com_sprintf(rows[16].val, 48, "%d / 4 Active", CL_LocalClient_GetActiveCount());
     rows[17].label = "Co-op Bots (Zombies)";
     {
-        const int targetBots = std::clamp(Dvar_GetInt("bo1_coop_bots"), 0, 3);
+        const int botMax = std::clamp(Dvar_GetInt("sv_maxclients"), 4, 8) - 1;
+        const int targetBots = std::clamp(Dvar_GetInt("bo1_coop_bots"), 0, botMax);
         if ( targetBots > 0 && targetBots != botCount )
             Com_sprintf(rows[17].val, 48, "%d Active (Target %d)", botCount, targetBots);
         else
-            Com_sprintf(rows[17].val, 48, "%d / 3 Bots", botCount);
+            Com_sprintf(rows[17].val, 48, "%d / %d Bots", botCount, botMax);
     }
     rows[18].label = "Drop Splitscreen -> Bot";
     Com_sprintf(rows[18].val, 48, CL_LocalClient_GetActiveCount() > 1 ? "[Press A / Enter]" : "Solo Only");
