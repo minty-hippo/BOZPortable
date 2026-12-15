@@ -1238,6 +1238,26 @@ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
                     }
                 }
             }
+            if ( BO1_DvarOn("bo1_botdiag") )
+            {
+                // the use triggers' hints, once a level (what the shopping filters read)
+                static int s_dumpedAt = -1;
+                if ( s_dumpedAt < 0 || level.time < s_dumpedAt )
+                {
+                    s_dumpedAt = level.time;
+                    char hb[256];
+                    for ( int e = 0; e < level.num_entities; ++e )
+                    {
+                        const gentity_s *t = &level.gentities[e];
+                        if ( !t->r.inuse || !t->s.un3.item || t->s.un1.scale >= 96 )
+                            continue;
+                        SV_GetConfigstring(t->s.un1.scale + 419, hb, sizeof(hb));
+                        Com_Printf(14, "[bot_diag] trigger %d contents %x at %.0f %.0f %.0f hint '%s' cost %d\n", e, t->r.contents,
+                                   0.5f * (t->r.absmin[0] + t->r.absmax[0]), 0.5f * (t->r.absmin[1] + t->r.absmax[1]),
+                                   0.5f * (t->r.absmin[2] + t->r.absmax[2]), hb, Bot_ParseCostFromHint(hb));
+                    }
+                }
+            }
             if ( level.time < 500 )
                 memset(&s_doorVote, 0, sizeof(s_doorVote));
             Bot_ResolveDoorVote();
