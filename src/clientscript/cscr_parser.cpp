@@ -1150,6 +1150,27 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
       "players=get_players();for(i=0;i<players.size;i++){n=structs.size;s=structs[i%n];o=s.origin;"
       "if(i>=n)o=(o+structs[(i+1)%n].origin)*0.5;players[i] setorigin(o);players[i] setplayerangles(s.angles);"
       "players[i].spectator_respawn=s;", true },
+    // 5-8 players: the start points table has 1p-4p rows only; the script's fallback was 3000 (retail 500)
+    { "maps/_zombiemode.gsc", "8p start points",
+      "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 3000, false, column );",
+      "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 500, false, column );", true },
+    { "maps/_zombiemode.gsc", "8p start points",
+      "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 3000, false, column );",
+      "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 500, false, column );", true },
+    { "maps/_zombiemode.gsc", "8p start points",
+      "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 3000, false, column );",
+      "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 500, false, column );", true },
+    // power-up options (the functions are appended to the file, scr_mod_append.h): set up after the map's power-ups,
+    // the perk bottle allowed in the regular drops, and its grab (and the Pack-a-Punch power-up's) handled there
+    { "maps/_zombiemode_powerups.gsc", "power-up options",
+      "// Randomize the order",
+      "bo1_pu_init();", true },
+    { "maps/_zombiemode_powerups.gsc", "perk bottle drops",
+      "else if ( powerup == \"free_perk\" ) // never drops with regular powerups",
+      "else if(powerup==\"free_perk\"&&!IsDefined(level.bo1_pu_perk))", true },
+    { "maps/_zombiemode_powerups.gsc", "perk bottle / pack-a-punch grab",
+      "case \"free_perk\": level thread free_perk_powerup( self ); players[i] thread powerup_vo( \"insta_kill\" );",
+      "case \"free_perk\":case \"bo1_pap\":level thread bo1_pu_grab(self,players[i]);", true },
     { "maps/_gameskill.gsc", "8p coop scaling",
       "if (numplayers <= 0) { numplayers = 1; } "
       "// value = ( level.difficultySettings[ msg ][ GetDvar( #\"currentDifficulty\" ) ][numplayers - 1]);",
@@ -1224,6 +1245,28 @@ static void Scr_ModPatchSource(scriptInstance_t inst, const char *extFilename, c
         memset(src + end - newlines, '\n', newlines);
         Com_Printf(23, "bo1_mod_scriptperf: %s: %s rewritten\n", file, patch.name);
     }
+}
+
+// mod: functions appended to a retail script as it loads (our own code, scr_mod_append.h). Appending keeps every line
+// number of the original. Returns src, or a new buffer with the text added.
+#include "scr_mod_append.h"
+static char *Scr_ModAppendSource(scriptInstance_t inst, const char *extFilename, char *src, int *len)
+{
+    if ( inst != SCRIPTINSTANCE_SERVER || !src || *len <= 0 )
+        return src;
+    const char *text = nullptr;
+    if ( !I_stricmp(extFilename, "maps/_zombiemode_powerups.gsc") || !I_stricmp(extFilename, "maps\\_zombiemode_powerups.gsc") )
+        text = kScrAppendPowerups;
+    if ( !text )
+        return src;
+    const int add = (int)strlen(text);
+    char *out = (char *)PTR32_DECODE(Hunk_AllocateTempMemoryHigh(*len + add + 1, "Scr_ReadFile"));
+    memcpy(out, src, *len);
+    memcpy(out + *len, text, add);
+    *len += add;
+    out[*len] = 0;
+    Com_Printf(23, "bo1 scripts: %s: BOZportable functions appended\n", extFilename);
+    return out;
 }
 
 // mod: the retail maps/_zombiemode_ffotd.gsc (every zombie map's "fix for the day" hook) gets the mods' calls added in
@@ -1306,6 +1349,7 @@ char *__cdecl Scr_ReadFile_LoadObj(
         sourceBuf[len] = 0;
         FS_FCloseFile(f);
         Scr_ModPatchSource(inst, extFilename, sourceBuf, len); // mod (L43) bo1_mod_scriptperf
+        sourceBuf = Scr_ModAppendSource(inst, extFilename, sourceBuf, &len);
         Scr_AddSourceBufferInternal(inst, extFilename, codePos, sourceBuf, len, 1, archive);
         return sourceBuf;
     }
@@ -1409,6 +1453,7 @@ char *__cdecl Scr_ReadFile_FastFile(
                 __debugbreak();
             }
             Scr_ModPatchSource(inst, extFilename, sourceBuf, len); // mod (L43) bo1_mod_scriptperf (own buffer)
+            sourceBuf = Scr_ModAppendSource(inst, extFilename, sourceBuf, &len);
             sourceBuf = Scr_ModPatchFfotd(extFilename, sourceBuf, &len);
         }
         Scr_AddSourceBufferInternal(inst, extFilename, codePos, sourceBuf, len, 1, archive);

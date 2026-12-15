@@ -1234,6 +1234,38 @@ void MaxPlayersRow(int &r, bool editable)
     }
     ++r;
 }
+// power-up options (host match options, saved): the perk bottle in the regular drops (a random perk, also ones without a
+// machine on the map) and a Pack-a-Punch power-up (maps with Pack-a-Punch). Game: maps/_zombiemode_powerups.gsc additions.
+bool GlobalOn(const char *key)
+{
+    return g_store.GetGlobal(key, "0") == "1";
+}
+void ToggleRow(int &r, const char *label, const char *key, bool editable, const char *help)
+{
+    const bool on = GlobalOn(key);
+    const bool sel = g_inContent && g_rowSel == r;
+    if ((Row(r, label, on ? "On" : "Off", editable, help) || (sel && (g_act.right || g_act.left))) && editable)
+    {
+        g_store.SetGlobal(key, on ? "0" : "1");
+        g_store.Save();
+    }
+    ++r;
+}
+void PowerupRows(int &r, bool editable)
+{
+    ToggleRow(r, "Perk Bottle Power-Up", "_pu_perkbottle", editable,
+              "Adds the perk bottle to the power-up drops: everyone gets a random perk they do not have, including perks "
+              "with no machine on the map.");
+    ToggleRow(r, "Pack-a-Punch Power-Up", "_pu_pap", editable,
+              "Adds a Pack-a-Punch power-up to the drops: it upgrades the gun of whoever grabs it (maps with "
+              "Pack-a-Punch).");
+}
+void AddPowerupArgs(std::vector<std::string> &args)
+{
+    args.insert(args.end(), { "+set", "bo1_pu_perkbottle", GlobalOn("_pu_perkbottle") ? "1" : "0", "+set", "bo1_pu_pap",
+                              GlobalOn("_pu_pap") ? "1" : "0" });
+}
+
 // "Team Health Bars" (a player's own HUD option, saved): animated health bars for every player in the match
 bool TeamHealthOn()
 {
@@ -1267,6 +1299,7 @@ void StartMatch()
                                       "+set", "sv_maxclients", std::to_string(maxClients), "+set", "bo1_coop_bots",
                                       std::to_string(bots), "+set", "bo1_perklimit", PerkLimit(),
                                       "+set", "bo1_teamhealth", TeamHealthOn() ? "1" : "0" };
+    AddPowerupArgs(args);
     AddLocalPlayerArgs(args, players);
     args.insert(args.end(), { "+map", m.ff });
     if (StartGame(args))
@@ -1293,6 +1326,7 @@ void StartLobbyGame(const net::StartOrder &o)
         // keep sv_maxclients at the match size (4, or 8) so mid-game splitscreen/LAN drop-ins are never blocked
         const int maxPlayers = MaxPlayers();
         args.insert(args.end(), { "+set", "bo1_perklimit", PerkLimit() });
+        AddPowerupArgs(args);
         args.insert(args.end(), { "+set", "net_port", std::to_string(o.gamePort), "+set", "sv_maxclients",
                                   std::to_string(maxPlayers), "+set", "bo1_coop_bots", std::to_string(o.bots),
                                   "+set", "bo1_lobbyplayers", std::to_string(std::clamp(o.totalPlayers, 1, maxPlayers)),
@@ -1679,6 +1713,7 @@ void DrawPlay()
     }
     MaxPlayersRow(r, true);
     PerkLimitRow(r, true);
+    PowerupRows(r, true);
     TeamHealthRow(r);
     if (BigRow(r++, "START MATCH", g_maps[g_mapIdx].installed ? "" : "map not installed", true))
         StartMatch();
@@ -1960,6 +1995,7 @@ void DrawLobby()
     {
         MaxPlayersRow(r, lobbyPhase);
         PerkLimitRow(r, lobbyPhase); // the host runs the match: its own setting applies
+        PowerupRows(r, lobbyPhase);
     }
     TeamHealthRow(r); // each player's own HUD
     if (host)

@@ -1769,7 +1769,7 @@ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
                 s_shopAnchor = anchor;
                 s_shopAnchorRadius = leash * 0.85f;
                 // how close to stand: a little different for each bot, so they do not all pile onto the player
-                const float followRadius = 90.0f + 25.0f * (float)(clientNum % 4);
+                const float followRadius = 130.0f + 30.0f * (float)(clientNum % 6); // up to 7 bots, spread out
                 if ( anchor && anchorDistSq > leash * leash )
                 {
                     // too far: no shopping or repairing, catch up (a box spin in progress is left)
@@ -1924,6 +1924,68 @@ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
                         cmd->rightmove = 0;
                         break;
                     }
+                }
+            }
+            // personal space: bots keep apart from each other and step out of a player's way (they crowded into one
+            // spot, blocked doorways and stairs, and pushed the players around)
+            if ( !botInfo->useButtonEndTime )
+            {
+                const float *me = bot->gentity->r.currentOrigin;
+                float push[2] = { 0.0f, 0.0f };
+                for ( int k = 0; k < com_maxclients->current.integer; ++k )
+                {
+                    const client_t *o = &svs.clients[k];
+                    if ( o == bot || o->header.state != CS_ACTIVE || !o->gentity || !o->gentity->client || o->gentity->health <= 0
+                         || o->gentity->client->sess.sessionState != SESS_STATE_PLAYING )
+                        continue;
+                    if ( Bot_ClientIsDowned(o->gentity) )
+                        continue; // reviving needs to get close
+                    const float *op = o->gentity->r.currentOrigin;
+                    if ( fabsf(op[2] - me[2]) > 72.0f )
+                        continue;
+                    float d[2] = { me[0] - op[0], me[1] - op[1] };
+                    float dist = sqrtf(d[0] * d[0] + d[1] * d[1]);
+                    if ( dist < 1.0f )
+                    {
+                        // on top of each other: split by client number
+                        const float a = (float)clientNum * 2.39996f;
+                        d[0] = cosf(a), d[1] = sinf(a), dist = 1.0f;
+                    }
+                    const bool human = !o->bIsTestClient;
+                    const float radius = human ? 110.0f : 80.0f;
+                    if ( dist < radius )
+                    {
+                        const float w = (1.0f - dist / radius) * (human ? 1.6f : 1.0f);
+                        push[0] += d[0] / dist * w;
+                        push[1] += d[1] / dist * w;
+                    }
+                    if ( human && dist < 220.0f )
+                    {
+                        // a player walking at the bot: step to the side of their path
+                        const float *v = o->gentity->client->ps.velocity;
+                        const float speed = sqrtf(v[0] * v[0] + v[1] * v[1]);
+                        if ( speed > 60.0f && v[0] * d[0] + v[1] * d[1] > 0.5f * speed * dist ) // heading at the bot (within 60 degrees)
+                        {
+                            float side[2] = { -v[1] / speed, v[0] / speed };
+                            if ( side[0] * d[0] + side[1] * d[1] < 0.0f )
+                                side[0] = -side[0], side[1] = -side[1];
+                            const float w = 1.0f - dist / 220.0f;
+                            push[0] += side[0] * w * 1.4f;
+                            push[1] += side[1] * w * 1.4f;
+                        }
+                    }
+                }
+                const float plen = sqrtf(push[0] * push[0] + push[1] * push[1]);
+                if ( plen > 0.05f )
+                {
+                    const float yaw = bot->gentity->client->ps.viewangles[1] * 0.017453292f;
+                    const float fwd[2] = { cosf(yaw), sinf(yaw) };
+                    const float right[2] = { sinf(yaw), -cosf(yaw) };
+                    const float s = std::min(plen, 1.0f) / plen * 127.0f;
+                    const int f = cmd->forwardmove + (int)((push[0] * fwd[0] + push[1] * fwd[1]) * s);
+                    const int r = cmd->rightmove + (int)((push[0] * right[0] + push[1] * right[1]) * s);
+                    cmd->forwardmove = (char)std::clamp(f, -127, 127);
+                    cmd->rightmove = (char)std::clamp(r, -127, 127);
                 }
             }
             if ( clientNum < 64 && !botInfo->useButtonEndTime && (cmd->forwardmove != 0 || cmd->rightmove != 0) )

@@ -23,6 +23,9 @@
 #include <clientscript/cscr_variable.h>
 #include <clientscript/cscr_compiler.h>
 #include <universal/com_math.h>
+#include <database/db_registry.h>
+#include <bgame/bg_weapons_def.h>
+#include <cstring>
 
 // zombies: team flags for the AI array queries (SP 0x007f0840).
 static int GScr_SP_TeamFlags(const char *team, const char *function)
@@ -387,6 +390,55 @@ static void G_f_bo1_playerslot()
     Scr_AddInt(e ? SV_ZombiesPlayerSlot(e->s.number) : 0, SCRIPTINSTANCE_SERVER);
 }
 
+// bo1_assetexists(type, name): "xmodel", "material" - loaded by this map's zones (not a default); "weapon" - registered.
+// For the appended power-up script (cscr_parser.cpp), which must not precache what the map lacks.
+static bool G_BO1AssetExists(const char *type, const char *name)
+{
+    if ( !type || !name || !*name )
+        return false;
+    if ( !I_stricmp(type, "weapon") )
+    {
+        const unsigned int n = BG_GetNumWeapons();
+        for ( unsigned int w = 1; w < n; ++w )
+        {
+            const WeaponVariantDef *vd = BG_GetWeaponVariantDef(w);
+            if ( vd && vd->szInternalName && !I_stricmp((const char *)vd->szInternalName, name) )
+                return true;
+        }
+        return false;
+    }
+    const XAssetType t = !I_stricmp(type, "material") ? ASSET_TYPE_MATERIAL : ASSET_TYPE_XMODEL;
+    const XAssetEntryPoolEntry *e = DB_FindXAssetEntry(t, name);
+    return e && e->entry.zoneIndex != 0;
+}
+
+static void G_f_bo1_assetexists()
+{
+    Scr_AddInt(G_BO1AssetExists(Scr_GetString(0, SCRIPTINSTANCE_SERVER), Scr_GetString(1, SCRIPTINSTANCE_SERVER)) ? 1 : 0,
+               SCRIPTINSTANCE_SERVER);
+}
+
+// bo1_firstasset(type, "a b c"): the first of the names that exists (else the last)
+static void G_f_bo1_firstasset()
+{
+    const char *type = Scr_GetString(0, SCRIPTINSTANCE_SERVER);
+    char list[512];
+    I_strncpyz(list, Scr_GetString(1, SCRIPTINSTANCE_SERVER), sizeof(list));
+    const char *last = "";
+    for ( char *tok = strtok(list, " "); tok; tok = strtok(nullptr, " ") )
+    {
+        last = tok;
+        if ( G_BO1AssetExists(type, tok) )
+        {
+            Com_Printf(15, "bo1_firstasset: %s %s\n", type, tok);
+            Scr_AddString(tok, SCRIPTINSTANCE_SERVER);
+            return;
+        }
+    }
+    Com_Printf(15, "bo1_firstasset: none of the %s found, using %s\n", type, last);
+    Scr_AddString(last, SCRIPTINSTANCE_SERVER);
+}
+
 static void G_f_mod_getenemycount()
 {
     int count = 0;
@@ -514,7 +566,9 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_mapkit_lightuses", G_Mapkit_f_lightuses, 0 },
     { "bo1_mod_getenemycount", G_f_mod_getenemycount, 0 }, // mod (L43): only called by bo1_mod_scriptperf rewrites
     { "bo1_perklimit", G_f_bo1_perklimit, 0 },
-    { "bo1_playerslot", G_f_bo1_playerslot, 0 }, // the 8-player character rewrites (cscr_parser.cpp) // the rewritten perk purchase check (cscr_parser.cpp)
+    { "bo1_playerslot", G_f_bo1_playerslot, 0 }, // the 8-player character rewrites (cscr_parser.cpp)
+    { "bo1_assetexists", G_f_bo1_assetexists, 0 }, // the appended power-up script (cscr_parser.cpp)
+    { "bo1_firstasset", G_f_bo1_firstasset, 0 }, // the rewritten perk purchase check (cscr_parser.cpp)
     { "getaispeciesarray", G_f_getaispeciesarray, 0 },
     { "getaiarray", G_f_getaiarray, 0 },
     { "createthreatbiasgroup", G_f_createthreatbiasgroup, 0 },
