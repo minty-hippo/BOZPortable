@@ -184,16 +184,20 @@ bo1_yt_init()
 		return;
 	pos = screen.origin;
 	if ( IsDefined( core ) )
-		pos = ( ( screen.origin[0] + core.origin[0] ) * 0.5, ( screen.origin[1] + core.origin[1] ) * 0.5, core.origin[2] + 32 );
-	trig = Spawn( "trigger_radius", pos, 0, 64, 72 );
+	{
+		if ( DistanceSquared( screen.origin, ( 0, 0, 0 ) ) > 100 )
+			pos = ( ( screen.origin[0] + core.origin[0] ) * 0.5, ( screen.origin[1] + core.origin[1] ) * 0.5, core.origin[2] + 32 );
+		else
+			pos = ( core.origin[0], core.origin[1], core.origin[2] + 32 );
+	}
+	println( "bo1_yt_init: spawning trigger_radius_use at " + pos + " (screen=" + screen.origin + ")" );
+	trig = Spawn( "trigger_radius_use", pos, 0, 80, 96 );
 	trig SetCursorHint( "HINT_NOICON" );
 	trig SetHintString( "Hold ^3[{+activate}]^7 to Play YouTube Video [Cost: 5000]" );
 	for (;;)
 	{
 		trig waittill( "trigger", player );
 		if ( !IsDefined( player ) || !IsPlayer( player ) )
-			continue;
-		if ( !player UseButtonPressed() )
 			continue;
 		if ( player maps\_laststand::player_is_in_laststand() || player.sessionstate == "spectator" )
 			continue;
