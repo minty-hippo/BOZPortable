@@ -174,6 +174,8 @@ Screen g_screen = Screen::Play;
 bool g_inContent;      // focus is in the right pane (else the left menu)
 int g_menuSel;
 int g_rowSel;          // selected row in the right pane
+bool g_navScrollToSel = false; // only scroll to selected row on keyboard/controller navigation
+bool g_modsOpen = false;       // collapsible Game Modifiers dropdown on Play / Lobby
 int g_rowCount;        // rows drawn last frame
 int g_settingsTab;
 float g_scale = 1.0f;
@@ -1372,7 +1374,8 @@ bool Row(int index, const char *label, const char *value, bool enabled = true, c
     {
         dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), kSelBg);
         dl->AddRectFilled(p, ImVec2(p.x + 3.0f * g_scale, p.y + h), kBorder);
-        ImGui::SetScrollHereY(0.5f);
+        if (g_navScrollToSel)
+            ImGui::SetScrollHereY(0.5f);
     }
     else if (hovered)
         dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), kHoverBg);
@@ -1429,7 +1432,8 @@ bool RowFrame(int index, float h, bool enabled, ImVec2 &p, float &w, bool &selec
     {
         dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), kSelBg);
         dl->AddRectFilled(p, ImVec2(p.x + 3.0f * g_scale, p.y + h), kBorder);
-        ImGui::SetScrollHereY(0.5f);
+        if (g_navScrollToSel)
+            ImGui::SetScrollHereY(0.5f);
     }
     else if (hovered && index >= 0)
         dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), kHoverBg);
@@ -1664,10 +1668,12 @@ void DrawPlay()
     const float gap = 28.0f * g_scale;
     const float leftW = std::floor(areaW * 0.42f);
     const float rightW = areaW - leftW - gap;
-    const float picH = std::min(leftW * 9.0f / 16.0f, areaH * 0.48f);
+    const float picH = std::min(leftW * 9.0f / 16.0f, areaH * 0.44f);
+    const float startH = 52.0f * g_scale;
+    const float actionsH = std::max(80.0f * g_scale, areaH - picH - startH - 18.0f * g_scale);
     const ImGuiWindowFlags childFlags = ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar;
 
-    ImGui::BeginChild("playActions", ImVec2(leftW, areaH - picH - 14.0f * g_scale), 0, childFlags);
+    ImGui::BeginChild("playActions", ImVec2(leftW, actionsH), 0, ImGuiWindowFlags_NoNav);
     {
         const MapInfo &m = g_maps[g_mapIdx];
         const std::string v = std::string(m.label) + (m.installed ? "" : "  (not installed)");
@@ -1711,10 +1717,28 @@ void DrawPlay()
             g_bots = g_bots <= 0 ? maxBots : g_bots - 1;
         ++r;
     }
-    MaxPlayersRow(r, true);
-    PerkLimitRow(r, true);
-    PowerupRows(r, true);
-    TeamHealthRow(r);
+    {
+        const bool sel = g_inContent && g_rowSel == r;
+        if (Row(r, "Game Modifiers", g_modsOpen ? "Hide  [v]" : "Show  [>]", true,
+                "Match rules and power-up modifiers (Max Players, Perk Limit, Power-Ups, Team Health)."))
+            g_modsOpen = !g_modsOpen;
+        else if (sel && g_act.right && !g_modsOpen)
+            g_modsOpen = true;
+        else if (sel && g_act.left && g_modsOpen)
+            g_modsOpen = false;
+        ++r;
+    }
+    if (g_modsOpen)
+    {
+        MaxPlayersRow(r, true);
+        PerkLimitRow(r, true);
+        PowerupRows(r, true);
+        TeamHealthRow(r);
+    }
+    ImGui::EndChild();
+
+    ImGui::SetCursorScreenPos(ImVec2(area.x, area.y + actionsH + 4.0f * g_scale));
+    ImGui::BeginChild("playStart", ImVec2(leftW, startH), 0, childFlags);
     if (BigRow(r++, "START MATCH", g_maps[g_mapIdx].installed ? "" : "map not installed", true))
         StartMatch();
     ImGui::EndChild();
@@ -1939,12 +1963,13 @@ void DrawLobby()
     const float gap = 28.0f * g_scale;
     const float leftW = std::floor(areaW * 0.42f);
     const float rightW = areaW - leftW - gap;
-    const float picW = leftW, picH = std::min(leftW * 9.0f / 16.0f, areaH * 0.48f);
-    const float actionsH = areaH - picH - 14.0f * g_scale;
+    const float picW = leftW, picH = std::min(leftW * 9.0f / 16.0f, areaH * 0.44f);
+    const float startH = 52.0f * g_scale;
+    const float actionsH = std::max(80.0f * g_scale, areaH - picH - startH - 18.0f * g_scale);
     const ImGuiWindowFlags childFlags = ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar;
 
     // ---- left: what can be done
-    ImGui::BeginChild("lobbyActions", ImVec2(leftW, actionsH), 0, childFlags);
+    ImGui::BeginChild("lobbyActions", ImVec2(leftW, actionsH), 0, ImGuiWindowFlags_NoNav);
     {
         const bool sel = g_inContent && g_rowSel == r;
         if (Row(r, "Map", MapLabel(v.map), host && lobbyPhase) && host)
@@ -1991,32 +2016,26 @@ void DrawLobby()
         s_sentMax = MaxPlayers();
         net::SetMaxPlayers(s_sentMax);
     }
-    if (host)
     {
-        MaxPlayersRow(r, lobbyPhase);
-        PerkLimitRow(r, lobbyPhase); // the host runs the match: its own setting applies
-        PowerupRows(r, lobbyPhase);
+        const bool sel = g_inContent && g_rowSel == r;
+        if (Row(r, "Game Modifiers", g_modsOpen ? "Hide  [v]" : "Show  [>]", true,
+                "Match rules and power-up modifiers (Max Players, Perk Limit, Power-Ups, Team Health)."))
+            g_modsOpen = !g_modsOpen;
+        else if (sel && g_act.right && !g_modsOpen)
+            g_modsOpen = true;
+        else if (sel && g_act.left && g_modsOpen)
+            g_modsOpen = false;
+        ++r;
     }
-    TeamHealthRow(r); // each player's own HUD
-    if (host)
+    if (g_modsOpen)
     {
-        const std::string note = notReady ? std::to_string(notReady) + " not ready" : "";
-        if (BigRow(r++, "START MATCH", note.c_str(), lobbyPhase))
+        if (host)
         {
-            if (!g_maps[g_mapIdx].installed)
-                SetStatus("That map is not installed.");
-            else
-                net::StartMatch();
+            MaxPlayersRow(r, lobbyPhase);
+            PerkLimitRow(r, lobbyPhase); // the host runs the match: its own setting applies
+            PowerupRows(r, lobbyPhase);
         }
-    }
-    else
-    {
-        bool me = false;
-        for (const net::Member &m : v.members)
-            if (m.you)
-                me = m.ready;
-        if (BigRow(r++, me ? "READY" : "READY UP", me ? "select to cancel" : "", lobbyPhase))
-            net::SetReady(!me);
+        TeamHealthRow(r); // each player's own HUD
     }
     {
         // voice
@@ -2063,6 +2082,31 @@ void DrawLobby()
     }
     if (ButtonRow(r++, host ? "Close Lobby" : "Leave Lobby"))
         OpenConfirm(host ? "Close the lobby for everyone?" : "Leave the lobby?", [] { net::Leave(); });
+    ImGui::EndChild();
+
+    // anchored Start Match / Ready button so it always stays visible above the map picture
+    ImGui::SetCursorScreenPos(ImVec2(area.x, area.y + actionsH + 4.0f * g_scale));
+    ImGui::BeginChild("lobbyStart", ImVec2(leftW, startH), 0, childFlags);
+    if (host)
+    {
+        const std::string note = notReady ? std::to_string(notReady) + " not ready" : "";
+        if (BigRow(r++, "START MATCH", note.c_str(), lobbyPhase))
+        {
+            if (!g_maps[g_mapIdx].installed)
+                SetStatus("That map is not installed.");
+            else
+                net::StartMatch();
+        }
+    }
+    else
+    {
+        bool me = false;
+        for (const net::Member &m : v.members)
+            if (m.you)
+                me = m.ready;
+        if (BigRow(r++, me ? "READY" : "READY UP", me ? "select to cancel" : "", lobbyPhase))
+            net::SetReady(!me);
+    }
     ImGui::EndChild();
 
     // ---- bottom left: the map's picture with its name, as the game's lobby shows it
@@ -2650,7 +2694,8 @@ void DrawListPopup()
         if (i == g_list.sel)
         {
             ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + iw, p.y + rowH), kSelBg);
-            ImGui::SetScrollHereY(0.5f);
+            if (g_act.up || g_act.down)
+                ImGui::SetScrollHereY(0.5f);
         }
         ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + 12.0f * g_scale, p.y + (rowH - ImGui::GetFontSize()) * 0.5f),
                                             ImGui::GetColorU32(i == g_list.sel ? kGold : kText), g_list.items[i].c_str());
@@ -2966,6 +3011,7 @@ void DrawFrame()
             {
                 g_inContent = true;
                 g_rowSel = 0;
+                g_navScrollToSel = true;
                 g_act.accept = g_act.right = false;
             }
             if (g_act.back)
@@ -2974,9 +3020,15 @@ void DrawFrame()
         else
         {
             if (g_act.up && g_rowCount > 0)
+            {
                 g_rowSel = (g_rowSel - 1 + g_rowCount) % g_rowCount;
+                g_navScrollToSel = true;
+            }
             if (g_act.down && g_rowCount > 0)
+            {
                 g_rowSel = (g_rowSel + 1) % g_rowCount;
+                g_navScrollToSel = true;
+            }
             if (g_act.back)
             {
                 g_inContent = false;
@@ -2988,6 +3040,7 @@ void DrawFrame()
             g_settingsTab = (g_settingsTab + (g_act.tabNext ? 1 : -1) + kSettingsTabCount) % kSettingsTabCount;
             g_rowSel = 0;
             g_inContent = true;
+            g_navScrollToSel = true;
         }
         // Start on a pad that has not joined: join as the next local player (Play screen or anywhere)
         if (saved.start && saved.startPad && saved.startPad != g_lastPad)
@@ -3096,6 +3149,7 @@ void DrawFrame()
     ImGui::Dummy(ImVec2(0, 10.0f * g_scale));
     ImGui::EndChild();
     ImGui::PopStyleVar();
+    g_navScrollToSel = false;
 
     // bottom hint / status bar
     {
