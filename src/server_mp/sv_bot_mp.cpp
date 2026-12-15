@@ -1036,7 +1036,24 @@ static const BotWallGun *Bot_WallGunForTrigger(int ent, const char *hint)
             g.primary = wd && wd->weapType == WEAPTYPE_BULLET && wd->weapClass != WEAPCLASS_PISTOL;
         }
         if ( !g.weapIdx && BO1_DvarOn("bo1_botdiag") )
+        {
             Com_Printf(14, "[bot_diag] wall gun %d: %s - no weapon found for it\n", ent, hint);
+            static bool s_listed;
+            if ( !s_listed )
+            {
+                s_listed = true;
+                const unsigned int nWeap = BG_GetNumWeapons();
+                Com_Printf(14, "[bot_diag] %u weapons:", nWeap);
+                for ( unsigned int w = 1; w < nWeap && w < 256; ++w )
+                {
+                    const WeaponVariantDef *vd = BG_GetWeaponVariantDef(w);
+                    Com_Printf(14, " %s", vd && vd->szInternalName ? (const char *)vd->szInternalName : "?");
+                }
+                Com_Printf(14, "\n");
+            }
+        }
+        if ( !g.weapIdx )
+            g.scanned = false; // the weapons may not be registered yet: try again later
         if ( g.weapIdx && BO1_DvarOn("bo1_botdiag") )
             Com_Printf(14, "[bot_diag] wall gun %d: %s weapon %d cost %d%s\n", ent, hint, g.weapIdx, g.cost, g.primary ? "" : " (not a gun to buy)");
     }
