@@ -389,12 +389,19 @@ elseif(UNIX)
     )
 
     if(APPLE)
+        find_library(BO1Z_VPX_STATIC NAMES libvpx.a PATHS /opt/homebrew/opt/libvpx/lib /usr/local/opt/libvpx/lib NO_DEFAULT_PATH)
+        if(BO1Z_VPX_STATIC)
+            target_include_directories(BO1Zombies PRIVATE ${VPX_INCLUDE_DIRS})
+            set(BO1Z_VPX_TARGET "${BO1Z_VPX_STATIC}")
+        else()
+            set(BO1Z_VPX_TARGET PkgConfig::VPX)
+        endif()
         # Portable .app-less folder: libs sit next to the binary (libdxvk_d3d9.dylib, libMoltenVK.dylib, SDL3).
         target_link_options(BO1Zombies PRIVATE -Wl,-export_dynamic) # names in crash backtraces
-        # no rpaths here: tools/macos (dylibbundler) adds @executable_path/lib/ when it bundles the libraries; a second
+        # no rpaths here: tools/macos (dylibbundler) adds @executable_path/ when it bundles the libraries; a second
         # copy is a fatal 'duplicate LC_RPATH' for newer dyld # function names in crash backtraces
         target_link_libraries(BO1Zombies PUBLIC
-            dxvk_d3d9 SDL3::SDL3 PkgConfig::VPX PkgConfig::FFMPEG Threads::Threads
+            dxvk_d3d9 SDL3::SDL3 ${BO1Z_VPX_TARGET} PkgConfig::FFMPEG Threads::Threads
             "-framework CoreFoundation" "-framework Foundation" "-framework Metal" "-framework QuartzCore" "-framework IOKit"
         )
     else()

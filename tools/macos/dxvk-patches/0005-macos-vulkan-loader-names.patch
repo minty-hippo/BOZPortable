@@ -2,7 +2,7 @@ diff --git a/src/vulkan/vulkan_loader.cpp b/src/vulkan/vulkan_loader.cpp
 index 17e9b62..d5ff542 100644
 --- a/src/vulkan/vulkan_loader.cpp
 +++ b/src/vulkan/vulkan_loader.cpp
-@@ -10,15 +10,22 @@
+@@ -10,15 +10,23 @@
  namespace dxvk::vk {
  
    static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary() {
@@ -12,7 +12,8 @@ index 17e9b62..d5ff542 100644
        "winevulkan.dll",
        "vulkan-1.dll",
 +#elif defined(__APPLE__)
-+      // BOZportable: MoltenVK ships next to the game and exports the Vulkan entry points itself
++      // BOZportable: MoltenVK ships in lib/ next to lib/BO1Zombies and exports the Vulkan entry points itself
++      "@executable_path/libMoltenVK.dylib",
 +      "@executable_path/lib/libMoltenVK.dylib",
 +      "@executable_path/lib/libvulkan.1.dylib",
 +      "libvulkan.1.dylib",

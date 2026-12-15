@@ -55,20 +55,22 @@ echo "== staging"
 STAGE="$SRC/stage/BO1Zombies-Portable-macOS-$ARCH"
 rm -rf "$SRC/stage"
 mkdir -p "$STAGE/lib"
-cp "build/obj/macos-$ARCH/BO1Zombies" "$STAGE/"
-dylibbundler -of -b -cd -x "$STAGE/BO1Zombies" -d "$STAGE/lib" -p @executable_path/lib/ \
+cp "build/obj/macos-$ARCH/BO1Zombies" "$STAGE/lib/BO1Zombies"
+dylibbundler -of -b -cd -x "$STAGE/lib/BO1Zombies" -d "$STAGE/lib" -p @executable_path/ \
   -s "deps/macos-$ARCH/lib" -s "$(brew --prefix)/lib"
 cp "$(brew --prefix molten-vk)"/lib/libMoltenVK.dylib "$STAGE/lib/"
 chmod u+w "$STAGE"/lib/*.dylib
-install_name_tool -id @executable_path/lib/libMoltenVK.dylib "$STAGE/lib/libMoltenVK.dylib"
+install_name_tool -id @executable_path/libMoltenVK.dylib "$STAGE/lib/libMoltenVK.dylib"
 [ -f "$STAGE/lib/libSDL3.0.dylib" ] || cp "$(brew --prefix sdl3)"/lib/libSDL3.0.dylib "$STAGE/lib/"
 # one rpath only (a duplicate is fatal for newer dyld)
-while [ "$(otool -l "$STAGE/BO1Zombies" | grep -c 'path @executable_path/lib/')" -gt 1 ]; do
-  install_name_tool -delete_rpath @executable_path/lib/ "$STAGE/BO1Zombies"
+while [ "$(otool -l "$STAGE/lib/BO1Zombies" | grep -c 'path @executable_path/')" -gt 1 ]; do
+  install_name_tool -delete_rpath @executable_path/ "$STAGE/lib/BO1Zombies"
 done
-codesign --force -s - "$STAGE"/lib/*.dylib "$STAGE/BO1Zombies"
+# Zero-dylib trampoline at $STAGE/BO1Zombies clears com.apple.quarantine on lib/ BEFORE dyld maps dylibs
+clang -O2 -Wall -Wextra -arch "$ARCH" -mmacosx-version-min=12.0 "$SRC/tools/macos/bo1_trampoline.c" -o "$STAGE/BO1Zombies"
+codesign --force -s - "$STAGE"/lib/*.dylib "$STAGE/lib/BO1Zombies" "$STAGE/BO1Zombies"
 [ -d data/main ] && mkdir -p "$STAGE/main" && cp -r data/main/. "$STAGE/main/"
-cp Play.command "$STAGE/" && chmod +x "$STAGE/Play.command" "$STAGE/BO1Zombies"
+cp Play.command "$STAGE/" && chmod +x "$STAGE/Play.command" "$STAGE/lib/BO1Zombies" "$STAGE/BO1Zombies"
 git rev-parse HEAD > "$STAGE/../SOURCE_COMMIT" 2>/dev/null || date > "$STAGE/../SOURCE_COMMIT"
 rm -f "$OUT"
 (cd "$SRC/stage" && zip -qr --symlinks "$OUT" "BO1Zombies-Portable-macOS-$ARCH" SOURCE_COMMIT)

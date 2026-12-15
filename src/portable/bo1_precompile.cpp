@@ -22,6 +22,7 @@
 #include <unistd.h>
 #endif
 #ifdef __APPLE__
+#include <dlfcn.h>
 #include <metal/mtl_d3d9.h>
 #endif
 
@@ -100,16 +101,69 @@ void BO1_Precompile_Frame()
             s_doneFrames = 0;
             stage = "warming";
             extern int g_bo1WarmNext, g_bo1WarmTotal; // rb_draw3d.cpp: the warm runs over many frames
-            done = s_warmDone > g_bo1WarmNext ? s_warmDone : g_bo1WarmNext;
-            total = s_warmTotal > g_bo1WarmTotal ? s_warmTotal : g_bo1WarmTotal;
+            done = s_warmDone;
+            total = s_warmTotal > 0 ? s_warmTotal : g_bo1WarmTotal;
+#ifdef __APPLE__
+            if ( !BO1Metal_Wanted() )
+            {
+                static int (*dxvkStatusFn)(unsigned int *, unsigned int *) =
+                    reinterpret_cast<int (*)(unsigned int *, unsigned int *)>(dlsym(RTLD_DEFAULT, "BO1Dxvk_GetWarmStatus"));
+                unsigned int dxDone = 0, dxTotal = 0;
+                if ( dxvkStatusFn && dxvkStatusFn(&dxDone, &dxTotal) && dxTotal > 0 )
+                {
+                    done = static_cast<int>(dxDone);
+                    total = static_cast<int>(dxTotal);
+                }
+            }
+            else
+#endif
+            {
+                done = s_warmDone > g_bo1WarmNext ? s_warmDone : g_bo1WarmNext;
+                total = s_warmTotal > g_bo1WarmTotal ? s_warmTotal : g_bo1WarmTotal;
+            }
             fraction = total > 0 ? static_cast<float>(done) / static_cast<float>(total) : 0.0f;
         }
         else if ( s_sawWarm || now - s_activeSince > 5000 )
         {
+#ifdef __APPLE__
+            static int (*dxvkStatusFn)(unsigned int *, unsigned int *) =
+                reinterpret_cast<int (*)(unsigned int *, unsigned int *)>(dlsym(RTLD_DEFAULT, "BO1Dxvk_GetWarmStatus"));
+            static int s_dxvkDrainFrames = 0;
+            static int s_dxvkFinalTotal = 0;
+            if ( !BO1Metal_Wanted() && dxvkStatusFn )
+            {
+                unsigned int dxDone = 0, dxTotal = 0;
+                const int activeWorkers = dxvkStatusFn(&dxDone, &dxTotal);
+                ++s_dxvkDrainFrames;
+                if ( dxTotal > 0 )
+                    s_dxvkFinalTotal = static_cast<int>(dxTotal);
+                if ( s_dxvkDrainFrames < 6 || (activeWorkers && dxTotal > 0 && dxDone < dxTotal) )
+                {
+                    s_doneFrames = 0;
+                    stage = "warming";
+                    done = static_cast<int>(dxDone);
+                    total = static_cast<int>(dxTotal);
+                    fraction = dxTotal > 0 ? static_cast<float>(dxDone) / static_cast<float>(dxTotal) : 0.0f;
+                    if ( now - s_lastWrite >= 200 )
+                    {
+                        s_lastWrite = now;
+                        BO1_Precompile_Write(stage, fraction, done, total);
+                    }
+                    // Yield CPU/GPU between frames while worker threads compile in parallel
+                    usleep(30000);
+                    return;
+                }
+            }
+#endif
             // the warm pass ran (or the level never asked for one): a few more frames, then quit
             stage = "warming";
-            done = s_warmTotal;
-            total = s_warmTotal;
+#ifdef __APPLE__
+            const int finalTot = s_dxvkFinalTotal > 0 ? s_dxvkFinalTotal : s_warmTotal;
+#else
+            const int finalTot = s_warmTotal;
+#endif
+            done = finalTot;
+            total = finalTot;
             fraction = 1.0f;
             if ( ++s_doneFrames >= 30 )
             {

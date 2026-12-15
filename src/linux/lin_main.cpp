@@ -192,9 +192,15 @@ int main(int argc, char** argv) {
 #ifdef __APPLE__
     // The portable folder ships MoltenVK in lib/; point SDL's Vulkan loader at it (Homebrew is not needed).
     {
-        std::string exeDir = argv[0];
-        const size_t slash = exeDir.find_last_of('/');
-        exeDir = slash == std::string::npos ? std::string(".") : exeDir.substr(0, slash);
+        std::string exeDir;
+        if (const char *gdir = getenv("BO1_GAME_DIR"); gdir && gdir[0])
+            exeDir = gdir;
+        else
+        {
+            exeDir = argv[0];
+            const size_t slash = exeDir.find_last_of('/');
+            exeDir = slash == std::string::npos ? std::string(".") : exeDir.substr(0, slash);
+        }
         const std::string mvk = exeDir + "/lib/libMoltenVK.dylib";
         if (access(mvk.c_str(), R_OK) == 0)
             setenv("SDL_VULKAN_LIBRARY", mvk.c_str(), 0);
@@ -203,20 +209,33 @@ int main(int argc, char** argv) {
     setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 0);
     // pipeline caches next to the game: the second run of a map does not compile its shaders again
     {
-        std::string dir = argv[0];
-        const size_t sl = dir.find_last_of('/');
-        dir = sl == std::string::npos ? std::string(".") : dir.substr(0, sl);
+        std::string dir;
+        if (const char *gdir = getenv("BO1_GAME_DIR"); gdir && gdir[0])
+            dir = gdir;
+        else
+        {
+            dir = argv[0];
+            const size_t sl = dir.find_last_of('/');
+            dir = sl == std::string::npos ? std::string(".") : dir.substr(0, sl);
+        }
         const std::string cache = dir + "/cache";
         mkdir(cache.c_str(), 0755);
         setenv("DXVK_STATE_CACHE_PATH", cache.c_str(), 0);
+        setenv("DXVK_CONFIG", "dxvk.numCompilerThreads = 4", 0);
         setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
         setenv("MVK_CONFIG_PERFORMANCE_TRACKING", "0", 0);
     }
     {
         // bo1_env.txt next to the game: KEY=VALUE lines set before anything starts (MoltenVK / DXVK tuning, tests)
-        std::string exeDir = argv[0];
-        const size_t slash = exeDir.find_last_of('/');
-        exeDir = slash == std::string::npos ? std::string(".") : exeDir.substr(0, slash);
+        std::string exeDir;
+        if (const char *gdir = getenv("BO1_GAME_DIR"); gdir && gdir[0])
+            exeDir = gdir;
+        else
+        {
+            exeDir = argv[0];
+            const size_t slash = exeDir.find_last_of('/');
+            exeDir = slash == std::string::npos ? std::string(".") : exeDir.substr(0, slash);
+        }
         if (FILE *ef = fopen((exeDir + "/bo1_env.txt").c_str(), "r"))
         {
             char line[512];
@@ -247,6 +266,9 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[i], "fs_b"))
                 gameDir = argv[i + 1];
         if (gameDir.empty())
+            if (const char *gdir = getenv("BO1_GAME_DIR"); gdir && gdir[0])
+                gameDir = gdir;
+        if (gameDir.empty())
             if (const char *base = SDL_GetBasePath())
                 gameDir = base;
         // BOZportable launcher (it imports the game files itself; the first-run dialogs are for direct game starts): a plain start (no map / connect) opens the launcher; it runs the game as a child
@@ -266,8 +288,10 @@ int main(int argc, char** argv) {
                 if (!strcmp(argv[i], "bo1_launcher_selftest"))
                     setenv("BO1_LAUNCHER_SELFTEST", argv[i + 1], 1);
             char exePath[4096] = {};
-            if (!realpath(argv[0], exePath))
-                snprintf(exePath, sizeof(exePath), "%s", argv[0]);
+            const char *envExe = getenv("BO1_EXE_PATH");
+            const char *rawExe = (envExe && envExe[0]) ? envExe : argv[0];
+            if (!realpath(rawExe, exePath))
+                snprintf(exePath, sizeof(exePath), "%s", rawExe);
             std::string dir = gameDir;
             while (dir.size() > 1 && dir.back() == '/')
                 dir.pop_back();
