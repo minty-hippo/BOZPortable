@@ -10,9 +10,11 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -21,6 +23,7 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #else
 #include <spawn.h>
 #include <sys/wait.h>
@@ -840,6 +843,308 @@ void InstallBuildTools()
             DoCheck();
         }
     });
+}
+
+namespace
+{
+std::string LowerStr(std::string s)
+{
+    for (char &c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string Timestamp()
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm tm = {};
+#if defined(_WIN32)
+    localtime_s(&tm, &now);
+#else
+    localtime_r(&now, &tm);
+#endif
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%04d%02d%02d-%02d%02d%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                  tm.tm_hour, tm.tm_min, tm.tm_sec);
+    return buf;
+}
+
+fs::path DesktopDir()
+{
+#if defined(_WIN32)
+    char buf[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, buf)) && buf[0])
+        return fs::path(buf);
+    const std::string home = EnvVar("USERPROFILE");
+    return home.empty() ? fs::path("C:\\Users\\Public\\Desktop") : fs::path(home) / "Desktop";
+#else
+    const char *home = getenv("HOME");
+    return fs::path(home ? home : "/tmp") / "Desktop";
+#endif
+}
+
+bool IsExcludedCleanFile(const fs::path &p)
+{
+    const std::string name = LowerStr(p.filename().string());
+    const std::string ext = LowerStr(p.extension().string());
+    if (ext == ".log" || ext == ".prev" || ext == ".dmp" || ext == ".old" || ext == ".tmp" || ext == ".bak" ||
+        ext == ".cfg" || ext == ".ini")
+        return true;
+    return name == "missingasset.csv" || name == "shaders_compiled.txt" || name == "shader_progress.txt";
+}
+
+void DoUninstallBuildTools()
+{
+    Progress("Uninstalling build tools...", 0.10f, "Removing build tools...");
+    std::error_code ec;
+#if defined(_WIN32)
+    const std::string userVcpkg = EnvVar("USERPROFILE") + "\\vcpkg";
+    if (!userVcpkg.empty() && fs::exists(userVcpkg, ec))
+    {
+        AddLine("removing " + userVcpkg + "...");
+        fs::remove_all(userVcpkg, ec);
+        if (ec)
+            AddLine("could not remove " + userVcpkg + ": " + ec.message());
+        else
+            AddLine("removed " + userVcpkg);
+    }
+    if (EnvVar("VCPKG_ROOT") == userVcpkg)
+        SetEnvironmentVariableA("VCPKG_ROOT", nullptr);
+
+    if (HaveCommand("winget --version"))
+    {
+        struct Pkg { const char *id; float prog; };
+        const Pkg pkgs[] = {
+            { "Microsoft.VisualStudio.2022.BuildTools", 0.30f },
+            { "KhronosGroup.VulkanSDK", 0.55f },
+            { "Python.Python.3.12", 0.75f },
+            { "Git.Git", 0.90f },
+        };
+        for (const Pkg &pkg : pkgs)
+        {
+            Progress(std::string("Checking ") + pkg.id + "...", pkg.prog, std::string("Uninstalling ") + pkg.id + "...");
+            std::string listOut;
+            if (Run(std::string("winget list --id ") + pkg.id + " -e --accept-source-agreements", "", &listOut) == 0 &&
+                listOut.find(pkg.id) != std::string::npos)
+            {
+                AddLine(std::string("uninstalling ") + pkg.id + " with winget (Windows may ask for permission)...");
+                Run(std::string("winget uninstall --id ") + pkg.id + " -e --silent --disable-interactivity", "");
+            }
+            else
+            {
+                AddLine(std::string(pkg.id) + ": not installed via winget");
+            }
+        }
+    }
+    else
+    {
+        AddLine("winget is not available; uninstall Visual Studio Build Tools, Git, Vulkan SDK, or Python from Windows Settings.");
+    }
+#else
+    AddBrewToPath();
+    if (HaveCommand("command -v brew"))
+    {
+        Progress("Uninstalling Homebrew build packages...", 0.40f, "Running brew uninstall...");
+        Run("brew uninstall --ignore-dependencies cmake ninja sdl3 ffmpeg libvpx molten-vk python", "");
+    }
+    if (fs::exists("/Library/Developer/CommandLineTools", ec))
+        AddLine("Note: Apple Command Line Tools are in /Library/Developer/CommandLineTools (remove with sudo rm -rf if desired).");
+#endif
+    SetState(State::Idle, "Build tools uninstalled. See the log below for details.", 1.0f, "Complete");
+}
+
+void DoPackageLogs()
+{
+    Progress("Collecting latest log files...", 0.15f, "Collecting logs...");
+    std::error_code ec;
+    const fs::path desktop = DesktopDir();
+    fs::create_directories(desktop, ec);
+    const std::string stamp = Timestamp();
+    const fs::path stage = fs::temp_directory_path(ec) / ("bozportable_logs_" + stamp);
+    fs::remove_all(stage, ec);
+    fs::create_directories(stage, ec);
+
+    int count = 0;
+    auto copyIfLog = [&](const fs::path &src, const fs::path &rel) {
+        if (!fs::is_regular_file(src, ec))
+            return;
+        const fs::path dst = stage / rel;
+        fs::create_directories(dst.parent_path(), ec);
+        if (fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec))
+        {
+            AddLine("added " + rel.string());
+            ++count;
+        }
+    };
+
+    const fs::path game(g_gameDir);
+    const auto scanDir = [&](const fs::path &dir, const fs::path &prefix) {
+        for (const auto &e : fs::directory_iterator(dir, fs::directory_options::follow_directory_symlink, ec))
+        {
+            if (!e.is_regular_file(ec))
+                continue;
+            const std::string name = LowerStr(e.path().filename().string());
+            const std::string ext = LowerStr(e.path().extension().string());
+            if (ext == ".log" || ext == ".prev" || ext == ".dmp" || name == "source_commit")
+                copyIfLog(e.path(), prefix / e.path().filename());
+        }
+        ec.clear();
+    };
+
+    scanDir(game, ".");
+    scanDir(game / "launcher", "launcher");
+    scanDir(game / "main", "main");
+    const std::string srcDir = FindSource();
+    if (!srcDir.empty())
+        copyIfLog(fs::path(srcDir) / "build.log", "build.log");
+
+    if (count == 0)
+    {
+        fs::remove_all(stage, ec);
+        SetState(State::Failed, "No log files found to package.");
+        return;
+    }
+
+    Progress("Creating log archive on Desktop...", 0.65f, "Creating zip archive...");
+    const fs::path zipPath = desktop / ("BOZPortable-logs-" + stamp + ".zip");
+    fs::remove(zipPath, ec);
+#if defined(_WIN32)
+    const int rc = Run("powershell -NoProfile -Command \"Compress-Archive -Path '" + stage.string() +
+                           "\\*' -DestinationPath '" + zipPath.string() + "' -Force\"",
+                       "");
+#else
+    const int rc = Run("ditto -c -k --norsrc " + Quote(stage.string()) + " " + Quote(zipPath.string()), "");
+#endif
+    fs::remove_all(stage, ec);
+
+    if (rc != 0 || !fs::exists(zipPath, ec))
+    {
+        SetState(State::Failed, "Could not create the log zip on Desktop. See the log below.");
+        return;
+    }
+    SetState(State::Idle, "Packaged " + std::to_string(count) + " log file(s) to " + zipPath.string(), 1.0f, "Complete");
+}
+
+void DoExportCleanPortable(std::string version)
+{
+    Progress("Scanning files for clean portable export...", 0.05f, "Scanning files...");
+    std::error_code ec;
+    const fs::path srcRoot(g_gameDir);
+    if (!fs::exists(srcRoot, ec))
+    {
+        SetState(State::Failed, "Game folder does not exist.");
+        return;
+    }
+
+    std::string ver;
+    for (char c : version)
+    {
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')
+            ver += c;
+        if (ver.size() >= 12)
+            break;
+    }
+    if (ver.empty())
+        ver = "dev";
+
+    const fs::path desktop = DesktopDir();
+    fs::create_directories(desktop, ec);
+    fs::path dstRoot = desktop / ("BOZPortable-" + ver);
+    if (fs::exists(dstRoot, ec))
+        dstRoot = desktop / ("BOZPortable-" + ver + "-" + Timestamp());
+
+    struct CopyItem
+    {
+        fs::path src;
+        fs::path dst;
+        uint64_t size = 0;
+    };
+    std::vector<CopyItem> items;
+    uint64_t totalBytes = 0;
+
+    auto collectDir = [&](auto &self, const fs::path &curSrc, const fs::path &curDst, bool isMainDir) -> void {
+        for (const auto &e : fs::directory_iterator(curSrc, fs::directory_options::follow_directory_symlink, ec))
+        {
+            const fs::path name = e.path().filename();
+            const std::string lower = LowerStr(name.string());
+            if (e.is_directory(ec))
+            {
+                if (curSrc == srcRoot && (lower == "launcher" || lower == "players" || lower == "source" || lower == "obj"))
+                    continue;
+                if (isMainDir && (lower == "screenshots" || lower == "launcher" || lower == "players"))
+                    continue;
+                self(self, e.path(), curDst / name, curSrc == srcRoot && lower == "main");
+            }
+            else if (e.is_regular_file(ec))
+            {
+                if (IsExcludedCleanFile(e.path()))
+                    continue;
+                const uint64_t sz = e.file_size(ec);
+                totalBytes += sz;
+                items.push_back({ e.path(), curDst / name, sz });
+            }
+        }
+        ec.clear();
+    };
+    collectDir(collectDir, srcRoot, dstRoot, false);
+
+    if (items.empty())
+    {
+        SetState(State::Failed, "No files found to export.");
+        return;
+    }
+
+    AddLine("exporting " + std::to_string(items.size()) + " file(s) to " + dstRoot.string());
+    uint64_t doneBytes = 0;
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+        const CopyItem &it = items[i];
+        fs::create_directories(it.dst.parent_path(), ec);
+        if (!fs::copy_file(it.src, it.dst, fs::copy_options::overwrite_existing, ec))
+        {
+            AddLine("failed to copy " + it.src.string() + ": " + ec.message());
+            SetState(State::Failed, "Portable export failed while copying files. See the log below.");
+            return;
+        }
+#if !defined(_WIN32)
+        if (it.dst.parent_path() == dstRoot &&
+            (it.dst.filename() == "BO1Zombies" || it.dst.filename() == "Play.command"))
+            fs::permissions(it.dst, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec |
+                                        fs::perms::others_read | fs::perms::others_exec,
+                            ec);
+#endif
+        doneBytes += it.size;
+        const float frac = totalBytes > 0 ? 0.05f + 0.95f * static_cast<float>(static_cast<double>(doneBytes) /
+                                                                               static_cast<double>(totalBytes))
+                                          : static_cast<float>(i + 1) / static_cast<float>(items.size());
+        Progress("Exporting clean portable build (" + std::to_string(i + 1) + "/" + std::to_string(items.size()) + ")...",
+                 frac, "Copying " + it.dst.filename().string());
+    }
+
+    SetState(State::Idle, "Exported clean portable build to " + dstRoot.string(), 1.0f, "Complete");
+}
+} // namespace
+
+void UninstallBuildTools()
+{
+    Launch(DoUninstallBuildTools);
+}
+
+void ExportCleanPortable(const std::string &version)
+{
+    static std::string s_ver;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        if (g_status.state == State::Checking || g_status.state == State::Working)
+            return;
+        s_ver = version;
+    }
+    Launch([] { DoExportCleanPortable(s_ver); });
+}
+
+void PackageLatestLogs()
+{
+    Launch(DoPackageLogs);
 }
 
 bool Busy()

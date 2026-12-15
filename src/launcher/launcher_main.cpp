@@ -2376,6 +2376,12 @@ void DrawUpdates()
     }
     if (ButtonRow(r++, "Install Build Tools", !busy))
         OpenConfirm(kToolsNote, [] { update::InstallBuildTools(); });
+    if (ButtonRow(r++, "Uninstall Build Tools", !busy))
+        OpenConfirm("Uninstall the build tools installed for updating (Visual Studio Build Tools, vcpkg, Git, Vulkan SDK, "
+                    "Python on Windows; Homebrew packages on macOS)? Your game files, profiles, and settings are not touched.",
+                    [] { update::UninstallBuildTools(); });
+    if (ButtonRow(r++, "Package Latest Logs to Desktop (.zip)", !busy))
+        update::PackageLatestLogs();
     if (ButtonRow(r++, "Update and Rebuild", !busy && st.state == update::State::UpdateAvailable))
         OpenConfirm("Download the update and rebuild the game now? This takes a few minutes (longer the first time, "
                     "while any missing build tools are installed).",
@@ -2555,7 +2561,35 @@ void DrawFiles()
         g_pickPending = true;
         SDL_ShowOpenFolderDialog(OnFolderPicked, nullptr, g_window, nullptr, false);
     }
-    if (ButtonRow(r++, "Check Again"))
+    const update::Status ust = update::Get();
+    const bool updateBusy = update::Busy();
+    if (updateBusy)
+    {
+        const float frac = std::clamp(ust.progress, 0.0f, 1.0f);
+        if (!ust.message.empty())
+            ImGui::TextColored(kGold, "%s", ust.message.c_str());
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float w = std::max(120.0f, ImGui::GetContentRegionAvail().x - 12.0f * g_scale);
+        const float h = 10.0f * g_scale;
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(45, 14, 17, 220), 2.0f);
+        dl->AddRectFilled(p, ImVec2(p.x + w * frac, p.y + h), kBorder, 2.0f);
+        ImGui::Dummy(ImVec2(w, h + 4.0f * g_scale));
+        if (!ust.progressLabel.empty())
+            ImGui::TextColored(kDim, "%s  (%d%%)", ust.progressLabel.c_str(), static_cast<int>(frac * 100.0f + 0.5f));
+    }
+    else if (!ust.message.empty() && (ust.message.find("Exported clean portable") != std::string::npos ||
+                                      ust.message.find("Portable export failed") != std::string::npos))
+    {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(ust.state == update::State::Failed ? ImVec4(1.0f, 0.45f, 0.35f, 1.0f) : kGold, "%s",
+                           ust.message.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    if (ButtonRow(r++, "Export Clean Portable to Desktop", !updateBusy))
+        OpenConfirm("Export a clean, profile/config/log-free portable install (with your game files) to your Desktop?",
+                    [] { update::ExportCleanPortable(g_sourceCommit.empty() ? "dev" : g_sourceCommit.substr(0, 7)); });
+    if (ButtonRow(r++, "Check Again", !updateBusy))
     {
         RescanFiles();
         SetStatus(g_haveCoreFiles ? "Game files found." : "Game files still missing.");

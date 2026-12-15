@@ -40,8 +40,13 @@ void Shutdown();
 void Check();
 void DownloadSource();
 void UpdateAndBuild();
-// installs what the build needs and is missing (Git, compiler, CMake, vcpkg / Command Line Tools, Homebrew)
+// installs / uninstalls what the build needs (Git, compiler, CMake, vcpkg / Command Line Tools, Homebrew)
 void InstallBuildTools();
+void UninstallBuildTools();
+// exports a clean, profile/config/log-free portable copy (with game files) to Desktop
+void ExportCleanPortable(const std::string &version);
+// packages the latest log files into a .zip on Desktop
+void PackageLatestLogs();
 bool Busy();
 Status Get();
 void Restart(); // starts the (new) launcher; the caller then exits
