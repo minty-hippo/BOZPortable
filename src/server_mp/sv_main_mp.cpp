@@ -1264,6 +1264,10 @@ void __cdecl SV_UpdateBots()
     for ( j = 0; j < 2; ++j )
         botcmd.button_bits.array[j] = 0;
     SV_MaintainZombiesCoopBots();
+    {
+        extern void __cdecl SV_BroadcastZombiesTeamHealth();
+        SV_BroadcastZombiesTeamHealth();
+    }
     SV_ResetSkeletonCache();
     i = 0;
     bot = svs.clients;

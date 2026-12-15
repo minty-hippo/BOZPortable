@@ -3529,6 +3529,42 @@ bool __cdecl SV_ConvertClientToBot(int clientNum)
     return true;
 }
 
+// mod: Zombies teammates' health for the HUD's team health bars, a serverinfo key (bo1_teamhp): two hex digits per
+// client 0-7, the health in percent of the maximum ("--" = no player). Sent at most every 100 ms, only on a change.
+void __cdecl SV_BroadcastZombiesTeamHealth()
+{
+    static int s_last;
+    static dvar_s *s_teamHp;
+    if ( !com_sv_running || !com_sv_running->current.enabled || !zombiemode || !zombiemode->current.enabled || !svs.clients )
+        return;
+    if ( svs.time - s_last < 100 && svs.time >= s_last )
+        return;
+    s_last = svs.time;
+    if ( !s_teamHp )
+        s_teamHp = (dvar_s *)Dvar_FindVar("bo1_teamhp");
+    if ( !s_teamHp )
+        return;
+    char hp[17];
+    const int limit = std::min(com_maxclients->current.integer, 8);
+    for ( int i = 0; i < 8; ++i )
+    {
+        const client_t *cl = &svs.clients[i];
+        if ( i >= limit || cl->header.state != CS_ACTIVE || !cl->gentity )
+        {
+            hp[i * 2] = hp[i * 2 + 1] = '-';
+            continue;
+        }
+        const int maxHp = cl->gentity->maxHealth > 0 ? cl->gentity->maxHealth : 100;
+        const int pct = std::clamp((cl->gentity->health * 100 + maxHp / 2) / maxHp, 0, 255);
+        static const char hex[] = "0123456789abcdef";
+        hp[i * 2] = hex[pct >> 4];
+        hp[i * 2 + 1] = hex[pct & 15];
+    }
+    hp[16] = 0;
+    if ( strcmp(s_teamHp->current.string, hp) )
+        Dvar_SetString(s_teamHp, hp);
+}
+
 void __cdecl SV_MaintainZombiesCoopBots()
 {
     static int s_lastBotCheckTime = 0;

@@ -10,6 +10,7 @@
 #include <clientscript/cscr_vm.h>
 #include <cgame/cg_scr_main.h>
 #include <EffectsCore/fx_system.h>
+#include <EffectsCore/fx_load_obj.h>
 #include <clientscript/scr_const.h>
 #include <client/splitscreen.h>
 #include <xanim/dobj_utils.h>

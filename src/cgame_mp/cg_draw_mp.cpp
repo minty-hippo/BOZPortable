@@ -1,6 +1,8 @@
 #include <portable/bo1_diag.h>
 #include <portable/local_clients.h>
 #include <mutex>
+#include <algorithm>
+#include <cmath>
 #include <cgame/cg_sp_hud.h>
 #include <win32/win_main.h>
 #include <win32/win_shared.h>
@@ -454,6 +456,218 @@ void __cdecl CG_Draw2D(int localClientNum)
 
 // BOZportable: what a dead Zombies player sees while following a teammate: a letterbox bar at the top with whose view
 // this is, and a hint at the bottom. Drawn in the player's own viewport, so it works in splitscreen too.
+// ---------------------------------------------------------------------------------------------------------------------
+// mod: Zombies team HUD. Downed teammates' revive markers sit on an ellipse around the screen in the direction of the
+// player (behind = bottom, left = left) when they are off screen; nearby living teammates off screen get the retail
+// offscreen arrow in their colour (bo1_teamarrows, bo1_teamarrows_dist); optional animated team health bars
+// (bo1_teamhealth) read the host's bo1_teamhp serverinfo key (SV_BroadcastZombiesTeamHealth).
+namespace
+{
+const float kTeamColors[4][4] = {
+    { 1.00f, 1.00f, 1.00f, 1.0f }, { 0.49f, 0.81f, 0.93f, 1.0f }, { 0.96f, 0.79f, 0.31f, 1.0f }, { 0.51f, 0.93f, 0.53f, 1.0f } };
+
+struct TeamHpAnim
+{
+    float shown = -1.0f;
+    float trail = -1.0f;
+    int lastHitTime = 0;
+    int trailHoldUntil = 0;
+};
+TeamHpAnim s_teamHp[MAX_LOCAL_CLIENTS][8];
+
+const dvar_s *TeamHudDvar(const dvar_s *&cache, const char *name, int def, const char *desc)
+{
+    if ( !cache ) // registering keeps a value given with +set (the launcher's lobby options)
+        cache = _Dvar_RegisterInt(name, def, 0, 100000, 1u, desc);
+    return cache;
+}
+
+int TeamHpPercent(int client)
+{
+    const char *info = CL_GetConfigString(0);
+    if ( !info || !*info || client < 0 || client > 7 )
+        return -1;
+    const char *hp = Info_ValueForKey((char *)info, "bo1_teamhp");
+    if ( !hp || (int)strlen(hp) < client * 2 + 2 || hp[client * 2] == '-' )
+        return -1;
+    auto nib = [](char c) { return c >= 'a' ? c - 'a' + 10 : c >= 'A' ? c - 'A' + 10 : c - '0'; };
+    return nib(hp[client * 2]) * 16 + nib(hp[client * 2 + 1]);
+}
+
+// direction of a world point on the screen as an angle (0 = up, clockwise), from the view's yaw: ahead = up,
+// behind = down
+float TeamHudDirAngle(const cg_s *cgameGlob, const float *pos)
+{
+    float d[3] = { pos[0] - cgameGlob->refdef.vieworg[0], pos[1] - cgameGlob->refdef.vieworg[1], pos[2] - cgameGlob->refdef.vieworg[2] };
+    const float f = d[0] * cgameGlob->refdef.viewaxis[0][0] + d[1] * cgameGlob->refdef.viewaxis[0][1] + d[2] * cgameGlob->refdef.viewaxis[0][2];
+    const float r = -(d[0] * cgameGlob->refdef.viewaxis[1][0] + d[1] * cgameGlob->refdef.viewaxis[1][1] + d[2] * cgameGlob->refdef.viewaxis[1][2]);
+    return atan2f(r, f);
+}
+} // namespace
+
+static void CG_DrawZombiesTeamHud(int localClientNum)
+{
+    cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+    const playerState_s *curPs = &cgameGlob->predictedPlayerState;
+    const ScreenPlacement *scrPlace = &scrPlaceView[localClientNum];
+    Material *reviveMat = Material_RegisterHandle("waypoint_revive", 7);
+    Material *whiteMat = Material_RegisterHandle("white", 7);
+    Material *arrowMat = cgMedia.offscreenObjectivePointer;
+    static const dvar_s *s_arrows, *s_arrowDist, *s_health;
+    const bool arrowsOn = TeamHudDvar(s_arrows, "bo1_teamarrows", 1, "Zombies: arrows towards nearby teammates who are off screen")->current.integer != 0;
+    const int arrowDist = TeamHudDvar(s_arrowDist, "bo1_teamarrows_dist", 1500, "Zombies: teammates within this distance get an offscreen arrow")->current.integer;
+    const bool healthOn = TeamHudDvar(s_health, "bo1_teamhealth", 0, "Zombies: animated team health bars")->current.integer != 0;
+
+    const float vx = scrPlace->realViewportBase[0];
+    const float vy = scrPlace->realViewportBase[1];
+    const float vw = scrPlace->realViewportSize[0] > 1.0f ? scrPlace->realViewportSize[0] : 1920.0f;
+    const float vh = scrPlace->realViewportSize[1] > 1.0f ? scrPlace->realViewportSize[1] : 1080.0f;
+    const float s = vh / 1080.0f;
+    const float cx = vx + vw * 0.5f;
+    const float cy = vy + vh * 0.5f;
+    const float edge = 48.0f * s;
+
+    for ( int ci = 0; ci < 18; ++ci )
+    {
+        if ( ci == curPs->clientNum )
+            continue;
+        const clientInfo_t *info = &cgameGlob->bgs.clientinfo[ci];
+        if ( !info->infoValid )
+            continue;
+        const centity_s *cent = CG_GetEntity(localClientNum, ci);
+        if ( cent->nextState.eType != 1 || (cent->nextState.lerp.eFlags & 0x20000) != 0 )
+            continue;
+        const bool downed = info->needsRevive != 0;
+        const float *col = kTeamColors[ci & 3];
+        float worldPos[3] = { cent->pose.origin[0], cent->pose.origin[1], cent->pose.origin[2] + (downed ? 44.0f : 72.0f) };
+        float screenPos[2] = {};
+        const char inFront = WorldPosToScreenPos(localClientNum, worldPos, screenPos);
+        const bool onScreen = inFront && screenPos[0] >= vx + edge && screenPos[0] <= vx + vw - edge
+                              && screenPos[1] >= vy + edge && screenPos[1] <= vy + vh - edge;
+        const float ang = TeamHudDirAngle(cgameGlob, worldPos);
+        if ( downed )
+        {
+            float px = screenPos[0], py = screenPos[1];
+            if ( !onScreen )
+            {
+                // round the screen towards the downed player: an ellipse inside the screen's edges
+                px = cx + (vw * 0.5f - edge) * sinf(ang);
+                py = cy - (vh * 0.5f - edge) * cosf(ang);
+            }
+            const float bleedMs = (player_lastStandBleedoutTime && player_lastStandBleedoutTime->current.value > 1.0f)
+                ? player_lastStandBleedoutTime->current.value * 1000.0f : 30000.0f;
+            float frac = 0.0f;
+            if ( info->lastStandStartTime > 0 && cgameGlob->time > info->lastStandStartTime )
+                frac = std::clamp((float)(cgameGlob->time - info->lastStandStartTime) / bleedMs, 0.0f, 1.0f);
+            // bleed-out colour: yellow fading to red over the bleed-out time; white while being revived
+            float iconCol[4] = { 1.0f, 1.0f - frac, 0.0f, 0.95f };
+            if ( info->needsRevive == 2 )
+                iconCol[1] = iconCol[2] = 1.0f;
+            const float size = 64.0f * s;
+            const float half = size * 0.5f;
+            if ( reviveMat && reviveMat != whiteMat )
+                UI_DrawHandlePic(scrPlace, px - half, py - half, size, size, 5, 5, iconCol, reviveMat);
+            else
+            {
+                const float u = size / 42.0f;
+                const float bgCol[4] = { 0.72f, 0.08f, 0.08f, 0.90f };
+                UI_DrawHandlePic(scrPlace, px - 18.0f * u, py - 18.0f * u, 36.0f * u, 36.0f * u, 5, 5, bgCol, whiteMat);
+                UI_DrawHandlePic(scrPlace, px - 3.0f * u, py - 13.0f * u, 6.0f * u, 26.0f * u, 5, 5, iconCol, whiteMat);
+                UI_DrawHandlePic(scrPlace, px - 13.0f * u, py - 3.0f * u, 26.0f * u, 6.0f * u, 5, 5, iconCol, whiteMat);
+            }
+            if ( !onScreen && arrowMat )
+            {
+                // a pointer just outside the icon, towards the player
+                const float aw = 22.0f * s, ah = 22.0f * s, dist = half + 12.0f * s;
+                const float ax = px + dist * sinf(ang), ay = py - dist * cosf(ang);
+                CG_DrawRotatedPicPhysical(scrPlace, ax - aw * 0.5f, ay - ah * 0.5f, aw, ah, ang * 57.29578f, iconCol, arrowMat);
+            }
+            continue;
+        }
+        if ( !arrowsOn || onScreen || !arrowMat )
+            continue;
+        const float dx = cent->pose.origin[0] - cgameGlob->refdef.vieworg[0];
+        const float dy = cent->pose.origin[1] - cgameGlob->refdef.vieworg[1];
+        const float dz = cent->pose.origin[2] - cgameGlob->refdef.vieworg[2];
+        const float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        if ( arrowDist > 0 && dist > (float)arrowDist )
+            continue;
+        // the arrow fades in as the teammate leaves the screen and out near the distance limit
+        float alpha = 0.9f;
+        if ( arrowDist > 0 && dist > arrowDist * 0.75f )
+            alpha *= std::clamp((arrowDist - dist) / (arrowDist * 0.25f), 0.0f, 1.0f);
+        const float rx = (vw * 0.5f - edge) * 0.82f, ry = (vh * 0.5f - edge) * 0.82f;
+        const float px = cx + rx * sinf(ang), py = cy - ry * cosf(ang);
+        const float aw = 30.0f * s, ah = 30.0f * s;
+        const float arrowCol[4] = { col[0], col[1], col[2], alpha };
+        CG_DrawRotatedPicPhysical(scrPlace, px - aw * 0.5f, py - ah * 0.5f, aw, ah, ang * 57.29578f, arrowCol, arrowMat);
+    }
+
+    if ( !healthOn )
+        return;
+    // team health: one row per player (colour chip, name, bar). The bar eases to the health; a light trail shows the
+    // damage taken and drains after a moment; it flashes on a hit and pulses red while the player is down.
+    Font_s *font = UI_GetFontHandle(scrPlace, 0, 0.20f);
+    const float x0 = 6.0f, barW = 64.0f, barH = 3.5f, rowH = 12.0f;
+    float y = 62.0f;
+    const int dt = std::clamp(cgameGlob->frametime, 0, 200);
+    for ( int ci = 0; ci < 8; ++ci )
+    {
+        const clientInfo_t *info = &cgameGlob->bgs.clientinfo[ci];
+        TeamHpAnim &a = s_teamHp[localClientNum][ci];
+        const int pctRaw = TeamHpPercent(ci);
+        if ( !info->infoValid || pctRaw < 0 )
+        {
+            a = TeamHpAnim();
+            continue;
+        }
+        const bool downed = info->needsRevive != 0;
+        const float target = downed ? 0.0f : std::clamp(pctRaw / 100.0f, 0.0f, 1.0f);
+        if ( a.shown < 0.0f )
+            a.shown = a.trail = target;
+        if ( target < a.shown - 0.005f )
+        {
+            a.lastHitTime = cgameGlob->time;
+            a.trailHoldUntil = cgameGlob->time + 450;
+        }
+        a.shown += (target - a.shown) * std::min(1.0f, dt * (target < a.shown ? 0.02f : 0.006f));
+        if ( a.trail < a.shown )
+            a.trail = a.shown;
+        else if ( cgameGlob->time > a.trailHoldUntil )
+            a.trail = std::max(a.shown, a.trail - dt * 0.0006f);
+        const float *col = kTeamColors[ci & 3];
+        const float bg[4] = { 0.0f, 0.0f, 0.0f, 0.55f };
+        UI_DrawHandlePic(scrPlace, x0 - 2.0f, y - 2.0f, barW + 52.0f, rowH - 1.0f, 1, 1, bg, whiteMat);
+        UI_DrawHandlePic(scrPlace, x0, y + 1.0f, 3.0f, 6.0f, 1, 1, col, whiteMat);
+        const float nameCol[4] = { 0.92f, 0.92f, 0.92f, 1.0f };
+        char name[12];
+        I_strncpyz(name, info->name, sizeof(name));
+        UI_DrawText(scrPlace, name, 0x7FFFFFFF, font, x0 + 6.0f, y + 7.0f, 1, 1, 0.20f, nameCol, 3);
+        const float bx = x0 + 48.0f, by = y + 2.5f;
+        const float trough[4] = { 0.15f, 0.15f, 0.15f, 0.85f };
+        UI_DrawHandlePic(scrPlace, bx, by, barW, barH, 1, 1, trough, whiteMat);
+        const float trailCol[4] = { 1.0f, 0.85f, 0.75f, 0.85f };
+        if ( a.trail > a.shown )
+            UI_DrawHandlePic(scrPlace, bx, by, barW * a.trail, barH, 1, 1, trailCol, whiteMat);
+        float fill[4] = { col[0], col[1], col[2], 1.0f };
+        if ( a.shown < 0.35f )
+        {
+            fill[0] = 0.95f; fill[1] = 0.25f + 0.6f * a.shown; fill[2] = 0.2f;
+        }
+        const int sinceHit = cgameGlob->time - a.lastHitTime;
+        if ( sinceHit >= 0 && sinceHit < 160 )
+            fill[0] = fill[1] = fill[2] = 1.0f;
+        UI_DrawHandlePic(scrPlace, bx, by, barW * a.shown, barH, 1, 1, fill, whiteMat);
+        if ( downed )
+        {
+            const float pulse = 0.45f + 0.45f * sinf(cgameGlob->time * 0.008f);
+            const float red[4] = { 0.9f, 0.1f, 0.1f, pulse };
+            UI_DrawHandlePic(scrPlace, bx, by, barW, barH, 1, 1, red, whiteMat);
+        }
+        y += rowH;
+    }
+}
+
 static void CG_DrawZombiesSpectatorBanner(int localClientNum, int followedClientNum)
 {
     cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
@@ -612,77 +826,8 @@ void __cdecl CG_Draw2DInternal(int localClientNum)
                             CG_ScreenElectrified(localClientNum);
                         }
                     }
-                    if ( !isScoreboardVisible )
-                    {
-                        // Original BO1 Zombies revive marker for any living-but-downed teammate (disappears on full death).
-                        const playerState_s *curPs = &cgameGlob->predictedPlayerState;
-                        const ScreenPlacement *scrPlace = &scrPlaceView[localClientNum];
-                        Font_s *revFont = UI_GetFontHandle(scrPlace, 0, 0.24f);
-                        Material *reviveMat = Material_RegisterHandle("waypoint_revive", 7);
-                        Material *whiteMat = Material_RegisterHandle("white", 7);
-                        for ( int ci = 0; ci < 18; ++ci )
-                        {
-                            if ( ci == curPs->clientNum )
-                                continue;
-                            const clientInfo_t *info = &cgameGlob->bgs.clientinfo[ci];
-                            if ( !info->infoValid || !info->needsRevive )
-                                continue;
-                            const centity_s *cent = CG_GetEntity(localClientNum, ci);
-                            if ( cent->nextState.eType != 1 || (cent->nextState.lerp.eFlags & 0x20000) != 0 )
-                                continue;
-                            float worldPos[3] = { cent->pose.origin[0], cent->pose.origin[1], cent->pose.origin[2] + 44.0f };
-                            float screenPos[2] = {};
-                            const char inFront = WorldPosToScreenPos(localClientNum, worldPos, screenPos);
-                            const float edge = 40.0f * (scrPlace->realViewportSize[1] > 1.0f ? scrPlace->realViewportSize[1] : 1080.0f) / 1080.0f;
-                            const float minX = scrPlace->realViewportBase[0] + edge;
-                            const float maxX = scrPlace->realViewportBase[0] + scrPlace->realViewportSize[0] - edge;
-                            const float minY = scrPlace->realViewportBase[1] + edge;
-                            const float maxY = scrPlace->realViewportBase[1] + scrPlace->realViewportSize[1] - edge;
-                            float px = screenPos[0];
-                            float py = screenPos[1];
-                            if ( !inFront )
-                            {
-                                px = scrPlace->realViewportBase[0] + scrPlace->realViewportSize[0] - (px - scrPlace->realViewportBase[0]);
-                                py = maxY;
-                            }
-                            if ( px < minX ) px = minX;
-                            if ( px > maxX ) px = maxX;
-                            if ( py < minY ) py = minY;
-                            if ( py > maxY ) py = maxY;
-                            const float bleedMs = (player_lastStandBleedoutTime && player_lastStandBleedoutTime->current.value > 1.0f)
-                                ? player_lastStandBleedoutTime->current.value * 1000.0f : 30000.0f;
-                            float frac = 0.0f;
-                            if ( info->lastStandStartTime > 0 && cgameGlob->time > info->lastStandStartTime )
-                            {
-                                frac = (float)(cgameGlob->time - info->lastStandStartTime) / bleedMs;
-                                if ( frac < 0.0f ) frac = 0.0f;
-                                if ( frac > 1.0f ) frac = 1.0f;
-                            }
-                            // bleed-out colour: yellow fading to red over the bleed-out time; white while being revived
-                            float iconCol[4] = { 1.0f, 1.0f - frac, 0.0f, 0.95f };
-                            if ( info->needsRevive == 2 )
-                            {
-                                iconCol[1] = 1.0f;
-                                iconCol[2] = 1.0f;
-                            }
-                            // these coordinates are real pixels: size the icon from the view's height (64 px at 1080)
-                            const float vh = scrPlace->realViewportSize[1] > 1.0f ? scrPlace->realViewportSize[1] : 1080.0f;
-                            const float size = 64.0f * vh / 1080.0f;
-                            const float half = size * 0.5f;
-                            if ( reviveMat && reviveMat != whiteMat )
-                            {
-                                UI_DrawHandlePic(scrPlace, px - half, py - half, size, size, 5, 5, iconCol, reviveMat);
-                            }
-                            else
-                            {
-                                const float u = size / 42.0f;
-                                const float bgCol[4] = { 0.72f, 0.08f, 0.08f, 0.90f };
-                                UI_DrawHandlePic(scrPlace, px - 18.0f * u, py - 18.0f * u, 36.0f * u, 36.0f * u, 5, 5, bgCol, whiteMat);
-                                UI_DrawHandlePic(scrPlace, px - 3.0f * u, py - 13.0f * u, 6.0f * u, 26.0f * u, 5, 5, iconCol, whiteMat);
-                                UI_DrawHandlePic(scrPlace, px - 13.0f * u, py - 3.0f * u, 26.0f * u, 6.0f * u, 5, 5, iconCol, whiteMat);
-                            }
-                        }
-                    }
+                    if ( !isScoreboardVisible && zombiemode && zombiemode->current.enabled )
+                        CG_DrawZombiesTeamHud(localClientNum); // revive markers, teammate arrows, team health
                     if ( !isScoreboardVisible )
                     {
                         extern void CG_BotMenu_Draw(int lc);
