@@ -3529,6 +3529,21 @@ bool __cdecl SV_ConvertClientToBot(int clientNum)
     return true;
 }
 
+// mod (8 players): a player's place among the players in the match, counted by client number over the connected
+// clients only: the first four (0-3) play the four characters as they are, 4-7 again as ghosts. Client numbers can skip
+// (a slot held for a splitscreen or tunnel player, a player who left), so the raw number would make a 4th player a ghost.
+int __cdecl SV_ZombiesPlayerSlot(int clientNum)
+{
+    if ( !svs.clients || clientNum < 0 )
+        return clientNum;
+    const int limit = std::min(com_maxclients->current.integer, 64);
+    int slot = 0;
+    for ( int i = 0; i < clientNum && i < limit; ++i )
+        if ( svs.clients[i].header.state >= CS_CONNECTED )
+            ++slot;
+    return slot;
+}
+
 // mod: Zombies teammates' health for the HUD's team health bars, a serverinfo key (bo1_teamhp): two hex digits per
 // client 0-7, the health in percent of the maximum ("--" = no player). Sent at most every 100 ms, only on a change.
 void __cdecl SV_BroadcastZombiesTeamHealth()

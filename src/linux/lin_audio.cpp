@@ -862,13 +862,15 @@ int SD_StartAlias(SndStartAliasInfo* startAliasInfo, unsigned int voice) {
 
     const bool isLooping = (startAliasInfo->alias->flags & 1) != 0;
 
-    // mod (8 players): Zombies players 5-8 (entities 4-7) speak the four characters' lines reversed and pitched down
+    // mod (8 players): Zombies players 5-8 (by their place among the players, not the entity number) speak the four characters' lines reversed and pitched down
     float pitchScale = 1.0f;
     {
         const char* aliasName = startAliasInfo->alias->name;
         const unsigned int ent = startAliasInfo->sndEnt.field.entIndex;
         const char* ghosts = Dvar_GetString("bo1_8p_ghosts");
-        if (!isLooping && aliasName && !std::strncmp(aliasName, "vox_plr_", 8) && ent >= 4 && ent <= 7
+        extern int __cdecl CG_ZombiesPlayerSlot(int clientNum); // the player's place among the players (5-8: 4-7)
+        if (!isLooping && aliasName && !std::strncmp(aliasName, "vox_plr_", 8) && ent >= 4 && ent < 32
+            && CG_ZombiesPlayerSlot((int)ent) >= 4
             && !std::strcmp(Dvar_GetString("zombiemode"), "1") && !(ghosts && ghosts[0] == '0') && ch > 0) {
             for (uint32_t a = 0, b = frames ? frames - 1 : 0; a < b; ++a, --b)
                 for (int c = 0; c < ch; ++c)

@@ -599,8 +599,23 @@ LABEL_11:
 }
 
 #define BO1_GHOST_MAXCL 32
-// mod (8 players): Zombies players 5-8 (client 4-7) reuse the four characters, drawn untextured white with the
-// zombies' glowing eyes (dvar bo1_8p_ghosts, default on)
+// mod (8 players): Zombies players 5-8 reuse the four characters, drawn untextured white with the zombies' glowing
+// eyes (dvar bo1_8p_ghosts, default on). "5-8" is the player's place among the players in the match (the clients
+// in use, by client number), as the server picks the characters (SV_ZombiesPlayerSlot): client numbers can skip, so
+// the raw number made a 4th player (a bot behind a held slot) a ghost.
+int __cdecl CG_ZombiesPlayerSlot(int clientNum)
+{
+    if ( clientNum < 0 || clientNum >= BO1_GHOST_MAXCL )
+        return clientNum;
+    const cg_s *cgameGlob = CG_GetLocalClientGlobals(0);
+    if ( !cgameGlob )
+        return clientNum;
+    int slot = 0;
+    for ( int i = 0; i < clientNum; ++i )
+        if ( cgameGlob->bgs.clientinfo[i].infoValid )
+            ++slot;
+    return slot;
+}
 static unsigned int s_ghostEyes[MAX_LOCAL_CLIENTS][BO1_GHOST_MAXCL][2];
 static const DObj *s_ghostEyesObj[MAX_LOCAL_CLIENTS][BO1_GHOST_MAXCL];
 
@@ -616,7 +631,15 @@ static bool CG_IsZombiesGhostPlayer(int clientNum)
     // bo1_8p_ghosts: 0 off, 1 players 5-8, 2 every player (a test of the look)
     const dvar_s *on = Dvar_FindVar("bo1_8p_ghosts");
     const int mode = on ? Dvar_GetInt("bo1_8p_ghosts") : 1;
-    return mode >= 2 || (mode == 1 && clientNum >= 4);
+    const bool ghost = mode >= 2 || (mode == 1 && CG_ZombiesPlayerSlot(clientNum) >= 4);
+    static signed char s_logged[BO1_GHOST_MAXCL];
+    if ( s_logged[clientNum] != (ghost ? 2 : 1) )
+    {
+        s_logged[clientNum] = ghost ? 2 : 1;
+        Com_Printf(14, "8 players: client %d is player %d of the match: %s\n", clientNum, CG_ZombiesPlayerSlot(clientNum) + 1,
+                   ghost ? "ghost" : "normal character");
+    }
+    return ghost;
 }
 
 static void CG_KillGhostEyes(int localClientNum, int clientNum)

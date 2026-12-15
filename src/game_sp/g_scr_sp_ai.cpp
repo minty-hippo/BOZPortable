@@ -378,6 +378,15 @@ static void G_f_bo1_perklimit()
     Scr_AddInt(limit > 0 ? limit : 1000000, SCRIPTINSTANCE_SERVER);
 }
 
+// bo1_playerslot(player): the player's place among the players (SV_ZombiesPlayerSlot): picks the character (0-3, again
+// for 4-7), in the rewritten character / arms / voice assignments (cscr_parser.cpp)
+static void G_f_bo1_playerslot()
+{
+    extern int __cdecl SV_ZombiesPlayerSlot(int clientNum);
+    const gentity_s *e = Scr_GetEntity(0);
+    Scr_AddInt(e ? SV_ZombiesPlayerSlot(e->s.number) : 0, SCRIPTINSTANCE_SERVER);
+}
+
 static void G_f_mod_getenemycount()
 {
     int count = 0;
@@ -504,7 +513,8 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_mapkit_light", G_Mapkit_f_light, 0 }, // mapkit-fix-3 mood lighting
     { "bo1_mapkit_lightuses", G_Mapkit_f_lightuses, 0 },
     { "bo1_mod_getenemycount", G_f_mod_getenemycount, 0 }, // mod (L43): only called by bo1_mod_scriptperf rewrites
-    { "bo1_perklimit", G_f_bo1_perklimit, 0 }, // the rewritten perk purchase check (cscr_parser.cpp)
+    { "bo1_perklimit", G_f_bo1_perklimit, 0 },
+    { "bo1_playerslot", G_f_bo1_playerslot, 0 }, // the 8-player character rewrites (cscr_parser.cpp) // the rewritten perk purchase check (cscr_parser.cpp)
     { "getaispeciesarray", G_f_getaispeciesarray, 0 },
     { "getaiarray", G_f_getaiarray, 0 },
     { "createthreatbiasgroup", G_f_createthreatbiasgroup, 0 },

@@ -505,6 +505,8 @@ float TeamHudDirAngle(const cg_s *cgameGlob, const float *pos)
 }
 } // namespace
 
+int __cdecl CG_ZombiesPlayerSlot(int clientNum); // cg_players_mp.cpp: the player's place among the players
+
 static void CG_DrawZombiesTeamHud(int localClientNum)
 {
     cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
@@ -538,7 +540,7 @@ static void CG_DrawZombiesTeamHud(int localClientNum)
         if ( cent->nextState.eType != 1 || (cent->nextState.lerp.eFlags & 0x20000) != 0 )
             continue;
         const bool downed = info->needsRevive != 0;
-        const float *col = kTeamColors[ci & 3];
+        const float *col = kTeamColors[CG_ZombiesPlayerSlot(ci) & 3];
         float worldPos[3] = { cent->pose.origin[0], cent->pose.origin[1], cent->pose.origin[2] + (downed ? 44.0f : 72.0f) };
         float screenPos[2] = {};
         const char inFront = WorldPosToScreenPos(localClientNum, worldPos, screenPos);
@@ -635,7 +637,7 @@ static void CG_DrawZombiesTeamHud(int localClientNum)
             a.trail = a.shown;
         else if ( cgameGlob->time > a.trailHoldUntil )
             a.trail = std::max(a.shown, a.trail - dt * 0.0006f);
-        const float *col = kTeamColors[ci & 3];
+        const float *col = kTeamColors[CG_ZombiesPlayerSlot(ci) & 3];
         const float bg[4] = { 0.0f, 0.0f, 0.0f, 0.55f };
         UI_DrawHandlePic(scrPlace, x0 - 2.0f, y - 2.0f, barW + 52.0f, rowH - 1.0f, 1, 1, bg, whiteMat);
         UI_DrawHandlePic(scrPlace, x0, y + 1.0f, 3.0f, 6.0f, 1, 1, col, whiteMat);

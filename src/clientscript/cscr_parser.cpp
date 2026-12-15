@@ -1131,17 +1131,18 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
       "if ( player.num_perks >= 4 ) { //player iprintln( \"Too many perks already to buy Perk: \" + perk );",
       "if(player.num_perks>=bo1_perklimit()){", true },
     // 8 players (sv_maxclients 5-8): players 5-8 reuse the four characters (entity_num 0-3 picks the model, the arms,
-    // the voice and the score colour), spawn between the map's four start points, and the co-op difficulty tables
+    // the voice and the score colour; it is the player's place among the players, bo1_playerslot(), not the raw client
+    // number, which can skip), spawn between the map's four start points, and the co-op difficulty tables
     // (four columns) use the four-player column
     { "maps/_loadout.gsc", "8p character",
       "entity_num = self GetEntityNumber();",
-      "entity_num=self GetEntityNumber()%4;", true },
+      "entity_num=bo1_playerslot(self)%4;", true },
     { "maps/_zombiemode_load.gsc", "8p viewmodel",
       "self.entity_num = self GetEntityNumber();",
-      "self.entity_num=self GetEntityNumber()%4;", true },
+      "self.entity_num=bo1_playerslot(self)%4;", true },
     { "maps/_zombiemode.gsc", "8p entity_num",
       "player.entity_num = player GetEntityNumber();",
-      "player.entity_num=player GetEntityNumber()%4;", true },
+      "player.entity_num=bo1_playerslot(player)%4;", true },
     { "maps/_zombiemode.gsc", "8p spawn placement",
       "//chrisp - adding support for overriding the default spawning method players = get_players(); "
       "for( i = 0; i < players.size; i++ ) { players[i] setorigin( structs[i].origin ); "
