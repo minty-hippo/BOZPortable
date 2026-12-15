@@ -2399,9 +2399,32 @@ void DrawUpdates()
     if (!st.lines.empty())
     {
         SectionTitle("LOG");
-        const size_t from = st.lines.size() > 14 ? st.lines.size() - 14 : 0;
-        for (size_t i = from; i < st.lines.size(); ++i)
-            ImGui::TextColored(kDim, "%s", st.lines[i].c_str());
+        const float logH = std::max(80.0f * g_scale, ImGui::GetContentRegionAvail().y - 16.0f * g_scale);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.06f, 0.02f, 0.02f, 0.55f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.78f, 0.60f, 0.18f, 0.35f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * g_scale, 6.0f * g_scale));
+        if (ImGui::BeginChild("update_log", ImVec2(0.0f, logH), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoNav))
+        {
+            static size_t s_lastLogLines = 0;
+            if (st.lines.size() < s_lastLogLines)
+                s_lastLogLines = 0;
+            const bool stickBottom = s_lastLogLines == 0 || ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 8.0f * g_scale;
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+            for (const std::string &line : st.lines)
+                ImGui::TextUnformatted(line.c_str());
+            ImGui::PopStyleColor();
+            ImGui::PopTextWrapPos();
+            if (st.lines.size() != s_lastLogLines)
+            {
+                if (stickBottom)
+                    ImGui::SetScrollHereY(1.0f);
+                s_lastLogLines = st.lines.size();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(2);
     }
     g_rowCount = r;
 }

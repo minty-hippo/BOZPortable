@@ -652,7 +652,8 @@ void DoUpdate()
             fs::copy_file(exe.string() + ".old", exe, ec); // the build replaces this copy
         }
     }
-    if (Run("powershell -NoProfile -ExecutionPolicy Bypass -File " + Quote((fs::path(src) / "build-win64.ps1").string()),
+    if (Run("powershell -NoProfile -ExecutionPolicy Bypass -File " + Quote((fs::path(src) / "build-win64.ps1").string()) +
+                " -InstallVcpkgPackages",
             src) != 0)
     {
         SetState(State::Failed, "The build failed. See the log below.");
