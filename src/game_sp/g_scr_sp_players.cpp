@@ -188,7 +188,7 @@ static void G_f_getnumexpectedplayers()
         if (botWant > 0)
         {
             const int humans = want > 0 ? want : 1;
-            want = humans + std::min(botWant, std::max(0, 4 - humans));
+            want = humans + std::min(botWant, std::max(0, std::clamp(sv_maxclients->current.integer, 1, 8) - humans));
         }
         // the loading screen on every machine holds until the expected players are in the game (bo1_matchload.cpp)
         {

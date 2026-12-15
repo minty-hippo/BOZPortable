@@ -221,12 +221,12 @@ void __cdecl SV_AddOperatorCommands()
                 SV_BotCommand(0, atoi(Cmd_Argv(1)), Cmd_Argc() >= 3 ? atoi(Cmd_Argv(2)) : -1,
                               Cmd_Argc() >= 4 ? atoi(Cmd_Argv(3)) : -1);
         }, &SV_BotOrder_VAR);
-        _Dvar_RegisterInt("bo1_coop_bots", 0, 0, 3, 1u, "Target number of Zombies co-op bots to maintain (0-3)");
-        _Dvar_RegisterInt("bo1_botsactive", 0, 0, 4, 0x4u, "Co-op bots in the match (sent to clients in the serverinfo)");
+        _Dvar_RegisterInt("bo1_coop_bots", 0, 0, 7, 1u, "Target number of Zombies co-op bots to maintain (0-7; players + bots up to sv_maxclients, 8 at most)");
+        _Dvar_RegisterInt("bo1_botsactive", 0, 0, 8, 0x4u, "Co-op bots in the match (sent to clients in the serverinfo)");
         // the launcher's "wait for everyone" (G_f_getnumexpectedplayers). Registered here for every platform: they were
         // registered by the Windows startup code only, so on macOS the launcher's +set made them untyped strings that
         // read as 0 and a Mac host started round 1 without waiting for its players (they joined with 0 points).
-        _Dvar_RegisterInt("bo1_lobbyplayers", 0, 0, 4, 0, "Host: hold the level start until this many players have joined (0 = don't wait)");
+        _Dvar_RegisterInt("bo1_lobbyplayers", 0, 0, 8, 0, "Host: hold the level start until this many players have joined (0 = don't wait)");
         _Dvar_RegisterInt("bo1_lobbytimeout", 120, 5, 600, 0, "Host: give up waiting for bo1_lobbyplayers after this many seconds");
         // host option: how many perks a player can hold (retail 4; 0 = no limit). Read by the perk machines' purchase
         // check (bo1_perklimit(), the rewritten check in maps/_zombiemode_perks.gsc, cscr_parser.cpp)

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <portable/bo1_diag.h>
 #include <game_sp/g_sp_client.h>
 #include <cgame/cg_sp_nettrace.h>
@@ -3550,7 +3551,9 @@ void __cdecl SV_MaintainZombiesCoopBots()
     if ( svs.time - s_lastBotCheckTime < 500 )
         return;
     s_lastBotCheckTime = svs.time;
-    const int targetBots = coopBotsDvar->current.integer > 3 ? 3 : coopBotsDvar->current.integer;
+    // BOZportable 8 players: the match holds sv_maxclients players (4 retail, up to 8), humans and bots together
+    const int maxPlayers = std::clamp(sv_maxclients ? sv_maxclients->current.integer : 4, 1, 8);
+    const int targetBots = std::min(coopBotsDvar->current.integer, maxPlayers - 1);
     int activeCount = 0;
     const int limit = com_maxclients->current.integer < 64 ? com_maxclients->current.integer : 64;
     for ( int i = 0; i < limit; ++i )
@@ -3558,7 +3561,7 @@ void __cdecl SV_MaintainZombiesCoopBots()
         if ( svs.clients[i].header.state >= CS_CONNECTED )
             ++activeCount;
     }
-    if ( activeCount < 4 && SV_GetZombiesCoopBotCount() < targetBots )
+    if ( activeCount < maxPlayers && SV_GetZombiesCoopBotCount() < targetBots )
         SV_AddZombiesCoopBot_f();
     {
         // tell every client whether there are bots (the bot prompts and the radial menu): a serverinfo key
