@@ -1,6 +1,7 @@
 // BOZportable Metal renderer: passes, clears, blits, draws and presenting; and the IDirect3D9 object.
-#include "mtl_device.h"
+// MetalFX before the Direct3D 9 headers (their "#define interface struct" breaks Objective-C headers)
 #import <MetalFX/MetalFX.h>
+#include "mtl_device.h"
 
 #include <algorithm>
 #include <cstdlib>
