@@ -301,6 +301,15 @@ char __cdecl R_GetClearColor(float *unpackedRgba)
             unpackedRgba[3] = 1.0f;
             return 1;
         }
+        else if ( r_clear->current.integer == 4 )
+        {
+            // fog color with no fog: black (not the developer blink below)
+            unpackedRgba[0] = 0.0f;
+            unpackedRgba[1] = 0.0f;
+            unpackedRgba[2] = 0.0f;
+            unpackedRgba[3] = 1.0f;
+            return 1;
+        }
         else if ( r_clear->current.integer == 3 || (Sys_Milliseconds() & 0x200) == 0 )
         {
             Byte4UnpackRgba((const unsigned __int8 *)&r_clearColor->current, unpackedRgba);

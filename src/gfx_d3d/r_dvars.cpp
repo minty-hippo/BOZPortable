@@ -1064,7 +1064,9 @@ void __cdecl R_RegisterDvars()
     r_vk_renderScale = _Dvar_RegisterFloat("r_vk_renderScale", 1.0f, 0.5f, 1.0f, 1u, "Vulkan internal render resolution scale (0.50 to 1.00)");
     r_vk_dynRes = _Dvar_RegisterBool("r_vk_dynRes", 0, 1u, "Enable dynamic 3D resolution scaling to hit target FPS");
     r_vk_dynResTargetFps = _Dvar_RegisterInt("r_vk_dynResTargetFps", 60, 30, 240, 1u, "Target frame rate for dynamic resolution");
-    r_clear = _Dvar_RegisterEnum("r_clear", r_clearNames, 2, 0, "Controls how the color buffer is cleared");
+    // BOZportable: "fog color" by default (was "blink"). Surfaces whose shaders are still compiling in the background are
+    // not drawn for a moment; "blink" showed the gaps flashing light blue / orange (r_clearColor / r_clearColor2)
+    r_clear = _Dvar_RegisterEnum("r_clear", r_clearNames, 4, 0, "Controls how the color buffer is cleared");
     r_clearColor = _Dvar_RegisterColor(
                                      "r_clearColor",
                                      0.5,
