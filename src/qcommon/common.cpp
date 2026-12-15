@@ -3252,7 +3252,7 @@ void BO1_LauncherHandoff(const char *state)
         return;
     I_strncpyz(s_last, state, sizeof(s_last));
     char path[1024];
-    Com_sprintf(path, sizeof(path), "%s/launcher/handoff.txt", home->current.string);
+    Com_sprintf(path, sizeof(path), "%s/launcher/handoff.txt", (const char *)home->current.string);
     if ( FILE *f = fopen(path, "wb") )
     {
         fputs(state, f);
