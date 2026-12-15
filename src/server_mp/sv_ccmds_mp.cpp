@@ -233,6 +233,9 @@ void __cdecl SV_AddOperatorCommands()
         _Dvar_RegisterInt("bo1_perklimit", 4, 0, 32, 0, "Host: perks a player can hold (retail 4; 0 = no limit)");
         // 8 players: players 5-8 drawn untextured white with glowing eyes, their lines reversed and pitched down
         // (cg_players_mp.cpp CG_IsZombiesGhostPlayer, lin_audio.cpp SD_StartAlias)
+        // co-op bots: past this distance from the players, the bots drop what they are doing (an order, shopping, a
+        // window) and catch up
+        _Dvar_RegisterInt("bo1_bot_leash", 1000, 300, 5000, 1u, "Zombies co-op bots: how far the players may get before the bots drop what they are doing and follow");
         _Dvar_RegisterString("bo1_teamhp", "", 0x4u, "Zombies team health for the HUD (sent to clients in the serverinfo)");
         _Dvar_RegisterInt("bo1_8p_ghosts", 1, 0, 2, 1u, "Zombies players 5-8: ghost look and voice (2 = every player, a test)");
         Cmd_AddServerCommandInternal("heartbeat", SV_Heartbeat_f, &SV_Heartbeat_f_VAR_SERVER);

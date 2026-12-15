@@ -23,6 +23,8 @@
 #include <game/g_debug.h>
 #include <game/g_bsp.h>
 #include <game/g_weapon.h>
+#include <bgame/bg_weapons_def.h>
+#include <game_mp/g_utils_mp.h>
 #include <game_mp/g_client_script_cmd_mp.h>
 
 const char *botNames[47] =
@@ -299,6 +301,7 @@ enum BotOrderType
     BOTCMD_REVIVE = 2,    // revive a player (target: -1 issuer, -2 any downed teammate)
     BOTCMD_REPAIR = 3,    // repair every barricade near where the order was given
     BOTCMD_BARRICADE = 4, // hold a window: repair it, shoot what comes through, stay back from the claws
+    BOTCMD_CANCEL = 5,    // drop the order (and a door the bots were sent to buy): back to following
 };
 struct BotOrder
 {
@@ -538,6 +541,24 @@ static int Bot_NearestTeammate(int issuer)
     return best;
 }
 
+// how far the players may get from the bots before the bots drop what they are doing and come (dvar bo1_bot_leash)
+static float Bot_Leash()
+{
+    const dvar_s *d = Dvar_FindVar("bo1_bot_leash");
+    const float v = d ? (float)Dvar_GetInt("bo1_bot_leash") : 1000.0f;
+    return v < 300.0f ? 300.0f : v;
+}
+
+// is a living human player within dist of pos
+static bool Bot_HumanNear(const float *pos, float dist)
+{
+    for ( int i = 0; i < com_maxclients->current.integer; ++i )
+        if ( Bot_ClientIsPlaying(i) && !svs.clients[i].bIsTestClient
+             && Vec3DistanceSq(svs.clients[i].gentity->r.currentOrigin, pos) < dist * dist )
+            return true;
+    return false;
+}
+
 // BOZportable: an order for every co-op bot. type BotOrderType; target / ent as described there.
 bool __cdecl SV_BotCommand(int issuer, int type, int target, int ent)
 {
@@ -561,6 +582,13 @@ bool __cdecl SV_BotCommand(int issuer, int type, int target, int ent)
     case BOTCMD_FOLLOW:
         what = "Bots: following you";
         break;
+    case BOTCMD_CANCEL:
+        if ( s_doorVote.active )
+            memset(&s_doorVote, 0, sizeof(s_doorVote));
+        s_order = BotOrder();
+        Com_Printf(14, "coop_bot: orders cancelled by %s\n", svs.clients[issuer].name);
+        Bot_Say(-1, "Bots: orders cancelled");
+        return true;
     case BOTCMD_DEFEND:
         o.target = target == -2 ? Bot_NearestTeammate(issuer) : issuer;
         if ( o.target < 0 )
@@ -623,8 +651,26 @@ static void Bot_UpdateOrder()
         return;
     s_lastTime = svs.time;
     BotOrder &o = s_order;
+    // a door a bot was sent to buy: dropped once no player is near it any more
+    {
+        static int s_doorAwaySince;
+        if ( !s_doorVote.active || Bot_HumanNear(s_doorVote.doorCenter, Bot_Leash()) )
+            s_doorAwaySince = 0;
+        else if ( !s_doorAwaySince )
+            s_doorAwaySince = svs.time;
+        else if ( svs.time - s_doorAwaySince > 4000 )
+        {
+            s_doorAwaySince = 0;
+            Bot_Say(-1, va("Bots: %s stopped opening the door to follow you", s_doorVote.botName));
+            memset(&s_doorVote, 0, sizeof(s_doorVote));
+        }
+    }
     if ( o.type == BOTCMD_FOLLOW )
+    {
+        if ( o.issuer >= 0 && !Bot_ClientIsPlaying(o.issuer) )
+            s_order = BotOrder(); // the player they followed is gone (or down: they come to revive): everyone
         return;
+    }
     bool done = false;
     const char *why = nullptr;
     switch ( o.type )
@@ -647,26 +693,22 @@ static void Bot_UpdateOrder()
                 && svs.time - o.startTime > 1000;
         break;
     case BOTCMD_REPAIR:
-        if ( svs.time - o.startTime > 60000 )
-            done = true;
-        break;
     case BOTCMD_BARRICADE:
     {
-        // a living human near the window keeps the bots there
-        bool humanNear = false;
-        for ( int i = 0; i < com_maxclients->current.integer; ++i )
-            if ( Bot_ClientIsPlaying(i) && !svs.clients[i].bIsTestClient
-                 && Vec3DistanceSq(svs.clients[i].gentity->r.currentOrigin, o.pos) < 900.0f * 900.0f )
-                humanNear = true;
-        if ( humanNear )
+        if ( o.type == BOTCMD_REPAIR && svs.time - o.startTime > 60000 )
+            done = true;
+        // a living human near the place keeps the bots there; once the players have moved on, they follow
+        if ( Bot_HumanNear(o.pos, Bot_Leash()) )
             o.humansAwaySince = 0;
         else if ( !o.humansAwaySince )
             o.humansAwaySince = svs.time;
-        else if ( svs.time - o.humansAwaySince > 5000 )
+        else if ( svs.time - o.humansAwaySince > 4000 )
         {
             done = true;
-            why = "Bots: left the window to follow you";
+            why = o.type == BOTCMD_BARRICADE ? "Bots: left the window to follow you" : "Bots: stopped repairing to follow you";
         }
+        if ( o.type == BOTCMD_REPAIR )
+            break;
         if ( o.ent <= 0 || o.ent >= level.num_entities || !level.gentities[o.ent].r.inuse )
             done = true;
         break;
@@ -866,20 +908,6 @@ static bool Bot_FilterBarricade(int, const char *hintBuf, int, int *)
     return I_stristr(hintBuf, "REBUILD") || I_stristr(hintBuf, "BARRIER") || I_stristr(hintBuf, "REPAIR");
 }
 
-static bool Bot_FilterWallgun(int, const char *hintBuf, int botScore, int *outCost)
-{
-    if ( I_stristr(hintBuf, "DOOR") || I_stristr(hintBuf, "DEBRIS") || I_stristr(hintBuf, "CLEAR")
-        || I_stristr(hintBuf, "REBUILD") || I_stristr(hintBuf, "BARRIER") || I_stristr(hintBuf, "REPAIR")
-        || I_stristr(hintBuf, "MYSTERY") || I_stristr(hintBuf, "BOX") || I_stristr(hintBuf, "PERK")
-        || I_stristr(hintBuf, "POWER") || I_stristr(hintBuf, "PACK") )
-        return false;
-    if ( !I_stristr(hintBuf, "Cost") && !I_stristr(hintBuf, "Ammo") && !I_stristr(hintBuf, "Buy") )
-        return false;
-    const int cost = Bot_ParseCostFromHint(hintBuf);
-    *outCost = cost;
-    return cost > 0 && botScore >= cost;
-}
-
 static bool Bot_FilterMysteryBox(int, const char *hintBuf, int botScore, int *outCost)
 {
     if ( !I_stristr(hintBuf, "MYSTERY") && !I_stristr(hintBuf, "RANDOM")
@@ -890,25 +918,21 @@ static bool Bot_FilterMysteryBox(int, const char *hintBuf, int botScore, int *ou
     return botScore >= cost;
 }
 
+static int Bot_PerkCostFromHint(const char *hint);
 static bool Bot_FilterPerk(int, const char *hintBuf, int botScore, int *outCost)
 {
-    if ( !I_stristr(hintBuf, "JUGGERNOG") && !I_stristr(hintBuf, "REVIVE")
-        && !I_stristr(hintBuf, "SPEED") && !I_stristr(hintBuf, "DOUBLE")
-        && !I_stristr(hintBuf, "STAMIN") && !I_stristr(hintBuf, "PHD")
-        && !I_stristr(hintBuf, "DEADSHOT") && !I_stristr(hintBuf, "MULE") )
-        return false;
-    const int cost = Bot_ParseCostFromHint(hintBuf);
+    // the machines' keys (ZOMBIE_PERK_JUGGERNAUT ...) carry no price; keep 500 points after buying
+    const int cost = Bot_PerkCostFromHint(hintBuf);
     *outCost = cost;
-    return cost > 0 && botScore >= cost;
+    return cost > 0 && botScore >= cost + 500;
 }
 
 static bool Bot_FilterPackAPunch(int, const char *hintBuf, int botScore, int *outCost)
 {
-    if ( !I_stristr(hintBuf, "PACK") && !I_stristr(hintBuf, "UPGRADE") )
+    if ( !I_stristr(hintBuf, "PACKAPUNCH") )
         return false;
-    const int cost = Bot_ParseCostFromHint(hintBuf);
-    *outCost = cost;
-    return botScore >= cost;
+    *outCost = 5000;
+    return botScore >= 5500;
 }
 
 static bool Bot_FilterDoorVote(int entNum, const char *hintBuf, int botScore, int *outCost)
@@ -954,12 +978,234 @@ static float Bot_AmmoFraction(const gclient_s *bClient)
     return full > 0.0f ? have / full : 1.0f;
 }
 
-// spending: a better gun first (only a pistol), ammo when running low (buying a wall gun again refills it), the box
-// for a second gun (and picking up what it gives), perks, Pack-a-Punch. Returns true while busy at a machine.
+// ---------------------------------------------------------------------------------------------------------------------
+// BOZportable bot shopping. The use triggers' hints are localization keys: a wall gun's is ZOMBIE_WEAPON_<name><cost>
+// (ZOMBIE_WEAPON_M14500 = the M14 for 500) and turns into ZOMBIE_WEAPONCOSTAMMO once someone has bought it, so each
+// wall gun is worked out from its first hint (the weapon that exists among name/cost splits) and remembered. Perk
+// machines' keys carry no price: a table.
+struct BotWallGun
+{
+    bool scanned;
+    int weapIdx;  // 0: not a wall gun
+    int cost;
+    bool primary; // a bullet gun that is not a pistol: worth buying as a gun
+};
+static BotWallGun s_wallGun[1024];
+static int s_wallGunLevelTime = -1;
+
+static const BotWallGun *Bot_WallGunForTrigger(int ent, const char *hint)
+{
+    if ( ent <= 0 || ent >= 1024 )
+        return nullptr;
+    if ( level.time < s_wallGunLevelTime ) // a new level
+        memset(s_wallGun, 0, sizeof(s_wallGun));
+    s_wallGunLevelTime = level.time;
+    BotWallGun &g = s_wallGun[ent];
+    if ( !g.scanned && hint && !strncmp(hint, "ZOMBIE_WEAPON_", 14) && strncmp(hint, "ZOMBIE_WEAPONCOSTAMMO", 21) )
+    {
+        g.scanned = true;
+        const char *body = hint + 14;
+        const int len = (int)strlen(body);
+        int digits = 0;
+        while ( digits < len && body[len - 1 - digits] >= '0' && body[len - 1 - digits] <= '9' )
+            ++digits;
+        for ( int k = 3; k <= 4 && k <= digits && !g.weapIdx; ++k )
+        {
+            char name[64];
+            const int nameLen = len - k;
+            if ( nameLen <= 0 || nameLen > 48 )
+                continue;
+            for ( int i = 0; i < nameLen; ++i )
+                name[i] = (char)tolower((unsigned char)body[i]);
+            strcpy(name + nameLen, "_zm");
+            const int idx = BG_FindWeaponIndexForName(name);
+            if ( idx <= 0 )
+                continue;
+            g.weapIdx = idx;
+            g.cost = atoi(body + nameLen);
+            const WeaponDef *wd = BG_GetWeaponDef(idx);
+            g.primary = wd && wd->weapType == WEAPTYPE_BULLET && wd->weapClass != WEAPCLASS_PISTOL;
+        }
+        if ( g.weapIdx && BO1_DvarOn("bo1_botdiag") )
+            Com_Printf(14, "[bot_diag] wall gun %d: %s weapon %d cost %d%s\n", ent, hint, g.weapIdx, g.cost, g.primary ? "" : " (not a gun to buy)");
+    }
+    return g.weapIdx ? &g : nullptr;
+}
+
+static int Bot_PerkCostFromHint(const char *hint)
+{
+    static const struct { const char *key; int cost; } kPerks[] = {
+        { "ZOMBIE_PERK_JUGGERNAUT", 2500 }, { "ZOMBIE_PERK_QUICKREVIVE_SOLO", 500 }, { "ZOMBIE_PERK_QUICKREVIVE", 1500 },
+        { "ZOMBIE_PERK_FASTRELOAD", 3000 }, { "ZOMBIE_PERK_DOUBLETAP", 2000 },     { "ZOMBIE_PERK_MARATHON", 2000 },
+        { "ZOMBIE_PERK_DIVETONUKE", 2000 }, { "ZOMBIE_PERK_DEADSHOT", 1500 },      { "ZOMBIE_PERK_ADDITIONALWEAPONPERK", 4000 },
+    };
+    for ( const auto &p : kPerks )
+        if ( hint && !strncmp(hint, p.key, strlen(p.key)) )
+            return p.cost;
+    return 0;
+}
+
+// how the bot values a gun it holds (what a wall gun has to beat): a wall gun's price, a box gun 2500, Pack-a-Punched
+// 6000, a pistol 100
+static int Bot_HeldGunValue(int weapIdx)
+{
+    const WeaponDef *wd = BG_GetWeaponDef(weapIdx);
+    if ( !wd || wd->weapType != WEAPTYPE_BULLET )
+        return -1;
+    const char *name = (const char *)wd->szInternalName;
+    if ( name && strstr(name, "upgraded") )
+        return 6000;
+    if ( wd->weapClass == WEAPCLASS_PISTOL )
+        return 100;
+    for ( int e = 0; e < 1024; ++e )
+        if ( s_wallGun[e].weapIdx == weapIdx )
+            return s_wallGun[e].cost;
+    return 2500;
+}
+
+// a shop the bot tried that did not take its points (already owned, the perk limit, the power off...): left alone a while
+static int s_shopBan[64][1024];
+struct BotShopAttempt
+{
+    int ent;
+    int score;
+    int time;
+};
+static BotShopAttempt s_shopAttempt[64];
+
+static void Bot_ShopPress(const client_t *bot, unsigned int clientNum, int ent)
+{
+    SV_BotPressUseButton(bot, 250);
+    BotShopAttempt &a = s_shopAttempt[clientNum];
+    if ( a.ent != ent || level.time - a.time > 3000 )
+    {
+        a.ent = ent;
+        a.score = bot->gentity->client->sess.cs.score.score;
+        a.time = level.time;
+    }
+}
+
+static void Bot_ShopCheckAttempt(const client_t *bot, unsigned int clientNum)
+{
+    BotShopAttempt &a = s_shopAttempt[clientNum];
+    if ( a.ent <= 0 )
+        return;
+    const int score = bot->gentity->client->sess.cs.score.score;
+    if ( score < a.score )
+        a.ent = 0; // paid
+    else if ( level.time - a.time > 2000 )
+    {
+        if ( a.ent < 1024 )
+            s_shopBan[clientNum][a.ent] = level.time + 60000;
+        if ( BO1_DvarOn("bo1_botdiag") )
+            Com_Printf(14, "[bot_diag] %s: trigger %d took no points; skipping it for a minute\n", bot->name, a.ent);
+        a.ent = 0;
+    }
+}
+
+static bool Bot_ShopBanned(unsigned int clientNum, int ent)
+{
+    return ent > 0 && ent < 1024 && level.time < s_shopBan[clientNum][ent] && level.time >= s_shopBan[clientNum][ent] - 60000;
+}
+
+// the shops a bot may walk to: near the bot, and (when it follows someone) near that player
+static const gentity_s *s_shopAnchor;
+static float s_shopAnchorRadius;
+static bool Bot_ShopInReach(const float *center)
+{
+    return !s_shopAnchor || Vec3DistanceSq(center, s_shopAnchor->r.currentOrigin) < s_shopAnchorRadius * s_shopAnchorRadius;
+}
+
+static bool Bot_TriggerUsable(const gentity_s *trig, unsigned int clientNum)
+{
+    if ( !trig->r.inuse || !trig->r.contents || !trig->s.un3.item || trig->s.un1.scale >= 96 )
+        return false;
+    if ( clientNum < 64 && (trig->r.clientMask[clientNum >> 5] & (1 << (clientNum & 0x1F))) != 0 )
+        return false;
+    return trig->classname == scr_const.trigger_use || trig->classname == scr_const.trigger_use_touch
+        || trig->classname == scr_const.trigger_radius || trig->classname == scr_const.trigger_radius_use;
+}
+
+static void Bot_TriggerCenter(const gentity_s *t, float *c)
+{
+    c[0] = 0.5f * (t->r.absmin[0] + t->r.absmax[0]);
+    c[1] = 0.5f * (t->r.absmin[1] + t->r.absmax[1]);
+    c[2] = 0.5f * (t->r.absmin[2] + t->r.absmax[2]);
+}
+
+// a wall gun to go to: ammo for a gun the bot holds that is running low, else a better gun than its worst one.
+// outSwitchTo: the gun to have in hand when buying (the one a new gun replaces)
+static const gentity_s *Bot_PickWallGun(const client_t *bot, const gclient_s *bClient, unsigned int clientNum, int score,
+                                        float *outCenter, float *outDistSq, int *outSwitchTo)
+{
+    int held[2] = { 0, 0 }, heldValue[2] = { -1, -1 }, nHeld = 0;
+    for ( int w = 0; w < 15 && nHeld < 2; ++w )
+    {
+        const int idx = bClient->ps.heldWeapons[w].weapon;
+        const int v = idx ? Bot_HeldGunValue(idx) : -1;
+        if ( v < 0 )
+            continue;
+        held[nHeld] = idx;
+        heldValue[nHeld++] = v;
+    }
+    const int worst = nHeld < 2 ? 0 : (heldValue[0] <= heldValue[1] ? 0 : 1);
+    const int worstValue = nHeld < 2 ? 0 : heldValue[worst];
+    const bool onlyPistol = nHeld == 0 || (nHeld == 1 && heldValue[0] <= 100) || (nHeld == 2 && heldValue[0] <= 100 && heldValue[1] <= 100);
+    const gentity_s *best = nullptr;
+    float bestScore = -1e30f;
+    char hint[256];
+    for ( int e = 1; e < level.num_entities && e < 1024; ++e )
+    {
+        const gentity_s *t = &level.gentities[e];
+        if ( !Bot_TriggerUsable(t, clientNum) || Bot_ShopBanned(clientNum, e) )
+            continue;
+        SV_GetConfigstring(t->s.un1.scale + 419, hint, sizeof(hint));
+        const BotWallGun *g = Bot_WallGunForTrigger(e, hint);
+        if ( !g )
+            continue;
+        float c[3];
+        Bot_TriggerCenter(t, c);
+        const float dSq = Vec3DistanceSq(bot->gentity->r.currentOrigin, c);
+        if ( dSq > 1400.0f * 1400.0f || !Bot_ShopInReach(c) )
+            continue;
+        float want = -1e30f;
+        int ownedSlot = -1;
+        for ( int h = 0; h < nHeld; ++h )
+            if ( held[h] == g->weapIdx )
+                ownedSlot = h;
+        if ( ownedSlot >= 0 )
+        {
+            // ammo: half the gun's price
+            const int idx = held[ownedSlot];
+            const float full = (float)(BG_GetMaxAmmo(idx) + BG_GetClipSize(idx));
+            const float frac = full > 0.0f ? (float)BG_WeaponAmmo(&bClient->ps, idx) / full : 1.0f;
+            if ( frac < 0.3f && score >= g->cost / 2 )
+                want = 3000.0f + (0.3f - frac) * 1000.0f;
+        }
+        else if ( g->primary && g->cost > worstValue + 250 && score >= g->cost + (onlyPistol ? 0 : 500) )
+            want = (float)g->cost;
+        if ( want <= -1e29f )
+            continue;
+        want -= sqrtf(dSq) * 0.5f; // nearer is better
+        if ( want > bestScore )
+        {
+            bestScore = want;
+            best = t;
+            outCenter[0] = c[0], outCenter[1] = c[1], outCenter[2] = c[2];
+            *outDistSq = dSq;
+            *outSwitchTo = ownedSlot >= 0 ? held[ownedSlot] : (nHeld >= 2 ? held[worst] : 0);
+        }
+    }
+    return best;
+}
+
+// spending: ammo for a gun running low and better wall guns, the box for a second gun (and picking up what it gives),
+// perks, Pack-a-Punch. Returns true while busy at a shop.
 static bool Bot_Shop(const client_t *bot, bot_info_t *botInfo, const gclient_s *bClient, unsigned int clientNum, bool safe)
 {
     if ( clientNum >= 64 || !bClient )
         return false;
+    Bot_ShopCheckAttempt(bot, clientNum);
     // the box: after paying, wait for the weapon and take it
     static int s_boxEnt[64], s_boxPaidAt[64];
     static int s_boxWeapons[64][15];
@@ -970,7 +1216,7 @@ static bool Bot_Shop(const client_t *bot, bot_info_t *botInfo, const gclient_s *
         for ( int w = 0; w < 15; ++w )
             changed |= bClient->ps.heldWeapons[w].weapon != s_boxWeapons[clientNum][w];
         const gentity_s *box = &level.gentities[s_boxEnt[clientNum]];
-        if ( changed || since > 14000 || !box->r.inuse )
+        if ( changed || since > 14000 || !box->r.inuse || since < 0 )
         {
             if ( changed )
                 Com_Printf(14, "coop_bot: %s took the box weapon\n", bot->name);
@@ -978,8 +1224,8 @@ static bool Bot_Shop(const client_t *bot, bot_info_t *botInfo, const gclient_s *
         }
         else
         {
-            const float c[3] = { 0.5f * (box->r.absmin[0] + box->r.absmax[0]), 0.5f * (box->r.absmin[1] + box->r.absmax[1]),
-                                 0.5f * (box->r.absmin[2] + box->r.absmax[2]) };
+            float c[3];
+            Bot_TriggerCenter(box, c);
             SV_BotSetScriptGoal(bot, c, 48.0f);
             // the weapon shows after the spin (about 4 s); press use every second after that until it is ours
             if ( since > 4200 && ((since / 1000) & 1) == 0 )
@@ -990,24 +1236,30 @@ static bool Bot_Shop(const client_t *bot, bot_info_t *botInfo, const gclient_s *
     if ( !safe )
         return false;
     const int botScore = bot->gentity->client->sess.cs.score.score;
-    bool hasNonPistolWithAmmo = false;
-    const int usableWeapons = Bot_CountUsableBulletWeapons(bClient, &hasNonPistolWithAmmo);
-    const float ammo = Bot_AmmoFraction(bClient);
     float c[3] = {};
     float dSq = 0.0f;
-    // a better gun, or ammo when low
-    if ( usableWeapons == 0 || !hasNonPistolWithAmmo || ammo < 0.35f )
-        if ( const gentity_s *t = Bot_FindNearestTrigger(bot, clientNum, 900.0f, Bot_FilterWallgun, botScore, c, &dSq, 0, 0, 0) )
+    // ammo, or a better gun off the wall
+    int switchTo = 0;
+    if ( const gentity_s *t = Bot_PickWallGun(bot, bClient, clientNum, botScore, c, &dSq, &switchTo) )
+    {
+        SV_BotSetScriptGoal(bot, c, 40.0f);
+        if ( dSq < 220.0f * 220.0f && switchTo && bClient->ps.weapon != switchTo )
+            SV_BotSwitchWeapon(bot, switchTo); // the gun a new one replaces (or the one to refill)
+        else if ( dSq < 88.0f * 88.0f || bClient->ps.cursorHintEntIndex == t->s.number )
         {
-            Bot_MoveAndUseTrigger(bot, bClient, t, c, dSq, 88.0f);
-            return true;
+            if ( !Bot_IsThrowingGrenade(botInfo, bot) )
+                Bot_ShopPress(bot, clientNum, t->s.number);
         }
+        return true;
+    }
+    bool hasNonPistolWithAmmo = false;
+    const int usableWeapons = Bot_CountUsableBulletWeapons(bClient, &hasNonPistolWithAmmo);
     // the box for a second (better) gun: keep 500 points in hand for emergencies
     if ( usableWeapons < 2 || (botScore >= 2500 && level.time > 60000) )
         if ( const gentity_s *t = Bot_FindNearestTrigger(bot, clientNum, 900.0f, Bot_FilterMysteryBox, botScore - 500, c, &dSq, 0, 0, 0) )
         {
             static int s_nextBoxTry[64];
-            if ( level.time >= s_nextBoxTry[clientNum] )
+            if ( level.time >= s_nextBoxTry[clientNum] && Bot_ShopInReach(c) && !Bot_ShopBanned(clientNum, t->s.number) )
             {
                 SV_BotSetScriptGoal(bot, c, 48.0f);
                 if ( dSq < 88.0f * 88.0f || bClient->ps.cursorHintEntIndex == t->s.number )
@@ -1022,18 +1274,79 @@ static bool Bot_Shop(const client_t *bot, bot_info_t *botInfo, const gclient_s *
                 return true;
             }
         }
-    if ( const gentity_s *t = Bot_FindNearestTrigger(bot, clientNum, 600.0f, Bot_FilterPerk, botScore, c, &dSq, 0, 0, 0) )
-    {
-        Bot_MoveAndUseTrigger(bot, bClient, t, c, dSq, 88.0f);
-        return true;
-    }
-    if ( const gentity_s *t = Bot_FindNearestTrigger(bot, clientNum, 600.0f, Bot_FilterPackAPunch, botScore, c, &dSq, 0, 0, 0) )
-    {
-        Bot_MoveAndUseTrigger(bot, bClient, t, c, dSq, 88.0f);
-        return true;
-    }
-    (void)botInfo;
+    if ( const gentity_s *t = Bot_FindNearestTrigger(bot, clientNum, 800.0f, Bot_FilterPerk, botScore, c, &dSq, 0, 0, 0) )
+        if ( Bot_ShopInReach(c) && !Bot_ShopBanned(clientNum, t->s.number) )
+        {
+            SV_BotSetScriptGoal(bot, c, 40.0f);
+            if ( dSq < 88.0f * 88.0f || bClient->ps.cursorHintEntIndex == t->s.number )
+                Bot_ShopPress(bot, clientNum, t->s.number);
+            return true;
+        }
+    if ( const gentity_s *t = Bot_FindNearestTrigger(bot, clientNum, 800.0f, Bot_FilterPackAPunch, botScore, c, &dSq, 0, 0, 0) )
+        if ( Bot_ShopInReach(c) && !Bot_ShopBanned(clientNum, t->s.number) && hasNonPistolWithAmmo )
+        {
+            SV_BotSetScriptGoal(bot, c, 40.0f);
+            if ( dSq < 88.0f * 88.0f || bClient->ps.cursorHintEntIndex == t->s.number )
+                Bot_ShopPress(bot, clientNum, t->s.number);
+            return true;
+        }
     return false;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// power-ups: the bot nearest to one (of the bots) walks over it, unless a player is about to take it
+static unsigned int s_powerupModels[16];
+static int s_powerupModelsLevelTime = -1;
+
+static bool Bot_IsPowerup(const gentity_s *e)
+{
+    if ( level.time < s_powerupModelsLevelTime || s_powerupModelsLevelTime < 0 )
+    {
+        static const char *const kModels[] = { "zombie_bomb", "zombie_skull", "zombie_x2_icon", "zombie_ammocan",
+                                               "zombie_carpenter", "zombie_firesale", "zombie_pickup_bonfire", "zombie_revive",
+                                               "zombie_pickup_minigun", "zombie_pickup_perk_bottle" };
+        memset(s_powerupModels, 0, sizeof(s_powerupModels));
+        for ( size_t i = 0; i < sizeof(kModels) / sizeof(kModels[0]); ++i )
+            s_powerupModels[i] = SL_FindString(kModels[i], SCRIPTINSTANCE_SERVER);
+    }
+    s_powerupModelsLevelTime = level.time;
+    if ( !e->r.inuse || !e->model || e->client || e->actor )
+        return false;
+    const unsigned int name = G_ModelName(e->model);
+    if ( !name )
+        return false;
+    for ( unsigned int m : s_powerupModels )
+        if ( m && m == name )
+            return true;
+    return false;
+}
+
+static const gentity_s *Bot_PickPowerup(const client_t *bot)
+{
+    const gentity_s *best = nullptr;
+    float bestSq = 1100.0f * 1100.0f;
+    for ( int e = 0; e < level.num_entities; ++e )
+    {
+        const gentity_s *p = &level.gentities[e];
+        if ( !Bot_IsPowerup(p) || !Bot_ShopInReach(p->r.currentOrigin) )
+            continue;
+        const float mySq = Vec3DistanceSq(bot->gentity->r.currentOrigin, p->r.currentOrigin);
+        if ( mySq >= bestSq )
+            continue;
+        // another bot nearer, or a player right on it: leave it
+        bool other = false;
+        for ( int i = 0; i < com_maxclients->current.integer && !other; ++i )
+        {
+            const client_t *cl = &svs.clients[i];
+            if ( cl == bot || !Bot_ClientIsPlaying(i) || Bot_ClientIsDowned(cl->gentity) )
+                continue;
+            const float d = Vec3DistanceSq(cl->gentity->r.currentOrigin, p->r.currentOrigin);
+            other = cl->bIsTestClient ? d < mySq : d < 200.0f * 200.0f;
+        }
+        if ( !other )
+            best = p, bestSq = mySq;
+    }
+    return best;
 }
 
 void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
@@ -1375,10 +1688,29 @@ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
             }
             else
             {
-                // Repair nearby damaged barricades when safe (no active threat and no zombie within 350 units)
-                bool safeToRepair = (botInfo->threat.enemy == 0) && !Bot_IsInLastStand(bot);
-                if ( safeToRepair )
+                // following: the player who said "Follow Me", else the nearest player. Everything the bot does on its
+                // own (repairing, shopping, power-ups) stays near them; when they get further than the leash, the bot
+                // drops it and comes.
+                const gentity_s *anchor = nearestHuman;
+                if ( s_order.type == BOTCMD_FOLLOW && s_order.issuer >= 0 && Bot_ClientIsPlaying(s_order.issuer)
+                     && !svs.clients[s_order.issuer].bIsTestClient )
+                    anchor = svs.clients[s_order.issuer].gentity;
+                const float leash = Bot_Leash();
+                const float anchorDistSq = anchor ? Vec3DistanceSq(bot->gentity->r.currentOrigin, anchor->r.currentOrigin) : 0.0f;
+                s_shopAnchor = anchor;
+                s_shopAnchorRadius = leash * 0.85f;
+                // how close to stand: a little different for each bot, so they do not all pile onto the player
+                const float followRadius = 90.0f + 25.0f * (float)(clientNum % 4);
+                if ( anchor && anchorDistSq > leash * leash )
                 {
+                    // too far: no shopping or repairing, catch up (a box spin in progress is left)
+                    SV_BotSetScriptGoal(bot, anchor->r.currentOrigin, 140.0f);
+                }
+                else
+                {
+                    // no zombie close and no target: safe to stop for barricades, shops and power-ups
+                    bool safe = (botInfo->threat.enemy == 0) && !Bot_IsInLastStand(bot);
+                    bool zombieVeryClose = false;
                     for ( int e = 0; e < level.num_entities; ++e )
                     {
                         const gentity_s *zEnt = &level.gentities[e];
@@ -1386,27 +1718,40 @@ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
                             continue;
                         if ( zEnt->sentient && zEnt->sentient->eTeam == TEAM_ALLIES )
                             continue;
-                        if ( Vec3DistanceSq(bot->gentity->r.currentOrigin, zEnt->r.currentOrigin) < 350.0f * 350.0f )
+                        const float zd = Vec3DistanceSq(bot->gentity->r.currentOrigin, zEnt->r.currentOrigin);
+                        if ( zd < 350.0f * 350.0f )
+                            safe = false;
+                        if ( zd < 160.0f * 160.0f )
+                            zombieVeryClose = true;
+                    }
+                    bool busy = false;
+                    // a power-up nearby: grab it (they time out) unless a zombie is on top of the bot
+                    if ( !zombieVeryClose && !Bot_IsInLastStand(bot) )
+                        if ( const gentity_s *pu = Bot_PickPowerup(bot) )
                         {
-                            safeToRepair = false;
-                            break;
+                            float g[3] = { pu->r.currentOrigin[0], pu->r.currentOrigin[1], pu->r.currentOrigin[2] - 40.0f };
+                            SV_BotSetScriptGoal(bot, g, 12.0f);
+                            busy = true;
+                            static int s_puLog[64];
+                            if ( clientNum < 64 && level.time - s_puLog[clientNum] > 3000 )
+                            {
+                                s_puLog[clientNum] = level.time;
+                                Com_Printf(14, "coop_bot: %s going for a power-up (%d)\n", bot->name, pu->s.number);
+                            }
                         }
-                    }
-                }
-                bool repairingBarricade = false;
-                if ( safeToRepair )
-                {
-                    float bestTrigDistSq = 0.0f;
-                    float bestTrigCenter[3] = {};
-                    if ( const gentity_s *bestTrig = Bot_FindNearestTrigger(bot, clientNum, 600.0f, Bot_FilterBarricade, 0, bestTrigCenter, &bestTrigDistSq, 0, 0, 0) )
+                    if ( !busy && safe )
                     {
-                        repairingBarricade = true;
-                        Bot_MoveAndUseTrigger(bot, bClient, bestTrig, bestTrigCenter, bestTrigDistSq, 96.0f);
+                        float c[3] = {};
+                        float dSq = 0.0f;
+                        if ( const gentity_s *t = Bot_FindNearestTrigger(bot, clientNum, 600.0f, Bot_FilterBarricade, 0, c, &dSq, 0, 0, 0) )
+                            if ( Bot_ShopInReach(c) )
+                            {
+                                busy = true;
+                                Bot_MoveAndUseTrigger(bot, bClient, t, c, dSq, 96.0f);
+                            }
                     }
-                }
-                if ( !repairingBarricade )
-                {
-                    bool interacting = Bot_Shop(bot, botInfo, bClient, clientNum, safeToRepair && !s_doorVote.active);
+                    if ( !busy )
+                        busy = Bot_Shop(bot, botInfo, bClient, clientNum, safe && !s_doorVote.active);
                     if ( s_doorVote.active && s_doorVote.approved && s_doorVote.botClientNum == (int)clientNum )
                     {
                         SV_BotSetScriptGoal(bot, s_doorVote.doorCenter, 48.0f);
@@ -1414,11 +1759,10 @@ void __cdecl SV_BotThink(client_t *bot, usercmd_s *cmd)
                         if ( dSq < 96.0f * 96.0f || (bClient && bClient->ps.cursorHintEntIndex == s_doorVote.doorEntNum) )
                             SV_BotPressUseButton(bot, 250);
                     }
-                    else if ( !interacting && nearestHuman )
-                    {
-                        SV_BotSetScriptGoal(bot, nearestHuman->r.currentOrigin, 160.0f);
-                    }
+                    else if ( !busy && anchor )
+                        SV_BotSetScriptGoal(bot, anchor->r.currentOrigin, followRadius);
                 }
+                s_shopAnchor = nullptr;
             }
         }
         Bot_UpdateWeapon(botInfo, bot, cmd);

@@ -118,6 +118,7 @@ void BuildOptions(int lc, MenuState &m)
     const char *hint = (cg->predictedPlayerState.cursorHint && cg->cursorHintTime >= cg->time - 250) ? HintText(cg) : nullptr;
     if ( IsBarricadeHint(hint) && ps->cursorHintEntIndex > 0 && ps->cursorHintEntIndex < 1022 )
         add("Hold This Window", 4, -1, ps->cursorHintEntIndex);
+    add("Cancel Orders", 5, -1, -1); // back to following, and a door a bot was sent to buy
 }
 
 void Send(int lc, const Option &o)
@@ -234,7 +235,7 @@ void CG_BotMenu_Draw(int lc)
         UI_DrawText(scrPlace, label, 0x7FFFFFFF, font, cx - w * 0.5f + 10.0f, cy + 5.0f, 2, 2, 0.27f, sel ? white4 : dim, 3);
     }
     {
-        const char *t = "Right stick to choose, release to order  (keyboard: hold B, press 1-7)";
+        const char *t = "Right stick to choose, release to order  (keyboard: hold B, press 1-8)";
         const float w = (float)UI_TextWidth(t, 0, font, 0.22f);
         UI_DrawText(scrPlace, (char *)t, 0x7FFFFFFF, font, -w * 0.5f, radius * 0.78f + 44.0f, 2, 2, 0.22f, dim, 3);
     }
