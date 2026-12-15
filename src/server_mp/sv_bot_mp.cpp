@@ -1027,6 +1027,8 @@ static const BotWallGun *Bot_WallGunForTrigger(int ent, const char *hint)
             const WeaponDef *wd = BG_GetWeaponDef(idx);
             g.primary = wd && wd->weapType == WEAPTYPE_BULLET && wd->weapClass != WEAPCLASS_PISTOL;
         }
+        if ( !g.weapIdx && BO1_DvarOn("bo1_botdiag") )
+            Com_Printf(14, "[bot_diag] wall gun %d: %s - no weapon found for it\n", ent, hint);
         if ( g.weapIdx && BO1_DvarOn("bo1_botdiag") )
             Com_Printf(14, "[bot_diag] wall gun %d: %s weapon %d cost %d%s\n", ent, hint, g.weapIdx, g.cost, g.primary ? "" : " (not a gun to buy)");
     }
@@ -1156,20 +1158,23 @@ static const gentity_s *Bot_PickWallGun(const client_t *bot, const gclient_s *bC
     const gentity_s *best = nullptr;
     float bestScore = -1e30f;
     char hint[256];
+    int nGuns = 0, nNear = 0;
     for ( int e = 1; e < level.num_entities && e < 1024; ++e )
     {
         const gentity_s *t = &level.gentities[e];
-        if ( !Bot_TriggerUsable(t, clientNum) || Bot_ShopBanned(clientNum, e) )
+        if ( !t->r.inuse || !t->s.un3.item || t->s.un1.scale >= 96 )
             continue;
         SV_GetConfigstring(t->s.un1.scale + 419, hint, sizeof(hint));
-        const BotWallGun *g = Bot_WallGunForTrigger(e, hint);
-        if ( !g )
+        const BotWallGun *g = Bot_WallGunForTrigger(e, hint); // first: remember every wall gun from its first hint
+        if ( !g || !Bot_TriggerUsable(t, clientNum) || Bot_ShopBanned(clientNum, e) )
             continue;
+        ++nGuns;
         float c[3];
         Bot_TriggerCenter(t, c);
         const float dSq = Vec3DistanceSq(bot->gentity->r.currentOrigin, c);
         if ( dSq > 1400.0f * 1400.0f || !Bot_ShopInReach(c) )
             continue;
+        ++nNear;
         float want = -1e30f;
         int ownedSlot = -1;
         for ( int h = 0; h < nHeld; ++h )
@@ -1196,6 +1201,16 @@ static const gentity_s *Bot_PickWallGun(const client_t *bot, const gclient_s *bC
             outCenter[0] = c[0], outCenter[1] = c[1], outCenter[2] = c[2];
             *outDistSq = dSq;
             *outSwitchTo = ownedSlot >= 0 ? held[ownedSlot] : (nHeld >= 2 ? held[worst] : 0);
+        }
+    }
+    if ( clientNum < 64 && BO1_DvarOn("bo1_botdiag") )
+    {
+        static int s_log[64];
+        if ( level.time - s_log[clientNum] > 3000 || level.time < s_log[clientNum] )
+        {
+            s_log[clientNum] = level.time;
+            Com_Printf(14, "[bot_diag] %s wall guns: %d usable, %d in reach, held %d/%d (values %d %d), pick %d\n", bot->name,
+                       nGuns, nNear, held[0], held[1], heldValue[0], heldValue[1], best ? best->s.number : -1);
         }
     }
     return best;
