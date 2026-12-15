@@ -135,25 +135,31 @@ bo1_pu_free_perk()
 
 bo1_pu_pap_give( player )
 {
+	if ( !IsDefined( player ) || !IsPlayer( player ) || player.sessionstate == "spectator" )
+		return;
+	inLastStand = player maps\_laststand::player_is_in_laststand();
 	weapons = player GetWeaponsListPrimaries();
 	cur = player GetCurrentWeapon();
 	order = [];
-	order[0] = cur;
+	if ( IsDefined( cur ) && cur != "" && cur != "none" )
+		order[0] = cur;
 	for ( i = 0; i < weapons.size; i++ )
 		if ( weapons[i] != cur )
 			order[ order.size ] = weapons[i];
 	for ( i = 0; i < order.size; i++ )
 	{
 		w = order[i];
-		if ( !IsDefined( level.zombie_weapons[w] ) || !IsDefined( level.zombie_weapons[w].upgrade_name ) )
+		if ( !IsDefined( level.zombie_weapons ) || !IsDefined( level.zombie_weapons[w] ) || !IsDefined( level.zombie_weapons[w].upgrade_name ) )
 			continue;
 		up = level.zombie_weapons[w].upgrade_name;
-		if ( up == "" || up == w || !bo1_assetexists( "weapon", up ) )
+		if ( up == "" || up == w || !bo1_assetexists( "weapon", up ) || player HasWeapon( up ) )
 			continue;
 		player TakeWeapon( w );
-		player GiveWeapon( up );
+		opts = player maps\_zombiemode_weapons::get_pack_a_punch_weapon_options( up );
+		player GiveWeapon( up, 0, opts );
 		player GiveMaxAmmo( up );
-		player SwitchToWeapon( up );
+		if ( !inLastStand )
+			player SwitchToWeapon( up );
 		player PlaySound( "zmb_perks_packa_ready" );
 		return;
 	}
