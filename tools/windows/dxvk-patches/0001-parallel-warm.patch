@@ -1,0 +1,179 @@
+diff --git a/src/d3d9/d3d9.def b/src/d3d9/d3d9.def
+index 96ae240..c2e1556 100644
+--- a/src/d3d9/d3d9.def
++++ b/src/d3d9/d3d9.def
+@@ -28,3 +28,6 @@ EXPORTS
+   
+   Direct3DCreate9On12 @20
+   Direct3DCreate9On12Ex @21
++
++  BO1Dxvk_SetParallelWarm
++  BO1Dxvk_GetWarmStatus
+diff --git a/src/d3d9/d3d9_main.cpp b/src/d3d9/d3d9_main.cpp
+index 9e7aaa2..5d83378 100644
+--- a/src/d3d9/d3d9_main.cpp
++++ b/src/d3d9/d3d9_main.cpp
+@@ -1,4 +1,5 @@
+ #include "../dxvk/dxvk_instance.h"
++#include "../dxvk/dxvk_pipemanager.h"
+ 
+ #include "d3d9_interface.h"
+ #include "d3d9_shader_validator.h"
+@@ -111,4 +112,18 @@ extern "C" {
+     return Direct3DCreate9Ex(sdk_version, output);
+   }
+ 
++  // BOZportable: background pipeline compiles (r_asyncShaders) and their progress, for the game
++  DLLEXPORT void BO1Dxvk_SetParallelWarm(int enable) {
++    dxvk::g_bo1ParallelWarm.store(enable != 0, std::memory_order_release);
++  }
++
++  DLLEXPORT int BO1Dxvk_GetWarmStatus(uint32_t* outCompleted, uint32_t* outTotal) {
++    uint64_t completed = 0, total = 0;
++    if (!dxvk::BO1_QueryPipelineWorkerStats(&completed, &total))
++      return 0;
++    if (outCompleted) *outCompleted = static_cast<uint32_t>(completed);
++    if (outTotal) *outTotal = static_cast<uint32_t>(total);
++    return 1;
++  }
++
+ }
+diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
+index f1b6635..f1558f7 100644
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -1074,20 +1074,30 @@ namespace dxvk {
+         // Keep pipeline object locked, at worst we're going to stall
+         // a state cache worker and the current thread needs priority.
+         bool canCreateBasePipeline = this->canCreateBasePipeline(state);
+-        instance = this->createInstance(state, canCreateBasePipeline);
+ 
+-        // Unlock here since we may dispatch the pipeline to a worker,
+-        // which will then acquire it to increment the use counter.
+-        lock.unlock();
++        if (!canCreateBasePipeline && g_bo1ParallelWarm.load(std::memory_order_relaxed)) {
++          instance = &(*m_pipelines.emplace(state, VK_NULL_HANDLE, VK_NULL_HANDLE, computeAttachmentMask(state)));
++          m_stats->numGraphicsPipelines += 1;
++          lock.unlock();
+ 
+-        // If necessary, compile an optimized pipeline variant
+-        if (!instance->fastHandle.load())
+-          m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::Low);
+-
+-        // Only store pipelines in the state cache that cannot benefit
+-        // from pipeline libraries, or if that feature is disabled.
+-        if (!canCreateBasePipeline)
++          m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::Normal);
+           this->writePipelineStateToCache(state);
++        } else {
++          instance = this->createInstance(state, canCreateBasePipeline);
++
++          // Unlock here since we may dispatch the pipeline to a worker,
++          // which will then acquire it to increment the use counter.
++          lock.unlock();
++
++          // If necessary, compile an optimized pipeline variant
++          if (!instance->fastHandle.load())
++            m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::Low);
++
++          // Only store pipelines in the state cache that cannot benefit
++          // from pipeline libraries, or if that feature is disabled.
++          if (!canCreateBasePipeline)
++            this->writePipelineStateToCache(state);
++        }
+       }
+     }
+ 
+@@ -1117,8 +1127,10 @@ namespace dxvk {
+       std::unique_lock<dxvk::mutex> lock(m_mutex);
+       instance = this->findInstance(state);
+ 
+-      if (!instance)
+-        instance = this->createInstance(state, false);
++      if (!instance) {
++        instance = &(*m_pipelines.emplace(state, VK_NULL_HANDLE, VK_NULL_HANDLE, computeAttachmentMask(state)));
++        m_stats->numGraphicsPipelines += 1;
++      }
+     }
+ 
+     // Exit if another thread is already compiling
+diff --git a/src/dxvk/dxvk_pipemanager.cpp b/src/dxvk/dxvk_pipemanager.cpp
+index 84a07c1..424bbbd 100644
+--- a/src/dxvk/dxvk_pipemanager.cpp
++++ b/src/dxvk/dxvk_pipemanager.cpp
+@@ -1,3 +1,4 @@
++#include <algorithm>
+ #include <optional>
+ 
+ #include "dxvk_device.h"
+@@ -5,16 +6,48 @@
+ #include "dxvk_state_cache.h"
+ 
+ namespace dxvk {
+-  
++
++  std::atomic<bool> g_bo1ParallelWarm = { false };
++
++  static dxvk::mutex g_bo1WorkersMutex;
++  static std::vector<DxvkPipelineWorkers*> g_bo1WorkersList;
++
++  void BO1_RegisterPipelineWorkers(DxvkPipelineWorkers* workers, bool add) {
++    std::lock_guard<dxvk::mutex> lock(g_bo1WorkersMutex);
++    if (add) {
++      g_bo1WorkersList.push_back(workers);
++    } else {
++      g_bo1WorkersList.erase(
++        std::remove(g_bo1WorkersList.begin(), g_bo1WorkersList.end(), workers),
++        g_bo1WorkersList.end());
++    }
++  }
++
++  bool BO1_QueryPipelineWorkerStats(uint64_t* completed, uint64_t* total) {
++    std::lock_guard<dxvk::mutex> lock(g_bo1WorkersMutex);
++    if (g_bo1WorkersList.empty())
++      return false;
++    uint64_t c = 0, t = 0;
++    for (const auto* w : g_bo1WorkersList) {
++      auto s = w->getStats();
++      c += s.tasksCompleted;
++      t += s.tasksTotal;
++    }
++    if (completed) *completed = c;
++    if (total) *total = t;
++    return true;
++  }
++
+   DxvkPipelineWorkers::DxvkPipelineWorkers(
+           DxvkDevice*                     device)
+   : m_device(device) {
+-
++    BO1_RegisterPipelineWorkers(this, true);
+   }
+ 
+ 
+   DxvkPipelineWorkers::~DxvkPipelineWorkers() {
+     this->stopWorkers();
++    BO1_RegisterPipelineWorkers(this, false);
+   }
+ 
+ 
+diff --git a/src/dxvk/dxvk_pipemanager.h b/src/dxvk/dxvk_pipemanager.h
+index 36801ae..23e6ec6 100644
+--- a/src/dxvk/dxvk_pipemanager.h
++++ b/src/dxvk/dxvk_pipemanager.h
+@@ -325,9 +325,13 @@ namespace dxvk {
+     DxvkShaderPipelineLibrary* findPipelineLibraryLocked(
+       const DxvkShaderPipelineLibraryKey& key);
+ 
+-    bool canPrecompileShader(
++  bool canPrecompileShader(
+       const Rc<DxvkShader>& shader) const;
+ 
+   };
++
++  extern std::atomic<bool> g_bo1ParallelWarm;
++  void BO1_RegisterPipelineWorkers(DxvkPipelineWorkers* workers, bool add);
++  bool BO1_QueryPipelineWorkerStats(uint64_t* completed, uint64_t* total);
+   
+ }
+\ No newline at end of file

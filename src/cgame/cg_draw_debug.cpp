@@ -1405,6 +1405,11 @@ static bool CG_BackgroundShaderStatus(unsigned int *done, unsigned int *total)
     static auto dxvkStatus =
         reinterpret_cast<int (*)(unsigned int *, unsigned int *)>(dlsym(RTLD_DEFAULT, "BO1Dxvk_GetWarmStatus"));
     return dxvkStatus && dxvkStatus(done, total) != 0;
+#elif defined(_WIN32)
+    // the BOZportable DXVK build (dxvk\d3d9.dll) on the Vulkan renderer
+    extern void *BO1_DxvkProc(const char *name);
+    auto dxvkStatus = reinterpret_cast<int (*)(unsigned int *, unsigned int *)>(BO1_DxvkProc("BO1Dxvk_GetWarmStatus"));
+    return dxvkStatus && dxvkStatus(done, total) != 0;
 #else
     (void)done;
     (void)total;

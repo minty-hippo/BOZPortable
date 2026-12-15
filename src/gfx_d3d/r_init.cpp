@@ -1360,6 +1360,14 @@ static void R_EnableDxvkLayer(const std::wstring &dir)
     SetEnvironmentVariableW(L"VK_INSTANCE_LAYERS", layers.c_str());
 }
 
+static HMODULE s_dxvk; // dxvk\d3d9.dll once loaded
+
+// an export of the loaded DXVK (the BOZportable build's BO1Dxvk_* functions); null without DXVK or with the official one
+void *BO1_DxvkProc(const char *name)
+{
+    return s_dxvk ? (void *)GetProcAddress(s_dxvk, name) : nullptr;
+}
+
 // DXVK's Direct3D 9 (Vulkan), loaded from the game folder's dxvk\ subfolder; null (Windows' Direct3D 9 is used) when
 // it is missing or has no Vulkan device to run on
 IDirect3D9 *R_CreateDxvk()
@@ -1368,7 +1376,6 @@ IDirect3D9 *R_CreateDxvk()
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::wstring dir = exe;
     dir = dir.substr(0, dir.find_last_of(L"\\/") + 1);
-    static HMODULE s_dxvk;
     if ( !s_dxvk )
     {
         // its log goes to main\ (not next to the game), errors and warnings only
@@ -1397,7 +1404,12 @@ IDirect3D9 *R_CreateDxvk()
     CreateFn create = (CreateFn)GetProcAddress(s_dxvk, "Direct3DCreate9");
     IDirect3D9 *d3d = create ? create(D3D_SDK_VERSION) : nullptr;
     if ( d3d )
+    {
         Com_Printf(8, "Renderer: Vulkan (DXVK Direct3D 9)\n");
+        Com_Printf(8, "DXVK: %s\n", GetProcAddress(s_dxvk, "BO1Dxvk_SetParallelWarm")
+                                         ? "BOZportable build (shaders can compile in the background, r_asyncShaders)"
+                                         : "official build (shaders compile when first drawn)");
+    }
     else
         Com_PrintWarning(8, "r_backend dxvk: DXVK found no Vulkan device; using Direct3D 9\n");
     return d3d;

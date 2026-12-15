@@ -231,13 +231,23 @@ if (-not (Test-Path $dxvkDll)) {
         $msg | Out-File -Append -FilePath $log
     }
 }
+# the patched build (tools\windows\build_dxvk.ps1: background shader compiles for r_asyncShaders) when the tools for it
+# are installed; otherwise the official release above
+$dxvkKind = "official"
+try {
+    $patched = & (Join-Path $PSScriptRoot "tools\windows\build_dxvk.ps1") -Version $dxvkVersion `
+        -ObjDir (Join-Path $PSScriptRoot "build\obj") -Ninja $ninja | Select-Object -Last 1
+    if ($LASTEXITCODE -eq 0 -and $patched -and (Test-Path $patched)) { $dxvkDll = $patched; $dxvkKind = "patched" }
+} catch {
+    Write-Host "[!!] Patched DXVK build skipped: $_" -ForegroundColor Yellow
+}
 if (Test-Path $dxvkDll) {
     $dxvkDir = Join-Path $run "dxvk"
     New-Item -ItemType Directory -Force -Path $dxvkDir | Out-Null
     try { [System.IO.File]::Copy($dxvkDll, (Join-Path $dxvkDir "d3d9.dll"), $true) } catch { Write-Host "[!!] dxvk\d3d9.dll is in use: kept the old one" -ForegroundColor Yellow }
     "DXVK $dxvkVersion (https://github.com/doitsujin/dxvk, zlib licence): Direct3D 9 on Vulkan, used when Renderer is Vulkan (DXVK)." |
         Set-Content -Encoding ascii (Join-Path $dxvkDir "README.txt")
-    Write-Host "[OK] DXVK $dxvkVersion staged (dxvk\d3d9.dll)" -ForegroundColor Green
+    Write-Host "[OK] DXVK $dxvkVersion ($dxvkKind) staged (dxvk\d3d9.dll)" -ForegroundColor Green
 }
 git -C $PSScriptRoot rev-parse HEAD 2>$null | Set-Content -Encoding ascii (Join-Path $run "SOURCE_COMMIT")
 Write-Host "Build OK: build\win-x64\BO1Zombies.exe (portable folder)" -ForegroundColor Green

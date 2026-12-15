@@ -208,6 +208,11 @@ const std::vector<Setting> &Settings()
         toggle("r_asyncShaders", "Compile Shaders in Background", "Graphics", G, "1",
                "Shaders the game has not compiled yet are built while you keep playing (a few things appear a moment "
                "late) instead of the game pausing for each one. A small bar at the bottom left shows the progress.");
+#else
+        toggle("r_asyncShaders", "Compile Shaders in Background", "Graphics", G, "1",
+               "Vulkan (DXVK) renderer: shaders the game has not compiled yet are built while you keep playing (a few "
+               "things appear a moment late) instead of the game pausing for each one. A small bar at the bottom left "
+               "shows the progress. Needs the DXVK the game builds itself (Python and the Vulkan SDK installed).");
 #endif
 
         // ---- Display (r_mode and r_monitor values are filled from the system at run time)

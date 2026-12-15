@@ -41,26 +41,34 @@ extern int g_stream2Stride[18];
 extern bool BO1_Precompiling();
 extern void BO1_Precompile_SetShaderProgress(int done, int total);
 
+#if defined(__APPLE__) || defined(_WIN32)
+// the BOZportable DXVK build's exports (macOS: linked in; Windows: dxvk\d3d9.dll, loaded at renderer start)
+static void *RB_DxvkProc(const char *name)
+{
 #ifdef __APPLE__
+    return dlsym(RTLD_DEFAULT, name);
+#else
+    extern void *BO1_DxvkProc(const char *name);
+    return BO1_DxvkProc(name);
+#endif
+}
 static void (*GetDxvkSetParallelWarmFn())(int)
 {
-    static auto fn = reinterpret_cast<void (*)(int)>(dlsym(RTLD_DEFAULT, "BO1Dxvk_SetParallelWarm"));
-    return fn;
+    return reinterpret_cast<void (*)(int)>(RB_DxvkProc("BO1Dxvk_SetParallelWarm"));
 }
 static int (*GetDxvkWarmStatusFn())(unsigned int *, unsigned int *)
 {
-    static auto fn = reinterpret_cast<int (*)(unsigned int *, unsigned int *)>(dlsym(RTLD_DEFAULT, "BO1Dxvk_GetWarmStatus"));
-    return fn;
+    return reinterpret_cast<int (*)(unsigned int *, unsigned int *)>(RB_DxvkProc("BO1Dxvk_GetWarmStatus"));
 }
 #endif
 
-// r_asyncShaders (macOS): shaders the game has not compiled yet are built in the background, the draws that need them
+// r_asyncShaders (macOS, and Windows on the Vulkan (DXVK) renderer with the BOZportable DXVK build): shaders the game has not compiled yet are built in the background, the draws that need them
 // skipped until then, instead of the game pausing for each one. DXVK: the patched DXVK's parallel-warm mode (its
 // pipeline workers compile, the draw is dropped meanwhile); Metal: BO1Metal_SetAsyncCompile. The precompile run keeps
 // its own control of DXVK's mode.
 static void RB_SyncAsyncShaders()
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
     if ( BO1_Precompiling() )
         return;
     static int s_last = -1;
@@ -68,10 +76,15 @@ static void RB_SyncAsyncShaders()
     if ( want == s_last )
         return;
     s_last = want;
+#ifdef __APPLE__
     if ( BO1Metal_Wanted() )
         BO1Metal_SetAsyncCompile(want);
-    else if ( auto setParallel = GetDxvkSetParallelWarmFn() )
+    else
+#endif
+    if ( auto setParallel = GetDxvkSetParallelWarmFn() )
         setParallel(want);
+    else
+        return; // Windows' Direct3D 9, or the official DXVK: the driver compiles as shaders are first drawn
     Com_Printf(8, "shaders: %s\n", want ? "compiled in the background (r_asyncShaders 1)" : "compiled when first drawn (r_asyncShaders 0)");
 #endif
 }
