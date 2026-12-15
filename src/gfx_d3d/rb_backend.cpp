@@ -5769,9 +5769,19 @@ void RB_UpscaleScene()
         s_sceneCopyW = sw;
         s_sceneCopyH = sh;
     }
+    static int s_logged;
+    if ( !s_logged++ )
+        Com_Printf(8, "scene upscale: %ux%u -> %ux%u, scene %s, copy %s\n", sw, sh, dw, dh,
+                   sceneSurf == bb ? "in the back buffer" : "separate", s_sceneCopySurf ? "made" : "NOT made");
     if ( s_sceneCopySurf )
     {
-        if ( SUCCEEDED(dx.device->StretchRect(sceneSurf, srcRect, s_sceneCopySurf, nullptr, D3DTEXF_NONE)) )
+        const HRESULT copyHr = dx.device->StretchRect(sceneSurf, srcRect, s_sceneCopySurf, nullptr, D3DTEXF_NONE);
+        if ( FAILED(copyHr) && s_logged < 4 )
+        {
+            ++s_logged;
+            Com_Printf(8, "scene upscale: copying the scene failed (0x%08x)\n", (unsigned)copyHr);
+        }
+        if ( SUCCEEDED(copyHr) )
         {
 #ifdef __APPLE__
             // Metal: Apple's MetalFX upscaler instead of a plain stretch
