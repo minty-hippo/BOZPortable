@@ -1416,6 +1416,12 @@ bool RowFrame(int index, float h, bool enabled, ImVec2 &p, float &w, bool &selec
 {
     w = ImGui::GetContentRegionAvail().x;
     p = ImGui::GetCursorScreenPos();
+    if (index < 0)
+    {
+        ImGui::Dummy(ImVec2(w, h));
+        selected = false;
+        return false;
+    }
     ImGui::PushID(index);
     const bool clicked = ImGui::InvisibleButton("row", ImVec2(w, h));
     ImGui::PopID();
