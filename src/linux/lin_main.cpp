@@ -44,7 +44,7 @@ void BO1_HideGameWindow()
         BO1Mac_YieldActivationToParent();
 #endif
         SDL_SetAtomicInt(&s_done, 1);
-    }, nullptr, false);
+    }, nullptr, SDL_IsMainThread()); // on the main thread already: runs now
     for (int i = 0; i < 60 && !SDL_GetAtomicInt(&s_done); ++i)
         SDL_Delay(5);
 }
