@@ -239,6 +239,7 @@ void __cdecl SV_AddOperatorCommands()
         _Dvar_RegisterString("bo1_teamhp", "", 0x4u, "Zombies team health for the HUD (sent to clients in the serverinfo)");
         _Dvar_RegisterInt("bo1_8p_ghosts", 1, 0, 2, 0, "Zombies players 5-8: ghost look and voice (0 = off)");
         _Dvar_RegisterInt("bo1_theater_youtube", 0, 0, 1, 0, "Kino der Toten: enable 5000-pt YouTube theater screen playback");
+        _Dvar_RegisterInt("bo1_startpoints", 500, 0, 1000000, 0, "Host: starting points for each player (retail 500)");
         Cmd_AddServerCommandInternal("heartbeat", SV_Heartbeat_f, &SV_Heartbeat_f_VAR_SERVER);
         Cmd_AddCommandInternal("onlykick", Cbuf_AddServerText_f, &SV_Drop_f_VAR);
         Cmd_AddServerCommandInternal("onlykick", SV_Drop_f, &SV_Drop_f_VAR_SERVER);

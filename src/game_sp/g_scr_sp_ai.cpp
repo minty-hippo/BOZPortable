@@ -390,6 +390,12 @@ static void G_f_bo1_playerslot()
     Scr_AddInt(e ? SV_ZombiesPlayerSlot(e->s.number) : 0, SCRIPTINSTANCE_SERVER);
 }
 
+static void G_f_bo1_startpoints()
+{
+    const dvar_s *d = Dvar_FindVar("bo1_startpoints");
+    Scr_AddInt(d ? d->current.integer : 500, SCRIPTINSTANCE_SERVER);
+}
+
 static void G_f_bo1_yt_prompt()
 {
     const gentity_s *e = Scr_GetEntity(0);
@@ -590,6 +596,7 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_firstasset", G_f_bo1_firstasset, 0 }, // the rewritten perk purchase check (cscr_parser.cpp)
     { "bo1_yt_prompt", G_f_bo1_yt_prompt, 0 },
     { "bo1_yt_broadcast", G_f_bo1_yt_broadcast, 0 },
+    { "bo1_startpoints", G_f_bo1_startpoints, 0 },
     { "getaispeciesarray", G_f_getaispeciesarray, 0 },
     { "getaiarray", G_f_getaiarray, 0 },
     { "createthreatbiasgroup", G_f_createthreatbiasgroup, 0 },

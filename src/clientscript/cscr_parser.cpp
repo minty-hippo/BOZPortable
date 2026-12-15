@@ -1174,16 +1174,16 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
       "players=get_players();for(i=0;i<players.size;i++){n=structs.size;s=structs[i%n];o=s.origin;"
       "if(i>=n)o=(o+structs[(i+1)%n].origin)*0.5;players[i] setorigin(o);players[i] setplayerangles(s.angles);"
       "players[i].spectator_respawn=s;", true },
-    // 5-8 players: the start points table has 1p-4p rows only; the script's fallback was 3000 (retail 500)
-    { "maps/_zombiemode.gsc", "8p start points",
+    // starting points (host option bo1_startpoints, default 500; also fixes 5-8p fallback from 3000)
+    { "maps/_zombiemode.gsc", "start points",
       "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 3000, false, column );",
-      "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 500, false, column );", true },
-    { "maps/_zombiemode.gsc", "8p start points",
+      "points=bo1_startpoints();", true },
+    { "maps/_zombiemode.gsc", "start points",
       "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 3000, false, column );",
-      "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 500, false, column );", true },
-    { "maps/_zombiemode.gsc", "8p start points",
+      "points=bo1_startpoints();", true },
+    { "maps/_zombiemode.gsc", "start points",
       "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 3000, false, column );",
-      "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 500, false, column );", true },
+      "points=bo1_startpoints();", true },
     // power-up options (the functions are appended to the file, scr_mod_append.h): set up after the map's power-ups,
     // the perk bottle allowed in the regular drops, and its grab (and the Pack-a-Punch power-up's) handled there
     { "maps/_zombiemode_powerups.gsc", "power-up options",

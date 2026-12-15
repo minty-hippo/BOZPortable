@@ -1215,6 +1215,45 @@ void PerkLimitRow(int &r, bool editable)
     ++r;
 }
 
+// the host's starting points (match option, saved): "500" is retail.
+const char *const kStartPoints[] = { "500", "1000", "1500", "2500", "5000", "10000", "25000", "50000" };
+std::string StartPoints()
+{
+    const std::string v = g_store.GetGlobal("_startpoints", "500");
+    for (const char *k : kStartPoints)
+        if (v == k)
+            return v;
+    return "500";
+}
+std::string StartPointsLabel(const std::string &v)
+{
+    return v == "500" ? "500 (Original)" : v;
+}
+void StartPointsRow(int &r, bool editable)
+{
+    const std::string cur = StartPoints();
+    const bool sel = g_inContent && g_rowSel == r;
+    constexpr int count = sizeof(kStartPoints) / sizeof(kStartPoints[0]);
+    int idx = 0;
+    for (int i = 0; i < count; ++i)
+        if (cur == kStartPoints[i])
+            idx = i;
+    int next = idx;
+    if ((Row(r, "Starting Points", StartPointsLabel(cur).c_str(), editable,
+             "How many points each player spawns with. The original game starts with 500.") ||
+         (sel && g_act.right)) &&
+        editable)
+        next = (idx + 1) % count;
+    else if (sel && g_act.left && editable)
+        next = (idx + count - 1) % count;
+    if (next != idx)
+    {
+        g_store.SetGlobal("_startpoints", kStartPoints[next]);
+        g_store.Save();
+    }
+    ++r;
+}
+
 // match size (match option, saved): 4 is retail; 8 adds players 5-8 (the four characters again, drawn as ghosts)
 int MaxPlayers()
 {
@@ -1300,7 +1339,7 @@ void StartMatch()
     const int maxClients = std::clamp(players + bots, 1, MaxPlayers());
     std::vector<std::string> args = { "+set", "zombiemode", "1", "+set", "onlinegame", "0", "+set", "systemlink", "0",
                                       "+set", "sv_maxclients", std::to_string(maxClients), "+set", "bo1_coop_bots",
-                                      std::to_string(bots), "+set", "bo1_perklimit", PerkLimit(),
+                                      std::to_string(bots), "+set", "bo1_perklimit", PerkLimit(), "+set", "bo1_startpoints", StartPoints(),
                                       "+set", "bo1_teamhealth", TeamHealthOn() ? "1" : "0" };
     AddPowerupArgs(args);
     AddLocalPlayerArgs(args, players);
@@ -1328,7 +1367,7 @@ void StartLobbyGame(const net::StartOrder &o)
         // the level waits for every player in the lobby (the guests' splitscreen players included), not only ours;
         // keep sv_maxclients at the match size (4, or 8) so mid-game splitscreen/LAN drop-ins are never blocked
         const int maxPlayers = MaxPlayers();
-        args.insert(args.end(), { "+set", "bo1_perklimit", PerkLimit() });
+        args.insert(args.end(), { "+set", "bo1_perklimit", PerkLimit(), "+set", "bo1_startpoints", StartPoints() });
         AddPowerupArgs(args);
         args.insert(args.end(), { "+set", "net_port", std::to_string(o.gamePort), "+set", "sv_maxclients",
                                   std::to_string(maxPlayers), "+set", "bo1_coop_bots", std::to_string(o.bots),
@@ -1738,6 +1777,7 @@ void DrawPlay()
     if (g_modsOpen)
     {
         MaxPlayersRow(r, true);
+        StartPointsRow(r, true);
         PerkLimitRow(r, true);
         PowerupRows(r, true);
         TeamHealthRow(r);
@@ -2042,6 +2082,7 @@ void DrawLobby()
         if (host)
         {
             MaxPlayersRow(r, lobbyPhase);
+            StartPointsRow(r, lobbyPhase);
             PerkLimitRow(r, lobbyPhase); // the host runs the match: its own setting applies
             PowerupRows(r, lobbyPhase);
             if (v.map == "zombie_theater")
