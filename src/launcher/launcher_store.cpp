@@ -209,9 +209,6 @@ const std::vector<Setting> &Settings()
                "Shaders the game has not compiled yet are built while you keep playing (a few things appear a moment "
                "late) instead of the game pausing for each one. A small bar at the bottom left shows the progress.");
 #endif
-        toggle("_precompile", "Precompile Shaders Ahead of Time", "Graphics", G, "1",
-               "After an update or a renderer change, offer to compile every installed map's shaders before playing. "
-               "Off: never asked (they are compiled in play instead). Build Shaders below still works any time.");
 
         // ---- Display (r_mode and r_monitor values are filled from the system at run time)
         combo("_displaymode", "Display Mode", "Display", G, { "windowed", "borderless", "fullscreen" },

@@ -3246,15 +3246,8 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         g_menuSel = (int)Screen::Files;
         Log("game files missing: showing GAME FILES");
     }
-    // the first run (and the first after an update or a renderer change) compiles the maps' shaders
-    if (g_haveCoreFiles && !g_selfTest && g_store.GetGlobal("_precompile", "1") == "1" && PrecompileNeeded())
-    {
-        // asked, not required: No is remembered until the next update (Settings > Graphics can build them any time)
-        OpenConfirm("New build: compile the maps' shaders now? Each installed map is loaded once (a few minutes) so "
-                    "the first match doesn't stutter. You can also do it later in Settings > Graphics, or turn this question off there.",
-                    [] { PrecompileBegin(-1); });
-        g_confirm.onNo = [] { PrecompileFinish(true); };
-    }
+    // no startup question about compiling shaders: they are compiled as needed in play (in the background on
+    // macOS); Settings > Graphics > Build Shaders Now still compiles them ahead of time on request
     update::Init(gameDir, exePath, g_store.GetGlobal("_repo", kDefaultRepo), [](const char *l) { Log("%s", l); });
     update::SetChannel(g_store.GetGlobal("_channel", "main"));
     Log("startup: updater ready");
