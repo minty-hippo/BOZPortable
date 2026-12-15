@@ -606,15 +606,17 @@ static const DObj *s_ghostEyesObj[MAX_LOCAL_CLIENTS][BO1_GHOST_MAXCL];
 
 static bool CG_IsZombiesGhostPlayer(int clientNum)
 {
-    if ( clientNum < 4 || clientNum >= BO1_GHOST_MAXCL )
+    if ( clientNum < 0 || clientNum >= BO1_GHOST_MAXCL )
         return false;
     static const dvar_s *zm;
     if ( !zm )
         zm = Dvar_FindVar("zombiemode");
     if ( !zm || !Dvar_GetBool("zombiemode") )
         return false;
+    // bo1_8p_ghosts: 0 off, 1 players 5-8, 2 every player (a test of the look)
     const dvar_s *on = Dvar_FindVar("bo1_8p_ghosts");
-    return !on || Dvar_GetBool("bo1_8p_ghosts");
+    const int mode = on ? Dvar_GetInt("bo1_8p_ghosts") : 1;
+    return mode >= 2 || (mode == 1 && clientNum >= 4);
 }
 
 static void CG_KillGhostEyes(int localClientNum, int clientNum)

@@ -234,7 +234,7 @@ void __cdecl SV_AddOperatorCommands()
         // 8 players: players 5-8 drawn untextured white with glowing eyes, their lines reversed and pitched down
         // (cg_players_mp.cpp CG_IsZombiesGhostPlayer, lin_audio.cpp SD_StartAlias)
         _Dvar_RegisterString("bo1_teamhp", "", 0x4u, "Zombies team health for the HUD (sent to clients in the serverinfo)");
-        _Dvar_RegisterBool("bo1_8p_ghosts", 1, 1u, "Zombies players 5-8: ghost look and voice");
+        _Dvar_RegisterInt("bo1_8p_ghosts", 1, 0, 2, 1u, "Zombies players 5-8: ghost look and voice (2 = every player, a test)");
         Cmd_AddServerCommandInternal("heartbeat", SV_Heartbeat_f, &SV_Heartbeat_f_VAR_SERVER);
         Cmd_AddCommandInternal("onlykick", Cbuf_AddServerText_f, &SV_Drop_f_VAR);
         Cmd_AddServerCommandInternal("onlykick", SV_Drop_f, &SV_Drop_f_VAR_SERVER);
