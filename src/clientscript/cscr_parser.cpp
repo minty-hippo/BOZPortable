@@ -1169,8 +1169,8 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
       "else if ( powerup == \"free_perk\" ) // never drops with regular powerups",
       "else if(powerup==\"free_perk\"&&!IsDefined(level.bo1_pu_perk))", true },
     { "maps/_zombiemode_powerups.gsc", "perk bottle / pack-a-punch grab",
-      "case \"free_perk\": level thread free_perk_powerup( self ); players[i] thread powerup_vo( \"insta_kill\" );",
-      "case \"free_perk\":case \"bo1_pap\":level thread bo1_pu_grab(self,players[i]);", true },
+      "case \"free_perk\": level thread free_perk_powerup( self );",
+      "case \"free_perk\":case \"bo1_pap\":bo1_pu(self,players[i]);", true },
     { "maps/_gameskill.gsc", "8p coop scaling",
       "if (numplayers <= 0) { numplayers = 1; } "
       "// value = ( level.difficultySettings[ msg ][ GetDvar( #\"currentDifficulty\" ) ][numplayers - 1]);",
@@ -1259,12 +1259,16 @@ static char *Scr_ModAppendSource(scriptInstance_t inst, const char *extFilename,
         text = kScrAppendPowerups;
     if ( !text )
         return src;
+    int baseLen = *len;
+    while ( baseLen > 0 && src[baseLen - 1] == '\0' )
+        --baseLen;
     const int add = (int)strlen(text);
-    char *out = (char *)PTR32_DECODE(Hunk_AllocateTempMemoryHigh(*len + add + 1, "Scr_ReadFile"));
-    memcpy(out, src, *len);
-    memcpy(out + *len, text, add);
-    *len += add;
-    out[*len] = 0;
+    char *out = (char *)PTR32_DECODE(Hunk_AllocateTempMemoryHigh(baseLen + add + 2, "Scr_ReadFile"));
+    memcpy(out, src, baseLen);
+    out[baseLen] = '\n';
+    memcpy(out + baseLen + 1, text, add);
+    *len = baseLen + 1 + add + 1;
+    out[*len - 1] = 0;
     Com_Printf(23, "bo1 scripts: %s: BOZportable functions appended\n", extFilename);
     return out;
 }

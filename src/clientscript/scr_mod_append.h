@@ -81,6 +81,11 @@ bo1_pu_perk_pool()
 	return pool;
 }
 
+bo1_pu( item, player )
+{
+	item thread bo1_pu_grab( item, player );
+}
+
 bo1_pu_grab( item, player )
 {
 	if ( IsDefined( level.devil_vox ) && IsDefined( level.devil_vox["powerup"] ) && !IsDefined( level.devil_vox["powerup"]["bo1_pap"] ) )
