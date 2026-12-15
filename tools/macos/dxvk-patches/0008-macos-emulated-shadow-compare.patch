@@ -1,5 +1,24 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 8d8057f..2bb5764 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -7097,7 +7097,14 @@ namespace dxvk {
+           DecodeAddressMode(cState.addressW));
+       }
+ 
++#ifdef __APPLE__
++      // BOZportable: the shader compares (dxso emulatedDepth). A compare op left on the sampler is still applied by
++      // Apple GPUs to the plain sample, which then reads 1.0 instead of the depth: every shadow test passed and
++      // shadowed lights lit through walls.
++      key.setDepthCompare(false, VK_COMPARE_OP_LESS_OR_EQUAL);
++#else
+       key.setDepthCompare(cIsDepth, VK_COMPARE_OP_LESS_OR_EQUAL);
++#endif
+ 
+       if (cState.mipFilter) {
+         // Anisotropic filtering doesn't make any sense with only one mip
 diff --git a/src/dxso/dxso_compiler.cpp b/src/dxso/dxso_compiler.cpp
-index 82c4511..48bcb52 100644
+index 82c4511..9b07ad4 100644
 --- a/src/dxso/dxso_compiler.cpp
 +++ b/src/dxso/dxso_compiler.cpp
 @@ -701,6 +701,16 @@ namespace dxvk {
@@ -19,21 +38,58 @@ index 82c4511..48bcb52 100644
        spv::Dim dimensionality;
  
        const char* suffix = "_2d";
-@@ -3141,6 +3151,19 @@ void DxsoCompiler::emitControlFlowGenericLoop(
+@@ -3141,6 +3151,56 @@ void DxsoCompiler::emitControlFlowGenericLoop(
  
      uint32_t val;
  
 +    if (depthCompare && samplerInfo.emulatedDepth) {
-+      // compare op is LESS_OR_EQUAL for D3D9 shadow samplers: 1.0 where ref <= stored depth
-+      const uint32_t fType = m_module.defFloatType(32);
++      // BOZportable (macOS): the D3D9 shadow sampler compares in the shader (its sampler has no compare op here, see
++      // D3D9DeviceEx::UpdateSamplers). D3D9 shadow maps pass where ref <= stored depth; on a 2D map the four texels
++      // around the point are compared and blended bilinearly (2x2 PCF, as the hardware does with linear filtering).
++      const uint32_t fType  = m_module.defFloatType(32);
++      const uint32_t v2Type = m_module.defVectorType(fType, 2);
 +      const uint32_t v4Type = m_module.defVectorType(fType, 4);
++      const uint32_t bType  = m_module.defBoolType();
++      const uint32_t b4Type = m_module.defVectorType(bType, 4);
++
++      if (samplerInfo.dimensions == 2) {
++        const std::array<uint32_t, 2> uvIdx = { 0, 1 };
++        const uint32_t uv = m_module.opVectorShuffle(v2Type, coordinates.id, coordinates.id, 2, uvIdx.data());
++
++        // texel position of the footprint's corner, and the weights within it
++        const uint32_t image = m_module.opImage(samplerInfo.imageTypeId, sampledImage);
++        const uint32_t i2Type = m_module.defVectorType(m_module.defIntType(32, 1), 2);
++        const uint32_t size = m_module.opConvertStoF(v2Type,
++          m_module.opImageQuerySizeLod(i2Type, image, m_module.consti32(0)));
++        const uint32_t pos = m_module.opFSub(v2Type, m_module.opFMul(v2Type, uv, size), m_module.constvec2f32(0.5f, 0.5f));
++        const uint32_t w = m_module.opFract(v2Type, pos);
++        const uint32_t zero = 0, one = 1;
++        const uint32_t wx = m_module.opCompositeExtract(fType, w, 1, &zero);
++        const uint32_t wy = m_module.opCompositeExtract(fType, w, 1, &one);
++
++        // gather: x = (u0, v1), y = (u1, v1), z = (u1, v0), w = (u0, v0)
++        SpirvImageOperands gatherOps;
++        const uint32_t depths = m_module.opImageGather(v4Type, sampledImage, uv, m_module.consti32(0), gatherOps);
++        const std::array<uint32_t, 4> refs = { reference, reference, reference, reference };
++        const uint32_t ref4 = m_module.opCompositeConstruct(v4Type, refs.size(), refs.data());
++        const uint32_t pass = m_module.opSelect(v4Type,
++          m_module.opFOrdLessThanEqual(b4Type, ref4, depths),
++          m_module.constvec4f32(1.0f, 1.0f, 1.0f, 1.0f), m_module.constvec4f32(0.0f, 0.0f, 0.0f, 0.0f));
++        uint32_t c[4];
++        for (uint32_t i = 0; i < 4; i++)
++          c[i] = m_module.opCompositeExtract(fType, pass, 1, &i);
++        const uint32_t top    = m_module.opFMix(fType, c[3], c[2], wx); // v0 row
++        const uint32_t bottom = m_module.opFMix(fType, c[0], c[1], wx); // v1 row
++        return m_module.opFMix(fType, top, bottom, wy);
++      }
++
 +      const uint32_t texel = explicitLod
 +        ? m_module.opImageSampleExplicitLod(v4Type, sampledImage, coordinates.id, operands)
 +        : m_module.opImageSampleImplicitLod(v4Type, sampledImage, coordinates.id, operands);
 +      const uint32_t x = 0;
 +      const uint32_t stored = m_module.opCompositeExtract(fType, texel, 1, &x);
-+      const uint32_t pass = m_module.opFOrdLessThanEqual(m_module.defBoolType(), reference, stored);
-+      return m_module.opSelect(resultType, pass, m_module.constf32(1.0f), m_module.constf32(0.0f));
++      const uint32_t passed = m_module.opFOrdLessThanEqual(bType, reference, stored);
++      return m_module.opSelect(resultType, passed, m_module.constf32(1.0f), m_module.constf32(0.0f));
 +    }
 +
  
