@@ -1458,7 +1458,7 @@ void __cdecl CG_DrawShaderWarming()
     Font_s *font = UI_GetFontHandle(&scrPlaceFullUnsafe, 0, 0.5f);
     if ( !font )
         return;
-    const char *text = va("Compiling shaders  %d%%", (int)(fraction * 100.0f + 0.5f));
+    char *text = va("Compiling shaders  %d%%", (int)(fraction * 100.0f + 0.5f));
     const float h = (float)UI_TextHeight(font, 0.25f);
     const float x = 50.0f, barW = 120.0f, barH = 3.0f, barY = -16.0f;
     static const float back[4] = { 0.0f, 0.0f, 0.0f, 0.55f };
