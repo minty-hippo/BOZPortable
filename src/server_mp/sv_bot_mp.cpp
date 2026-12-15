@@ -991,6 +991,7 @@ struct BotWallGun
     int weapIdx;  // 0: not a wall gun
     int cost;
     bool primary; // a bullet gun that is not a pistol: worth buying as a gun
+    int retryAt;  // no weapon found (yet): look again then
 };
 static BotWallGun s_wallGun[1024];
 static int s_wallGunLevelTime = -1;
@@ -1003,7 +1004,8 @@ static const BotWallGun *Bot_WallGunForTrigger(int ent, const char *hint)
         memset(s_wallGun, 0, sizeof(s_wallGun));
     s_wallGunLevelTime = level.time;
     BotWallGun &g = s_wallGun[ent];
-    if ( !g.scanned && hint && !strncmp(hint, "ZOMBIE_WEAPON_", 14) && strncmp(hint, "ZOMBIE_WEAPONCOSTAMMO", 21) )
+    if ( !g.scanned && level.time >= g.retryAt && hint && !strncmp(hint, "ZOMBIE_WEAPON_", 14)
+         && strncmp(hint, "ZOMBIE_WEAPONCOSTAMMO", 21) )
     {
         g.scanned = true;
         const char *body = hint + 14;
@@ -1053,7 +1055,7 @@ static const BotWallGun *Bot_WallGunForTrigger(int ent, const char *hint)
             const WeaponDef *wd = BG_GetWeaponDef(idx);
             g.primary = wd && wd->weapType == WEAPTYPE_BULLET && wd->weapClass != WEAPCLASS_PISTOL;
         }
-        if ( !g.weapIdx && BO1_DvarOn("bo1_botdiag") )
+        if ( !g.weapIdx && BO1_DvarOn("bo1_botdiag") && !g.retryAt )
         {
             char hex[64] = {};
             const char *raw = hint + 14;
@@ -1075,7 +1077,10 @@ static const BotWallGun *Bot_WallGunForTrigger(int ent, const char *hint)
             }
         }
         if ( !g.weapIdx )
-            g.scanned = false; // the weapons may not be registered yet: try again later
+        {
+            g.scanned = false; // the weapons may not be registered yet (or it is no gun, the Bowie Knife): again later
+            g.retryAt = level.time + 10000;
+        }
         if ( g.weapIdx && BO1_DvarOn("bo1_botdiag") )
             Com_Printf(14, "[bot_diag] wall gun %d: %s weapon %d cost %d%s\n", ent, hint, g.weapIdx, g.cost, g.primary ? "" : " (not a gun to buy)");
     }
