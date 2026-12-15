@@ -679,11 +679,10 @@ static inline float SRGBToLinear(float c)
     return powf((c + 0.055f) * (1.0f / 1.055f), 2.4f);
 }
 
-// aislop
 void __cdecl R_AddOmniLightToScene(
     const float *org,
     const float (*axis)[3],
-    int radius,
+    float radius,
     float r,
     float g,
     float b)
@@ -717,21 +716,12 @@ void __cdecl R_AddOmniLightToScene(
         return;
     }
 
-    /* clamp radius based on fullscreen state */
-    if (rg.isNotRenderingFullScreen)
-    {
-        clampedRadius =
-            (radius > r_dlightMaxNonFullScreenRadius->current.value)
-            ? (float)r_dlightMaxNonFullScreenRadius->current.integer
-            : (float)radius;
-    }
-    else
-    {
-        clampedRadius =
-            (radius > r_dlightMaxFullScreenRadius->current.value)
-            ? (float)r_dlightMaxFullScreenRadius->current.integer
-            : (float)radius;
-    }
+    /* clamp radius based on fullscreen state. The dvars are floats: current.integer is the float's bit pattern
+       (200.0f reads as 1128792064), which made every effect light asking for more than 200 units one of ~1.1e9
+       units, lighting every surface of the map in view (Verruckt's and Nacht's flickering fire lights) */
+    const float maxRadius = rg.isNotRenderingFullScreen ? r_dlightMaxNonFullScreenRadius->current.value
+                                                        : r_dlightMaxFullScreenRadius->current.value;
+    clampedRadius = radius > maxRadius ? maxRadius : radius;
 
     /* try to merge with existing omni light */
     for (i = 0; i < scene.addedLightCount; ++i)

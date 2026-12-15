@@ -6346,7 +6346,7 @@ void __cdecl ScaleTracer(
     float startDist; // [esp+44h] [ebp-14h]
     float finishDist; // [esp+48h] [ebp-10h]
     float tracerScale; // [esp+4Ch] [ebp-Ch]
-    int tracerScaleDistRange; // [esp+50h] [ebp-8h]
+    float tracerScaleDistRange; // [esp+50h] [ebp-8h]
     float tracerScaleMinDist; // [esp+54h] [ebp-4h]
 
     if ( !startWidth
@@ -6386,7 +6386,7 @@ void __cdecl ScaleTracer(
     }
     tracerScale = cg_tracerScale->current.value;
     tracerScaleMinDist = cg_tracerScaleMinDist->current.value;
-    tracerScaleDistRange = cg_tracerScaleDistRange->current.integer;
+    tracerScaleDistRange = cg_tracerScaleDistRange->current.value; // float dvar (.integer is its bit pattern)
     if ( tracerScale != 1.0 )
     {
         startDist = Vec3Distance(start, viewOrg);
