@@ -1,5 +1,6 @@
 #include <portable/bo1_diag.h>
 #include <algorithm>
+#include <cctype>
 #include <server/sv_game.h>
 #include <game_mp/g_misc_mp.h>
 #include "sv_bot_mp.h"
@@ -1006,11 +1007,28 @@ static const BotWallGun *Bot_WallGunForTrigger(int ent, const char *hint)
     {
         g.scanned = true;
         const char *body = hint + 14;
-        const int len = (int)strlen(body);
+        // the hint's parameters (the price) follow a separator byte: ZOMBIE_WEAPON_M14<sep>500
+        char clean[128];
+        int len = 0;
+        for ( const char *q = body; *q && len < (int)sizeof(clean) - 1; ++q )
+            if ( isalnum((unsigned char)*q) || *q == '_' )
+                clean[len++] = *q;
+        clean[len] = 0;
+        int sepAt = -1;
+        for ( int i = 0; body[i]; ++i )
+            if ( !isalnum((unsigned char)body[i]) && body[i] != '_' )
+            {
+                sepAt = i;
+                break;
+            }
+        body = clean;
         int digits = 0;
         while ( digits < len && body[len - 1 - digits] >= '0' && body[len - 1 - digits] <= '9' )
             ++digits;
-        for ( int k = 3; k <= 4 && k <= digits && !g.weapIdx; ++k )
+        // with the separator: the name ends there; without: try a 3 and a 4 digit price
+        const int kFirst = sepAt > 0 && sepAt < len ? len - sepAt : 3;
+        const int kLast = sepAt > 0 && sepAt < len ? len - sepAt : 4;
+        for ( int k = kFirst; k <= kLast && k <= digits && !g.weapIdx; ++k )
         {
             char name[64];
             const int nameLen = len - k;
@@ -1037,7 +1055,11 @@ static const BotWallGun *Bot_WallGunForTrigger(int ent, const char *hint)
         }
         if ( !g.weapIdx && BO1_DvarOn("bo1_botdiag") )
         {
-            Com_Printf(14, "[bot_diag] wall gun %d: %s - no weapon found for it\n", ent, hint);
+            char hex[64] = {};
+            const char *raw = hint + 14;
+            for ( int i = 0; raw[i] && i < 16; ++i )
+                snprintf(hex + i * 3, 4, "%02x ", (unsigned char)raw[i]);
+            Com_Printf(14, "[bot_diag] wall gun %d: %s - no weapon found for it (%s)\n", ent, hint, hex);
             static bool s_listed;
             if ( !s_listed )
             {
