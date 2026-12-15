@@ -3243,9 +3243,10 @@ static void Com_LoadFrontEnd_SP()
 // at the end of the match (the launcher comes back at once instead of when the process has exited)
 void BO1_LauncherHandoff(const char *state)
 {
-    const dvar_s *child = Dvar_FindVar("bo1_launcherchild");
+    // bo1_launcherchild comes from the command line before anything registers it: a string dvar, so it is read
+    // with Dvar_GetBool (->current.enabled is not its value)
     const dvar_s *home = Dvar_FindVar("fs_h");
-    if ( !child || !child->current.enabled || !home || !home->current.string || !*home->current.string )
+    if ( !Dvar_GetBool("bo1_launcherchild") || !home || !home->current.string || !*home->current.string )
         return;
     static char s_last[16];
     if ( !strcmp(s_last, state) )
@@ -3265,8 +3266,7 @@ void BO1_LauncherHandoff(const char *state)
 void BO1_LauncherChildHideNow()
 {
     extern bool g_bo1WasInGame;
-    const dvar_s *child = Dvar_FindVar("bo1_launcherchild");
-    if ( !g_bo1WasInGame || !child || !child->current.enabled )
+    if ( !g_bo1WasInGame || !Dvar_GetBool("bo1_launcherchild") )
         return;
     extern void BO1_HideGameWindow();
     BO1_HideGameWindow();
@@ -3278,8 +3278,7 @@ void BO1_LauncherChildHideNow()
 bool BO1_LauncherChildLeaving()
 {
     extern bool g_bo1WasInGame;
-    const dvar_s *child = Dvar_FindVar("bo1_launcherchild");
-    if ( !g_bo1WasInGame || !child || !child->current.enabled )
+    if ( !g_bo1WasInGame || !Dvar_GetBool("bo1_launcherchild") ) // a command-line string dvar: not ->current.enabled
         return false;
     static bool s_queued;
     if ( !s_queued )
