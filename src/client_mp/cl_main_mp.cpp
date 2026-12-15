@@ -1348,6 +1348,13 @@ void __cdecl CL_Disconnect(unsigned int localClientNum, bool deactivateClient)
     {
         __debugbreak();
     }
+    // BOZportable launcher child: the match is over (game over, host left, quit): the window goes before the
+    // disconnect draws anything, and the launcher comes back now
+    if ( localClientNum == 0 && CL_GetLocalClientConnectionState(0) > CA_DISCONNECTED )
+    {
+        extern void BO1_LauncherChildHideNow();
+        BO1_LauncherChildHideNow();
+    }
     // BOZportable splitscreen: disconnecting the primary client (quit, map change, disconnect) must tear down
     // any joined split-screen clients first so CL_AllLocalClientsDisconnected() holds and no stale slots remain.
     if ( localClientNum == 0 )
@@ -4021,7 +4028,11 @@ void CL_CoopPause_Check()
         // the front end is a local map too: only a real match counts
         const char *map = Dvar_GetString("mapname");
         if ( map && *map && I_stricmp(map, "frontend") && I_strnicmp(map, "menu_", 5) )
+        {
             g_bo1WasInGame = true;
+            extern void BO1_LauncherHandoff(const char *state);
+            BO1_LauncherHandoff("shown"); // in case no loading screen was drawn
+        }
     }
     {
         // launcher child: the match ended (quit, game over, host left). Close now, before the front end loads and

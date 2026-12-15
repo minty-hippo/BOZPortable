@@ -2936,6 +2936,15 @@ void __cdecl UI_DrawConnectScreen(int localClientNum)
             R_ScreenshotCommand(R_SCREENSHOT_JPG);
         }
     }
+    {
+        // launcher child: a few loading-screen frames are up, the launcher can hide behind the game's window
+        static int s_handoffFrames;
+        if ( ++s_handoffFrames == 4 )
+        {
+            extern void BO1_LauncherHandoff(const char *state);
+            BO1_LauncherHandoff("shown");
+        }
+    }
     displayConnectionInfo = 1;
     CL_GetClientState(localClientNum, &cstate);
     Dvar_SetStringByName("ls_gametype", (char *)"");

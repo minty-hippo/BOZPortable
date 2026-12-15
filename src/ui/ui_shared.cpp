@@ -2405,6 +2405,7 @@ void __cdecl Script_AddTextWrapper(int localClientNum, int controllerIndex, item
             // game does not show: the joiner's Leave did nothing.
             if ( BO1_DvarOn("bo1_launcherchild") )
             {
+                { extern void BO1_LauncherChildHideNow(); BO1_LauncherChildHideNow(); }
                 Cbuf_AddText(0, "disconnect\nbo1_leavematch\n");
                 return;
             }

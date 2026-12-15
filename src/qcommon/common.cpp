@@ -3238,6 +3238,41 @@ static void Com_LoadFrontEnd_SP()
 #ifndef _WIN32
 #include <unistd.h>
 #endif
+// BOZportable launcher child <-> launcher handoff: <fs_h>/launcher/handoff.txt holds "shown" once the game's window
+// draws the loading screen (the launcher then hides behind it) and "leaving" the moment the game hides its window
+// at the end of the match (the launcher comes back at once instead of when the process has exited)
+void BO1_LauncherHandoff(const char *state)
+{
+    const dvar_s *child = Dvar_FindVar("bo1_launcherchild");
+    const dvar_s *home = Dvar_FindVar("fs_h");
+    if ( !child || !child->current.enabled || !home || !home->current.string || !*home->current.string )
+        return;
+    static char s_last[16];
+    if ( !strcmp(s_last, state) )
+        return;
+    I_strncpyz(s_last, state, sizeof(s_last));
+    char path[1024];
+    Com_sprintf(path, sizeof(path), "%s/launcher/handoff.txt", home->current.string);
+    if ( FILE *f = fopen(path, "wb") )
+    {
+        fputs(state, f);
+        fclose(f);
+    }
+}
+
+// a launcher child leaving its match: the window goes away first (before the disconnect, whose frames drew the HUD's
+// icons over an empty world), then the launcher is told to come back
+void BO1_LauncherChildHideNow()
+{
+    extern bool g_bo1WasInGame;
+    const dvar_s *child = Dvar_FindVar("bo1_launcherchild");
+    if ( !g_bo1WasInGame || !child || !child->current.enabled )
+        return;
+    extern void BO1_HideGameWindow();
+    BO1_HideGameWindow();
+    BO1_LauncherHandoff("leaving");
+}
+
 // BOZportable launcher child: once its match is over the game closes instead of loading the front end (whose
 // loading screen and menus flashed up for a moment before the quit)
 bool BO1_LauncherChildLeaving()
@@ -3261,8 +3296,7 @@ bool BO1_LauncherChildLeaving()
             SV_FinalMessage("EXE_SERVERQUIT");
             Sleep(100);
         }
-        extern void BO1_HideGameWindow();
-        BO1_HideGameWindow();
+        BO1_LauncherChildHideNow();
         // the full shutdown (unloading every zone, the loading screen while it runs) is what drew stray icons
         // between the match and the launcher: save the settings the launcher reads back and end the process here
         Com_WriteConfiguration(0);

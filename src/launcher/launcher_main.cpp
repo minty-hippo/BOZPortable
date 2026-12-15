@@ -199,6 +199,10 @@ HANDLE g_child;
 pid_t g_child;
 #endif
 bool g_childRunning;
+// handoff with the game (launcher/handoff.txt, written by the game): the launcher stays up while the game starts and
+// hides once the game's loading screen is drawn; it comes back as soon as the game hides its window at the end
+enum class ChildPhase { Starting, Playing, Leaving };
+ChildPhase g_childPhase = ChildPhase::Playing;
 Uint64 g_childStarted;
 
 // dropdown / keyboard popups
@@ -615,6 +619,10 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     for (const std::string &a : args)
         line += (line.empty() ? "" : " ") + QuoteArg(a);
     Log("starting game: %s %s", g_exePath.c_str(), line.c_str());
+    {
+        std::error_code ec;
+        fs::remove(fs::path(g_store.launcherDir) / "handoff.txt", ec);
+    }
 #if defined(_WIN32)
     // "allowdupe" first: a second copy of the game (a lobby member on the same PC) skips the single-instance check
     std::string cmd = QuoteArg(g_exePath) + " allowdupe " + line;
@@ -656,7 +664,9 @@ bool StartGame(const std::vector<std::string> &matchArgs)
 #endif
     g_childRunning = true;
     g_childStarted = SDL_GetTicks();
-    SDL_HideWindow(g_window);
+    // the launcher stays up (showing that the match is starting) until the game's loading screen is on screen:
+    // no gap with the desktop in between (ChildHandoffTick)
+    g_childPhase = ChildPhase::Starting;
     ReleasePads();
     return true;
 }
@@ -749,6 +759,58 @@ void BringLauncherToFront()
                                                  nullptr))
         Win_BringToForeground(hwnd);
 #endif
+}
+
+// the game's side of the handoff (see g_childPhase)
+static std::string ReadHandoff()
+{
+    std::error_code ec;
+    const fs::path path = fs::path(g_store.launcherDir) / "handoff.txt";
+    if (!fs::exists(path, ec))
+        return {};
+    std::ifstream f(path, std::ios::binary);
+    std::string s;
+    std::getline(f, s);
+    return s;
+}
+
+void ChildHandoffTick()
+{
+    if (!g_childRunning)
+        return;
+    const std::string state = ReadHandoff();
+    if (g_childPhase == ChildPhase::Starting)
+    {
+        // the game's loading screen is up (or it is taking long: do not stay over it)
+        if (state == "shown" || state == "leaving" || SDL_GetTicks() - g_childStarted > 45000)
+        {
+            Log("handoff: the game is on screen after %.1f s (%s)", (double)(SDL_GetTicks() - g_childStarted) / 1000.0,
+                state.empty() ? "timeout" : state.c_str());
+            SDL_HideWindow(g_window);
+            g_childPhase = ChildPhase::Playing;
+        }
+    }
+    if (g_childPhase == ChildPhase::Playing && state == "leaving")
+    {
+        Log("handoff: the game is leaving its match");
+        BringLauncherToFront();
+        g_childPhase = ChildPhase::Leaving;
+    }
+}
+
+void DrawChildOverlay()
+{
+    if (!g_childRunning)
+        return;
+    ImGuiIO &io = ImGui::GetIO();
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 170));
+    const char *text = g_childPhase == ChildPhase::Leaving ? "Returning to the launcher..." : "Starting the match...";
+    ImFont *font = g_fontHead ? g_fontHead : ImGui::GetFont();
+    const float size = ImGui::GetStyle().FontSizeBase * 1.6f * g_scale;
+    const ImVec2 ts = font->CalcTextSizeA(size, 1e9f, 0.0f, text);
+    dl->AddText(font, size, ImVec2((io.DisplaySize.x - ts.x) * 0.5f, (io.DisplaySize.y - ts.y) * 0.5f), IM_COL32(235, 235, 235, 255),
+                text);
 }
 
 void OnGameExited(int code)
@@ -3292,7 +3354,8 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                 BringLauncherToFront();
         }
         SDL_Event e;
-        const bool hidden = g_childRunning;
+        ChildHandoffTick();
+        const bool hidden = g_childRunning && g_childPhase == ChildPhase::Playing;
         // nothing to animate: sleep until input instead of drawing every refresh (~30 fps after a moment without
         // input, ~10 fps in the background or minimized); a held stick / d-pad keeps full speed for its repeat
         int waitMs = hidden ? 100 : 0;
@@ -3319,9 +3382,9 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
             do
             {
                 g_lastInputAt = SDL_GetTicks();
-                if (!hidden)
+                if (!g_childRunning)
                     ImGui_ImplSDL3_ProcessEvent(&e);
-                if (!hidden || e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED)
+                if (!g_childRunning || e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED)
                     HandleEvent(e);
             } while (SDL_PollEvent(&e));
         }
@@ -3349,9 +3412,11 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                 KillGame();
                 g_running = false;
             }
-            continue;
+            if (g_childPhase == ChildPhase::Playing)
+                continue;
         }
-        PollHeld();
+        else
+            PollHeld();
 
         if (g_selfTest)
         {
@@ -3371,6 +3436,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         DrawFrame();
+        DrawChildOverlay();
         ImGui::Render();
         // Retina: ImGui works in points, the renderer in pixels (the SDL renderer backend leaves the scale to us)
         SDL_SetRenderScale(g_renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
