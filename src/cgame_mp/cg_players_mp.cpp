@@ -628,10 +628,10 @@ static bool CG_IsZombiesGhostPlayer(int clientNum)
         zm = Dvar_FindVar("zombiemode");
     if ( !zm || !Dvar_GetBool("zombiemode") )
         return false;
-    // bo1_8p_ghosts: 0 off, 1 players 5-8, 2 every player (a test of the look)
+    // bo1_8p_ghosts: 0 off, 1 players 5-8 (a "2" saved by an earlier test build, every player, is ignored)
     const dvar_s *on = Dvar_FindVar("bo1_8p_ghosts");
     const int mode = on ? Dvar_GetInt("bo1_8p_ghosts") : 1;
-    const bool ghost = mode >= 2 || (mode == 1 && CG_ZombiesPlayerSlot(clientNum) >= 4);
+    const bool ghost = mode != 0 && CG_ZombiesPlayerSlot(clientNum) >= 4;
     static signed char s_logged[BO1_GHOST_MAXCL];
     if ( s_logged[clientNum] != (ghost ? 2 : 1) )
     {
