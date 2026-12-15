@@ -707,8 +707,8 @@ void Device::ResolveDepth(Surface *src, id<MTLTexture> dst)
 void Device::BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &dr, bool linear)
 {
     id<MTLTexture> st = src->Resolved(), dt = dst->Tex();
-    if (!st || !dt || GetFormat(src->m_format).depth || GetFormat(dst->m_format).depth || dt.sampleCount > 1)
-        return;
+    if (!st || !dt || GetFormat(src->m_format).depth || GetFormat(dst->m_format).depth)
+        return; // a multisampled destination (the back buffer with MSAA) takes the quad in every sample
     const bool srcResolved = st != src->Tex();
     const NSUInteger srcLevel = srcResolved ? 0 : src->m_level, srcSlice = srcResolved ? 0 : src->m_slice;
     if (!(dt.usage & MTLTextureUsageRenderTarget))
@@ -720,7 +720,7 @@ void Device::BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &
         return;
     }
     const uint32_t wm = (dst->m_format == D3DFMT_X8R8G8B8 || dst->m_format == D3DFMT_X8B8G8R8) ? 0x7u : 0xFu;
-    id<MTLRenderPipelineState> ps = UtilPipe("tex_fs", dt.pixelFormat, MTLPixelFormatInvalid, wm);
+    id<MTLRenderPipelineState> ps = UtilPipe("tex_fs", dt.pixelFormat, MTLPixelFormatInvalid, wm, dt.sampleCount);
     if (!ps)
         return;
     const float lw = (float)std::max<NSUInteger>(1, st.width >> srcLevel);
@@ -763,7 +763,7 @@ bool Device::UpscaleFX(Surface *src, Surface *dst, float sharpness)
         if (s_unsupported || !src || !dst)
             return false;
         id<MTLTexture> st = src->Resolved(), dt = dst->Tex();
-        if (!st || !dt || dt.sampleCount > 1 || st.sampleCount > 1)
+        if (!st || !dt || st.sampleCount > 1)
             return false;
         if (![MTLFXSpatialScalerDescriptor supportsDevice:g_device])
         {
@@ -794,24 +794,57 @@ bool Device::UpscaleFX(Surface *src, Surface *dst, float sharpness)
                 return false;
             }
         }
-        // the textures must allow what MetalFX does with them (the back buffer is a private render target)
-        if ((st.usage & s_fx.colorTextureUsage) != s_fx.colorTextureUsage ||
-            (dt.usage & s_fx.outputTextureUsage) != s_fx.outputTextureUsage || dt.storageMode != MTLStorageModePrivate)
+        if ((st.usage & s_fx.colorTextureUsage) != s_fx.colorTextureUsage)
         {
             if (!s_logged)
-                Log("MetalFX: the scene / back buffer textures do not allow it (usage %lx/%lx, storage %d); plain stretch",
-                    (unsigned long)st.usage, (unsigned long)dt.usage, (int)dt.storageMode);
+                Log("MetalFX: the scene texture does not allow it (usage %lx); plain stretch", (unsigned long)st.usage);
             s_logged = true;
             return false;
+        }
+        // MetalFX writes a single-sample private texture: straight into the back buffer when it is one, else into
+        // this one, drawn into the (multisampled) back buffer after
+        static id<MTLTexture> s_out;
+        const bool direct = dt.sampleCount == 1 && dt.storageMode == MTLStorageModePrivate &&
+                            (dt.usage & s_fx.outputTextureUsage) == s_fx.outputTextureUsage;
+        if (!direct && (!s_out || s_out.width != dt.width || s_out.height != dt.height || s_out.pixelFormat != dt.pixelFormat))
+        {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:dt.pixelFormat
+                                                                                          width:dt.width
+                                                                                         height:dt.height
+                                                                                      mipmapped:NO];
+            td.storageMode = MTLStorageModePrivate;
+            td.usage = s_fx.outputTextureUsage | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+            s_out = [g_device newTextureWithDescriptor:td];
+            if (!s_out)
+                return false;
         }
         EndPass(false);
         FlushPendingClears();
         dst->MarkWritten();
         s_fx.colorTexture = st;
-        s_fx.outputTexture = dt;
+        s_fx.outputTexture = direct ? dt : s_out;
         s_fx.inputContentWidth = st.width;
         s_fx.inputContentHeight = st.height;
         [s_fx encodeToCommandBuffer:CurrentCommands()];
+        if (!direct)
+        {
+            const uint32_t wm = (dst->m_format == D3DFMT_X8R8G8B8 || dst->m_format == D3DFMT_X8B8G8R8) ? 0x7u : 0xFu;
+            id<MTLRenderPipelineState> ps = UtilPipe("tex_fs", dt.pixelFormat, MTLPixelFormatInvalid, wm, dt.sampleCount);
+            if (!ps)
+                return false;
+            QuadArgs qa = {};
+            qa.uvRect[2] = 1.0f;
+            qa.uvRect[3] = 1.0f;
+            MTLRenderPassDescriptor *rp = PassFor(dst, nullptr);
+            id<MTLRenderCommandEncoder> e = [CurrentCommands() renderCommandEncoderWithDescriptor:rp];
+            [e setRenderPipelineState:ps];
+            [e setViewport:(MTLViewport){ 0.0, 0.0, (double)dt.width, (double)dt.height, 0.0, 1.0 }];
+            [e setVertexBytes:&qa length:sizeof(qa) atIndex:0];
+            [e setFragmentTexture:s_out atIndex:0];
+            [e setFragmentSamplerState:s_pointClamp atIndex:0];
+            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+            [e endEncoding];
+        }
         if (!s_logged)
             Log("MetalFX: upscaling the scene %lux%lu -> %lux%lu", (unsigned long)st.width, (unsigned long)st.height,
                 (unsigned long)dt.width, (unsigned long)dt.height);
