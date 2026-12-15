@@ -1258,6 +1258,19 @@ void __cdecl ClientCommand(int clientNum)
             G_SP_Cmd_SoundLength_f();
             return;
         }
+        if ( !I_stricmp(cmd, "bo1_yt_url") )
+        {
+            char url[512] = {};
+            SV_Cmd_ArgvBuffer(1, url, sizeof(url));
+            Scr_AddString(url, SCRIPTINSTANCE_SERVER);
+            Scr_Notify(ent, GScr_AllocString("bo1_yt_url"), 1);
+            return;
+        }
+        if ( !I_stricmp(cmd, "bo1_yt_cancel") )
+        {
+            Scr_Notify(ent, GScr_AllocString("bo1_yt_cancel"), 0);
+            return;
+        }
         if ( I_stricmp(cmd, "say") )
         {
             if ( I_stricmp(cmd, "say_team") )

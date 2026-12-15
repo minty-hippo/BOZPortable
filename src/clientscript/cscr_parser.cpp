@@ -1199,6 +1199,9 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
       "if (numplayers <= 0) { numplayers = 1; } "
       "// value = ( level.difficultySettings[ msg ][ GetDvar( #\"currentDifficulty\" ) ][numplayers - 1]);",
       "if(numplayers<=0)numplayers=1;if(numplayers>4)numplayers=4;", true },
+    { "maps/zombie_theater_movie_screen.gsc", "theater youtube screen",
+      "//level thread set_up_images();",
+      "level thread bo1_yt_init();", true },
 };
 
 static bool Scr_ModIsSpace(char c)
@@ -1281,6 +1284,8 @@ static char *Scr_ModAppendSource(scriptInstance_t inst, const char *extFilename,
     const char *text = nullptr;
     if ( !I_stricmp(extFilename, "maps/_zombiemode_powerups.gsc") || !I_stricmp(extFilename, "maps\\_zombiemode_powerups.gsc") )
         text = kScrAppendPowerups;
+    else if ( !I_stricmp(extFilename, "maps/zombie_theater_movie_screen.gsc") || !I_stricmp(extFilename, "maps\\zombie_theater_movie_screen.gsc") )
+        text = kScrAppendTheaterYT;
     if ( !text )
         return src;
     int baseLen = *len;

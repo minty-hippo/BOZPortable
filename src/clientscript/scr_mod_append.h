@@ -168,3 +168,90 @@ bo1_pu_pap_give( player )
 		player GiveMaxAmmo( weapons[i] );
 }
 )BOZGSC";
+
+// maps/zombie_theater_movie_screen.gsc: 5000-point YouTube theater screen playback for the entire lobby
+static const char *const kScrAppendTheaterYT = R"BOZGSC(
+bo1_yt_init()
+{
+	if ( GetDvarInt( #"bo1_theater_youtube" ) != 1 )
+		return;
+	flag_wait( "power_on" );
+	flag_wait( "curtains_done" );
+	wait 7;
+	screen = GetEnt( "movie_screen", "targetname" );
+	core = GetEnt( "trigger_teleport_pad_0", "targetname" );
+	if ( !IsDefined( screen ) )
+		return;
+	pos = screen.origin;
+	if ( IsDefined( core ) )
+		pos = ( ( screen.origin[0] + core.origin[0] ) * 0.5, ( screen.origin[1] + core.origin[1] ) * 0.5, core.origin[2] + 32 );
+	trig = Spawn( "trigger_radius", pos, 0, 64, 72 );
+	trig SetCursorHint( "HINT_NOICON" );
+	trig SetHintString( "Hold ^3[{+activate}]^7 to Play YouTube Video [Cost: 5000]" );
+	for (;;)
+	{
+		trig waittill( "trigger", player );
+		if ( !IsDefined( player ) || !IsPlayer( player ) )
+			continue;
+		if ( !player UseButtonPressed() )
+			continue;
+		if ( player maps\_laststand::player_is_in_laststand() || player.sessionstate == "spectator" )
+			continue;
+		if ( IsDefined( level.bo1_yt_busy ) && level.bo1_yt_busy )
+			continue;
+		if ( player.score < 5000 )
+		{
+			player PlaySound( "zmb_no_cha_ching" );
+			wait 0.5;
+			continue;
+		}
+		level.bo1_yt_busy = true;
+		player maps\_zombiemode_score::minus_to_player_score( 5000 );
+		player PlaySound( "zmb_cha_ching" );
+		trig SetHintString( "Entering YouTube link..." );
+		bo1_yt_player_session( player, screen );
+		trig SetHintString( "Hold ^3[{+activate}]^7 to Play YouTube Video [Cost: 5000]" );
+		level.bo1_yt_busy = false;
+	}
+}
+
+bo1_yt_player_session( player, screen )
+{
+	player endon( "disconnect" );
+	player.ignoreme = true;
+	player EnableInvulnerability();
+	player FreezeControls( true );
+	bo1_yt_prompt( player );
+	result = player bo1_yt_wait_input();
+	if ( IsDefined( player ) )
+	{
+		player.ignoreme = false;
+		player DisableInvulnerability();
+		player FreezeControls( false );
+	}
+	if ( IsDefined( result ) && result != "" )
+		bo1_yt_broadcast( screen.origin, screen.angles, result );
+	else if ( IsDefined( player ) )
+		player maps\_zombiemode_score::add_to_player_score( 5000 );
+}
+
+bo1_yt_wait_input()
+{
+	self endon( "disconnect" );
+	self thread bo1_yt_timeout();
+	for (;;)
+	{
+		self waittill( "bo1_yt_url", url );
+		if ( IsDefined( url ) && url != "" )
+			return url;
+	}
+}
+
+bo1_yt_timeout()
+{
+	self endon( "disconnect" );
+	self endon( "bo1_yt_url" );
+	self waittill_any_timeout( 90, "bo1_yt_cancel" );
+	self notify( "bo1_yt_url", "" );
+}
+)BOZGSC";

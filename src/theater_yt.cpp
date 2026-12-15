@@ -1,0 +1,583 @@
+#include "theater_yt.h"
+
+#include <SDL3/SDL.h>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/time.h>
+#include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
+}
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d9.h>
+#else
+#include <d3d9.h>
+#include <unistd.h>
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace
+{
+struct YtVert
+{
+    float x, y, z;
+    float u, v;
+};
+
+std::mutex g_mx;
+std::thread g_worker;
+std::atomic<bool> g_stop{ false };
+std::atomic<bool> g_promptOpen{ false };
+
+float g_screenOrigin[3] = { 0.0f, 0.0f, 0.0f };
+float g_screenAngles[3] = { 0.0f, 0.0f, 0.0f };
+bool g_active = false;
+
+std::vector<uint8_t> g_frameBgra;
+int g_frameW = 0;
+int g_frameH = 0;
+uint64_t g_frameSeq = 0;
+uint64_t g_uploadedSeq = 0;
+std::string g_status;
+
+SDL_AudioStream *g_audioStream = nullptr;
+std::mutex g_audioMx;
+
+IDirect3DTexture9 *g_tex = nullptr;
+int g_texW = 0;
+int g_texH = 0;
+
+void SetStatusText(const std::string &s)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_status = s;
+}
+
+void CloseAudio()
+{
+    std::lock_guard<std::mutex> lk(g_audioMx);
+    if (g_audioStream)
+    {
+        SDL_DestroyAudioStream(g_audioStream);
+        g_audioStream = nullptr;
+    }
+}
+
+void OpenAudio()
+{
+    CloseAudio();
+    if (!SDL_WasInit(SDL_INIT_AUDIO))
+        SDL_InitSubSystem(SDL_INIT_AUDIO);
+    SDL_AudioSpec spec = {};
+    spec.format = SDL_AUDIO_S16;
+    spec.channels = 2;
+    spec.freq = 48000;
+    std::lock_guard<std::mutex> lk(g_audioMx);
+    g_audioStream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+    if (g_audioStream)
+        SDL_ResumeAudioStreamDevice(g_audioStream);
+}
+
+std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
+{
+    std::string out;
+#if defined(_WIN32)
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0))
+        return {};
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi = {};
+    std::string line = "cmd.exe /d /s /c \"" + cmd + "\"";
+    if (!CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+    {
+        CloseHandle(rd);
+        CloseHandle(wr);
+        return {};
+    }
+    CloseHandle(wr);
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n > 0)
+        out.append(buf, n);
+    CloseHandle(rd);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    if (outCode)
+        *outCode = static_cast<int>(code);
+#else
+    FILE *p = popen((cmd + " 2>&1").c_str(), "r");
+    if (!p)
+        return {};
+    char buf[4096];
+    while (fgets(buf, sizeof(buf), p))
+        out += buf;
+    const int st = pclose(p);
+    if (outCode)
+        *outCode = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+#endif
+    return out;
+}
+
+std::string FindOrFetchYtDlp()
+{
+    std::error_code ec;
+#if defined(_WIN32)
+    char exePath[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exePath, sizeof(exePath));
+    const fs::path base = fs::path(exePath).parent_path();
+    const fs::path local = base / "launcher" / "yt-dlp.exe";
+    if (fs::exists(local, ec))
+        return local.string();
+    if (fs::exists(base / "yt-dlp.exe", ec))
+        return (base / "yt-dlp.exe").string();
+    int rc = 1;
+    RunCapture("where yt-dlp.exe", &rc);
+    if (rc == 0)
+        return "yt-dlp.exe";
+    SetStatusText("Downloading yt-dlp...");
+    fs::create_directories(local.parent_path(), ec);
+    RunCapture("powershell -NoProfile -Command \"Invoke-WebRequest -Uri "
+               "'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile '" +
+                   local.string() + "'\"",
+               &rc);
+    if (rc == 0 && fs::exists(local, ec))
+        return local.string();
+    return {};
+#else
+    int rc = 1;
+    RunCapture("command -v yt-dlp", &rc);
+    if (rc == 0)
+        return "yt-dlp";
+    const char *home = getenv("HOME");
+    const fs::path local = fs::path(home ? home : "/tmp") / ".bozportable" / "yt-dlp";
+    if (fs::exists(local, ec))
+        return local.string();
+    SetStatusText("Downloading yt-dlp...");
+    fs::create_directories(local.parent_path(), ec);
+    RunCapture("curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o '" +
+                   local.string() + "' && chmod +x '" + local.string() + "'",
+               &rc);
+    if (rc == 0 && fs::exists(local, ec))
+        return local.string();
+    return {};
+#endif
+}
+
+std::string ResolveStreamUrl(const std::string &url)
+{
+    // Direct media URLs or local files can open directly without yt-dlp
+    if (url.find("youtube.com") == std::string::npos && url.find("youtu.be") == std::string::npos)
+        return url;
+    const std::string ytdlp = FindOrFetchYtDlp();
+    if (ytdlp.empty())
+        return {};
+    SetStatusText("Resolving YouTube stream...");
+    int rc = 1;
+    std::string out = RunCapture("\"" + ytdlp +
+                                     "\" --no-playlist -f \"22/18/best[vcodec!=none][acodec!=none][height<=720]/best\" -g \"" +
+                                     url + "\"",
+                                 &rc);
+    if (rc != 0)
+        return {};
+    std::string firstLine;
+    for (char c : out)
+    {
+        if (c == '\r' || c == '\n')
+        {
+            if (!firstLine.empty())
+                break;
+            continue;
+        }
+        firstLine += c;
+    }
+    return firstLine;
+}
+
+void DecodeWorker(std::string url)
+{
+    const std::string streamUrl = ResolveStreamUrl(url);
+    if (g_stop)
+        return;
+    if (streamUrl.empty())
+    {
+        SetStatusText("Could not resolve YouTube URL (check yt-dlp / network).");
+        return;
+    }
+
+    SetStatusText("Connecting to video stream...");
+    AVDictionary *opts = nullptr;
+    av_dict_set(&opts, "reconnect", "1", 0);
+    av_dict_set(&opts, "reconnect_streamed", "1", 0);
+    av_dict_set(&opts, "reconnect_delay_max", "5", 0);
+
+    AVFormatContext *fmt = nullptr;
+    if (avformat_open_input(&fmt, streamUrl.c_str(), nullptr, &opts) < 0)
+    {
+        av_dict_free(&opts);
+        SetStatusText("Failed to open video stream.");
+        return;
+    }
+    av_dict_free(&opts);
+
+    if (avformat_find_stream_info(fmt, nullptr) < 0)
+    {
+        avformat_close_input(&fmt);
+        SetStatusText("Failed to probe video stream.");
+        return;
+    }
+
+    const int vIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    const int aIdx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    if (vIdx < 0)
+    {
+        avformat_close_input(&fmt);
+        SetStatusText("No video track found.");
+        return;
+    }
+
+    AVCodecContext *vCtx = avcodec_alloc_context3(avcodec_find_decoder(fmt->streams[vIdx]->codecpar->codec_id));
+    avcodec_parameters_to_context(vCtx, fmt->streams[vIdx]->codecpar);
+    if (avcodec_open2(vCtx, vCtx->codec, nullptr) < 0)
+    {
+        avcodec_free_context(&vCtx);
+        avformat_close_input(&fmt);
+        SetStatusText("Video codec init failed.");
+        return;
+    }
+
+    AVCodecContext *aCtx = nullptr;
+    SwrContext *swr = nullptr;
+    if (aIdx >= 0)
+    {
+        const AVCodec *ac = avcodec_find_decoder(fmt->streams[aIdx]->codecpar->codec_id);
+        if (ac)
+        {
+            aCtx = avcodec_alloc_context3(ac);
+            avcodec_parameters_to_context(aCtx, fmt->streams[aIdx]->codecpar);
+            if (avcodec_open2(aCtx, ac, nullptr) == 0)
+            {
+                AVChannelLayout outLayout = AV_CHANNEL_LAYOUT_STEREO;
+                swr_alloc_set_opts2(&swr, &outLayout, AV_SAMPLE_FMT_S16, 48000, &aCtx->ch_layout, aCtx->sample_fmt,
+                                    aCtx->sample_rate, 0, nullptr);
+                if (swr)
+                    swr_init(swr);
+                OpenAudio();
+            }
+            else
+            {
+                avcodec_free_context(&aCtx);
+            }
+        }
+    }
+
+    const int targetW = std::min(vCtx->width, 1280);
+    const int targetH = vCtx->width > 0 ? std::max(1, (vCtx->height * targetW) / vCtx->width) : 720;
+    SwsContext *sws = sws_getContext(vCtx->width, vCtx->height, vCtx->pix_fmt, targetW, targetH, AV_PIX_FMT_BGRA,
+                                     SWS_BILINEAR, nullptr, nullptr, nullptr);
+
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *frm = av_frame_alloc();
+    std::vector<uint8_t> tmpBgra(static_cast<size_t>(targetW) * static_cast<size_t>(targetH) * 4);
+    const int64_t startUs = av_gettime_relative();
+    const AVRational vTb = fmt->streams[vIdx]->time_base;
+
+    SetStatusText("");
+    while (!g_stop && av_read_frame(fmt, pkt) >= 0)
+    {
+        if (pkt->stream_index == vIdx)
+        {
+            if (avcodec_send_packet(vCtx, pkt) == 0)
+            {
+                while (!g_stop && avcodec_receive_frame(vCtx, frm) == 0)
+                {
+                    if (frm->pts != AV_NOPTS_VALUE)
+                    {
+                        const int64_t ptsUs = av_rescale_q(frm->pts, vTb, { 1, 1000000 });
+                        const int64_t elapsedUs = av_gettime_relative() - startUs;
+                        if (ptsUs > elapsedUs + 2000)
+                        {
+                            const int64_t waitMs = std::min<int64_t>((ptsUs - elapsedUs) / 1000, 100);
+                            if (waitMs > 0)
+                                std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
+                        }
+                    }
+                    uint8_t *dstSlice[4] = { tmpBgra.data(), nullptr, nullptr, nullptr };
+                    int dstStride[4] = { targetW * 4, 0, 0, 0 };
+                    sws_scale(sws, frm->data, frm->linesize, 0, vCtx->height, dstSlice, dstStride);
+                    {
+                        std::lock_guard<std::mutex> lk(g_mx);
+                        g_frameW = targetW;
+                        g_frameH = targetH;
+                        g_frameBgra = tmpBgra;
+                        ++g_frameSeq;
+                    }
+                }
+            }
+        }
+        else if (pkt->stream_index == aIdx && aCtx && swr)
+        {
+            if (avcodec_send_packet(aCtx, pkt) == 0)
+            {
+                while (!g_stop && avcodec_receive_frame(aCtx, frm) == 0)
+                {
+                    const int outSamples = swr_get_out_samples(swr, frm->nb_samples);
+                    std::vector<int16_t> pcm(static_cast<size_t>(outSamples) * 2);
+                    uint8_t *outPtr[1] = { reinterpret_cast<uint8_t *>(pcm.data()) };
+                    const int got = swr_convert(swr, outPtr, outSamples, const_cast<const uint8_t **>(frm->data), frm->nb_samples);
+                    if (got > 0)
+                    {
+                        std::lock_guard<std::mutex> lk(g_audioMx);
+                        if (g_audioStream)
+                            SDL_PutAudioStreamData(g_audioStream, pcm.data(), got * 2 * sizeof(int16_t));
+                    }
+                }
+            }
+        }
+        av_packet_unref(pkt);
+    }
+
+    av_frame_free(&frm);
+    av_packet_free(&pkt);
+    if (sws)
+        sws_freeContext(sws);
+    if (swr)
+        swr_free(&swr);
+    if (aCtx)
+        avcodec_free_context(&aCtx);
+    avcodec_free_context(&vCtx);
+    avformat_close_input(&fmt);
+    CloseAudio();
+}
+
+void AnglesToAxes(const float ang[3], float fwd[3], float right[3], float up[3])
+{
+    const float deg2rad = 3.14159265358979323846f / 180.0f;
+    const float sp = std::sin(ang[0] * deg2rad), cp = std::cos(ang[0] * deg2rad);
+    const float sy = std::sin(ang[1] * deg2rad), cy = std::cos(ang[1] * deg2rad);
+    const float sr = std::sin(ang[2] * deg2rad), cr = std::cos(ang[2] * deg2rad);
+    fwd[0] = cp * cy;
+    fwd[1] = cp * sy;
+    fwd[2] = -sp;
+    right[0] = (-1.0f * sr * sp * cy + -1.0f * cr * -sy);
+    right[1] = (-1.0f * sr * sp * sy + -1.0f * cr * cy);
+    right[2] = -1.0f * sr * cp;
+    up[0] = (cr * sp * cy + -sr * -sy);
+    up[1] = (cr * sp * sy + -sr * cy);
+    up[2] = cr * cp;
+}
+} // namespace
+
+void TheaterYT_Init() {}
+
+void TheaterYT_Stop()
+{
+    g_stop = true;
+    if (g_worker.joinable())
+        g_worker.join();
+    CloseAudio();
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_active = false;
+        g_frameBgra.clear();
+        g_frameW = 0;
+        g_frameH = 0;
+        g_frameSeq = 0;
+        g_uploadedSeq = 0;
+        g_status.clear();
+    }
+    if (g_tex)
+    {
+        g_tex->Release();
+        g_tex = nullptr;
+        g_texW = 0;
+        g_texH = 0;
+    }
+}
+
+void TheaterYT_Shutdown()
+{
+    TheaterYT_Stop();
+    g_promptOpen = false;
+}
+
+void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char *url)
+{
+    if (!url || !*url)
+        return;
+    TheaterYT_Stop();
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        std::memcpy(g_screenOrigin, origin, sizeof(g_screenOrigin));
+        std::memcpy(g_screenAngles, angles, sizeof(g_screenAngles));
+        g_active = true;
+    }
+    g_stop = false;
+    g_worker = std::thread(DecodeWorker, std::string(url));
+}
+
+void TheaterYT_UpdateAudio(const float listenerPos[3], float masterVol, bool paused)
+{
+    std::lock_guard<std::mutex> lk(g_audioMx);
+    if (!g_audioStream)
+        return;
+    if (paused)
+    {
+        SDL_SetAudioStreamGain(g_audioStream, 0.0f);
+        return;
+    }
+    float origin[3];
+    bool active = false;
+    {
+        std::lock_guard<std::mutex> lk2(g_mx);
+        active = g_active;
+        std::memcpy(origin, g_screenOrigin, sizeof(origin));
+    }
+    if (!active)
+        return;
+    const float dx = listenerPos[0] - origin[0];
+    const float dy = listenerPos[1] - origin[1];
+    const float dz = listenerPos[2] - origin[2];
+    const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    const float atten = std::clamp(1.0f - (dist - 450.0f) / 1400.0f, 0.15f, 1.0f);
+    SDL_SetAudioStreamGain(g_audioStream, std::clamp(masterVol, 0.0f, 1.0f) * atten);
+}
+
+void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const float projMatrix[16])
+{
+    if (!dev || !viewMatrix || !projMatrix)
+        return;
+
+    std::vector<uint8_t> pixels;
+    int w = 0, h = 0;
+    uint64_t seq = 0;
+    float origin[3], angles[3];
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        if (!g_active || g_frameW <= 0 || g_frameH <= 0 || g_frameBgra.empty())
+            return;
+        w = g_frameW;
+        h = g_frameH;
+        seq = g_frameSeq;
+        std::memcpy(origin, g_screenOrigin, sizeof(origin));
+        std::memcpy(angles, g_screenAngles, sizeof(angles));
+        if (seq != g_uploadedSeq)
+            pixels = g_frameBgra;
+    }
+
+    if (g_tex && (g_texW != w || g_texH != h))
+    {
+        g_tex->Release();
+        g_tex = nullptr;
+    }
+    if (!g_tex)
+    {
+        if (FAILED(dev->CreateTexture(w, h, 1, D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &g_tex, nullptr)))
+            return;
+        g_texW = w;
+        g_texH = h;
+    }
+    if (!pixels.empty())
+    {
+        D3DLOCKED_RECT lr = {};
+        if (SUCCEEDED(g_tex->LockRect(0, &lr, nullptr, D3DLOCK_DISCARD)))
+        {
+            const uint8_t *src = pixels.data();
+            uint8_t *dst = static_cast<uint8_t *>(lr.pBits);
+            for (int y = 0; y < h; ++y)
+                std::memcpy(dst + y * lr.Pitch, src + y * w * 4, static_cast<size_t>(w) * 4);
+            g_tex->UnlockRect(0);
+            std::lock_guard<std::mutex> lk(g_mx);
+            g_uploadedSeq = seq;
+        }
+    }
+
+    float fwd[3], right[3], up[3];
+    AnglesToAxes(angles, fwd, right, up);
+    const float halfW = 192.0f;
+    const float halfH = halfW * (static_cast<float>(h) / static_cast<float>(w));
+    const float cx = origin[0] + fwd[0] * 4.0f;
+    const float cy = origin[1] + fwd[1] * 4.0f;
+    const float cz = origin[2] + fwd[2] * 4.0f;
+
+    const YtVert verts[4] = {
+        { cx - right[0] * halfW + up[0] * halfH, cy - right[1] * halfW + up[1] * halfH, cz - right[2] * halfW + up[2] * halfH, 0.0f, 0.0f },
+        { cx + right[0] * halfW + up[0] * halfH, cy + right[1] * halfW + up[1] * halfH, cz + right[2] * halfW + up[2] * halfH, 1.0f, 0.0f },
+        { cx - right[0] * halfW - up[0] * halfH, cy - right[1] * halfW - up[1] * halfH, cz - right[2] * halfW - up[2] * halfH, 0.0f, 1.0f },
+        { cx + right[0] * halfW - up[0] * halfH, cy + right[1] * halfW - up[1] * halfH, cz + right[2] * halfW - up[2] * halfH, 1.0f, 1.0f },
+    };
+
+    IDirect3DStateBlock9 *sb = nullptr;
+    if (SUCCEEDED(dev->CreateStateBlock(D3DSBT_ALL, &sb)) && sb)
+        sb->Capture();
+
+    D3DMATRIX ident = {};
+    ident.m[0][0] = ident.m[1][1] = ident.m[2][2] = ident.m[3][3] = 1.0f;
+    dev->SetTransform(D3DTS_WORLD, &ident);
+    dev->SetTransform(D3DTS_VIEW, reinterpret_cast<const D3DMATRIX *>(viewMatrix));
+    dev->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX *>(projMatrix));
+    dev->SetVertexShader(nullptr);
+    dev->SetPixelShader(nullptr);
+    dev->SetFVF(D3DFVF_XYZ | D3DFVF_TEX1);
+    dev->SetTexture(0, g_tex);
+    dev->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
+    dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+    dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    dev->SetRenderState(D3DRS_LIGHTING, FALSE);
+    dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+    dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+    dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, verts, sizeof(YtVert));
+
+    if (sb)
+    {
+        sb->Apply();
+        sb->Release();
+    }
+}
+
+void TheaterYT_SetPromptOpen(bool open)
+{
+    g_promptOpen = open;
+}
+
+bool TheaterYT_IsPromptOpen()
+{
+    return g_promptOpen.load();
+}
+
+const char *TheaterYT_StatusText()
+{
+    static thread_local std::string s_copy;
+    std::lock_guard<std::mutex> lk(g_mx);
+    s_copy = g_status;
+    return s_copy.c_str();
+}

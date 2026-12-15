@@ -1,0 +1,21 @@
+#pragma once
+
+struct IDirect3DDevice9;
+
+void TheaterYT_Init();
+void TheaterYT_Shutdown();
+void TheaterYT_Stop();
+
+// Starts resolving and playing a YouTube (or direct media) URL on the 3D theater screen with audio.
+void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char *url);
+
+// Updates audio gain based on listener distance and pause state.
+void TheaterYT_UpdateAudio(const float listenerPos[3], float masterVol, bool paused);
+
+// Renders the current video frame as a 3D depth-tested quad in the active scene.
+void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const float projMatrix[16]);
+
+// In-game YouTube URL prompt state (shown by lin_overlay.cpp).
+void TheaterYT_SetPromptOpen(bool open);
+bool TheaterYT_IsPromptOpen();
+const char *TheaterYT_StatusText();

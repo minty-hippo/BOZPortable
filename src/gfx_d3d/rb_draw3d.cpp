@@ -1,4 +1,5 @@
 #include "rb_draw3d.h"
+#include "../theater_yt.h"
 #include "r_dvars.h"
 #include "r_state.h"
 #include "rb_backend.h"
@@ -1485,7 +1486,15 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
     R_DrawCloakHDR(viewInfo, &cmdBuf, CLOAK_PHASE_CLOAKED);
   }
   if ( !isMissileCam )
+  {
+    const dvar_s *sndVol = Dvar_FindVar("snd_volume");
+    const dvar_s *pausedDvar = Dvar_FindVar("cl_paused");
+    TheaterYT_UpdateAudio(viewInfo->cullViewInfo.viewParms.origin, sndVol ? sndVol->current.value : 1.0f,
+                          pausedDvar && pausedDvar->current.integer != 0);
+    TheaterYT_Render3D(gfxCmdBufState.prim.device, &viewInfo->cullViewInfo.viewParms.viewMatrix.m[0][0],
+                       &viewInfo->cullViewInfo.viewParms.projectionMatrix.m[0][0]);
     RB_EndSceneRendering(gfxCmdBufContext, &viewInfo->input, viewInfo);
+  }
   if ( applyPostFX )
     RB_StandardPostEffects(viewInfo);
   if ( !isRenderingFullScreen && !isMissileCam )

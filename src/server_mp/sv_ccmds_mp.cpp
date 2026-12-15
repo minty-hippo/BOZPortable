@@ -238,6 +238,7 @@ void __cdecl SV_AddOperatorCommands()
         _Dvar_RegisterInt("bo1_bot_leash", 1000, 300, 5000, 1u, "Zombies co-op bots: how far the players may get before the bots drop what they are doing and follow");
         _Dvar_RegisterString("bo1_teamhp", "", 0x4u, "Zombies team health for the HUD (sent to clients in the serverinfo)");
         _Dvar_RegisterInt("bo1_8p_ghosts", 1, 0, 2, 0, "Zombies players 5-8: ghost look and voice (0 = off)");
+        _Dvar_RegisterInt("bo1_theater_youtube", 0, 0, 1, 0, "Kino der Toten: enable 5000-pt YouTube theater screen playback");
         Cmd_AddServerCommandInternal("heartbeat", SV_Heartbeat_f, &SV_Heartbeat_f_VAR_SERVER);
         Cmd_AddCommandInternal("onlykick", Cbuf_AddServerText_f, &SV_Drop_f_VAR);
         Cmd_AddServerCommandInternal("onlykick", SV_Drop_f, &SV_Drop_f_VAR_SERVER);

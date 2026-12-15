@@ -390,6 +390,25 @@ static void G_f_bo1_playerslot()
     Scr_AddInt(e ? SV_ZombiesPlayerSlot(e->s.number) : 0, SCRIPTINSTANCE_SERVER);
 }
 
+static void G_f_bo1_yt_prompt()
+{
+    const gentity_s *e = Scr_GetEntity(0);
+    if ( e && e->client )
+        SV_GameSendServerCommand(e->s.number, SV_CMD_RELIABLE, "bo1_yt_prompt");
+}
+
+static void G_f_bo1_yt_broadcast()
+{
+    float orig[3] = {}, ang[3] = {};
+    Scr_GetVector(0, orig, SCRIPTINSTANCE_SERVER);
+    Scr_GetVector(1, ang, SCRIPTINSTANCE_SERVER);
+    const char *url = Scr_GetString(2, SCRIPTINSTANCE_SERVER);
+    if ( url && *url )
+        SV_GameSendServerCommand(-1, SV_CMD_RELIABLE,
+                                 va("bo1_yt_play %g %g %g %g %g %g \"%s\"", orig[0], orig[1], orig[2], ang[0], ang[1],
+                                    ang[2], url));
+}
+
 // bo1_assetexists(type, name): "xmodel", "material" - loaded by this map's zones (not a default); "weapon" - registered.
 // For the appended power-up script (cscr_parser.cpp), which must not precache what the map lacks.
 static bool G_BO1AssetExists(const char *type, const char *name)
@@ -569,6 +588,8 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_playerslot", G_f_bo1_playerslot, 0 }, // the 8-player character rewrites (cscr_parser.cpp)
     { "bo1_assetexists", G_f_bo1_assetexists, 0 }, // the appended power-up script (cscr_parser.cpp)
     { "bo1_firstasset", G_f_bo1_firstasset, 0 }, // the rewritten perk purchase check (cscr_parser.cpp)
+    { "bo1_yt_prompt", G_f_bo1_yt_prompt, 0 },
+    { "bo1_yt_broadcast", G_f_bo1_yt_broadcast, 0 },
     { "getaispeciesarray", G_f_getaispeciesarray, 0 },
     { "getaiarray", G_f_getaiarray, 0 },
     { "createthreatbiasgroup", G_f_createthreatbiasgroup, 0 },

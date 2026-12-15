@@ -1,4 +1,5 @@
 #include "lin_overlay.h"
+#include "../theater_yt.h"
 #ifndef _WIN64
 #include "lin_local.h"
 #endif
@@ -1497,10 +1498,44 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
 
     ImGui::NewFrame();
 
-    if (g_pinStatusBadge || g_open) {
+    if (g_pinStatusBadge || (g_open && !TheaterYT_IsPromptOpen())) {
         DrawStatusBadge();
     }
-    if (g_open) {
+    if (TheaterYT_IsPromptOpen()) {
+        static char s_ytUrl[512] = "";
+        ImGuiIO& yio = ImGui::GetIO();
+        ImGui::SetNextWindowPos(ImVec2(yio.DisplaySize.x * 0.5f, yio.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(540.0f, 0.0f), ImGuiCond_Always);
+        if (ImGui::Begin("Theater Screen - Play YouTube Video", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
+            ImGui::TextWrapped("You are temporarily safe from zombies while entering a YouTube link.");
+            ImGui::Spacing();
+            ImGui::SetNextItemWidth(-1.0f);
+            const bool enterPressed = ImGui::InputText("##yt_url", s_ytUrl, sizeof(s_ytUrl), ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::Spacing();
+            if (ImGui::Button("Paste")) {
+                if (const char* clip = ImGui::GetClipboardText()) {
+                    snprintf(s_ytUrl, sizeof(s_ytUrl), "%s", clip);
+                }
+            }
+            ImGui::SameLine();
+            if ((ImGui::Button("Play on Theater Screen") || enterPressed) && s_ytUrl[0] != '\0') {
+                extern void CL_AddReliableCommand(int localClientNum, const char* cmd);
+                char cmdBuf[600];
+                snprintf(cmdBuf, sizeof(cmdBuf), "bo1_yt_url \"%s\"", s_ytUrl);
+                CL_AddReliableCommand(0, cmdBuf);
+                TheaterYT_SetPromptOpen(false);
+                Lin_OverlaySetOpen(false);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel (Refund 5000)")) {
+                extern void CL_AddReliableCommand(int localClientNum, const char* cmd);
+                CL_AddReliableCommand(0, "bo1_yt_cancel");
+                TheaterYT_SetPromptOpen(false);
+                Lin_OverlaySetOpen(false);
+            }
+        }
+        ImGui::End();
+    } else if (g_open) {
         DrawLobbyWindow();
     }
 

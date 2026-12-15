@@ -1265,7 +1265,8 @@ void PowerupRows(int &r, bool editable)
 void AddPowerupArgs(std::vector<std::string> &args)
 {
     args.insert(args.end(), { "+set", "bo1_pu_perkbottle", GlobalOn("_pu_perkbottle") ? "1" : "0", "+set", "bo1_pu_pap",
-                              GlobalOn("_pu_pap") ? "1" : "0" });
+                              GlobalOn("_pu_pap") ? "1" : "0", "+set", "bo1_theater_youtube",
+                              (strcmp(g_maps[g_mapIdx].ff, "zombie_theater") == 0 && GlobalOn("_theater_yt")) ? "1" : "0" });
 }
 
 // "Team Health Bars" (a player's own HUD option, saved): animated health bars for every player in the match
@@ -1740,6 +1741,9 @@ void DrawPlay()
         PerkLimitRow(r, true);
         PowerupRows(r, true);
         TeamHealthRow(r);
+        if (strcmp(g_maps[g_mapIdx].ff, "zombie_theater") == 0)
+            ToggleRow(r, "Theater YouTube Screen", "_theater_yt", true,
+                      "Kino der Toten: lets a player spend 5000 points to play a YouTube video with audio on the theater screen.");
     }
     ImGui::EndChild();
 
@@ -2040,6 +2044,9 @@ void DrawLobby()
             MaxPlayersRow(r, lobbyPhase);
             PerkLimitRow(r, lobbyPhase); // the host runs the match: its own setting applies
             PowerupRows(r, lobbyPhase);
+            if (v.map == "zombie_theater")
+                ToggleRow(r, "Theater YouTube Screen", "_theater_yt", lobbyPhase,
+                          "Kino der Toten: lets a player spend 5000 points to play a YouTube video with audio on the theater screen.");
         }
         TeamHealthRow(r); // each player's own HUD
     }

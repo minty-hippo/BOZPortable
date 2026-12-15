@@ -857,6 +857,31 @@ void __cdecl CG_DeployServerCommand(int localClientNum)
     int argc; // [esp+288h] [ebp-4h]
 
     cmd = Cmd_Argv(0);
+    if ( !strcmp(cmd, "bo1_yt_prompt") )
+    {
+        if ( localClientNum == 0 )
+        {
+            extern void TheaterYT_SetPromptOpen(bool open);
+            extern void Lin_OverlaySetOpen(bool open);
+            TheaterYT_SetPromptOpen(true);
+            Lin_OverlaySetOpen(true);
+        }
+        return;
+    }
+    if ( !strcmp(cmd, "bo1_yt_play") )
+    {
+        extern void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char *url);
+        float orig[3] = { (float)atof(Cmd_Argv(1)), (float)atof(Cmd_Argv(2)), (float)atof(Cmd_Argv(3)) };
+        float ang[3] = { (float)atof(Cmd_Argv(4)), (float)atof(Cmd_Argv(5)), (float)atof(Cmd_Argv(6)) };
+        TheaterYT_PlayUrl(orig, ang, Cmd_Argv(7));
+        return;
+    }
+    if ( !strcmp(cmd, "bo1_yt_stop") )
+    {
+        extern void TheaterYT_Stop();
+        TheaterYT_Stop();
+        return;
+    }
     if ( !strcmp(cmd, "coop_pause") )
     {
         // a joining client already applied it when it arrived (CL_ParseCommandString); running it again here, late,
