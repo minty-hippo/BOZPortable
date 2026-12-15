@@ -750,8 +750,14 @@ void KillGame()
 
 // the launcher's window to the front (Windows: SDL_RaiseWindow alone leaves a window behind unless this process may
 // take the foreground)
+#ifdef __APPLE__
+extern "C" void BO1Mac_ActivateSelf();
+#endif
 void BringLauncherToFront()
 {
+#ifdef __APPLE__
+    BO1Mac_ActivateSelf(); // macOS 14+: the game handed activation over as it left (mac_activation.mm)
+#endif
     SDL_ShowWindow(g_window);
     SDL_RaiseWindow(g_window);
 #ifdef _WIN32

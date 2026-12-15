@@ -25,10 +25,28 @@ extern void Com_Quit_f();
 SDL_Window* g_sdlWindow     = nullptr;
 
 // the launcher child closing after its match: no frames of the front end in between
+#ifdef __APPLE__
+extern "C" void BO1Mac_YieldActivationToParent();
+#endif
+// a launcher child leaving its match (BO1_LauncherChildHideNow): the window goes and, on macOS, activation is
+// handed to the launcher (macOS 14+ lets only the active app pass it on), so its window comes back in front
 void BO1_HideGameWindow()
 {
-    if (g_sdlWindow)
-        SDL_RunOnMainThread([](void *) { if (g_sdlWindow) SDL_HideWindow(g_sdlWindow); }, nullptr, false);
+    if (!g_sdlWindow)
+        return;
+    // on the main thread; the caller ends the process soon after, so wait (briefly: never block on a busy main thread)
+    static SDL_AtomicInt s_done;
+    SDL_SetAtomicInt(&s_done, 0);
+    SDL_RunOnMainThread([](void *) {
+        if (g_sdlWindow)
+            SDL_HideWindow(g_sdlWindow);
+#ifdef __APPLE__
+        BO1Mac_YieldActivationToParent();
+#endif
+        SDL_SetAtomicInt(&s_done, 1);
+    }, nullptr, false);
+    for (int i = 0; i < 60 && !SDL_GetAtomicInt(&s_done); ++i)
+        SDL_Delay(5);
 }
 bool        g_windowFocused = true;
 bool        g_quitRequested = false;
