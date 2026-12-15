@@ -21,6 +21,15 @@ bo1_pu_init()
 				level.zombie_include_powerups[ "free_perk" ] = true;
 			if ( !IsDefined( level.zombie_powerups ) || !IsDefined( level.zombie_powerups[ "free_perk" ] ) )
 				add_zombie_powerup( "free_perk", bo1_firstasset( "xmodel", "zombie_pickup_perk_bottle zombie_x2_icon" ), &"ZOMBIE_POWERUP_MAX_AMMO" );
+			if ( IsDefined( level.zombie_powerups ) && IsDefined( level.zombie_powerups[ "free_perk" ] ) )
+			{
+				if ( !IsDefined( level.zombie_powerups[ "free_perk" ].only_affects_grabber ) )
+					level.zombie_powerups[ "free_perk" ].only_affects_grabber = false;
+				if ( !IsDefined( level.zombie_powerups[ "free_perk" ].any_team ) )
+					level.zombie_powerups[ "free_perk" ].any_team = false;
+				if ( !IsDefined( level.zombie_powerups[ "free_perk" ].zombie_grabbable ) )
+					level.zombie_powerups[ "free_perk" ].zombie_grabbable = false;
+			}
 		}
 	}
 	if ( GetDvarInt( #"bo1_pu_pap" ) == 1 && GetEntArray( "zombie_vending_upgrade", "targetname" ).size > 0 )
@@ -29,6 +38,12 @@ bo1_pu_init()
 		if ( IsDefined( level.zombie_include_powerups ) )
 			level.zombie_include_powerups[ "bo1_pap" ] = true;
 		add_zombie_powerup( "bo1_pap", bo1_firstasset( "xmodel", "zombie_pickup_bonfire zombie_pickup_perk_bottle zombie_skull" ), &"ZOMBIE_POWERUP_MAX_AMMO" );
+		if ( IsDefined( level.zombie_powerups ) && IsDefined( level.zombie_powerups[ "bo1_pap" ] ) )
+		{
+			level.zombie_powerups[ "bo1_pap" ].only_affects_grabber = true;
+			level.zombie_powerups[ "bo1_pap" ].any_team = false;
+			level.zombie_powerups[ "bo1_pap" ].zombie_grabbable = false;
+		}
 		// regular drops only: the special drop list's switch does not know it (it would be treated as "nothing")
 		drops = [];
 		for ( i = 0; i < level.zombie_special_drop_array.size; i++ )
