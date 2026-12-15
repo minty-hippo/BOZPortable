@@ -128,7 +128,7 @@ void GPad_InitAll()
     _Dvar_RegisterFloat("gpad_rumble_strength", 1.0f, 0.0f, 2.0f, 1u, "Game pad rumble strength multiplier");
     _Dvar_RegisterInt("gpad_aimassist", 2, 0, 2, 1u, "Controller aim assist: 0 off, 1 slowdown only, 2 console default (slowdown, lock-on, ADS snap)");
     _Dvar_RegisterInt("gpad_gyro", 2, 0, 2, 1u, "Gyro aiming: 0 off, 1 always, 2 while aiming down sights");
-    _Dvar_RegisterFloat("gpad_gyro_sens", 2.0f, 0.1f, 10.0f, 1u, "Gyro aiming sensitivity (view degrees per degree of pad rotation)");
+    _Dvar_RegisterFloat("gpad_gyro_sens", 1.0f, 0.1f, 10.0f, 1u, "Gyro aiming sensitivity (view degrees per degree of pad rotation)");
     _Dvar_RegisterFloat("gpad_gyro_deadzone", 1.0f, 0.0f, 10.0f, 1u, "Gyro noise deadzone in degrees per second");
     _Dvar_RegisterBool("gpad_gyro_invert", 0, 1u, "Invert gyro pitch");
     _Dvar_RegisterInt("gpad_prompts", 0, 0, 2, 1u, "Button prompts: 0 follow last used device, 1 always controller, 2 always keyboard");

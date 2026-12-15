@@ -3489,8 +3489,8 @@ void __cdecl CL_SetupViewport()
         if ( !s_registered )
         {
             s_registered = true;
-            _Dvar_RegisterFloat("safeArea_horizontal", 1.0f, 0.5f, 1.0f, 1u, "HUD safe zone, horizontal (1 = screen edges)");
-            _Dvar_RegisterFloat("safeArea_vertical", 1.0f, 0.5f, 1.0f, 1u, "HUD safe zone, vertical (1 = screen edges)");
+            _Dvar_RegisterFloat("safeArea_horizontal", 0.98f, 0.5f, 1.0f, 1u, "HUD safe zone, horizontal (1 = screen edges)");
+            _Dvar_RegisterFloat("safeArea_vertical", 0.98f, 0.5f, 1.0f, 1u, "HUD safe zone, vertical (1 = screen edges)");
         }
     }
     if ( cls.rendererStarted )

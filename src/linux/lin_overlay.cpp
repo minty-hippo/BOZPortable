@@ -106,7 +106,7 @@ struct OverlaySnapshot {
     float gpadDeadzone = 0.2f;
     int   gpadAimAssist = 2;
     int   gpadGyro = 2;
-    float gpadGyroSens = 2.0f;
+    float gpadGyroSens = 1.0f;
     bool  gpadGyroInvert = false;
     int   gpadPrompts = 0;
     int   gpadGlyphs = 0;
@@ -180,7 +180,7 @@ static void RefreshOverlaySnapshot() {
     s.gpadAimAssist      = std::clamp(Dvar_GetInt("gpad_aimassist"), 0, 2);
     s.gpadGyro           = std::clamp(Dvar_GetInt("gpad_gyro"), 0, 2);
     s.gpadGyroSens       = static_cast<float>(Dvar_GetFloat("gpad_gyro_sens"));
-    if (s.gpadGyroSens < 0.1f || s.gpadGyroSens > 5.0f) s.gpadGyroSens = 2.0f;
+    if (s.gpadGyroSens < 0.1f || s.gpadGyroSens > 5.0f) s.gpadGyroSens = 1.0f;
     s.gpadGyroInvert     = Dvar_GetBool("gpad_gyro_invert");
     s.gpadPrompts        = std::clamp(Dvar_GetInt("gpad_prompts"), 0, 2);
     s.gpadGlyphs         = std::clamp(Dvar_GetInt("gpad_glyphs"), 0, 3);

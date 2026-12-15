@@ -244,9 +244,9 @@ const std::vector<Setting> &Settings()
 #endif
         toggle("bo1_crosshair", "Crosshair", "Display", P, "1",
                "Shows the weapon crosshair in game (saved per profile).");
-        slider("safeArea_horizontal", "HUD Safe Zone (Width)", "Display", P, 0.80f, 1.0f, 0.01f, "%.2f", "1",
+        slider("safeArea_horizontal", "HUD Safe Zone (Width)", "Display", P, 0.80f, 1.0f, 0.01f, "%.2f", "0.98",
                "Brings the in-game HUD in from the left and right screen edges (saved per profile).");
-        slider("safeArea_vertical", "HUD Safe Zone (Height)", "Display", P, 0.80f, 1.0f, 0.01f, "%.2f", "1",
+        slider("safeArea_vertical", "HUD Safe Zone (Height)", "Display", P, 0.80f, 1.0f, 0.01f, "%.2f", "0.98",
                "Brings the in-game HUD in from the top and bottom screen edges (saved per profile).");
 #ifdef __APPLE__
         combo("_renderer", "Renderer", "Display", G, { "dxvk", "metal" }, { "Vulkan (DXVK + MoltenVK)", "Metal (native, beta)" },
@@ -278,8 +278,8 @@ const std::vector<Setting> &Settings()
               "2");
         toggle("gpad_rumble", "Controller Vibration", "Controls", P, "1");
         slider("gpad_stick_deadzone_min", "Stick Deadzone", "Controls", P, 0.0f, 0.5f, 0.01f, "%.2f", "0.2");
-        combo("gpad_gyro", "Gyro Aiming", "Controls", P, { "0", "1", "2" }, { "Off", "Always On", "While Aiming" }, "0");
-        slider("gpad_gyro_sens", "Gyro Sensitivity", "Controls", P, 0.1f, 10.0f, 0.1f, "%.1f", "1");
+        combo("gpad_gyro", "Gyro Aiming", "Controls", P, { "0", "1", "2" }, { "Off", "Always On", "While Aiming" }, "2");
+        slider("gpad_gyro_sens", "Gyro Sensitivity", "Controls", P, 0.1f, 10.0f, 0.05f, "%.2f", "1.00");
         toggle("gpad_gyro_invert", "Invert Gyro", "Controls", P, "0");
         slider("cg_fov", "Field of View", "Controls", P, 65.0f, 120.0f, 1.0f, "%.0f", "65");
         combo("_pttbutton", "Push-to-Talk Button", "Controls", P, { "back", "dpad_down", "l3", "v", "caps", "mouse4" },
