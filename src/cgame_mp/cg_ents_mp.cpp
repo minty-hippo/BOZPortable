@@ -2118,7 +2118,7 @@ void __cdecl CG_PrimaryLight(int localClientNum, centity_s *cent)
         static float s_lastColor[256][3];
         if (!s_checked) { s_checked = true; s_on = BO1_DvarOn("bo1_lighttrace"); }
         const unsigned int li = cent->nextState.index.brushmodel;
-        if (s_on && s_lines < 60 && li < 256
+        if (s_on && s_lines < 4000 && li < 256
             && fabsf(light->color[0] - s_lastColor[li][0]) + fabsf(light->color[1] - s_lastColor[li][1])
                    + fabsf(light->color[2] - s_lastColor[li][2]) > 0.15f)
         {
