@@ -239,10 +239,11 @@ bo1_yt_wait_input()
 {
 	self endon( "disconnect" );
 	self thread bo1_yt_timeout();
+	self thread bo1_yt_cancel_watch();
 	for (;;)
 	{
 		self waittill( "bo1_yt_url", url );
-		if ( IsDefined( url ) && url != "" )
+		if ( IsDefined( url ) )
 			return url;
 	}
 }
@@ -251,7 +252,15 @@ bo1_yt_timeout()
 {
 	self endon( "disconnect" );
 	self endon( "bo1_yt_url" );
-	self waittill_any_timeout( 90, "bo1_yt_cancel" );
+	wait 90;
+	self notify( "bo1_yt_url", "" );
+}
+
+bo1_yt_cancel_watch()
+{
+	self endon( "disconnect" );
+	self endon( "bo1_yt_url" );
+	self waittill( "bo1_yt_cancel" );
 	self notify( "bo1_yt_url", "" );
 }
 )BOZGSC";
