@@ -1052,7 +1052,8 @@ static int Bot_HeldGunValue(int weapIdx)
     const WeaponDef *wd = BG_GetWeaponDef(weapIdx);
     if ( !wd || wd->weapType != WEAPTYPE_BULLET )
         return -1;
-    const char *name = (const char *)wd->szInternalName;
+    const WeaponVariantDef *vd = BG_GetWeaponVariantDef(weapIdx);
+    const char *name = vd ? (const char *)vd->szInternalName : nullptr;
     if ( name && strstr(name, "upgraded") )
         return 6000;
     if ( wd->weapClass == WEAPCLASS_PISTOL )
