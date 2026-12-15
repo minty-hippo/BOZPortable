@@ -2079,6 +2079,14 @@ void __cdecl CG_PrimaryLight(int localClientNum, centity_s *cent)
             __debugbreak();
     }
     cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+    // BOZportable: the light is lerped between its two snapshot states with t clamped to [0, 1]. frameInterpolation
+    // can reach ~2 (see the note below), and extrapolating a scripted flicker past "off" gave every flickering light
+    // in the map a strongly negative color at once (Kino: -9.8 from 8.0), darkening everything they reach.
+    float lerpT = cgameGlob->frameInterpolation;
+    if ( lerpT < 0.0f )
+        lerpT = 0.0f;
+    else if ( lerpT > 1.0f )
+        lerpT = 1.0f;
     light = &cgameGlob->refdef.primaryLights[cent->nextState.index.brushmodel];
     refLight = Com_GetPrimaryLight(cent->nextState.index.brushmodel);
     Byte4UnpackRgba((const unsigned __int8 *)&cent->currentState.u, oldColor);
@@ -2091,7 +2099,10 @@ void __cdecl CG_PrimaryLight(int localClientNum, centity_s *cent)
     newColor[0] = v5 * newColor[0];
     newColor[1] = v5 * newColor[1];
     newColor[2] = v5 * newColor[2];
-    Vec3Lerp(oldColor, newColor, cgameGlob->frameInterpolation, light->color);
+    Vec3Lerp(oldColor, newColor, lerpT, light->color);
+    for ( int c = 0; c < 3; ++c )
+        if ( light->color[c] < 0.0f )
+            light->color[c] = 0.0f;
     light->diffuseColor[0] = light->color[0];
     light->diffuseColor[1] = light->color[1];
     light->diffuseColor[2] = light->color[2];
@@ -2137,18 +2148,18 @@ void __cdecl CG_PrimaryLight(int localClientNum, centity_s *cent)
         CG_ClampPrimaryLightOrigin(light, refLight);
     }
     light->radius = (float)((float)(cent->nextState.lerp.u.turret.gunAngles[2] - cent->currentState.u.turret.gunAngles[2])
-                                                * cgameGlob->frameInterpolation)
+                                                * lerpT)
                                 + cent->currentState.u.turret.gunAngles[2];
     light->cosHalfFovOuter = (float)((float)(cent->nextState.lerp.u.primaryLight.cosHalfFovOuter
                                                                                  - cent->currentState.u.primaryLight.cosHalfFovOuter)
-                                                                 * cgameGlob->frameInterpolation)
+                                                                 * lerpT)
                                                  + cent->currentState.u.primaryLight.cosHalfFovOuter;
     light->cosHalfFovInner = (float)((float)(cent->nextState.lerp.u.turret.heatVal - cent->currentState.u.turret.heatVal)
-                                                                 * cgameGlob->frameInterpolation)
+                                                                 * lerpT)
                                                  + cent->currentState.u.turret.heatVal;
     light->exponent = (int)(float)((float)(cent->nextState.lerp.u.primaryLight.colorAndExp[3]
                                                                              - cent->currentState.u.primaryLight.colorAndExp[3])
-                                                             * cgameGlob->frameInterpolation)
+                                                             * lerpT)
                                     + cent->currentState.u.primaryLight.colorAndExp[3];
     // zombies: SP CG_PrimaryLight (0x00775F40) stores the lerped pair unchecked. frameInterpolation is only clamped
     // below 0 (SP CG_SetFrameInterpolation 0x00556480, same as here) and is not recomputed when a snapshot transition
