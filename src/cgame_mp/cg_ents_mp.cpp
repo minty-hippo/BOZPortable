@@ -2087,6 +2087,12 @@ void __cdecl CG_PrimaryLight(int localClientNum, centity_s *cent)
         lerpT = 0.0f;
     else if ( lerpT > 1.0f )
         lerpT = 1.0f;
+    // A client-script light (makelight; the level's flicker scripts) is not in snapshots: nothing copies its next state
+    // to the current one, so blending by the snapshot fraction made a 20 Hz sawtooth from the light's makelight
+    // brightness down to the scripted value on every scripted light at once (Kino's lobby banner, theater, fires).
+    // Its next state is the script's current value: use it as is.
+    if ( EntNum_IsCsc(cent->nextState.number) )
+        lerpT = 1.0f;
     light = &cgameGlob->refdef.primaryLights[cent->nextState.index.brushmodel];
     refLight = Com_GetPrimaryLight(cent->nextState.index.brushmodel);
     Byte4UnpackRgba((const unsigned __int8 *)&cent->currentState.u, oldColor);
