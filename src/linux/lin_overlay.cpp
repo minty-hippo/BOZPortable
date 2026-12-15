@@ -1503,6 +1503,19 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
     }
     if (TheaterYT_IsPromptOpen()) {
         static char s_ytUrl[512] = "";
+        static std::atomic<bool> s_probing{ false };
+        static std::atomic<bool> s_probeReady{ false };
+        static int s_probeDur = 180;
+        static std::string s_probeUrl;
+        if (s_probeReady.exchange(false)) {
+            extern void CL_AddReliableCommand(int localClientNum, const char* cmd);
+            char cmdBuf[600];
+            snprintf(cmdBuf, sizeof(cmdBuf), "bo1_yt_url %d \"%s\"", s_probeDur, s_probeUrl.c_str());
+            CL_AddReliableCommand(0, cmdBuf);
+            s_probing = false;
+            TheaterYT_SetPromptOpen(false);
+            Lin_OverlaySetOpen(false);
+        }
         ImGuiIO& yio = ImGui::GetIO();
         ImGui::SetNextWindowPos(ImVec2(yio.DisplaySize.x * 0.5f, yio.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(540.0f, 0.0f), ImGuiCond_Always);
@@ -1518,20 +1531,25 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
                 }
             }
             ImGui::SameLine();
-            if ((ImGui::Button("Play on Theater Screen") || enterPressed) && s_ytUrl[0] != '\0') {
-                extern void CL_AddReliableCommand(int localClientNum, const char* cmd);
-                char cmdBuf[600];
-                snprintf(cmdBuf, sizeof(cmdBuf), "bo1_yt_url \"%s\"", s_ytUrl);
-                CL_AddReliableCommand(0, cmdBuf);
-                TheaterYT_SetPromptOpen(false);
-                Lin_OverlaySetOpen(false);
+            if ((ImGui::Button("Play on Theater Screen") || enterPressed) && s_ytUrl[0] != '\0' && !s_probing.load()) {
+                s_probing = true;
+                s_probeUrl = s_ytUrl;
+                std::string urlCopy = s_ytUrl;
+                std::thread([urlCopy]() {
+                    s_probeDur = TheaterYT_ProbeDurationSec(urlCopy.c_str());
+                    s_probeReady = true;
+                }).detach();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Cancel (Refund 5000)")) {
+            if (ImGui::Button("Cancel (Refund 5000)") && !s_probing.load()) {
                 extern void CL_AddReliableCommand(int localClientNum, const char* cmd);
                 CL_AddReliableCommand(0, "bo1_yt_cancel");
                 TheaterYT_SetPromptOpen(false);
                 Lin_OverlaySetOpen(false);
+            }
+            if (s_probing.load()) {
+                ImGui::Spacing();
+                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "Checking video length...");
             }
         }
         ImGui::End();

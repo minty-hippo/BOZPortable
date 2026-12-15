@@ -1202,6 +1202,9 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
     { "maps/zombie_theater_movie_screen.gsc", "theater youtube screen",
       "//level thread set_up_images();",
       "level thread bo1_yt_init();", true },
+    { "maps/zombie_theater_teleporter.gsc", "theater booth timer",
+      "//DCS: Add return trigger system here. //level thread movie_graveyard_return(); //level waittill(\"return_from_graveyard\"); wait(30);",
+      "players_in_proj_room=self bo1_yt_projroom_wait(players_in_proj_room);", true },
 };
 
 static bool Scr_ModIsSpace(char c)
@@ -1286,6 +1289,8 @@ static char *Scr_ModAppendSource(scriptInstance_t inst, const char *extFilename,
         text = kScrAppendPowerups;
     else if ( !I_stricmp(extFilename, "maps/zombie_theater_movie_screen.gsc") || !I_stricmp(extFilename, "maps\\zombie_theater_movie_screen.gsc") )
         text = kScrAppendTheaterYT;
+    else if ( !I_stricmp(extFilename, "maps/zombie_theater_teleporter.gsc") || !I_stricmp(extFilename, "maps\\zombie_theater_teleporter.gsc") )
+        text = kScrAppendTeleporterYT;
     if ( !text )
         return src;
     int baseLen = *len;

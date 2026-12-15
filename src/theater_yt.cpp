@@ -45,6 +45,9 @@ std::mutex g_mx;
 std::thread g_worker;
 std::atomic<bool> g_stop{ false };
 std::atomic<bool> g_promptOpen{ false };
+std::atomic<bool> g_netPlaying{ false };
+std::atomic<int> g_skipVotes{ 0 };
+std::atomic<int> g_skipNeeded{ 0 };
 
 float g_screenOrigin[3] = { 0.0f, 0.0f, 0.0f };
 float g_screenAngles[3] = { 0.0f, 0.0f, 0.0f };
@@ -580,4 +583,49 @@ const char *TheaterYT_StatusText()
     std::lock_guard<std::mutex> lk(g_mx);
     s_copy = g_status;
     return s_copy.c_str();
+}
+
+int TheaterYT_ProbeDurationSec(const char *url)
+{
+    if (!url || !*url)
+        return 180;
+    const std::string u(url);
+    if (u.find("youtube.com") != std::string::npos || u.find("youtu.be") != std::string::npos)
+    {
+        const std::string ytdlp = FindOrFetchYtDlp();
+        if (!ytdlp.empty())
+        {
+            int rc = 1;
+            const std::string out = RunCapture("\"" + ytdlp + "\" --no-playlist --print duration \"" + u + "\"", &rc);
+            if (rc == 0)
+            {
+                const int sec = atoi(out.c_str());
+                if (sec > 0 && sec < 86400)
+                    return sec;
+            }
+        }
+    }
+    return 180;
+}
+
+void TheaterYT_SetPlaybackState(bool playing, int votes, int needed)
+{
+    g_netPlaying = playing;
+    g_skipVotes = votes;
+    g_skipNeeded = needed;
+}
+
+bool TheaterYT_IsPlaying()
+{
+    return g_netPlaying.load();
+}
+
+int TheaterYT_SkipVotes()
+{
+    return g_skipVotes.load();
+}
+
+int TheaterYT_SkipNeeded()
+{
+    return g_skipNeeded.load();
 }

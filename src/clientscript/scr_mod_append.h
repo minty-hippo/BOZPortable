@@ -169,7 +169,7 @@ bo1_pu_pap_give( player )
 }
 )BOZGSC";
 
-// maps/zombie_theater_movie_screen.gsc: 5000-point YouTube theater screen playback for the entire lobby
+// maps/zombie_theater_movie_screen.gsc: 5000-point YouTube theater screen playback (projection booth + queue + vote skip)
 static const char *const kScrAppendTheaterYT = R"BOZGSC(
 bo1_yt_init()
 {
@@ -179,21 +179,19 @@ bo1_yt_init()
 	flag_wait( "curtains_done" );
 	wait 7;
 	screen = GetEnt( "movie_screen", "targetname" );
-	core = GetEnt( "trigger_teleport_pad_0", "targetname" );
 	if ( !IsDefined( screen ) )
 		return;
-	pos = screen.origin;
-	if ( IsDefined( core ) )
-	{
-		if ( DistanceSquared( screen.origin, ( 0, 0, 0 ) ) > 100 )
-			pos = ( ( screen.origin[0] + core.origin[0] ) * 0.5, ( screen.origin[1] + core.origin[1] ) * 0.5, core.origin[2] + 32 );
-		else
-			pos = ( core.origin[0], core.origin[1], core.origin[2] + 32 );
-	}
-	println( "bo1_yt_init: spawning trigger_radius_use at " + pos + " (screen=" + screen.origin + ")" );
-	trig = Spawn( "trigger_radius_use", pos, 0, 80, 96 );
+	level.bo1_yt_screen = screen;
+	level.bo1_yt_queue = [];
+	level.bo1_yt_playing = false;
+	level.bo1_yt_votes = [];
+	while ( !IsDefined( level.bo1_yt_booth_pos ) )
+		wait 0.25;
+	pos = level.bo1_yt_booth_pos;
+	println( "bo1_yt_init: spawning projection booth trigger_radius_use at " + pos );
+	trig = Spawn( "trigger_radius_use", pos, 0, 72, 96 );
 	trig SetCursorHint( "HINT_NOICON" );
-	trig SetHintString( "Hold ^3[{+activate}]^7 to Play YouTube Video [Cost: 5000]" );
+	trig SetHintString( "Hold ^3[{+activate}]^7 to Play/Queue YouTube Video [Cost: 5000]" );
 	for (;;)
 	{
 		trig waittill( "trigger", player );
@@ -212,31 +210,43 @@ bo1_yt_init()
 		level.bo1_yt_busy = true;
 		player maps\_zombiemode_score::minus_to_player_score( 5000 );
 		player PlaySound( "zmb_cha_ching" );
-		trig SetHintString( "Entering YouTube link..." );
-		bo1_yt_player_session( player, screen );
-		trig SetHintString( "Hold ^3[{+activate}]^7 to Play YouTube Video [Cost: 5000]" );
+		trig SetHintString( "Player entering YouTube link..." );
+		bo1_yt_player_session( player );
+		trig SetHintString( "Hold ^3[{+activate}]^7 to Play/Queue YouTube Video [Cost: 5000]" );
 		level.bo1_yt_busy = false;
 	}
 }
 
-bo1_yt_player_session( player, screen )
+bo1_yt_player_session( player )
 {
 	player endon( "disconnect" );
+	player.bo1_yt_selecting = true;
 	player.ignoreme = true;
 	player EnableInvulnerability();
 	player FreezeControls( true );
 	bo1_yt_prompt( player );
-	result = player bo1_yt_wait_input();
+	res = player bo1_yt_wait_input();
 	if ( IsDefined( player ) )
 	{
+		player.bo1_yt_selecting = false;
 		player.ignoreme = false;
 		player DisableInvulnerability();
 		player FreezeControls( false );
 	}
-	if ( IsDefined( result ) && result != "" )
-		bo1_yt_broadcast( screen.origin, screen.angles, result );
+	if ( IsDefined( res ) && IsDefined( res.url ) && res.url != "" )
+	{
+		if ( IsDefined( player ) )
+		{
+			if ( !IsDefined( player.bo1_booth_timer ) )
+				player.bo1_booth_timer = 30.0;
+			player.bo1_booth_timer += res.dur;
+		}
+		bo1_yt_enqueue( res.url, res.dur );
+	}
 	else if ( IsDefined( player ) )
+	{
 		player maps\_zombiemode_score::add_to_player_score( 5000 );
+	}
 }
 
 bo1_yt_wait_input()
@@ -246,9 +256,11 @@ bo1_yt_wait_input()
 	self thread bo1_yt_cancel_watch();
 	for (;;)
 	{
-		self waittill( "bo1_yt_url", url );
-		if ( IsDefined( url ) )
-			return url;
+		self waittill( "bo1_yt_url", dur, url );
+		out = SpawnStruct();
+		out.dur = dur;
+		out.url = url;
+		return out;
 	}
 }
 
@@ -257,7 +269,7 @@ bo1_yt_timeout()
 	self endon( "disconnect" );
 	self endon( "bo1_yt_url" );
 	wait 90;
-	self notify( "bo1_yt_url", "" );
+	self notify( "bo1_yt_url", 0, "" );
 }
 
 bo1_yt_cancel_watch()
@@ -265,6 +277,199 @@ bo1_yt_cancel_watch()
 	self endon( "disconnect" );
 	self endon( "bo1_yt_url" );
 	self waittill( "bo1_yt_cancel" );
-	self notify( "bo1_yt_url", "" );
+	self notify( "bo1_yt_url", 0, "" );
+}
+
+bo1_yt_enqueue( url, dur )
+{
+	item = SpawnStruct();
+	item.url = url;
+	item.dur = dur;
+	level.bo1_yt_queue[ level.bo1_yt_queue.size ] = item;
+	if ( !level.bo1_yt_playing )
+		level thread bo1_yt_queue_runner();
+	else
+		iprintln( "YouTube video queued (#" + level.bo1_yt_queue.size + ")" );
+}
+
+bo1_yt_needed_votes()
+{
+	players = getplayers();
+	humans = 0;
+	for ( i = 0; i < players.size; i++ )
+		if ( IsDefined( players[i] ) && !players[i] istestclient() )
+			humans++;
+	if ( humans <= 1 )
+		return 1;
+	return int( humans / 2 ) + 1;
+}
+
+bo1_yt_queue_runner()
+{
+	level.bo1_yt_playing = true;
+	while ( level.bo1_yt_queue.size > 0 )
+	{
+		item = level.bo1_yt_queue[0];
+		nextQ = [];
+		for ( i = 1; i < level.bo1_yt_queue.size; i++ )
+			nextQ[ nextQ.size ] = level.bo1_yt_queue[i];
+		level.bo1_yt_queue = nextQ;
+		level.bo1_yt_votes = [];
+		bo1_yt_state( 1, 0, bo1_yt_needed_votes() );
+		bo1_yt_broadcast( level.bo1_yt_screen.origin, level.bo1_yt_screen.angles, item.url );
+		level thread bo1_yt_duration_wait( item.dur );
+		level thread bo1_yt_skip_watch();
+		level waittill( "bo1_yt_next" );
+	}
+	level.bo1_yt_playing = false;
+	level.bo1_yt_votes = [];
+	bo1_yt_state( 0, 0, 0 );
+	bo1_yt_stop_all();
+}
+
+bo1_yt_duration_wait( dur )
+{
+	level endon( "bo1_yt_next" );
+	if ( dur < 5 )
+		dur = 180;
+	wait( dur + 2 );
+	level notify( "bo1_yt_next" );
+}
+
+bo1_yt_skip_watch()
+{
+	level endon( "bo1_yt_next" );
+	players = getplayers();
+	for ( i = 0; i < players.size; i++ )
+		if ( IsDefined( players[i] ) && !players[i] istestclient() )
+			players[i] thread bo1_yt_player_skip_listen();
+}
+
+bo1_yt_player_skip_listen()
+{
+	level endon( "bo1_yt_next" );
+	self endon( "disconnect" );
+	for (;;)
+	{
+		self waittill( "bo1_yt_skip" );
+		if ( !IsDefined( level.bo1_yt_votes ) )
+			level.bo1_yt_votes = [];
+		already = false;
+		for ( i = 0; i < level.bo1_yt_votes.size; i++ )
+			if ( level.bo1_yt_votes[i] == self )
+				already = true;
+		if ( !already )
+		{
+			level.bo1_yt_votes[ level.bo1_yt_votes.size ] = self;
+			needed = bo1_yt_needed_votes();
+			votes = level.bo1_yt_votes.size;
+			bo1_yt_state( 1, votes, needed );
+			iprintln( "Vote to skip video: " + votes + "/" + needed );
+			if ( votes >= needed )
+			{
+				iprintln( "Video skipped by majority vote." );
+				level notify( "bo1_yt_next" );
+				return;
+			}
+		}
+	}
+}
+)BOZGSC";
+
+// maps/zombie_theater_teleporter.gsc: per-player projection booth countdown timer, freeze during selection, +video len, early exit
+static const char *const kScrAppendTeleporterYT = R"BOZGSC(
+bo1_yt_projroom_wait( players_in_proj_room )
+{
+	if ( GetDvarInt( #"bo1_theater_youtube" ) != 1 )
+	{
+		wait( 30 );
+		return players_in_proj_room;
+	}
+	dest_room = [];
+	dest_room = get_array_spots( "teleport_room_", dest_room );
+	if ( dest_room.size > 0 && !IsDefined( level.bo1_yt_booth_pos ) )
+		level.bo1_yt_booth_pos = dest_room[0].origin;
+	exitPos = dest_room[0].origin + ( 0, 96, 0 );
+	if ( dest_room.size > 1 )
+		exitPos = dest_room[1].origin;
+	exitTrig = Spawn( "trigger_radius_use", exitPos, 0, 56, 84 );
+	exitTrig SetCursorHint( "HINT_NOICON" );
+	exitTrig SetHintString( "Hold ^3[{+activate}]^7 to Teleport Out Early" );
+	exitTrig thread bo1_yt_early_exit_watch( players_in_proj_room );
+
+	level.bo1_yt_booth_active = players_in_proj_room.size;
+	for ( i = 0; i < players_in_proj_room.size; i++ )
+		if ( IsDefined( players_in_proj_room[i] ) )
+			self thread bo1_yt_booth_player_loop( players_in_proj_room[i] );
+
+	while ( level.bo1_yt_booth_active > 0 )
+		wait 0.25;
+
+	exitTrig notify( "bo1_yt_booth_done" );
+	exitTrig Delete();
+	return [];
+}
+
+bo1_yt_early_exit_watch( players_in_proj_room )
+{
+	self endon( "bo1_yt_booth_done" );
+	for (;;)
+	{
+		self waittill( "trigger", player );
+		if ( !IsDefined( player ) || !IsPlayer( player ) )
+			continue;
+		if ( IsDefined( player.bo1_yt_selecting ) && player.bo1_yt_selecting )
+			continue;
+		player.bo1_booth_exit = true;
+	}
+}
+
+bo1_yt_booth_player_loop( p )
+{
+	p.bo1_booth_timer = 30.0;
+	p.bo1_booth_exit = false;
+	hud = NewClientHudElem( p );
+	hud.alignX = "left";
+	hud.alignY = "top";
+	hud.horzAlign = "left";
+	hud.vertAlign = "top";
+	hud.x = 20;
+	hud.y = 48;
+	hud.fontScale = 1.4;
+	hud.color = ( 1.0, 0.85, 0.28 );
+	hud.alpha = 1;
+	hud.label = &"BOOTH: ";
+	hud SetValue( 30 );
+
+	while ( IsDefined( p ) && p.sessionstate != "spectator" )
+	{
+		if ( IsDefined( p.bo1_booth_exit ) && p.bo1_booth_exit )
+			break;
+		if ( p.bo1_booth_timer <= 0 )
+			break;
+		if ( !IsDefined( p.bo1_yt_selecting ) || !p.bo1_yt_selecting )
+			p.bo1_booth_timer -= 0.25;
+		secs = int( ceil( p.bo1_booth_timer ) );
+		if ( secs < 0 )
+			secs = 0;
+		hud SetValue( secs );
+		wait 0.25;
+	}
+	if ( IsDefined( hud ) )
+		hud Destroy();
+	if ( IsDefined( p ) )
+	{
+		single = [];
+		single[0] = p;
+		self thread teleport_pad_player_fx( single );
+		self thread teleport_2d_audio_specialroom_start( single );
+		wait( level.teleport_delay );
+		if ( IsDefined( p ) )
+		{
+			self thread teleport_2d_audio_specialroom_go( single );
+			self teleport_players( single, "theater" );
+		}
+	}
+	level.bo1_yt_booth_active--;
 }
 )BOZGSC";

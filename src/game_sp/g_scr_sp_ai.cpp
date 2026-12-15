@@ -415,6 +415,19 @@ static void G_f_bo1_yt_broadcast()
                                     ang[2], url));
 }
 
+static void G_f_bo1_yt_stop_all()
+{
+    SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, "bo1_yt_stop");
+}
+
+static void G_f_bo1_yt_state()
+{
+    const int playing = Scr_GetInt(0, SCRIPTINSTANCE_SERVER);
+    const int votes = Scr_GetInt(1, SCRIPTINSTANCE_SERVER);
+    const int needed = Scr_GetInt(2, SCRIPTINSTANCE_SERVER);
+    SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("bo1_yt_state %d %d %d", playing, votes, needed));
+}
+
 // bo1_assetexists(type, name): "xmodel", "material" - loaded by this map's zones (not a default); "weapon" - registered.
 // For the appended power-up script (cscr_parser.cpp), which must not precache what the map lacks.
 static bool G_BO1AssetExists(const char *type, const char *name)
@@ -596,6 +609,8 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_firstasset", G_f_bo1_firstasset, 0 }, // the rewritten perk purchase check (cscr_parser.cpp)
     { "bo1_yt_prompt", G_f_bo1_yt_prompt, 0 },
     { "bo1_yt_broadcast", G_f_bo1_yt_broadcast, 0 },
+    { "bo1_yt_stop_all", G_f_bo1_yt_stop_all, 0 },
+    { "bo1_yt_state", G_f_bo1_yt_state, 0 },
     { "bo1_startpoints", G_f_bo1_startpoints, 0 },
     { "getaispeciesarray", G_f_getaispeciesarray, 0 },
     { "getaiarray", G_f_getaiarray, 0 },

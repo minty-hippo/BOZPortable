@@ -19,3 +19,12 @@ void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const
 void TheaterYT_SetPromptOpen(bool open);
 bool TheaterYT_IsPromptOpen();
 const char *TheaterYT_StatusText();
+
+// Probes video duration (seconds) via yt-dlp/FFmpeg; returns default 180 if unavailable.
+int TheaterYT_ProbeDurationSec(const char *url);
+
+// Synced playback / skip-vote state for the D-pad down radial menu.
+void TheaterYT_SetPlaybackState(bool playing, int votes, int needed);
+bool TheaterYT_IsPlaying();
+int TheaterYT_SkipVotes();
+int TheaterYT_SkipNeeded();
