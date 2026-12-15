@@ -5727,6 +5727,12 @@ void RB_UpscaleScene()
 #ifdef _WIN32
     extern volatile bool g_bo1UpscaleTemporal;
 #endif
+    static int s_entryLogged;
+    if ( s_entryLogged < 2 && sw && sw < dw )
+    {
+        ++s_entryLogged;
+        Com_Printf(8, "scene upscale: called, %ux%u -> %ux%u\n", sw, sh, dw, dh);
+    }
     if ( !sw || !sh || (sw >= dw && sh >= dh) )
     {
 #ifdef _WIN32
@@ -5736,7 +5742,14 @@ void RB_UpscaleScene()
     }
     IDirect3DSurface9 *bb = nullptr;
     if ( FAILED(dx.device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb )
+    {
+        if ( s_entryLogged < 4 )
+        {
+            s_entryLogged = 4;
+            Com_Printf(8, "scene upscale: no back buffer\n");
+        }
         return;
+    }
     // the scene: its own surface (R_InitSeparateSceneRenderTarget) or, if that could not be made, the top-left of the
     // back buffer
     extern bool R_SceneIsSeparate();
