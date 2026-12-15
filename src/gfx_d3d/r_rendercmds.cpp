@@ -460,6 +460,13 @@ void __cdecl R_IssueRenderCommands(unsigned int type)
         RB_UpdateDynamicBuffers(frontEndDataOut);
         RB_BeginFrame(frontEndDataOut);
         RB_Draw3D();
+        // the scene at Render Resolution onto the back buffer, as the render-thread path (RB_RenderCommandFrame) does:
+        // without it a scaled scene stays in its own target and the 3D view shows black under the HUD (macOS)
+        if ( frontEndDataOut->viewInfoCount > 0 && dx.device )
+        {
+            extern void RB_UpscaleScene();
+            RB_UpscaleScene();
+        }
         RB_CallExecuteRenderCommands();
         if ( Sys_IsRenderThread() )
             Sys_RenderCompleted();
