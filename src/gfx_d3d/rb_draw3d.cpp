@@ -54,6 +54,28 @@ static int (*GetDxvkWarmStatusFn())(unsigned int *, unsigned int *)
 }
 #endif
 
+// r_asyncShaders (macOS): shaders the game has not compiled yet are built in the background, the draws that need them
+// skipped until then, instead of the game pausing for each one. DXVK: the patched DXVK's parallel-warm mode (its
+// pipeline workers compile, the draw is dropped meanwhile); Metal: BO1Metal_SetAsyncCompile. The precompile run keeps
+// its own control of DXVK's mode.
+static void RB_SyncAsyncShaders()
+{
+#ifdef __APPLE__
+    if ( BO1_Precompiling() )
+        return;
+    static int s_last = -1;
+    const int want = r_asyncShaders && r_asyncShaders->current.enabled ? 1 : 0;
+    if ( want == s_last )
+        return;
+    s_last = want;
+    if ( BO1Metal_Wanted() )
+        BO1Metal_SetAsyncCompile(want);
+    else if ( auto setParallel = GetDxvkSetParallelWarmFn() )
+        setParallel(want);
+    Com_Printf(8, "shaders: %s\n", want ? "compiled in the background (r_asyncShaders 1)" : "compiled when first drawn (r_asyncShaders 0)");
+#endif
+}
+
 float r_cloudArea[4] = { 0.0, 0.0, 1.0e7, 0.0 };
 
 const float (*__cdecl R_GetCloudArea())[4]
@@ -1204,6 +1226,7 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
   bool need_float_z; // [esp+CFh] [ebp-1h]
 
   PROF_SCOPED("RB_StandardDrawCommands");
+  RB_SyncAsyncShaders();
   RB_BO1GpuMark(0); // p1: bo1_frameperf GPU phase (measurement only)
 
   data = backEndData;

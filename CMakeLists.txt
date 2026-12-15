@@ -402,7 +402,7 @@ elseif(UNIX)
         # copy is a fatal 'duplicate LC_RPATH' for newer dyld # function names in crash backtraces
         target_link_libraries(BO1Zombies PUBLIC
             dxvk_d3d9 SDL3::SDL3 ${BO1Z_VPX_TARGET} PkgConfig::FFMPEG Threads::Threads
-            "-framework CoreFoundation" "-framework Foundation" "-framework Metal" "-framework QuartzCore" "-framework IOKit"
+            "-framework CoreFoundation" "-framework Foundation" "-framework Metal" "-framework MetalFX" "-framework QuartzCore" "-framework IOKit"
         )
     else()
         if(NOT BO1Z_64BIT)

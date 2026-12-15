@@ -201,10 +201,17 @@ const std::vector<Setting> &Settings()
         toggle("r_drawWater", "Water", "Graphics", G, "1");
         toggle("r_gfxopt_dynamic_foliage", "Dynamic Foliage", "Graphics", G, "1");
         toggle("cg_brass", "Shell Casings", "Graphics", G, "1");
-#if defined(_WIN32)
-        toggle("r_shaderWarming", "Shader Warming (less stutter)", "Graphics", G, "0",
-               "Compiles shaders while the map loads: a longer load, fewer hitches in play.");
+        toggle("r_shaderWarming", "Shader Warming at Map Load", "Graphics", G, "0",
+               "Compiles every shader of the map when it loads: a longer load, fewer hitches in play. Off: they are "
+               "compiled as they are first needed.");
+#ifdef __APPLE__
+        toggle("r_asyncShaders", "Compile Shaders in Background", "Graphics", G, "1",
+               "Shaders the game has not compiled yet are built while you keep playing (a few things appear a moment "
+               "late) instead of the game pausing for each one. A small bar at the bottom left shows the progress.");
 #endif
+        toggle("_precompile", "Precompile Shaders Ahead of Time", "Graphics", G, "1",
+               "After an update or a renderer change, offer to compile every installed map's shaders before playing. "
+               "Off: never asked (they are compiled in play instead). Build Shaders below still works any time.");
 
         // ---- Display (r_mode and r_monitor values are filled from the system at run time)
         combo("_displaymode", "Display Mode", "Display", G, { "windowed", "borderless", "fullscreen" },
@@ -233,6 +240,10 @@ const std::vector<Setting> &Settings()
                "full size (any display mode). Other renderers, Borderless Window: the whole frame at this share of the "
                "monitor (50% of 4K is 1080p).");
         slider("r_vk_sharpness", "Upscaler Sharpness", "Display", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.5");
+#elif defined(__APPLE__)
+        slider("r_renderScale", "Render Resolution", "Display", G, 0.5f, 1.0f, 0.01f, "pct", "1",
+               "The 3D scene at this share of the resolution, with the HUD and menus sharp at full size. Metal: "
+               "upscaled by Apple's MetalFX. Vulkan: a plain stretch.");
 #endif
         toggle("bo1_crosshair", "Crosshair", "Display", P, "1",
                "Shows the weapon crosshair in game (saved per profile).");
@@ -482,6 +493,8 @@ bool Store::WriteLaunchCfg(std::string *error) const
         const std::string *v = s.scope == Scope::Profile ? GetKV(prof.values, s.key) : GetKV(global, s.key);
         if (v && !v->empty())
             emit(s, *v);
+        else if (s.def && (!strcmp(s.key, "r_shaderWarming") || !strcmp(s.key, "r_asyncShaders")))
+            emit(s, s.def); // the default too: the game's own saved value (a precompile run sets warming) must not stick
     }
     const std::string mode = GetGlobal("_displaymode", "");
     if (mode == "windowed")

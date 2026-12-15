@@ -5716,6 +5716,10 @@ static bool RB_TemporalUpscaleInput(R_DxvkTemporalInput &in)
 }
 #endif
 
+#ifdef __APPLE__
+#include <metal/mtl_d3d9.h>
+#endif
+
 void RB_UpscaleScene()
 {
     const unsigned int sw = vidConfig.sceneWidth, sh = vidConfig.sceneHeight;
@@ -5768,7 +5772,17 @@ void RB_UpscaleScene()
     if ( s_sceneCopySurf )
     {
         if ( SUCCEEDED(dx.device->StretchRect(sceneSurf, srcRect, s_sceneCopySurf, nullptr, D3DTEXF_NONE)) )
+        {
+#ifdef __APPLE__
+            // Metal: Apple's MetalFX upscaler instead of a plain stretch
+            if ( BO1Metal_Wanted() && BO1Metal_UpscaleFX(s_sceneCopySurf, bb, r_vk_sharpness ? r_vk_sharpness->current.value : 0.5f) )
+            {
+                bb->Release();
+                return;
+            }
+#endif
             dx.device->StretchRect(s_sceneCopySurf, nullptr, bb, nullptr, D3DTEXF_LINEAR);
+        }
     }
     bb->Release();
 }

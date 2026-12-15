@@ -1,5 +1,6 @@
 // BOZportable Metal renderer: passes, clears, blits, draws and presenting; and the IDirect3D9 object.
 #include "mtl_device.h"
+#import <MetalFX/MetalFX.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -744,6 +745,91 @@ void Device::BlitScaled(Surface *src, const RECT &sr, Surface *dst, const RECT &
     [e setFragmentSamplerState:linear ? s_linearClamp : s_pointClamp atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [e endEncoding];
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// MetalFX: the 3D scene drawn at Render Resolution, upscaled into the back buffer by Apple's spatial upscaler (the HUD
+// is drawn on top at full size afterwards)
+bool Device::UpscaleFX(Surface *src, Surface *dst, float sharpness)
+{
+    (void)sharpness;
+    if (@available(macOS 13.0, *))
+    {
+        static id<MTLFXSpatialScaler> s_fx;
+        static NSUInteger s_inW, s_inH, s_outW, s_outH;
+        static MTLPixelFormat s_inFmt, s_outFmt;
+        static bool s_unsupported, s_logged;
+        if (s_unsupported || !src || !dst)
+            return false;
+        id<MTLTexture> st = src->Resolved(), dt = dst->Tex();
+        if (!st || !dt || dt.sampleCount > 1 || st.sampleCount > 1)
+            return false;
+        if (![MTLFXSpatialScalerDescriptor supportsDevice:g_device])
+        {
+            s_unsupported = true;
+            Log("MetalFX: not supported on this GPU; plain stretch");
+            return false;
+        }
+        if (!s_fx || s_inW != st.width || s_inH != st.height || s_outW != dt.width || s_outH != dt.height ||
+            s_inFmt != st.pixelFormat || s_outFmt != dt.pixelFormat)
+        {
+            MTLFXSpatialScalerDescriptor *d = [MTLFXSpatialScalerDescriptor new];
+            d.inputWidth = st.width;
+            d.inputHeight = st.height;
+            d.outputWidth = dt.width;
+            d.outputHeight = dt.height;
+            d.colorTextureFormat = st.pixelFormat;
+            d.outputTextureFormat = dt.pixelFormat;
+            d.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+            s_fx = [d newSpatialScalerWithDevice:g_device];
+            s_inW = st.width, s_inH = st.height, s_outW = dt.width, s_outH = dt.height;
+            s_inFmt = st.pixelFormat, s_outFmt = dt.pixelFormat;
+            s_logged = false;
+            if (!s_fx)
+            {
+                s_unsupported = true;
+                Log("MetalFX: could not make the upscaler (%lux%lu -> %lux%lu); plain stretch", (unsigned long)st.width,
+                    (unsigned long)st.height, (unsigned long)dt.width, (unsigned long)dt.height);
+                return false;
+            }
+        }
+        // the textures must allow what MetalFX does with them (the back buffer is a private render target)
+        if ((st.usage & s_fx.colorTextureUsage) != s_fx.colorTextureUsage ||
+            (dt.usage & s_fx.outputTextureUsage) != s_fx.outputTextureUsage || dt.storageMode != MTLStorageModePrivate)
+        {
+            if (!s_logged)
+                Log("MetalFX: the scene / back buffer textures do not allow it (usage %lx/%lx, storage %d); plain stretch",
+                    (unsigned long)st.usage, (unsigned long)dt.usage, (int)dt.storageMode);
+            s_logged = true;
+            return false;
+        }
+        EndPass(false);
+        FlushPendingClears();
+        dst->MarkWritten();
+        s_fx.colorTexture = st;
+        s_fx.outputTexture = dt;
+        s_fx.inputContentWidth = st.width;
+        s_fx.inputContentHeight = st.height;
+        [s_fx encodeToCommandBuffer:CurrentCommands()];
+        if (!s_logged)
+            Log("MetalFX: upscaling the scene %lux%lu -> %lux%lu", (unsigned long)st.width, (unsigned long)st.height,
+                (unsigned long)dt.width, (unsigned long)dt.height);
+        s_logged = true;
+        return true;
+    }
+    return false;
+}
+
+extern "C" bool BO1Metal_UpscaleFX(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float sharpness)
+{
+    if (!src || !dst)
+        return false;
+    IDirect3DDevice9 *dev = nullptr;
+    if (FAILED(dst->GetDevice(&dev)) || !dev)
+        return false;
+    const bool ok = static_cast<Device *>(dev)->UpscaleFX(static_cast<Surface *>(src), static_cast<Surface *>(dst), sharpness);
+    dev->Release();
+    return ok;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

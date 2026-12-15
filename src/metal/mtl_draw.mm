@@ -223,7 +223,7 @@ struct DrawCaches
     }
 
     // statistics
-    uint64_t skippedNoShader = 0, skippedFailed = 0;
+    uint64_t skippedNoShader = 0, skippedFailed = 0, skippedPending = 0;
     uint64_t drawNs = 0, passes = 0;
     uint64_t passDraws = 0;
     uint32_t msaaPassIdx = 0;
@@ -933,12 +933,99 @@ static id<MTLFunction> CompileMtlFunction(const std::vector<DWORD> &code, bool p
 
 static std::atomic<int> s_totalCompiles{ 0 };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// background compiles (r_asyncShaders): a shader variant or pipeline the frame needs but does not have yet is compiled
+// on other threads while the game keeps running; the draws that need it are skipped until it is ready (they pop in a
+// moment later) instead of the whole game stopping for the compiler. The precompile / warm collection keeps its own
+// batched path (dc->warmCollecting).
+namespace
+{
+std::atomic<bool> s_async{ false };
+std::mutex s_asyncMx;
+std::unordered_map<uint64_t, id> s_asyncFnDone, s_asyncPipeDone; // finished: the function / pipeline, or NSNull
+std::unordered_set<uint64_t> s_asyncFnPending, s_asyncPipePending;
+std::atomic<uint32_t> s_asyncStarted{ 0 }, s_asyncFinished{ 0 };
+std::vector<dispatch_queue_t> s_asyncQueues;
+std::atomic<uint32_t> s_asyncNextQueue{ 0 };
+LayoutEntry s_pendingLayout; // what Layout() returns while the vertex function compiles (vf nil)
+
+dispatch_queue_t AsyncQueue()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        // a few serial queues (not one wide one): the Metal compiler service runs every compile, and too many at once
+        // only fight for memory
+        const unsigned hw = std::max(2u, std::thread::hardware_concurrency());
+        const unsigned n = std::min(6u, std::max(2u, hw / 2));
+        for (unsigned i = 0; i < n; ++i)
+            s_asyncQueues.push_back(dispatch_queue_create("bo1.metal.compile", dispatch_queue_attr_make_with_qos_class(
+                                                                                  DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0)));
+    });
+    return s_asyncQueues[s_asyncNextQueue.fetch_add(1) % s_asyncQueues.size()];
+}
+} // namespace
+
+extern "C" void BO1Metal_SetAsyncCompile(int enable)
+{
+    s_async.store(enable != 0, std::memory_order_relaxed);
+}
+
+extern "C" int BO1Metal_GetCompileStatus(unsigned int *done, unsigned int *total)
+{
+    if (done)
+        *done = s_asyncFinished.load(std::memory_order_relaxed);
+    if (total)
+        *total = s_asyncStarted.load(std::memory_order_relaxed);
+    return 1;
+}
+
 static id<MTLFunction> CompileVariant(DrawCaches *dc, Shader &sh, const std::string &key, bool pixel,
-                                      const VertexVariant *vv, const PixelVariant *pv)
+                                      const VertexVariant *vv, const PixelVariant *pv, bool *pending = nullptr)
 {
     auto it = sh.m_variants.find(key);
     if (it != sh.m_variants.end())
         return it->second;
+    if (pending && s_async.load(std::memory_order_relaxed) && !dc->warmCollecting)
+    {
+        const uint64_t ak = Mix(Mix(sh.m_hash, HashStr(key)), pixel ? 1 : 2);
+        {
+            std::lock_guard<std::mutex> lk(s_asyncMx);
+            auto d = s_asyncFnDone.find(ak);
+            if (d != s_asyncFnDone.end())
+            {
+                id<MTLFunction> fn = d->second == [NSNull null] ? nil : (id<MTLFunction>)d->second;
+                s_asyncFnDone.erase(d);
+                if (!fn)
+                    Log("%s shader %016llx failed to compile (background)", pixel ? "pixel" : "vertex",
+                        (unsigned long long)sh.m_hash);
+                sh.m_variants[key] = fn;
+                return fn;
+            }
+            *pending = true;
+            if (!s_asyncFnPending.insert(ak).second)
+                return nil; // compiling
+        }
+        ++s_asyncStarted;
+        const std::vector<DWORD> code = sh.m_code;
+        const VertexVariant vvc = vv ? *vv : VertexVariant();
+        const PixelVariant pvc = pv ? *pv : PixelVariant();
+        const uint64_t hash = sh.m_hash;
+        dispatch_async(AsyncQueue(), ^{
+            @autoreleasepool
+            {
+                std::string msl, err;
+                id<MTLFunction> fn = CompileMtlFunction(code, pixel, pixel ? nullptr : &vvc, pixel ? &pvc : nullptr, &msl, &err);
+                if (!fn)
+                    Log("background compile of %s shader %016llx failed: %s", pixel ? "pixel" : "vertex",
+                        (unsigned long long)hash, err.c_str());
+                std::lock_guard<std::mutex> lk(s_asyncMx);
+                s_asyncFnDone[ak] = fn ? (id)fn : (id)[NSNull null];
+                s_asyncFnPending.erase(ak);
+                ++s_asyncFinished;
+            }
+        });
+        return nil;
+    }
     const uint64_t t0 = SDL_GetTicks();
     std::string msl, errStr;
     id<MTLFunction> fn = CompileMtlFunction(sh.m_code, pixel, vv, pv, &msl, &errStr);
@@ -1105,7 +1192,10 @@ LayoutEntry *Device::Layout(Shader &vs, const ShaderInfo &vi, bool up, UINT upSt
         std::string vsKey;
         BuildLayoutDescriptor(elems, vi, strides, inst, up, upStride, le, vsKey);
         le.stableVsHash = Mix(vs.m_hash, HashStr(vsKey));
-        le.vf = CompileVariant(dc, vs, vsKey, false, &le.vv, nullptr);
+        bool pending = false;
+        le.vf = CompileVariant(dc, vs, vsKey, false, &le.vv, nullptr, &pending);
+        if (pending)
+            return &s_pendingLayout; // not cached: asked again until the function is ready
         return &(dc->layouts[key] = le);
     }
 }
@@ -1515,6 +1605,14 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         }
         le = dc->cachedLayout;
     }
+    if (le == &s_pendingLayout)
+    {
+        // the vertex function is compiling in the background: skip this draw, ask again next time
+        dc->cachedLayout = nullptr;
+        m_dirtyLayout = true;
+        ++dc->skippedPending;
+        return D3D_OK;
+    }
     if (!le->vf)
     {
         ++dc->skippedFailed;
@@ -1600,7 +1698,16 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                     psKey += std::to_string(sm.usage) + "_" + std::to_string(sm.index) + ",";
                 psKey += "|" + std::to_string(depthMask) + "|" + std::to_string(compareMask) + (alphaTest ? "|at" : "");
                 pfStable = Mix(ps.m_hash, HashStr(psKey));
-                dc->cachedPf = CompileVariant(dc, ps, psKey, true, nullptr, &pv);
+                bool pending = false;
+                dc->cachedPf = CompileVariant(dc, ps, psKey, true, nullptr, &pv, &pending);
+                if (pending)
+                {
+                    // compiling in the background: skip this draw, ask again next time
+                    dc->cachedPf = nil;
+                    m_dirtyPf = true;
+                    ++dc->skippedPending;
+                    return D3D_OK;
+                }
             }
             dc->pixelFns[pfKey] = dc->cachedPf;
             dc->pixelFnStable[pfKey] = pfStable;
@@ -1680,6 +1787,44 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                     BuildPipelineDesc(dc, le->vf, pf, le->vd, dc->passColor, dc->passDepth, dc->passStencil,
                                       dc->passSamples, topo, blend, atoc, srcB, dstB, srcA, dstA, opC, opA, wm);
                 NSError *err = nil;
+                if (s_async.load(std::memory_order_relaxed) && !dc->warmCollecting)
+                {
+                    // the pipeline is built by Metal's own threads; this draw (and the others that need it) is skipped
+                    // until it is there
+                    bool ready = false;
+                    {
+                        std::lock_guard<std::mutex> lk(s_asyncMx);
+                        auto d = s_asyncPipeDone.find(pk);
+                        if (d != s_asyncPipeDone.end())
+                        {
+                            pipe = d->second == [NSNull null] ? nil : (id<MTLRenderPipelineState>)d->second;
+                            s_asyncPipeDone.erase(d);
+                            ready = true;
+                        }
+                        else if (s_asyncPipePending.insert(pk).second)
+                        {
+                            ++s_asyncStarted;
+                            const uint64_t key = pk;
+                            [g_device newRenderPipelineStateWithDescriptor:pd
+                                                         completionHandler:^(id<MTLRenderPipelineState> p, NSError *e) {
+                                                             if (!p)
+                                                                 Log("background pipeline failed: %s",
+                                                                     e ? [[e localizedDescription] UTF8String] : "?");
+                                                             std::lock_guard<std::mutex> lk2(s_asyncMx);
+                                                             s_asyncPipeDone[key] = p ? (id)p : (id)[NSNull null];
+                                                             s_asyncPipePending.erase(key);
+                                                             ++s_asyncFinished;
+                                                         }];
+                        }
+                    }
+                    if (!ready)
+                    {
+                        ++dc->skippedPending;
+                        return D3D_OK; // m_dirtyPipe stays set: looked up again on the next draw
+                    }
+                    dc->pipelines[pk] = pipe;
+                }
+                else
                 pipe = [g_device newRenderPipelineStateWithDescriptor:pd error:&err];
                 if (!pipe)
                 {

@@ -1388,22 +1388,86 @@ bool __cdecl CG_Flash(int timeMs)
 // zombies: SP CL_DrawScreen's shader warming notice (SP 0x004075F9..0x004076AD): while the render thread still has
 // the warm pass pending (rgp.needMaterialPreload, r_shaderWarming), PATCH_SHADER_WARMING in red at the bottom left.
 // SP also calls UI_TextWidth and drops the result. r_shaderWarming is NULL in MP (MP leaves the flag set).
+// BOZportable: also shaders compiling in the background (r_asyncShaders on macOS: DXVK's pipeline workers or the
+// Metal renderer's compile queue), with a small progress bar: "Compiling shaders  42%" at the bottom left.
+#ifdef __APPLE__
+#include <dlfcn.h>
+#include <metal/mtl_d3d9.h>
+#endif
+extern int g_bo1WarmNext, g_bo1WarmTotal; // rb_draw3d.cpp: the warm pass's position
+extern bool BO1_Precompiling();
+
+static bool CG_BackgroundShaderStatus(unsigned int *done, unsigned int *total)
+{
+#ifdef __APPLE__
+    if ( BO1Metal_Wanted() )
+        return BO1Metal_GetCompileStatus(done, total) != 0;
+    static auto dxvkStatus =
+        reinterpret_cast<int (*)(unsigned int *, unsigned int *)>(dlsym(RTLD_DEFAULT, "BO1Dxvk_GetWarmStatus"));
+    return dxvkStatus && dxvkStatus(done, total) != 0;
+#else
+    (void)done;
+    (void)total;
+    return false;
+#endif
+}
+
 void __cdecl CG_DrawShaderWarming()
 {
-    char *text; // edi
-    Font_s *font; // esi
-    float h;
-
-    if ( !r_shaderWarming || !rgp.needMaterialPreload )
+    if ( BO1_Precompiling() )
         return;
-    text = UI_SafeTranslateString("PATCH_SHADER_WARMING");
-    font = UI_GetFontHandle(&scrPlaceFullUnsafe, 0, 0.5f);
-    if ( font )
+    const bool warming = r_shaderWarming && rgp.needMaterialPreload;
+    // the background compiles: counts only grow, so the bar runs from where the current burst of work began
+    static unsigned int s_base;
+    static int s_busySince;
+    float fraction = 0.0f;
+    bool show = false;
+    if ( warming )
     {
-        UI_TextWidth(text, 0, font, 0.25f);
-        h = (float)UI_TextHeight(font, 0.25f);
-        UI_DrawText(&scrPlaceFullUnsafe, text, 0x7FFFFFFF, font, 50.0f, 1.0f - (h + 19.0f), 1, 3, 0.25f, colorRed, 0);
+        show = true;
+        fraction = g_bo1WarmTotal > 0 ? (float)g_bo1WarmNext / (float)g_bo1WarmTotal : 0.0f;
     }
+    unsigned int done = 0, total = 0;
+    if ( CG_BackgroundShaderStatus(&done, &total) )
+    {
+        const int now = (int)Sys_Milliseconds();
+        if ( done >= total )
+        {
+            s_base = total;
+            s_busySince = 0;
+        }
+        else
+        {
+            if ( !s_busySince )
+                s_busySince = now;
+            // a short burst (a few new effects) is not worth a notice; a longer one (a map's shaders) is
+            if ( now - s_busySince > 400 && total > s_base )
+            {
+                const float bg = (float)(done - (done < s_base ? done : s_base)) / (float)(total - s_base);
+                fraction = show ? 0.5f * fraction + 0.5f * bg : bg;
+                show = true;
+            }
+        }
+    }
+    if ( !show )
+        return;
+    if ( fraction < 0.0f )
+        fraction = 0.0f;
+    if ( fraction > 1.0f )
+        fraction = 1.0f;
+    Font_s *font = UI_GetFontHandle(&scrPlaceFullUnsafe, 0, 0.5f);
+    if ( !font )
+        return;
+    const char *text = va("Compiling shaders  %d%%", (int)(fraction * 100.0f + 0.5f));
+    const float h = (float)UI_TextHeight(font, 0.25f);
+    const float x = 50.0f, barW = 120.0f, barH = 3.0f, barY = -16.0f;
+    static const float back[4] = { 0.0f, 0.0f, 0.0f, 0.55f };
+    static const float fill[4] = { 1.0f, 0.82f, 0.25f, 0.95f }; // the launcher's yellow
+    static const float textColor[4] = { 1.0f, 1.0f, 1.0f, 0.9f };
+    UI_DrawText(&scrPlaceFullUnsafe, text, 0x7FFFFFFF, font, x, barY - 4.0f, 1, 3, 0.25f, textColor, 0);
+    (void)h;
+    UI_FillRect(&scrPlaceFullUnsafe, x, barY, barW, barH, 1, 3, back);
+    UI_FillRect(&scrPlaceFullUnsafe, x, barY, barW * fraction, barH, 1, 3, fill);
 }
 
 void __cdecl CG_DrawVersion()

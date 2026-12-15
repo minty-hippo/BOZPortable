@@ -155,6 +155,8 @@ class Device final : public IDirect3DDevice9
         }
     }
     bool HasOpenCmd(id<MTLCommandBuffer> cb) const { return m_cmd == cb; }
+    // MetalFX spatial upscale of src into all of dst (Render Resolution below 100%); false: not possible here
+    bool UpscaleFX(Surface *src, Surface *dst, float sharpness);
 
   private:
     friend class SwapChain;

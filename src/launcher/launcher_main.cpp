@@ -3247,11 +3247,11 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         Log("game files missing: showing GAME FILES");
     }
     // the first run (and the first after an update or a renderer change) compiles the maps' shaders
-    if (g_haveCoreFiles && !g_selfTest && PrecompileNeeded())
+    if (g_haveCoreFiles && !g_selfTest && g_store.GetGlobal("_precompile", "1") == "1" && PrecompileNeeded())
     {
         // asked, not required: No is remembered until the next update (Settings > Graphics can build them any time)
         OpenConfirm("New build: compile the maps' shaders now? Each installed map is loaded once (a few minutes) so "
-                    "the first match doesn't stutter. You can also do it later in Settings > Graphics.",
+                    "the first match doesn't stutter. You can also do it later in Settings > Graphics, or turn this question off there.",
                     [] { PrecompileBegin(-1); });
         g_confirm.onNo = [] { PrecompileFinish(true); };
     }

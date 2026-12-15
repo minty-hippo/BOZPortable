@@ -17,6 +17,7 @@ const dvar_s *r_sceneScale;
 const dvar_s *r_vk_upscale;
 const dvar_s *r_vk_sharpness;
 const dvar_s *r_vk_lowLatency;
+const dvar_s *r_asyncShaders;
 const dvar_s *r_vk_xessTemporal;
 const dvar_s *r_vk_xessJitterFlip;
 const dvar_s *r_vk_xessDebug;
@@ -1054,6 +1055,9 @@ void __cdecl R_RegisterDvars()
     r_vk_xessDebug = _Dvar_RegisterBool("r_vk_xessDebug", 0, 0, "XeSS on Vulkan (DXVK): print the motion vectors' and depth's spread now and then");
     r_vk_xessExperiment = _Dvar_RegisterInt("r_vk_xessExperiment", 0, 0, 255, 0,
                                             "XeSS temporal testing: 1 no jitter, 2 reset every frame, 4 no motion vectors, 8 wait for the GPU first, 16 no depth copy, 32 no depth view");
+    r_asyncShaders = _Dvar_RegisterBool("r_asyncShaders", 1, 1u,
+                                        "macOS: compile shaders the game has not seen yet in the background (what needs them "
+                                        "appears a moment later) instead of pausing the game");
     r_vk_lowLatency = _Dvar_RegisterBool("r_vk_lowLatency", 1, 1u,
                                          "Vulkan: show the frame just drawn (off: the previous one, a few fps faster) and "
                                          "keep one frame in flight; with vsync, present in mailbox mode when available");
