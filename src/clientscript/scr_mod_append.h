@@ -185,11 +185,19 @@ bo1_yt_init()
 	level.bo1_yt_queue = [];
 	level.bo1_yt_playing = false;
 	level.bo1_yt_votes = [];
-	while ( !IsDefined( level.bo1_yt_booth_pos ) )
-		wait 0.25;
-	pos = level.bo1_yt_booth_pos;
+	proj = GetEnt( "trigger_change_projector_reels", "targetname" );
+	if ( IsDefined( proj ) )
+	{
+		pos = proj.origin;
+	}
+	else
+	{
+		while ( !IsDefined( level.bo1_yt_booth_pos ) )
+			wait 0.25;
+		pos = level.bo1_yt_booth_pos;
+	}
 	println( "bo1_yt_init: spawning projection booth trigger_radius_use at " + pos );
-	trig = Spawn( "trigger_radius_use", pos, 0, 72, 96 );
+	trig = Spawn( "trigger_radius_use", pos, 0, 80, 96 );
 	trig SetCursorHint( "HINT_NOICON" );
 	trig SetHintString( "Hold ^3[{+activate}]^7 to Play/Queue YouTube Video [Cost: 5000]" );
 	for (;;)
