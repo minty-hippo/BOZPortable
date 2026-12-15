@@ -1173,6 +1173,46 @@ void AddLocalPlayerArgs(std::vector<std::string> &args, int players)
     }
 }
 
+// the host's perk limit (match option, saved): how many perks a player can hold. "4" is retail; "0" no limit.
+const char *const kPerkLimits[] = { "4", "5", "6", "8", "0" };
+std::string PerkLimit()
+{
+    const std::string v = g_store.GetGlobal("_perklimit", "4");
+    for (const char *k : kPerkLimits)
+        if (v == k)
+            return v;
+    return "4";
+}
+std::string PerkLimitLabel(const std::string &v)
+{
+    return v == "0" ? "No Limit" : v == "4" ? "4 (Original)" : v;
+}
+bool Row(int index, const char *label, const char *value, bool enabled, const char *help);
+// a "Perk Limit" row (left / right or click cycles it); editable: false shows it only
+void PerkLimitRow(int &r, bool editable)
+{
+    const std::string cur = PerkLimit();
+    const bool sel = g_inContent && g_rowSel == r;
+    int idx = 0;
+    for (int i = 0; i < 5; ++i)
+        if (cur == kPerkLimits[i])
+            idx = i;
+    int next = idx;
+    if ((Row(r, "Perk Limit", PerkLimitLabel(cur).c_str(), editable, "How many perks each player can hold. The original "
+                                                                       "game allows 4.") ||
+         (sel && g_act.right)) &&
+        editable)
+        next = (idx + 1) % 5;
+    else if (sel && g_act.left && editable)
+        next = (idx + 4) % 5;
+    if (next != idx)
+    {
+        g_store.SetGlobal("_perklimit", kPerkLimits[next]);
+        g_store.Save();
+    }
+    ++r;
+}
+
 void StartMatch()
 {
     const MapInfo &m = g_maps[g_mapIdx];
@@ -1186,7 +1226,7 @@ void StartMatch()
     const int maxClients = std::clamp(players + bots, 1, 4);
     std::vector<std::string> args = { "+set", "zombiemode", "1", "+set", "onlinegame", "0", "+set", "systemlink", "0",
                                       "+set", "sv_maxclients", std::to_string(maxClients), "+set", "bo1_coop_bots",
-                                      std::to_string(bots) };
+                                      std::to_string(bots), "+set", "bo1_perklimit", PerkLimit() };
     AddLocalPlayerArgs(args, players);
     args.insert(args.end(), { "+map", m.ff });
     if (StartGame(args))
@@ -1210,6 +1250,7 @@ void StartLobbyGame(const net::StartOrder &o)
     {
         // the level waits for every player in the lobby (the guests' splitscreen players included), not only ours;
         // keep sv_maxclients at 4 so mid-game splitscreen/LAN drop-ins are never blocked
+        args.insert(args.end(), { "+set", "bo1_perklimit", PerkLimit() });
         args.insert(args.end(), { "+set", "net_port", std::to_string(o.gamePort), "+set", "sv_maxclients", "4",
                                   "+set", "bo1_coop_bots", std::to_string(o.bots), "+set", "bo1_lobbyplayers",
                                   std::to_string(std::clamp(o.totalPlayers, 1, 4)), "+map", o.map });
@@ -1593,6 +1634,7 @@ void DrawPlay()
             g_bots = g_bots <= 0 ? maxBots : g_bots - 1;
         ++r;
     }
+    PerkLimitRow(r, true);
     if (BigRow(r++, "START MATCH", g_maps[g_mapIdx].installed ? "" : "map not installed", true))
         StartMatch();
     ImGui::EndChild();
@@ -1860,6 +1902,8 @@ void DrawLobby()
             net::SetBots(v.bots <= 0 ? maxBots : v.bots - 1);
         ++r;
     }
+    if (host)
+        PerkLimitRow(r, lobbyPhase); // the host runs the match: its own setting applies
     if (host)
     {
         const std::string note = notReady ? std::to_string(notReady) + " not ready" : "";

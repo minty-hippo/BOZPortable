@@ -369,6 +369,15 @@ static unsigned int GScr_ModFieldId(unsigned int object, unsigned int key)
 
 // mod: maps\_zombiemode_utility::get_enemy_count (common_zombie_patch utility.gsc:51): GetAiSpeciesArray("axis", "all"),
 // skip is_true(ignore_enemy_count), count isDefined(animname). The script's array_add copies the array per append (O(n^2)).
+// bo1_perklimit(): the perk machines' limit (the purchase check in maps/_zombiemode_perks.gsc is rewritten to call it,
+// cscr_parser.cpp). Dvar bo1_perklimit: retail 4, 0 = no limit.
+static void G_f_bo1_perklimit()
+{
+    const dvar_s *d = Dvar_FindVar("bo1_perklimit");
+    const int limit = d ? Dvar_GetInt("bo1_perklimit") : 4;
+    Scr_AddInt(limit > 0 ? limit : 1000000, SCRIPTINSTANCE_SERVER);
+}
+
 static void G_f_mod_getenemycount()
 {
     int count = 0;
@@ -495,6 +504,7 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_mapkit_light", G_Mapkit_f_light, 0 }, // mapkit-fix-3 mood lighting
     { "bo1_mapkit_lightuses", G_Mapkit_f_lightuses, 0 },
     { "bo1_mod_getenemycount", G_f_mod_getenemycount, 0 }, // mod (L43): only called by bo1_mod_scriptperf rewrites
+    { "bo1_perklimit", G_f_bo1_perklimit, 0 }, // the rewritten perk purchase check (cscr_parser.cpp)
     { "getaispeciesarray", G_f_getaispeciesarray, 0 },
     { "getaiarray", G_f_getaiarray, 0 },
     { "createthreatbiasgroup", G_f_createthreatbiasgroup, 0 },

@@ -228,6 +228,9 @@ void __cdecl SV_AddOperatorCommands()
         // read as 0 and a Mac host started round 1 without waiting for its players (they joined with 0 points).
         _Dvar_RegisterInt("bo1_lobbyplayers", 0, 0, 4, 0, "Host: hold the level start until this many players have joined (0 = don't wait)");
         _Dvar_RegisterInt("bo1_lobbytimeout", 120, 5, 600, 0, "Host: give up waiting for bo1_lobbyplayers after this many seconds");
+        // host option: how many perks a player can hold (retail 4; 0 = no limit). Read by the perk machines' purchase
+        // check (bo1_perklimit(), the rewritten check in maps/_zombiemode_perks.gsc, cscr_parser.cpp)
+        _Dvar_RegisterInt("bo1_perklimit", 4, 0, 32, 0, "Host: perks a player can hold (retail 4; 0 = no limit)");
         Cmd_AddServerCommandInternal("heartbeat", SV_Heartbeat_f, &SV_Heartbeat_f_VAR_SERVER);
         Cmd_AddCommandInternal("onlykick", Cbuf_AddServerText_f, &SV_Drop_f_VAR);
         Cmd_AddServerCommandInternal("onlykick", SV_Drop_f, &SV_Drop_f_VAR_SERVER);

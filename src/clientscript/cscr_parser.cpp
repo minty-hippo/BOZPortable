@@ -1105,6 +1105,7 @@ struct ScrModSourcePatch
     const char *name;
     const char *original;
     const char *replacement;
+    bool always = false; // applied without bo1_mod_scriptperf (keeps retail behaviour at its default)
 };
 static const ScrModSourcePatch s_scrModSourcePatches[] =
 {
@@ -1124,6 +1125,11 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
     { "animscripts/zombie_run.gsc", "getRunAnimUpdateFrequency",
       "getRunAnimUpdateFrequency(){return GetDvarFloat(#\"ai_runAnimUpdateFrequency\");}",
       "getRunAnimUpdateFrequency(){return self bo1_mod_runanimfreq();}" },
+    // the host's perk limit (dvar bo1_perklimit; 4 = retail): the machines' "too many perks" check, with the comment
+    // line under it (room for the longer call)
+    { "maps/_zombiemode_perks.gsc", "perk limit",
+      "if ( player.num_perks >= 4 ) { //player iprintln( \"Too many perks already to buy Perk: \" + perk );",
+      "if(player.num_perks>=bo1_perklimit()){", true },
 };
 
 static bool Scr_ModIsSpace(char c)
@@ -1160,8 +1166,7 @@ static void Scr_ModPatchSource(scriptInstance_t inst, const char *extFilename, c
         return;
     if (!scriptPerf)
         scriptPerf = Dvar_FindVar("bo1_mod_scriptperf");
-    if (!scriptPerf || !scriptPerf->current.integer)
-        return;
+    const bool perfOn = scriptPerf && scriptPerf->current.integer;
     char file[64];
     I_strncpyz(file, extFilename, sizeof(file));
     for (char *c = file; *c; ++c)
@@ -1169,7 +1174,7 @@ static void Scr_ModPatchSource(scriptInstance_t inst, const char *extFilename, c
             *c = '/';
     for (const ScrModSourcePatch &patch : s_scrModSourcePatches)
     {
-        if (I_stricmp(file, patch.file))
+        if (I_stricmp(file, patch.file) || (!patch.always && !perfOn))
             continue;
         int start = 0, end = -1;
         for (; start < len; ++start)
