@@ -1,4 +1,6 @@
 #include <portable/local_clients.h>
+#include <portable/bo1_diag.h>
+#include <cmath>
 #include "cg_ents_mp.h"
 #include <game_sp/g_sp_levelstart.h>
 #include <qcommon/cm_mapkit.h>
@@ -2098,6 +2100,26 @@ void __cdecl CG_PrimaryLight(int localClientNum, centity_s *cent)
     light->specularColor[2] = light->color[2];
     light->specularColor[3] = 1.0f;
     light->diffuseColor[3] = 1.0f;
+    {
+        // BOZportable diagnostic (+set bo1_lighttrace 1): scripted primary lights whose color changes (flicker)
+        static bool s_checked = false, s_on = false;
+        static int s_lines = 0;
+        static float s_lastColor[256][3];
+        if (!s_checked) { s_checked = true; s_on = BO1_DvarOn("bo1_lighttrace"); }
+        const unsigned int li = cent->nextState.index.brushmodel;
+        if (s_on && s_lines < 60 && li < 256
+            && fabsf(light->color[0] - s_lastColor[li][0]) + fabsf(light->color[1] - s_lastColor[li][1])
+                   + fabsf(light->color[2] - s_lastColor[li][2]) > 0.15f)
+        {
+            ++s_lines;
+            Com_Printf(14, "lighttrace scripted primary light %u (ent %d) color %.2f %.2f %.2f at %.0f %.0f %.0f r %.0f t=%d\n", li,
+                       cent->nextState.number, light->color[0], light->color[1], light->color[2], refLight->origin[0],
+                       refLight->origin[1], refLight->origin[2], refLight->radius, cgameGlob->time);
+            s_lastColor[li][0] = light->color[0];
+            s_lastColor[li][1] = light->color[1];
+            s_lastColor[li][2] = light->color[2];
+        }
+    }
     if ( refLight->rotationLimit < 1.0 )
     {
         BG_EvaluateTrajectory(&cent->nextState.lerp.apos, cgameGlob->time, lightAngles);

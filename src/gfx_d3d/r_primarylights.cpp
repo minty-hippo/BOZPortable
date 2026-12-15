@@ -82,6 +82,59 @@ static void R_TraceShadowedLights(const GfxViewInfo *viewInfo, const GfxShadowed
         frontEndDataOut->spotShadowCount, n ? buf : " none");
 }
 
+// BOZportable diagnostic: +set bo1_lighttrace 1 logs, every 3 s (20 times), the static models nearest the view with the
+// primary light each is lit by, so a model tied to the wrong (e.g. a scripted, flickering) light shows up.
+#include <xanim/xmodel_utils.h>
+static void R_TraceNearbyStaticModels(const GfxViewInfo *viewInfo)
+{
+    static bool s_checked = false, s_on = false;
+    static int s_lines = 0, s_last = -100000;
+    if (!s_checked) { s_checked = true; s_on = BO1_DvarOn("bo1_lighttrace"); }
+    if (!s_on || s_lines >= 20 || !rgp.world || viewInfo->sceneDef.time - s_last < 3000)
+        return;
+    s_last = viewInfo->sceneDef.time;
+    ++s_lines;
+    const float *vo = viewInfo->cullViewInfo.viewParms.origin;
+    struct Near { float d; unsigned int i; } best[16];
+    int count = 0;
+    const GfxWorldDpvsStatic &dpvs = rgp.world->dpvs;
+    for (unsigned int i = 0; i < dpvs.smodelCount; ++i)
+    {
+        const GfxStaticModelDrawInst &si = dpvs.smodelDrawInsts[i];
+        const float dx = si.placement.origin[0] - vo[0], dy = si.placement.origin[1] - vo[1], dz = si.placement.origin[2] - vo[2];
+        const float d = dx * dx + dy * dy + dz * dz;
+        if (d > 900.0f * 900.0f)
+            continue;
+        int at;
+        if (count < 16)
+            at = count++;
+        else if (d < best[15].d)
+            at = 15;
+        else
+            continue;
+        best[at] = { d, i };
+        while (at > 0 && best[at].d < best[at - 1].d) { Near t = best[at]; best[at] = best[at - 1]; best[at - 1] = t; --at; }
+    }
+    Com_Printf(8, "lighttrace t=%d view %.0f %.0f %.0f: %d static models within 900 (sun light %u, %u primary lights)\n",
+               viewInfo->sceneDef.time, vo[0], vo[1], vo[2], count, rgp.world->sunPrimaryLightIndex, rgp.world->primaryLightCount);
+    for (int n = 0; n < count; ++n)
+    {
+        const GfxStaticModelDrawInst &si = dpvs.smodelDrawInsts[best[n].i];
+        const unsigned int pl = si.primaryLightIndex;
+        const XModel *model = si.model;
+        if (pl < Com_GetPrimaryLightCount())
+        {
+            const ComPrimaryLight *L = Com_GetPrimaryLight(pl);
+            Com_Printf(8, "lighttrace   smodel %u %s at %.0f %.0f %.0f: primary light %u (type %u at %.0f %.0f %.0f r %.0f)\n",
+                       best[n].i, model ? XModelGetName(model) : "?", si.placement.origin[0], si.placement.origin[1],
+                       si.placement.origin[2], pl, (unsigned)L->type, L->origin[0], L->origin[1], L->origin[2], L->radius);
+        }
+        else
+            Com_Printf(8, "lighttrace   smodel %u %s: primary light %u (out of range)\n", best[n].i,
+                       model ? XModelGetName(model) : "?", pl);
+    }
+}
+
 void __cdecl R_ChooseShadowedLights(GfxViewInfo *viewInfo)
 {
     bool v1; // zf
@@ -204,6 +257,7 @@ void __cdecl R_ChooseShadowedLights(GfxViewInfo *viewInfo)
             shadowHistory->entryCount,
             shadowHistory->entries[entryIndex].fade);
     R_TraceShadowedLights(viewInfo, shadowHistory);
+    R_TraceNearbyStaticModels(viewInfo);
 }
 
 unsigned int __cdecl R_AddPotentiallyShadowedLight(
