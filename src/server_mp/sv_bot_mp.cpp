@@ -1019,7 +1019,15 @@ static const BotWallGun *Bot_WallGunForTrigger(int ent, const char *hint)
             for ( int i = 0; i < nameLen; ++i )
                 name[i] = (char)tolower((unsigned char)body[i]);
             strcpy(name + nameLen, "_zm");
-            const int idx = BG_FindWeaponIndexForName(name);
+            // (BG_FindWeaponIndexForName's hash table found none of them): the weapon list itself
+            int idx = 0;
+            const unsigned int nWeap = BG_GetNumWeapons();
+            for ( unsigned int w = 1; w < nWeap && !idx; ++w )
+            {
+                const WeaponVariantDef *vd = BG_GetWeaponVariantDef(w);
+                if ( vd && vd->szInternalName && !I_stricmp((const char *)vd->szInternalName, name) )
+                    idx = (int)w;
+            }
             if ( idx <= 0 )
                 continue;
             g.weapIdx = idx;
