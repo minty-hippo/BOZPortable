@@ -20,6 +20,7 @@ struct ClientWait
     int expected = 0;
     int heardMs = 0;  // when the last update arrived
     int activeMs = 0; // when this client went in game (the bar moves on while it waits for the host's first word)
+    float peakProgress = 0.0f;
 };
 ClientWait s_client;
 
@@ -143,34 +144,49 @@ float BO1_MatchLoad_Progress(int localClientNum, float zoneFraction)
         zoneFraction = 0.0f;
     if ( zoneFraction > 1.0f )
         zoneFraction = 1.0f;
+    const connstate_t cs = CL_GetLocalClientConnectionState(localClientNum);
+    float p = 0.0f;
     // steps: connecting 0 - 5%, the level's zones 5 - 75%, getting the game state and snapshots 75 - 82%, waiting for
     // the players 82 - 100%
-    switch ( CL_GetLocalClientConnectionState(localClientNum) )
+    switch ( cs )
     {
     case CA_DISCONNECTED: // a +map host: the server loads the level before its own client connects
-        return 0.05f + 0.70f * zoneFraction;
+        p = 0.05f + 0.70f * zoneFraction;
+        break;
     case CA_CONNECTING:
     case CA_CHALLENGING:
-        return 0.02f;
+        p = 0.02f;
+        break;
     case CA_CONNECTED:
     case CA_SENDINGSTATS:
-        return 0.05f;
+        p = 0.05f;
+        break;
     case CA_LOADING:
-        return 0.05f + 0.70f * zoneFraction;
+        p = 0.05f + 0.70f * zoneFraction;
+        break;
     case CA_PRIMED:
-        return 0.78f;
+        p = 0.80f;
+        break;
     case CA_ACTIVE:
         if ( s_client.waiting && s_client.expected > 0 )
         {
             int ready = s_client.ready < s_client.expected ? s_client.ready : s_client.expected;
             if ( ready < 0 )
                 ready = 0;
-            return 0.82f + 0.18f * static_cast<float>(ready) / static_cast<float>(s_client.expected);
+            p = 0.82f + 0.18f * static_cast<float>(ready) / static_cast<float>(s_client.expected);
         }
-        return 0.82f;
+        else
+        {
+            p = 1.0f;
+        }
+        break;
     default:
-        return zoneFraction;
+        p = zoneFraction;
+        break;
     }
+    if ( p > s_client.peakProgress )
+        s_client.peakProgress = p;
+    return s_client.peakProgress;
 }
 
 const char *BO1_MatchLoad_Status(int localClientNum)

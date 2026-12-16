@@ -51,6 +51,13 @@ unsigned int __cdecl R_AvailableTextureMemory()
         {
             return texMemInMegs;
         }
+        else if ( vidMemInMegs < 512 && texMemInMegs >= 512 )
+        {
+            const unsigned int igpuCap = texMemInMegs > 2048 ? 2048u : texMemInMegs;
+            Com_Printf(8, "Ignoring low reported video memory (%i MB) for integrated/shared GPU; using %i MB.\n",
+                       vidMemInMegs, igpuCap);
+            return igpuCap;
+        }
         else
         {
             Com_Printf(8, "Using video memory size to cap used texture memory at %i MB.\n", vidMemInMegs - 16);
