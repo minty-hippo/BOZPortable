@@ -617,7 +617,7 @@ void SplitscreenJoinCheck()
 void Rescan()
 {
     const Uint64 now = SDL_GetTicks();
-    if (now - s_lastScanMs >= 500 || !s_lastScanMs)
+    if (now - s_lastScanMs >= 3000 || !s_lastScanMs)
     {
         s_lastScanMs = now;
         SDL_UpdateGamepads(); // pumps hotplug: without it a pad plugged in after launch was never seen
