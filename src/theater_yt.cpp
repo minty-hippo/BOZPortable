@@ -50,7 +50,8 @@ std::atomic<bool> g_promptOpen{ false };
 std::atomic<bool> g_netPlaying{ false };
 std::atomic<int> g_skipVotes{ 0 };
 std::atomic<int> g_skipNeeded{ 0 };
-std::atomic<bool> g_videoStartedSignaled{ false };
+std::atomic<bool> g_videoReadySignaled{ false };
+std::atomic<bool> g_goSignal{ false };
 std::atomic<bool> g_inBooth{ false };
 std::atomic<bool> g_userMuted{ false };
 std::atomic<float> g_userVolume{ 1.0f };
@@ -370,6 +371,23 @@ void DecodeWorker(std::string url)
     const AVRational vTb = fmt->streams[vIdx]->time_base;
     const AVRational aTb = (aIdx >= 0) ? fmt->streams[aIdx]->time_base : AVRational{ 1, 1000000 };
 
+    SetStatusText("Waiting for other players...");
+    g_videoReadySignaled = true;
+    while (!g_stop && !g_goSignal.load())
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (g_stop)
+    {
+        av_frame_free(&frm);
+        av_packet_free(&pkt);
+        if (sws) sws_freeContext(sws);
+        if (swr) swr_free(&swr);
+        if (aCtx) avcodec_free_context(&aCtx);
+        avcodec_free_context(&vCtx);
+        avformat_close_input(&fmt);
+        CloseAudio();
+        return;
+    }
+
     auto getClockUs = [&]() -> int64_t {
         if (aIdx >= 0 && lastAudioPtsUs >= 0)
         {
@@ -418,8 +436,6 @@ void DecodeWorker(std::string url)
                         g_frameH = targetH;
                         g_frameBgra = tmpBgra;
                         ++g_frameSeq;
-                        if (g_frameSeq == 1)
-                            g_videoStartedSignaled = true;
                     }
                 }
             }
@@ -543,7 +559,8 @@ void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char 
         g_active = true;
         g_title = (title && *title) ? title : url;
     }
-    g_videoStartedSignaled = false;
+    g_videoReadySignaled = false;
+    g_goSignal = false;
     g_stop = false;
     g_worker = std::thread(DecodeWorker, std::string(url));
 }
@@ -720,9 +737,14 @@ const char *TheaterYT_QueuedText()
     return s_qCopy.c_str();
 }
 
-bool TheaterYT_ConsumeVideoStarted()
+bool TheaterYT_ConsumeVideoReady()
 {
-    return g_videoStartedSignaled.exchange(false);
+    return g_videoReadySignaled.exchange(false);
+}
+
+void TheaterYT_Go()
+{
+    g_goSignal = true;
 }
 
 void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle)

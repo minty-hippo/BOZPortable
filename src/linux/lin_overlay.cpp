@@ -1437,9 +1437,9 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
     const char* ytQueued = TheaterYT_QueuedText();
     const bool hasYtQueued = (ytQueued && *ytQueued);
     const bool ytTicker = hasYtStatus || hasYtQueued || TheaterYT_IsPlaying();
-    if (TheaterYT_ConsumeVideoStarted()) {
+    if (TheaterYT_ConsumeVideoReady()) {
         extern void CL_AddReliableCommand(int localClientNum, const char* cmd);
-        CL_AddReliableCommand(0, "bo1_yt_started");
+        CL_AddReliableCommand(0, "bo1_yt_ready");
     }
     if (!g_open && !hasBadgeContent && !TheaterYT_IsPromptOpen() && !ytTicker) {
         return;

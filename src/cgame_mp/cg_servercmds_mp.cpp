@@ -878,6 +878,12 @@ void __cdecl CG_DeployServerCommand(int localClientNum)
         TheaterYT_SetPlaybackState(true, 0, 0);
         return;
     }
+    if ( !strcmp(cmd, "bo1_yt_go") )
+    {
+        extern void TheaterYT_Go();
+        TheaterYT_Go();
+        return;
+    }
     if ( !strcmp(cmd, "bo1_yt_queued") )
     {
         extern void TheaterYT_ShowQueued(const char *title);

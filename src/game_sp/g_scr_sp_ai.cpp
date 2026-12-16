@@ -435,6 +435,11 @@ static void G_f_bo1_yt_stop_all()
     SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, "bo1_yt_stop");
 }
 
+static void G_f_bo1_yt_go_all()
+{
+    SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, "bo1_yt_go");
+}
+
 static void G_f_bo1_yt_state()
 {
     const int playing = Scr_GetInt(0, SCRIPTINSTANCE_SERVER);
@@ -627,6 +632,7 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_yt_queued_all", G_f_bo1_yt_queued_all, 0 },
     { "bo1_yt_booth", G_f_bo1_yt_booth, 0 },
     { "bo1_yt_stop_all", G_f_bo1_yt_stop_all, 0 },
+    { "bo1_yt_go_all", G_f_bo1_yt_go_all, 0 },
     { "bo1_yt_state", G_f_bo1_yt_state, 0 },
     { "bo1_startpoints", G_f_bo1_startpoints, 0 },
     { "getaispeciesarray", G_f_getaispeciesarray, 0 },

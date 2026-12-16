@@ -339,9 +339,24 @@ bo1_yt_queue_runner()
 bo1_yt_start_and_wait( dur, owner )
 {
 	level endon( "bo1_yt_next" );
-	level thread bo1_yt_listen_started();
-	level thread bo1_yt_start_fallback();
-	level waittill( "bo1_yt_playback_begun" );
+	level.bo1_yt_ready_count = 0;
+	humans = 0;
+	players = getplayers();
+	for ( i = 0; i < players.size; i++ )
+	{
+		if ( IsDefined( players[i] ) && !players[i] istestclient() )
+		{
+			humans++;
+			players[i] thread bo1_yt_player_ready();
+		}
+	}
+	waited = 0.0;
+	while ( level.bo1_yt_ready_count < humans && waited < 60.0 )
+	{
+		wait 0.2;
+		waited += 0.2;
+	}
+	bo1_yt_go_all();
 	if ( IsDefined( owner ) )
 	{
 		owner.bo1_yt_loading = false;
@@ -355,31 +370,12 @@ bo1_yt_start_and_wait( dur, owner )
 	level notify( "bo1_yt_next" );
 }
 
-bo1_yt_listen_started()
+bo1_yt_player_ready()
 {
-	level endon( "bo1_yt_playback_begun" );
-	level endon( "bo1_yt_next" );
-	players = getplayers();
-	for ( i = 0; i < players.size; i++ )
-		if ( IsDefined( players[i] ) && !players[i] istestclient() )
-			players[i] thread bo1_yt_player_started();
-}
-
-bo1_yt_player_started()
-{
-	level endon( "bo1_yt_playback_begun" );
 	level endon( "bo1_yt_next" );
 	self endon( "disconnect" );
-	self waittill( "bo1_yt_started" );
-	level notify( "bo1_yt_playback_begun" );
-}
-
-bo1_yt_start_fallback()
-{
-	level endon( "bo1_yt_playback_begun" );
-	level endon( "bo1_yt_next" );
-	wait 30;
-	level notify( "bo1_yt_playback_begun" );
+	self waittill( "bo1_yt_ready" );
+	level.bo1_yt_ready_count++;
 }
 
 bo1_yt_skip_watch()

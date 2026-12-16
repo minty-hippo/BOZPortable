@@ -24,7 +24,8 @@ const char *TheaterYT_StatusText();
 const char *TheaterYT_Title();
 void TheaterYT_ShowQueued(const char *title);
 const char *TheaterYT_QueuedText();
-bool TheaterYT_ConsumeVideoStarted();
+bool TheaterYT_ConsumeVideoReady();
+void TheaterYT_Go();
 
 // Probes video duration (seconds) and title via yt-dlp.
 void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle);

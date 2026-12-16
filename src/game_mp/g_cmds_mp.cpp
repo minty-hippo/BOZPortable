@@ -1273,9 +1273,9 @@ void __cdecl ClientCommand(int clientNum)
             Scr_Notify(ent, GScr_AllocString("bo1_yt_url"), 3);
             return;
         }
-        if ( !I_stricmp(cmd, "bo1_yt_started") )
+        if ( !I_stricmp(cmd, "bo1_yt_ready") )
         {
-            Scr_Notify(ent, GScr_AllocString("bo1_yt_started"), 0);
+            Scr_Notify(ent, GScr_AllocString("bo1_yt_ready"), 0);
             return;
         }
         if ( !I_stricmp(cmd, "bo1_yt_cancel") )
