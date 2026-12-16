@@ -450,12 +450,12 @@ bo1_yt_projroom_wait( players_in_proj_room )
 	}
 	avgY = avgY / dest_room.size;
 	avgZ = avgZ / dest_room.size;
-	exitLeft = Spawn( "trigger_radius_use", ( minX - 48, avgY, avgZ ), 0, 64, 84 );
+	exitLeft = Spawn( "trigger_radius_use", ( minX - 110, avgY, avgZ ), 0, 90, 96 );
 	exitLeft SetCursorHint( "HINT_NOICON" );
 	exitLeft SetHintString( "Hold ^3[{+activate}]^7 to Teleport Out Early" );
 	exitLeft thread bo1_yt_early_exit_watch( players_in_proj_room );
 
-	exitRight = Spawn( "trigger_radius_use", ( maxX + 48, avgY, avgZ ), 0, 64, 84 );
+	exitRight = Spawn( "trigger_radius_use", ( maxX + 110, avgY, avgZ ), 0, 90, 96 );
 	exitRight SetCursorHint( "HINT_NOICON" );
 	exitRight SetHintString( "Hold ^3[{+activate}]^7 to Teleport Out Early" );
 	exitRight thread bo1_yt_early_exit_watch( players_in_proj_room );
@@ -489,10 +489,27 @@ bo1_yt_early_exit_watch( players_in_proj_room )
 	}
 }
 
+bo1_yt_leave_watch()
+{
+	self endon( "disconnect" );
+	self endon( "bo1_yt_left_booth" );
+	for (;;)
+	{
+		self waittill( "bo1_yt_leave" );
+		if ( !IsDefined( self.bo1_yt_selecting ) || !self.bo1_yt_selecting )
+		{
+			self.bo1_booth_exit = true;
+			return;
+		}
+	}
+}
+
 bo1_yt_booth_player_loop( p )
 {
 	p.bo1_booth_timer = 30.0;
 	p.bo1_booth_exit = false;
+	bo1_yt_booth( p, 1 );
+	p thread bo1_yt_leave_watch();
 	hud = NewClientHudElem( p );
 	hud.alignX = "left";
 	hud.alignY = "top";
@@ -525,6 +542,8 @@ bo1_yt_booth_player_loop( p )
 		hud Destroy();
 	if ( IsDefined( p ) )
 	{
+		p notify( "bo1_yt_left_booth" );
+		bo1_yt_booth( p, 0 );
 		single = [];
 		single[0] = p;
 		self thread teleport_pad_player_fx( single );

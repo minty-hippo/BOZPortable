@@ -1288,6 +1288,11 @@ void __cdecl ClientCommand(int clientNum)
             Scr_Notify(ent, GScr_AllocString("bo1_yt_skip"), 0);
             return;
         }
+        if ( !I_stricmp(cmd, "bo1_yt_leave") )
+        {
+            Scr_Notify(ent, GScr_AllocString("bo1_yt_leave"), 0);
+            return;
+        }
         if ( I_stricmp(cmd, "say") )
         {
             if ( I_stricmp(cmd, "say_team") )

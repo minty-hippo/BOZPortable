@@ -45,7 +45,7 @@ struct MenuState
     unsigned int heldSince = 0;
     bool kbHeld = false;
     int sel = -1;
-    Option opts[8];
+    Option opts[12];
     int count = 0;
 };
 MenuState s_menu[MAX_LOCAL_CLIENTS];
@@ -103,9 +103,14 @@ void BuildOptions(int lc, MenuState &m)
     }
     const int humanOthers = others - BotCount();
     m.count = 0;
-    const int maxBotOpts = TheaterYT_IsPlaying() ? 7 : 8;
+    int theaterCount = 0;
+    if ( TheaterYT_IsInBooth() )
+        ++theaterCount;
+    if ( TheaterYT_IsPlaying() )
+        theaterCount += 4;
+    const int maxBotOpts = 12 - theaterCount;
     auto add = [&](const char *label, int type, int target, int ent) {
-        if ( m.count < 8 )
+        if ( m.count < 12 )
             m.opts[m.count++] = { label, type, target, ent };
     };
     if ( BotsActive() )
@@ -128,16 +133,26 @@ void BuildOptions(int lc, MenuState &m)
             addBot("Hold This Window", 4, -1, ps->cursorHintEntIndex);
         addBot("Cancel Orders", 5, -1, -1); // back to following, and a door a bot was sent to buy
     }
+    if ( TheaterYT_IsInBooth() )
+        add("Leave Projection Booth", 98, -1, -1);
     if ( TheaterYT_IsPlaying() )
     {
         static char s_skipLabel[64];
+        static char s_volUpLabel[48];
+        static char s_volDnLabel[48];
         const int v = TheaterYT_SkipVotes();
         const int n = TheaterYT_SkipNeeded();
         if ( n > 0 )
             Com_sprintf(s_skipLabel, sizeof(s_skipLabel), "Vote to Skip Video (%d/%d)", v, n);
         else
             Com_sprintf(s_skipLabel, sizeof(s_skipLabel), "Vote to Skip Video");
+        const int pct = (int)(TheaterYT_GetVolume() * 100.0f + 0.5f);
+        Com_sprintf(s_volUpLabel, sizeof(s_volUpLabel), "Video Vol + (%d%%)", pct);
+        Com_sprintf(s_volDnLabel, sizeof(s_volDnLabel), "Video Vol - (%d%%)", pct);
         add(s_skipLabel, 99, -1, -1);
+        add(TheaterYT_IsMuted() ? "Unmute Video" : "Mute Video", 97, -1, -1);
+        add(s_volUpLabel, 96, -1, -1);
+        add(s_volDnLabel, 95, -1, -1);
     }
 }
 
@@ -146,6 +161,26 @@ void Send(int lc, const Option &o)
     if ( o.type == 99 )
     {
         CL_AddReliableCommand(lc, "bo1_yt_skip");
+        return;
+    }
+    if ( o.type == 98 )
+    {
+        CL_AddReliableCommand(lc, "bo1_yt_leave");
+        return;
+    }
+    if ( o.type == 97 )
+    {
+        TheaterYT_ToggleMute();
+        return;
+    }
+    if ( o.type == 96 )
+    {
+        TheaterYT_AdjustVolume(0.20f);
+        return;
+    }
+    if ( o.type == 95 )
+    {
+        TheaterYT_AdjustVolume(-0.20f);
         return;
     }
     const cg_s *cg = CG_GetLocalClientGlobals(lc);
@@ -185,7 +220,7 @@ void CG_BotMenu_Input(int lc, int padIdx, bool padActive)
     }
     const bool padHeld = padActive && GPad_GetButton(padIdx, GPAD_DOWN) > 0.5f;
     const bool kbHeld = lc == 0 && playerKeys[0].keys['b'].down && !(clientUIActives[0].keyCatchers & 0x11);
-    const bool held = (BotsActive() || TheaterYT_IsPlaying()) && (padHeld || kbHeld);
+    const bool held = (BotsActive() || TheaterYT_IsPlaying() || TheaterYT_IsInBooth()) && (padHeld || kbHeld);
     if ( !held )
     {
         if ( m.open && m.sel >= 0 && m.sel < m.count )

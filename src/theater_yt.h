@@ -29,8 +29,17 @@ bool TheaterYT_ConsumeVideoStarted();
 // Probes video duration (seconds) and title via yt-dlp.
 void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle);
 
-// Synced playback / skip-vote state for the D-pad down radial menu.
+// Synced playback / skip-vote / booth state for the D-pad down radial menu.
 void TheaterYT_SetPlaybackState(bool playing, int votes, int needed);
 bool TheaterYT_IsPlaying();
 int TheaterYT_SkipVotes();
 int TheaterYT_SkipNeeded();
+
+void TheaterYT_SetInBooth(bool inBooth);
+bool TheaterYT_IsInBooth();
+
+// Local client-only video audio mute & volume (0.0 .. 1.0).
+void TheaterYT_ToggleMute();
+bool TheaterYT_IsMuted();
+void TheaterYT_AdjustVolume(float delta);
+float TheaterYT_GetVolume();

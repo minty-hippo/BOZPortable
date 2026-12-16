@@ -422,6 +422,14 @@ static void G_f_bo1_yt_queued_all()
     SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("bo1_yt_queued \"%s\"", title ? title : ""));
 }
 
+static void G_f_bo1_yt_booth()
+{
+    const gentity_s *e = Scr_GetEntity(0);
+    const int inBooth = Scr_GetInt(1, SCRIPTINSTANCE_SERVER);
+    if ( e && e->client )
+        SV_GameSendServerCommand(e->s.number, SV_CMD_RELIABLE, va("bo1_yt_booth %d", inBooth));
+}
+
 static void G_f_bo1_yt_stop_all()
 {
     SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, "bo1_yt_stop");
@@ -617,6 +625,7 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_yt_prompt", G_f_bo1_yt_prompt, 0 },
     { "bo1_yt_broadcast", G_f_bo1_yt_broadcast, 0 },
     { "bo1_yt_queued_all", G_f_bo1_yt_queued_all, 0 },
+    { "bo1_yt_booth", G_f_bo1_yt_booth, 0 },
     { "bo1_yt_stop_all", G_f_bo1_yt_stop_all, 0 },
     { "bo1_yt_state", G_f_bo1_yt_state, 0 },
     { "bo1_startpoints", G_f_bo1_startpoints, 0 },

@@ -51,6 +51,9 @@ std::atomic<bool> g_netPlaying{ false };
 std::atomic<int> g_skipVotes{ 0 };
 std::atomic<int> g_skipNeeded{ 0 };
 std::atomic<bool> g_videoStartedSignaled{ false };
+std::atomic<bool> g_inBooth{ false };
+std::atomic<bool> g_userMuted{ false };
+std::atomic<float> g_userVolume{ 1.0f };
 
 float g_screenOrigin[3] = { 0.0f, 0.0f, 0.0f };
 float g_screenAngles[3] = { 0.0f, 0.0f, 0.0f };
@@ -534,7 +537,8 @@ void TheaterYT_UpdateAudio(const float listenerPos[3], float masterVol, bool pau
     const float dz = listenerPos[2] - origin[2];
     const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     const float atten = std::clamp(1.0f - (dist - 450.0f) / 1400.0f, 0.15f, 1.0f);
-    SDL_SetAudioStreamGain(g_audioStream, std::clamp(masterVol, 0.0f, 1.0f) * atten);
+    const float userGain = g_userMuted.load() ? 0.0f : g_userVolume.load();
+    SDL_SetAudioStreamGain(g_audioStream, std::clamp(masterVol, 0.0f, 1.0f) * atten * userGain);
 }
 
 void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const float projMatrix[16])
@@ -746,4 +750,37 @@ int TheaterYT_SkipVotes()
 int TheaterYT_SkipNeeded()
 {
     return g_skipNeeded.load();
+}
+
+void TheaterYT_SetInBooth(bool inBooth)
+{
+    g_inBooth = inBooth;
+}
+
+bool TheaterYT_IsInBooth()
+{
+    return g_inBooth.load();
+}
+
+void TheaterYT_ToggleMute()
+{
+    g_userMuted = !g_userMuted.load();
+}
+
+bool TheaterYT_IsMuted()
+{
+    return g_userMuted.load();
+}
+
+void TheaterYT_AdjustVolume(float delta)
+{
+    const float v = std::clamp(g_userVolume.load() + delta, 0.0f, 1.0f);
+    g_userVolume = v;
+    if (v > 0.0f && delta > 0.0f)
+        g_userMuted = false;
+}
+
+float TheaterYT_GetVolume()
+{
+    return g_userVolume.load();
 }

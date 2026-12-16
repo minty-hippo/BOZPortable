@@ -898,6 +898,13 @@ void __cdecl CG_DeployServerCommand(int localClientNum)
         TheaterYT_SetPlaybackState(atoi(Cmd_Argv(1)) != 0, atoi(Cmd_Argv(2)), atoi(Cmd_Argv(3)));
         return;
     }
+    if ( !strcmp(cmd, "bo1_yt_booth") )
+    {
+        extern void TheaterYT_SetInBooth(bool inBooth);
+        if ( localClientNum == 0 )
+            TheaterYT_SetInBooth(atoi(Cmd_Argv(1)) != 0);
+        return;
+    }
     if ( !strcmp(cmd, "coop_pause") )
     {
         // a joining client already applied it when it arrived (CL_ParseCommandString); running it again here, late,
