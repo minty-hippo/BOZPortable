@@ -50,6 +50,7 @@ std::atomic<bool> g_promptOpen{ false };
 std::atomic<bool> g_netPlaying{ false };
 std::atomic<int> g_skipVotes{ 0 };
 std::atomic<int> g_skipNeeded{ 0 };
+std::atomic<bool> g_videoStartedSignaled{ false };
 
 float g_screenOrigin[3] = { 0.0f, 0.0f, 0.0f };
 float g_screenAngles[3] = { 0.0f, 0.0f, 0.0f };
@@ -62,6 +63,9 @@ uint64_t g_frameSeq = 0;
 uint64_t g_uploadedSeq = 0;
 std::string g_status;
 std::string g_tempFile;
+std::string g_title;
+std::string g_queuedText;
+uint64_t g_queuedUntilMs = 0;
 
 SDL_AudioStream *g_audioStream = nullptr;
 std::mutex g_audioMx;
@@ -390,6 +394,8 @@ void DecodeWorker(std::string url)
                         g_frameH = targetH;
                         g_frameBgra = tmpBgra;
                         ++g_frameSeq;
+                        if (g_frameSeq == 1)
+                            g_videoStartedSignaled = true;
                     }
                 }
             }
@@ -464,6 +470,7 @@ void TheaterYT_Stop()
         g_frameSeq = 0;
         g_uploadedSeq = 0;
         g_status.clear();
+        g_title.clear();
         if (!g_tempFile.empty())
         {
             std::error_code ec;
@@ -486,7 +493,7 @@ void TheaterYT_Shutdown()
     g_promptOpen = false;
 }
 
-void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char *url)
+void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char *url, const char *title)
 {
     if (!url || !*url)
         return;
@@ -496,7 +503,9 @@ void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char 
         std::memcpy(g_screenOrigin, origin, sizeof(g_screenOrigin));
         std::memcpy(g_screenAngles, angles, sizeof(g_screenAngles));
         g_active = true;
+        g_title = (title && *title) ? title : url;
     }
+    g_videoStartedSignaled = false;
     g_stop = false;
     g_worker = std::thread(DecodeWorker, std::string(url));
 }
@@ -644,10 +653,45 @@ const char *TheaterYT_StatusText()
     return s_copy.c_str();
 }
 
-int TheaterYT_ProbeDurationSec(const char *url)
+const char *TheaterYT_Title()
 {
+    static thread_local std::string s_titleCopy;
+    std::lock_guard<std::mutex> lk(g_mx);
+    s_titleCopy = g_title;
+    return s_titleCopy.c_str();
+}
+
+void TheaterYT_ShowQueued(const char *title)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_queuedText = (title && *title) ? title : "YouTube Video";
+    g_queuedUntilMs = SDL_GetTicks() + 5000;
+}
+
+const char *TheaterYT_QueuedText()
+{
+    static thread_local std::string s_qCopy;
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (g_queuedText.empty() || SDL_GetTicks() > g_queuedUntilMs)
+    {
+        g_queuedText.clear();
+        return "";
+    }
+    s_qCopy = g_queuedText;
+    return s_qCopy.c_str();
+}
+
+bool TheaterYT_ConsumeVideoStarted()
+{
+    return g_videoStartedSignaled.exchange(false);
+}
+
+void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle)
+{
+    outDurSec = 180;
+    outTitle = url ? url : "YouTube Video";
     if (!url || !*url)
-        return 180;
+        return;
     const std::string u(url);
     if (u.find("youtube.com") != std::string::npos || u.find("youtu.be") != std::string::npos)
     {
@@ -655,16 +699,31 @@ int TheaterYT_ProbeDurationSec(const char *url)
         if (!ytdlp.empty())
         {
             int rc = 1;
-            const std::string out = RunCapture("\"" + ytdlp + "\" --no-update --no-warnings --no-playlist --print duration \"" + u + "\"", &rc);
-            if (rc == 0)
+            const std::string out = RunCapture("\"" + ytdlp + "\" --no-update --no-warnings --no-playlist --print duration --print title \"" + u + "\"", &rc);
+            if (rc == 0 && !out.empty())
             {
-                const int sec = atoi(out.c_str());
+                const size_t nl = out.find_first_of("\r\n");
+                const std::string first = (nl == std::string::npos) ? out : out.substr(0, nl);
+                const int sec = atoi(first.c_str());
                 if (sec > 0 && sec < 86400)
-                    return sec;
+                    outDurSec = sec;
+                if (nl != std::string::npos)
+                {
+                    size_t start = out.find_first_not_of("\r\n", nl);
+                    if (start != std::string::npos)
+                    {
+                        size_t end = out.find_first_of("\r\n", start);
+                        std::string t = (end == std::string::npos) ? out.substr(start) : out.substr(start, end - start);
+                        for (char &c : t)
+                            if (c == '"')
+                                c = '\'';
+                        if (!t.empty())
+                            outTitle = t;
+                    }
+                }
             }
         }
     }
-    return 180;
 }
 
 void TheaterYT_SetPlaybackState(bool playing, int votes, int needed)

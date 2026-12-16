@@ -1261,13 +1261,21 @@ void __cdecl ClientCommand(int clientNum)
         if ( !I_stricmp(cmd, "bo1_yt_url") )
         {
             char durBuf[32] = {};
+            char title[256] = {};
             char url[512] = {};
             SV_Cmd_ArgvBuffer(1, durBuf, sizeof(durBuf));
-            SV_Cmd_ArgvBuffer(2, url, sizeof(url));
+            SV_Cmd_ArgvBuffer(2, title, sizeof(title));
+            SV_Cmd_ArgvBuffer(3, url, sizeof(url));
             const int durSec = atoi(durBuf);
             Scr_AddString(url, SCRIPTINSTANCE_SERVER);
+            Scr_AddString(title, SCRIPTINSTANCE_SERVER);
             Scr_AddInt(durSec > 0 ? durSec : 180, SCRIPTINSTANCE_SERVER);
-            Scr_Notify(ent, GScr_AllocString("bo1_yt_url"), 2);
+            Scr_Notify(ent, GScr_AllocString("bo1_yt_url"), 3);
+            return;
+        }
+        if ( !I_stricmp(cmd, "bo1_yt_started") )
+        {
+            Scr_Notify(ent, GScr_AllocString("bo1_yt_started"), 0);
             return;
         }
         if ( !I_stricmp(cmd, "bo1_yt_cancel") )

@@ -245,13 +245,9 @@ bo1_yt_player_session( player )
 	}
 	if ( IsDefined( res ) && IsDefined( res.url ) && res.url != "" )
 	{
-		if ( IsDefined( player ) )
-		{
-			if ( !IsDefined( player.bo1_booth_timer ) )
-				player.bo1_booth_timer = 30.0;
-			player.bo1_booth_timer += res.dur;
-		}
-		bo1_yt_enqueue( res.url, res.dur );
+		if ( IsDefined( player ) && !level.bo1_yt_playing )
+			player.bo1_yt_loading = true;
+		bo1_yt_enqueue( res.url, res.title, res.dur, player );
 	}
 	else if ( IsDefined( player ) )
 	{
@@ -266,9 +262,10 @@ bo1_yt_wait_input()
 	self thread bo1_yt_cancel_watch();
 	for (;;)
 	{
-		self waittill( "bo1_yt_url", dur, url );
+		self waittill( "bo1_yt_url", dur, title, url );
 		out = SpawnStruct();
 		out.dur = dur;
+		out.title = title;
 		out.url = url;
 		return out;
 	}
@@ -279,7 +276,7 @@ bo1_yt_timeout()
 	self endon( "disconnect" );
 	self endon( "bo1_yt_url" );
 	wait 90;
-	self notify( "bo1_yt_url", 0, "" );
+	self notify( "bo1_yt_url", 0, "", "" );
 }
 
 bo1_yt_cancel_watch()
@@ -287,19 +284,21 @@ bo1_yt_cancel_watch()
 	self endon( "disconnect" );
 	self endon( "bo1_yt_url" );
 	self waittill( "bo1_yt_cancel" );
-	self notify( "bo1_yt_url", 0, "" );
+	self notify( "bo1_yt_url", 0, "", "" );
 }
 
-bo1_yt_enqueue( url, dur )
+bo1_yt_enqueue( url, title, dur, owner )
 {
 	item = SpawnStruct();
 	item.url = url;
+	item.title = title;
 	item.dur = dur;
+	item.owner = owner;
 	level.bo1_yt_queue[ level.bo1_yt_queue.size ] = item;
 	if ( !level.bo1_yt_playing )
 		level thread bo1_yt_queue_runner();
 	else
-		iprintln( "YouTube video queued (#" + level.bo1_yt_queue.size + ")" );
+		bo1_yt_queued_all( title );
 }
 
 bo1_yt_needed_votes()
@@ -326,8 +325,8 @@ bo1_yt_queue_runner()
 		level.bo1_yt_queue = nextQ;
 		level.bo1_yt_votes = [];
 		bo1_yt_state( 1, 0, bo1_yt_needed_votes() );
-		bo1_yt_broadcast( level.bo1_yt_screen.origin, level.bo1_yt_screen.angles, item.url );
-		level thread bo1_yt_duration_wait( item.dur );
+		bo1_yt_broadcast( level.bo1_yt_screen.origin, level.bo1_yt_screen.angles, item.url, item.title );
+		level thread bo1_yt_start_and_wait( item.dur, item.owner );
 		level thread bo1_yt_skip_watch();
 		level waittill( "bo1_yt_next" );
 	}
@@ -337,13 +336,50 @@ bo1_yt_queue_runner()
 	bo1_yt_stop_all();
 }
 
-bo1_yt_duration_wait( dur )
+bo1_yt_start_and_wait( dur, owner )
 {
 	level endon( "bo1_yt_next" );
+	level thread bo1_yt_listen_started();
+	level thread bo1_yt_start_fallback();
+	level waittill( "bo1_yt_playback_begun" );
+	if ( IsDefined( owner ) )
+	{
+		owner.bo1_yt_loading = false;
+		if ( !IsDefined( owner.bo1_booth_timer ) )
+			owner.bo1_booth_timer = 30.0;
+		owner.bo1_booth_timer += dur;
+	}
 	if ( dur < 5 )
 		dur = 180;
 	wait( dur + 2 );
 	level notify( "bo1_yt_next" );
+}
+
+bo1_yt_listen_started()
+{
+	level endon( "bo1_yt_playback_begun" );
+	level endon( "bo1_yt_next" );
+	players = getplayers();
+	for ( i = 0; i < players.size; i++ )
+		if ( IsDefined( players[i] ) && !players[i] istestclient() )
+			players[i] thread bo1_yt_player_started();
+}
+
+bo1_yt_player_started()
+{
+	level endon( "bo1_yt_playback_begun" );
+	level endon( "bo1_yt_next" );
+	self endon( "disconnect" );
+	self waittill( "bo1_yt_started" );
+	level notify( "bo1_yt_playback_begun" );
+}
+
+bo1_yt_start_fallback()
+{
+	level endon( "bo1_yt_playback_begun" );
+	level endon( "bo1_yt_next" );
+	wait 30;
+	level notify( "bo1_yt_playback_begun" );
 }
 
 bo1_yt_skip_watch()
@@ -399,13 +435,30 @@ bo1_yt_projroom_wait( players_in_proj_room )
 	dest_room = get_array_spots( "teleport_room_", dest_room );
 	if ( dest_room.size > 0 && !IsDefined( level.bo1_yt_booth_pos ) )
 		level.bo1_yt_booth_pos = dest_room[0].origin;
-	exitPos = dest_room[0].origin + ( 0, 96, 0 );
-	if ( dest_room.size > 1 )
-		exitPos = dest_room[1].origin;
-	exitTrig = Spawn( "trigger_radius_use", exitPos, 0, 56, 84 );
-	exitTrig SetCursorHint( "HINT_NOICON" );
-	exitTrig SetHintString( "Hold ^3[{+activate}]^7 to Teleport Out Early" );
-	exitTrig thread bo1_yt_early_exit_watch( players_in_proj_room );
+	minX = dest_room[0].origin[0];
+	maxX = dest_room[0].origin[0];
+	avgY = 0.0;
+	avgZ = 0.0;
+	for ( i = 0; i < dest_room.size; i++ )
+	{
+		if ( dest_room[i].origin[0] < minX )
+			minX = dest_room[i].origin[0];
+		if ( dest_room[i].origin[0] > maxX )
+			maxX = dest_room[i].origin[0];
+		avgY += dest_room[i].origin[1];
+		avgZ += dest_room[i].origin[2];
+	}
+	avgY = avgY / dest_room.size;
+	avgZ = avgZ / dest_room.size;
+	exitLeft = Spawn( "trigger_radius_use", ( minX - 48, avgY, avgZ ), 0, 64, 84 );
+	exitLeft SetCursorHint( "HINT_NOICON" );
+	exitLeft SetHintString( "Hold ^3[{+activate}]^7 to Teleport Out Early" );
+	exitLeft thread bo1_yt_early_exit_watch( players_in_proj_room );
+
+	exitRight = Spawn( "trigger_radius_use", ( maxX + 48, avgY, avgZ ), 0, 64, 84 );
+	exitRight SetCursorHint( "HINT_NOICON" );
+	exitRight SetHintString( "Hold ^3[{+activate}]^7 to Teleport Out Early" );
+	exitRight thread bo1_yt_early_exit_watch( players_in_proj_room );
 
 	level.bo1_yt_booth_active = players_in_proj_room.size;
 	for ( i = 0; i < players_in_proj_room.size; i++ )
@@ -415,8 +468,10 @@ bo1_yt_projroom_wait( players_in_proj_room )
 	while ( level.bo1_yt_booth_active > 0 )
 		wait 0.25;
 
-	exitTrig notify( "bo1_yt_booth_done" );
-	exitTrig Delete();
+	exitLeft notify( "bo1_yt_booth_done" );
+	exitLeft Delete();
+	exitRight notify( "bo1_yt_booth_done" );
+	exitRight Delete();
 	return [];
 }
 
@@ -444,7 +499,7 @@ bo1_yt_booth_player_loop( p )
 	hud.horzAlign = "left";
 	hud.vertAlign = "top";
 	hud.x = 20;
-	hud.y = 48;
+	hud.y = 72;
 	hud.fontScale = 1.4;
 	hud.color = ( 1.0, 0.85, 0.28 );
 	hud.alpha = 1;
@@ -457,7 +512,8 @@ bo1_yt_booth_player_loop( p )
 			break;
 		if ( p.bo1_booth_timer <= 0 )
 			break;
-		if ( !IsDefined( p.bo1_yt_selecting ) || !p.bo1_yt_selecting )
+		paused = ( IsDefined( p.bo1_yt_selecting ) && p.bo1_yt_selecting ) || ( IsDefined( p.bo1_yt_loading ) && p.bo1_yt_loading );
+		if ( !paused )
 			p.bo1_booth_timer -= 0.25;
 		secs = int( ceil( p.bo1_booth_timer ) );
 		if ( secs < 0 )

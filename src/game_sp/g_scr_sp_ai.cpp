@@ -409,10 +409,17 @@ static void G_f_bo1_yt_broadcast()
     Scr_GetVector(0, orig, SCRIPTINSTANCE_SERVER);
     Scr_GetVector(1, ang, SCRIPTINSTANCE_SERVER);
     const char *url = Scr_GetString(2, SCRIPTINSTANCE_SERVER);
+    const char *title = Scr_GetNumParam(SCRIPTINSTANCE_SERVER) > 3 ? Scr_GetString(3, SCRIPTINSTANCE_SERVER) : "";
     if ( url && *url )
         SV_GameSendServerCommand(-1, SV_CMD_RELIABLE,
-                                 va("bo1_yt_play %g %g %g %g %g %g \"%s\"", orig[0], orig[1], orig[2], ang[0], ang[1],
-                                    ang[2], url));
+                                 va("bo1_yt_play %g %g %g %g %g %g \"%s\" \"%s\"", orig[0], orig[1], orig[2], ang[0],
+                                    ang[1], ang[2], url, title ? title : ""));
+}
+
+static void G_f_bo1_yt_queued_all()
+{
+    const char *title = Scr_GetString(0, SCRIPTINSTANCE_SERVER);
+    SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("bo1_yt_queued \"%s\"", title ? title : ""));
 }
 
 static void G_f_bo1_yt_stop_all()
@@ -609,6 +616,7 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_firstasset", G_f_bo1_firstasset, 0 }, // the rewritten perk purchase check (cscr_parser.cpp)
     { "bo1_yt_prompt", G_f_bo1_yt_prompt, 0 },
     { "bo1_yt_broadcast", G_f_bo1_yt_broadcast, 0 },
+    { "bo1_yt_queued_all", G_f_bo1_yt_queued_all, 0 },
     { "bo1_yt_stop_all", G_f_bo1_yt_stop_all, 0 },
     { "bo1_yt_state", G_f_bo1_yt_state, 0 },
     { "bo1_startpoints", G_f_bo1_startpoints, 0 },

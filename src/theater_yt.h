@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 struct IDirect3DDevice9;
 
 void TheaterYT_Init();
@@ -7,7 +9,7 @@ void TheaterYT_Shutdown();
 void TheaterYT_Stop();
 
 // Starts resolving and playing a YouTube (or direct media) URL on the 3D theater screen with audio.
-void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char *url);
+void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char *url, const char *title = nullptr);
 
 // Updates audio gain based on listener distance and pause state.
 void TheaterYT_UpdateAudio(const float listenerPos[3], float masterVol, bool paused);
@@ -19,9 +21,13 @@ void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const
 void TheaterYT_SetPromptOpen(bool open);
 bool TheaterYT_IsPromptOpen();
 const char *TheaterYT_StatusText();
+const char *TheaterYT_Title();
+void TheaterYT_ShowQueued(const char *title);
+const char *TheaterYT_QueuedText();
+bool TheaterYT_ConsumeVideoStarted();
 
-// Probes video duration (seconds) via yt-dlp/FFmpeg; returns default 180 if unavailable.
-int TheaterYT_ProbeDurationSec(const char *url);
+// Probes video duration (seconds) and title via yt-dlp.
+void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle);
 
 // Synced playback / skip-vote state for the D-pad down radial menu.
 void TheaterYT_SetPlaybackState(bool playing, int votes, int needed);

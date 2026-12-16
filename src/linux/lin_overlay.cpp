@@ -1434,7 +1434,14 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
 
     const char* ytStatus = TheaterYT_StatusText();
     const bool hasYtStatus = (ytStatus && *ytStatus);
-    if (!g_open && !hasBadgeContent && !TheaterYT_IsPromptOpen() && !hasYtStatus) {
+    const char* ytQueued = TheaterYT_QueuedText();
+    const bool hasYtQueued = (ytQueued && *ytQueued);
+    const bool ytTicker = hasYtStatus || hasYtQueued || TheaterYT_IsPlaying();
+    if (TheaterYT_ConsumeVideoStarted()) {
+        extern void CL_AddReliableCommand(int localClientNum, const char* cmd);
+        CL_AddReliableCommand(0, "bo1_yt_started");
+    }
+    if (!g_open && !hasBadgeContent && !TheaterYT_IsPromptOpen() && !ytTicker) {
         return;
     }
 
@@ -1509,10 +1516,11 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
         static std::atomic<bool> s_probeReady{ false };
         static int s_probeDur = 180;
         static std::string s_probeUrl;
+        static std::string s_probeTitle;
         if (s_probeReady.exchange(false)) {
             extern void CL_AddReliableCommand(int localClientNum, const char* cmd);
-            char cmdBuf[600];
-            snprintf(cmdBuf, sizeof(cmdBuf), "bo1_yt_url %d \"%s\"", s_probeDur, s_probeUrl.c_str());
+            char cmdBuf[1024];
+            snprintf(cmdBuf, sizeof(cmdBuf), "bo1_yt_url %d \"%s\" \"%s\"", s_probeDur, s_probeTitle.c_str(), s_probeUrl.c_str());
             CL_AddReliableCommand(0, cmdBuf);
             s_probing = false;
             TheaterYT_SetPromptOpen(false);
@@ -1539,7 +1547,11 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
                 s_probeUrl = s_ytUrl;
                 std::string urlCopy = s_ytUrl;
                 std::thread([urlCopy]() {
-                    s_probeDur = TheaterYT_ProbeDurationSec(urlCopy.c_str());
+                    int dur = 180;
+                    std::string title;
+                    TheaterYT_ProbeInfo(urlCopy.c_str(), dur, title);
+                    s_probeDur = dur;
+                    s_probeTitle = title;
                     s_probeReady = true;
                 }).detach();
             }
@@ -1562,16 +1574,43 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
     } else if (g_open) {
         DrawLobbyWindow();
     }
-    if (!TheaterYT_IsPromptOpen() && hasYtStatus) {
-        ImGuiIO& sio = ImGui::GetIO();
-        ImGui::SetNextWindowPos(ImVec2(sio.DisplaySize.x * 0.5f, 24.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-        ImGui::SetNextWindowBgAlpha(0.78f);
-        if (ImGui::Begin("##yt_status", nullptr,
+    if (!TheaterYT_IsPromptOpen() && ytTicker) {
+        const float boxW = 380.0f;
+        ImGui::SetNextWindowPos(ImVec2(20.0f, 16.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(boxW, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.76f);
+        if (ImGui::Begin("##yt_ticker", nullptr,
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav |
                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs)) {
-            ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "Theater: %s", ytStatus);
-            const float frac = 0.5f + 0.5f * sinf(static_cast<float>(ImGui::GetTime()) * 3.0f);
-            ImGui::ProgressBar(frac, ImVec2(280.0f, 6.0f), "");
+            if (hasYtStatus) {
+                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "%s", ytStatus);
+                const float frac = 0.5f + 0.5f * sinf(static_cast<float>(ImGui::GetTime()) * 3.0f);
+                ImGui::ProgressBar(frac, ImVec2(boxW - 16.0f, 5.0f), "");
+            } else if (TheaterYT_IsPlaying()) {
+                const char* title = TheaterYT_Title();
+                char line[600];
+                snprintf(line, sizeof(line), "NOW PLAYING: %s", (title && *title) ? title : "YouTube Video");
+                const float avail = ImGui::GetContentRegionAvail().x;
+                const ImVec2 ts = ImGui::CalcTextSize(line);
+                const ImVec2 cur = ImGui::GetCursorScreenPos();
+                const float h = ImGui::GetTextLineHeight();
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->PushClipRect(cur, ImVec2(cur.x + avail, cur.y + h + 2.0f), true);
+                if (ts.x <= avail) {
+                    dl->AddText(cur, IM_COL32(255, 217, 71, 255), line);
+                } else {
+                    const float gap = 50.0f;
+                    const float period = ts.x + gap;
+                    const float off = fmodf(static_cast<float>(ImGui::GetTime()) * 45.0f, period);
+                    dl->AddText(ImVec2(cur.x - off, cur.y), IM_COL32(255, 217, 71, 255), line);
+                    dl->AddText(ImVec2(cur.x - off + period, cur.y), IM_COL32(255, 217, 71, 255), line);
+                }
+                dl->PopClipRect();
+                ImGui::Dummy(ImVec2(avail, h));
+            }
+            if (hasYtQueued) {
+                ImGui::TextColored(ImVec4(0.55f, 0.95f, 0.55f, 1.0f), "QUEUED: %s", ytQueued);
+            }
         }
         ImGui::End();
     }

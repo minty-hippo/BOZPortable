@@ -870,12 +870,18 @@ void __cdecl CG_DeployServerCommand(int localClientNum)
     }
     if ( !strcmp(cmd, "bo1_yt_play") )
     {
-        extern void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char *url);
+        extern void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char *url, const char *title);
         extern void TheaterYT_SetPlaybackState(bool playing, int votes, int needed);
         float orig[3] = { (float)atof(Cmd_Argv(1)), (float)atof(Cmd_Argv(2)), (float)atof(Cmd_Argv(3)) };
         float ang[3] = { (float)atof(Cmd_Argv(4)), (float)atof(Cmd_Argv(5)), (float)atof(Cmd_Argv(6)) };
-        TheaterYT_PlayUrl(orig, ang, Cmd_Argv(7));
+        TheaterYT_PlayUrl(orig, ang, Cmd_Argv(7), Cmd_Argv(8));
         TheaterYT_SetPlaybackState(true, 0, 0);
+        return;
+    }
+    if ( !strcmp(cmd, "bo1_yt_queued") )
+    {
+        extern void TheaterYT_ShowQueued(const char *title);
+        TheaterYT_ShowQueued(Cmd_Argv(1));
         return;
     }
     if ( !strcmp(cmd, "bo1_yt_stop") )
