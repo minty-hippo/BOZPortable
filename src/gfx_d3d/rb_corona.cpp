@@ -549,11 +549,13 @@ unsigned int __cdecl RB_HW_ReadOcclusionQuery(IDirect3DQuery9 *query)
     HRESULT hr; // [esp+4h] [ebp-8h]
     unsigned int pixelCount; // [esp+8h] [ebp-4h] BYREF
 
+    DWORD flags = D3DGETDATA_FLUSH;
     while ( 1 )
     {
-        hr = query->GetData(&pixelCount, 4, D3DGETDATA_FLUSH);
+        hr = query->GetData(&pixelCount, 4, flags);
         if ( hr != 1 )
             break;
+        flags = 0;
         Sleep(0);
     }
     if ( hr >= 0 )

@@ -2742,7 +2742,7 @@ void __cdecl R_RegisterDvars()
     // zombies (L8): SP registers it off, flags 1 (SP 0x006CE2BF..0x006CE2D2: bool, 0, 1), as retail
     // players\config.cfg has it. With KB's 1 a fresh config (e.g. a mod's players\<fs_game>\config.cfg) created a
     // D3DCREATE_MULTITHREADED device, where every D3D call takes the device lock.
-    r_multithreaded_device = _Dvar_RegisterBool("r_multithreaded_device", 1, 0x21u, "Create a multithreaded d3d device.");
+    r_multithreaded_device = _Dvar_RegisterBool("r_multithreaded_device", 0, 0x21u, "Create a multithreaded d3d device.");
     // x6c35: SP registers r_shaderWarming right after r_multithreaded_device (SP 0x006CE2D7..0x006CE2EA: bool, 0, flags 1)
     // and the SP graphics menu has a "Shader Warming" choice for it (options_graphics item 117). KB never registered
     // it, so the menu created an unregistered dvar. Registered for bo1_zombies (r_shaderWarming stays NULL in MP).

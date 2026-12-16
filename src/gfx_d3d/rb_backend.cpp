@@ -5772,6 +5772,14 @@ void RB_UpscaleScene()
     }
     g_bo1UpscaleTemporal = false;
 #endif
+#ifndef __APPLE__
+    if ( sceneSurf != bb )
+    {
+        dx.device->StretchRect(sceneSurf, nullptr, bb, nullptr, D3DTEXF_LINEAR);
+        bb->Release();
+        return;
+    }
+#endif
     if ( !s_sceneCopySurf || s_sceneCopyW != sw || s_sceneCopyH != sh )
     {
         RB_ReleaseSceneUpscale();

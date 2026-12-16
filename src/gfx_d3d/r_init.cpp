@@ -355,7 +355,8 @@ char __cdecl R_CreateDevice(const GfxWindowParms *wndParms)
     Dvar_MakeLatchedValueCurrent((dvar_s*)r_multithreaded_device);
     behavior = D3DCREATE_HARDWARE_VERTEXPROCESSING;
 
-    if (r_multithreaded_device->current.enabled)
+    const bool isDxvk = r_backend && r_backend->current.integer == 2;
+    if (r_multithreaded_device->current.enabled && !isDxvk)
         behavior |= D3DCREATE_MULTITHREADED;
 
     hr = R_CreateDeviceInternal(hwnd, behavior, &d3dpp);
@@ -390,7 +391,7 @@ void __cdecl R_SetD3DPresentParameters(_D3DPRESENT_PARAMETERS_ *d3dpp, const Gfx
     d3dpp->BackBufferHeight = wndParms->displayHeight;
     d3dpp->BackBufferWidth = wndParms->displayWidth;
     d3dpp->BackBufferFormat = D3DFMT_A8R8G8B8;
-    d3dpp->BackBufferCount = 1;
+    d3dpp->BackBufferCount = (Sys_IsHeadlessClient() && !wndParms->fullscreen && dx.multiSampleType == D3DMULTISAMPLE_NONE) ? 1 : 2;
     d3dpp->MultiSampleType = dx.multiSampleType;
     d3dpp->MultiSampleQuality = dx.multiSampleQuality;
     d3dpp->SwapEffect = D3DSWAPEFFECT_DISCARD;
@@ -1423,6 +1424,8 @@ IDirect3D9 *R_CreateDxvk()
             const bool hasCfg = GetEnvironmentVariableW(L"DXVK_CONFIG", cfg, 2048) && cfg[0];
             if ( !hasCfg || !wcsstr(cfg, L"numCompilerThreads") )
                 config += L";dxvk.numCompilerThreads = 4";
+            if ( !hasCfg || !wcsstr(cfg, L"maxFrameLatency") )
+                config += L";d3d9.maxFrameLatency = 2";
             if ( hasCfg )
                 config = std::wstring(cfg) + L";" + config;
             SetEnvironmentVariableW(L"DXVK_CONFIG", config.c_str());

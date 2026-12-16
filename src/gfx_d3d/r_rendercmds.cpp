@@ -574,8 +574,13 @@ void __cdecl R_ToggleSmpFrameCmd(char type)
 
     {
         PROF_SCOPED("wait frontend workercmds");
-        while (!R_FinishedFrontendWorkerCmds())
-            NET_Sleep(1u);
+        for (int spin = 0; !R_FinishedFrontendWorkerCmds(); ++spin)
+        {
+            if (spin < 64)
+                NET_Sleep(0);
+            else
+                NET_Sleep(1u);
+        }
     }
 
     R_UpdateSkinCacheUsage();
