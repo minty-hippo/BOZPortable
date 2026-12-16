@@ -1442,8 +1442,6 @@ IDirect3D9 *R_CreateDxvk()
             const bool hasCfg = GetEnvironmentVariableW(L"DXVK_CONFIG", cfg, 2048) && cfg[0];
             if ( !hasCfg || !wcsstr(cfg, L"numCompilerThreads") )
                 config += L";dxvk.numCompilerThreads = 4";
-            if ( !hasCfg || !wcsstr(cfg, L"maxFrameLatency") )
-                config += L";d3d9.maxFrameLatency = 2";
             if ( hasCfg )
                 config = std::wstring(cfg) + L";" + config;
             SetEnvironmentVariableW(L"DXVK_CONFIG", config.c_str());
