@@ -1518,8 +1518,9 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
         }
         ImGuiIO& yio = ImGui::GetIO();
         ImGui::SetNextWindowPos(ImVec2(yio.DisplaySize.x * 0.5f, yio.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(540.0f, 0.0f), ImGuiCond_Always);
-        if (ImGui::Begin("Theater Screen - Play YouTube Video", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
+        const float modalW = std::min(yio.DisplaySize.x * 0.88f, 680.0f);
+        ImGui::SetNextWindowSize(ImVec2(modalW, 0.0f), ImGuiCond_Always);
+        if (ImGui::Begin("Theater Screen - Play YouTube Video", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::TextWrapped("You are temporarily safe from zombies while entering a YouTube link.");
             ImGui::Spacing();
             ImGui::SetNextItemWidth(-1.0f);
@@ -1550,6 +1551,9 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
             if (s_probing.load()) {
                 ImGui::Spacing();
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "Checking video length...");
+            } else if (const char* st = TheaterYT_StatusText(); st && *st) {
+                ImGui::Spacing();
+                ImGui::TextWrapped("%s", st);
             }
         }
         ImGui::End();

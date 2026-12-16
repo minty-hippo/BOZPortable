@@ -31,6 +31,8 @@ extern "C" {
 #include <thread>
 #include <vector>
 
+void __cdecl Com_Printf(int channel, const char *fmt, ...);
+
 namespace fs = std::filesystem;
 
 namespace
@@ -114,11 +116,12 @@ std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
     si.hStdError = wr;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     PROCESS_INFORMATION pi = {};
-    std::string line = "cmd.exe /d /s /c \"" + cmd + "\"";
+    std::string line = cmd;
     if (!CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
     {
         CloseHandle(rd);
         CloseHandle(wr);
+        Com_Printf(14, "TheaterYT: CreateProcess failed (%lu) for: %s\n", GetLastError(), cmd.c_str());
         return {};
     }
     CloseHandle(wr);
@@ -204,11 +207,14 @@ std::string ResolveStreamUrl(const std::string &url)
     SetStatusText("Resolving YouTube stream...");
     int rc = 1;
     std::string out = RunCapture("\"" + ytdlp +
-                                     "\" --no-playlist -f \"22/18/best[vcodec!=none][acodec!=none][height<=720]/best\" -g \"" +
+                                     "\" --no-playlist -f \"18/b[vcodec!=none][acodec!=none][height<=720]/b[vcodec!=none][acodec!=none]/b\" -g \"" +
                                      url + "\"",
                                  &rc);
     if (rc != 0)
+    {
+        Com_Printf(14, "TheaterYT: yt-dlp failed (rc=%d): %s\n", rc, out.c_str());
         return {};
+    }
     std::string firstLine;
     for (char c : out)
     {
@@ -244,6 +250,7 @@ void DecodeWorker(std::string url)
     if (avformat_open_input(&fmt, streamUrl.c_str(), nullptr, &opts) < 0)
     {
         av_dict_free(&opts);
+        Com_Printf(14, "TheaterYT: avformat_open_input failed for %s\n", streamUrl.c_str());
         SetStatusText("Failed to open video stream.");
         return;
     }
@@ -554,6 +561,9 @@ void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const
     dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
     dev->SetRenderState(D3DRS_LIGHTING, FALSE);
     dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    dev->SetRenderState(D3DRS_FOGENABLE, FALSE);
+    dev->SetRenderState(D3DRS_CLIPPLANEENABLE, 0);
     dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
     dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
     dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);

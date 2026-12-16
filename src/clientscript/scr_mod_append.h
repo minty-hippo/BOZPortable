@@ -178,7 +178,9 @@ bo1_yt_init()
 	flag_wait( "power_on" );
 	flag_wait( "curtains_done" );
 	wait 7;
-	screen = GetEnt( "movie_screen", "targetname" );
+	screen = getstruct( "struct_theater_screen", "targetname" );
+	if ( !IsDefined( screen ) )
+		screen = GetEnt( "movie_screen", "targetname" );
 	if ( !IsDefined( screen ) )
 		return;
 	level.bo1_yt_screen = screen;
