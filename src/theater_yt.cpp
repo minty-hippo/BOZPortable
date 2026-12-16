@@ -154,7 +154,8 @@ std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
     if (outCode)
         *outCode = static_cast<int>(code);
 #else
-    FILE *p = popen((cmd + " 2>&1").c_str(), "r");
+    const std::string wrapped = "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" " + cmd + " 2>&1";
+    FILE *p = popen(wrapped.c_str(), "r");
     if (!p)
         return {};
     char buf[4096];
@@ -192,7 +193,8 @@ std::string DownloadLatestYtDlp()
     fs::create_directories(local.parent_path(), ec);
     int rc = 1;
     RunCapture("curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o '" +
-                   local.string() + "' && chmod +x '" + local.string() + "'",
+                   local.string() + "' && chmod +x '" + local.string() + "' && (xattr -d com.apple.quarantine '" +
+                   local.string() + "' 2>/dev/null || true)",
                &rc);
     if (rc == 0 && fs::exists(local, ec))
         return local.string();
@@ -292,6 +294,7 @@ void DecodeWorker(std::string url)
     if (streamUrl.empty())
     {
         SetStatusText("Could not resolve YouTube URL (check yt-dlp / network).");
+        g_videoReadySignaled = true;
         return;
     }
 

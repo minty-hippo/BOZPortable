@@ -554,6 +554,7 @@ bo1_yt_booth_player_loop( p )
 	{
 		p notify( "bo1_yt_left_booth" );
 		bo1_yt_booth( p, 0 );
+		p EnableInvulnerability();
 		single = [];
 		single[0] = p;
 		self thread teleport_pad_player_fx( single );
@@ -562,7 +563,10 @@ bo1_yt_booth_player_loop( p )
 		if ( IsDefined( p ) )
 		{
 			self thread teleport_2d_audio_specialroom_go( single );
-			self teleport_players( single, "theater" );
+			self teleport_players( single, "core" );
+			wait( 1.5 );
+			if ( IsDefined( p ) )
+				p DisableInvulnerability();
 		}
 	}
 	level.bo1_yt_booth_active--;
