@@ -311,6 +311,11 @@ void __cdecl R_ChangeStreamSource(
                 unsigned int vertexOffset,
                 unsigned int vertexStride);
 void __cdecl R_ClearAllStreamSources(GfxCmdBufPrimState *state);
+#ifdef __APPLE__
+IDirect3DVertexBuffer9 *R_MacDxvkDummyVertexBuffer(IDirect3DDevice9 *device);
+void R_MacDxvkInitStreams(IDirect3DDevice9 *device);
+void R_MacDxvkReleaseDummyVertexBuffer();
+#endif
 void __cdecl R_DrawIndexedPrimitive(GfxCmdBufPrimState *state, const GfxDrawPrimArgs *args);
 void __cdecl R_SetAlphaAntiAliasingState(IDirect3DDevice9 *device, __int16 stateBits0);
 void __cdecl R_ChangeState_0(GfxCmdBufState *state, unsigned int stateBits0);

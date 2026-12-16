@@ -1109,8 +1109,13 @@ static void __cdecl R_ShaderWarmingCallback(const void *userData, GfxCmdBufConte
             s0 = 8u;
         }
         dx.device->SetStreamSource(0, vb, 0, s0);
+#ifdef __APPLE__
+        dx.device->SetStreamSource(1u, vb, 0, s1 ? s1 : 4u);
+        dx.device->SetStreamSource(2u, vb, 0, s2 ? s2 : 4u);
+#else
         dx.device->SetStreamSource(1u, s1 ? vb : nullptr, 0, s1);
         dx.device->SetStreamSource(2u, s2 ? vb : nullptr, 0, s2);
+#endif
         dx.device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, 1u);
         ++s_shaderWarmingPasses;
         ++drawnThisFrame;
@@ -1138,9 +1143,18 @@ static void __cdecl R_ShaderWarmingCallback(const void *userData, GfxCmdBufConte
         R_SetViewportValues(context.source, 0, 0, gfxRenderTargets[msaaRt].width, gfxRenderTargets[msaaRt].height);
     }
 
+#ifdef __APPLE__
+    if ( IDirect3DVertexBuffer9 *dummy = R_MacDxvkDummyVertexBuffer(dx.device) )
+    {
+        dx.device->SetStreamSource(0, dummy, 0, 4u);
+        dx.device->SetStreamSource(1u, dummy, 0, 4u);
+        dx.device->SetStreamSource(2u, dummy, 0, 4u);
+    }
+#else
     dx.device->SetStreamSource(0, 0, 0, 0);
     dx.device->SetStreamSource(1u, 0, 0, 0);
     dx.device->SetStreamSource(2u, 0, 0, 0);
+#endif
     vb->Release();
     R_ClearAllStreamSources(&gfxCmdBufState.prim);
     if ( gfxCmdBufState.prim.indexBuffer )

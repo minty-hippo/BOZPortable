@@ -536,6 +536,9 @@ HRESULT __cdecl R_CreateDeviceInternal(HWND__ *hwnd, unsigned int behavior, _D3D
         dx.adapterFullscreenWidth = getModeResult.Width;
         dx.adapterFullscreenHeight = getModeResult.Height;
     }
+#ifdef __APPLE__
+    R_MacDxvkInitStreams(dx.device);
+#endif
 #ifdef __LINUX__
     Lin_OverlayInit(g_sdlWindow, dx.device);
 #elif defined(_WIN64)
@@ -2197,6 +2200,9 @@ void __cdecl R_ShutdownStreams()
 {
     if ( dx.device )
         R_ClearAllStreamSources(&gfxCmdBufState.prim);
+#ifdef __APPLE__
+    R_MacDxvkReleaseDummyVertexBuffer();
+#endif
 }
 
 void __cdecl R_ShutdownInternal()
@@ -2518,6 +2524,9 @@ char __cdecl R_ResetDevice()
 #endif
     if (dx.device->Reset(&d3dpp))
         return 0;
+#ifdef __APPLE__
+    R_MacDxvkInitStreams(dx.device);
+#endif
 #if defined(__LINUX__) || defined(_WIN64)
     Lin_OverlayPostReset();
 #endif

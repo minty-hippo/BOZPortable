@@ -955,6 +955,55 @@ void __cdecl R_ChangeIndices(GfxCmdBufPrimState *state, IDirect3DIndexBuffer9 *i
     }
 }
 
+#ifdef __APPLE__
+static IDirect3DDevice9 *s_dummyVbDevice = nullptr;
+static IDirect3DVertexBuffer9 *s_dummyVb = nullptr;
+
+IDirect3DVertexBuffer9 *R_MacDxvkDummyVertexBuffer(IDirect3DDevice9 *device)
+{
+    if ( !device )
+        return nullptr;
+    if ( s_dummyVbDevice != device )
+    {
+        if ( s_dummyVb )
+        {
+            s_dummyVb->Release();
+            s_dummyVb = nullptr;
+        }
+        s_dummyVbDevice = device;
+        if ( SUCCEEDED(device->CreateVertexBuffer(256, 0, 0, D3DPOOL_MANAGED, &s_dummyVb, nullptr)) && s_dummyVb )
+        {
+            void *p = nullptr;
+            if ( SUCCEEDED(s_dummyVb->Lock(0, 256, &p, 0)) && p )
+            {
+                memset(p, 0, 256);
+                s_dummyVb->Unlock();
+            }
+        }
+    }
+    return s_dummyVb;
+}
+
+void R_MacDxvkInitStreams(IDirect3DDevice9 *device)
+{
+    IDirect3DVertexBuffer9 *dummy = R_MacDxvkDummyVertexBuffer(device);
+    if ( !dummy )
+        return;
+    for ( UINT i = 0; i < 16; ++i )
+        device->SetStreamSource(i, dummy, 0, 4u);
+}
+
+void R_MacDxvkReleaseDummyVertexBuffer()
+{
+    if ( s_dummyVb )
+    {
+        s_dummyVb->Release();
+        s_dummyVb = nullptr;
+    }
+    s_dummyVbDevice = nullptr;
+}
+#endif
+
 void __cdecl R_ChangeStreamSource(
                 GfxCmdBufPrimState *state,
                 unsigned int streamIndex,
@@ -990,7 +1039,16 @@ void __cdecl R_ChangeStreamSource(
     state->streams[streamIndex].stride = vertexStride;
     if ( r_logFile && r_logFile->current.integer )
         RB_LogPrint("device->SetStreamSource( streamIndex, vb, vertexOffset, vertexStride )\n");
+#ifdef __APPLE__
+    // MoltenVK's MVKCmdBindVertexBuffers<2>::setContent dereferences VK_NULL_HANDLE in vkCmdBindVertexBuffers2;
+    // keep a valid dummy buffer bound on DXVK instead of passing nullptr when clearing or unbinding a stream.
+    IDirect3DVertexBuffer9 *hwVb = vb ? vb : R_MacDxvkDummyVertexBuffer(device);
+    unsigned int hwOffset = hwVb != vb ? 0u : vertexOffset;
+    unsigned int hwStride = hwVb != vb ? 4u : vertexStride;
+    hr = device->SetStreamSource(streamIndex, hwVb, hwOffset, hwStride);
+#else
     hr = device->SetStreamSource(streamIndex, vb, vertexOffset, vertexStride);
+#endif
     if ( hr < 0 )
     {
         ++g_disableRendering;
