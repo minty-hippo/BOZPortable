@@ -1,0 +1,15 @@
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -6932,7 +6932,11 @@ namespace dxvk {
+ 
+         m_cmd->track(m_state.vi.vertexBuffers[binding].buffer(), DxvkAccess::Read);
+       } else {
++#ifdef __APPLE__
++        buffers[i] = m_common->dummyResources().bufferHandle();
++#else
+         buffers[i] = VK_NULL_HANDLE;
++#endif
+         offsets[i] = 0;
+         lengths[i] = 0;
+         strides[i] = 0;
