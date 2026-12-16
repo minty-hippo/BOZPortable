@@ -2144,8 +2144,26 @@ void __cdecl R_SetEndTime(int endTime)
 void __cdecl R_WaitEndTime()
 {
     PROF_SCOPED("max fps spin");
-    while ( (int)(Sys_Milliseconds() - rg.endTime) < 0 )
-        NET_Sleep(1u);
+    for ( ;; )
+    {
+        const int rem = rg.endTime - Sys_Milliseconds();
+        if ( rem <= 0 )
+            break;
+        if ( rem > 2 )
+        {
+            NET_Sleep(1u);
+        }
+        else
+        {
+#ifdef _WIN32
+            YieldProcessor();
+#elif defined(__aarch64__)
+            __asm__ __volatile__("yield");
+#else
+            __asm__ __volatile__("pause");
+#endif
+        }
+    }
 }
 
 void __cdecl R_SetSunConstants(GfxCmdBufInput *input)
