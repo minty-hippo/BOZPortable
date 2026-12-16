@@ -61,6 +61,7 @@ int g_frameH = 0;
 uint64_t g_frameSeq = 0;
 uint64_t g_uploadedSeq = 0;
 std::string g_status;
+std::string g_tempFile;
 
 SDL_AudioStream *g_audioStream = nullptr;
 std::mutex g_audioMx;
@@ -232,32 +233,40 @@ std::string ExtractHttpLine(const std::string &out)
 
 std::string ResolveStreamUrl(const std::string &url)
 {
-    // Direct media URLs or local files can open directly without yt-dlp
-    if (url.find("youtube.com") == std::string::npos && url.find("youtu.be") == std::string::npos)
+    // Local file paths can open directly without yt-dlp
+    if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0)
         return url;
     std::string ytdlp = FindOrFetchYtDlp();
     if (ytdlp.empty())
         return {};
-    SetStatusText("Resolving YouTube stream...");
-    const std::string args = " --no-update --no-warnings --no-playlist -f \"18/b[vcodec!=none][acodec!=none][height<=720]/b[vcodec!=none][acodec!=none]/b\" -g \"" + url + "\"";
+    std::error_code ec;
+    const fs::path outPath = fs::temp_directory_path(ec) / "boz_theater_video.mp4";
+    fs::remove(outPath, ec);
+    SetStatusText("Downloading YouTube video...");
+    const std::string args = " --no-update --no-warnings --no-playlist --force-overwrites -f \"18/b[vcodec!=none][acodec!=none][height<=480]/b[vcodec!=none][acodec!=none]/b\" -o \"" +
+                             outPath.string() + "\" \"" + url + "\"";
     int rc = 1;
     std::string out = RunCapture("\"" + ytdlp + "\"" + args, &rc);
-    std::string streamUrl = (rc == 0) ? ExtractHttpLine(out) : std::string();
-    if (streamUrl.empty())
+    if (rc != 0 || !fs::exists(outPath, ec))
     {
-        Com_Printf(14, "TheaterYT: yt-dlp failed (rc=%d), updating yt-dlp and retrying...\n", rc);
+        Com_Printf(14, "TheaterYT: yt-dlp download failed (rc=%d), updating yt-dlp and retrying...\n", rc);
         const std::string updated = DownloadLatestYtDlp();
         if (!updated.empty())
         {
-            SetStatusText("Resolving YouTube stream...");
+            SetStatusText("Downloading YouTube video...");
             out = RunCapture("\"" + updated + "\"" + args, &rc);
-            if (rc == 0)
-                streamUrl = ExtractHttpLine(out);
         }
     }
-    if (streamUrl.empty())
-        Com_Printf(14, "TheaterYT: yt-dlp failed (rc=%d): %s\n", rc, out.c_str());
-    return streamUrl;
+    if (rc != 0 || !fs::exists(outPath, ec))
+    {
+        Com_Printf(14, "TheaterYT: yt-dlp download failed (rc=%d): %s\n", rc, out.c_str());
+        return {};
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_tempFile = outPath.string();
+    }
+    return outPath.string();
 }
 
 void DecodeWorker(std::string url)
@@ -278,10 +287,13 @@ void DecodeWorker(std::string url)
     av_dict_set(&opts, "reconnect_delay_max", "5", 0);
 
     AVFormatContext *fmt = nullptr;
-    if (avformat_open_input(&fmt, streamUrl.c_str(), nullptr, &opts) < 0)
+    const int openRc = avformat_open_input(&fmt, streamUrl.c_str(), nullptr, &opts);
+    if (openRc < 0)
     {
+        char errBuf[128] = {};
+        av_strerror(openRc, errBuf, sizeof(errBuf));
         av_dict_free(&opts);
-        Com_Printf(14, "TheaterYT: avformat_open_input failed for %s\n", streamUrl.c_str());
+        Com_Printf(14, "TheaterYT: avformat_open_input failed (%s) for %s\n", errBuf, streamUrl.c_str());
         SetStatusText("Failed to open video stream.");
         return;
     }
@@ -452,6 +464,12 @@ void TheaterYT_Stop()
         g_frameSeq = 0;
         g_uploadedSeq = 0;
         g_status.clear();
+        if (!g_tempFile.empty())
+        {
+            std::error_code ec;
+            fs::remove(g_tempFile, ec);
+            g_tempFile.clear();
+        }
     }
     if (g_tex)
     {
