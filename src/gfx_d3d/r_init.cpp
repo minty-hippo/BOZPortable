@@ -1408,12 +1408,22 @@ IDirect3D9 *R_CreateDxvk()
         SetEnvironmentVariableW(L"DXVK_LOG_PATH", logDir.c_str());
         if ( !GetEnvironmentVariableW(L"DXVK_LOG_LEVEL", nullptr, 0) )
             SetEnvironmentVariableW(L"DXVK_LOG_LEVEL", L"warn");
+        // keep DXVK's shader state cache inside the portable folder (<exe>\cache)
+        if ( !GetEnvironmentVariableW(L"DXVK_STATE_CACHE_PATH", nullptr, 0) )
+        {
+            const std::wstring cacheDir = dir + L"cache";
+            CreateDirectoryW(cacheDir.c_str(), nullptr);
+            SetEnvironmentVariableW(L"DXVK_STATE_CACHE_PATH", cacheDir.c_str());
+        }
         // the upscaler works on DXVK's Vulkan images directly (r_dxvk_upscale.cpp): DXVK must not move them to other
         // memory behind its back (memory defragmentation)
         {
             wchar_t cfg[2048] = {};
             std::wstring config = L"dxvk.enableMemoryDefrag = False";
-            if ( GetEnvironmentVariableW(L"DXVK_CONFIG", cfg, 2048) && cfg[0] )
+            const bool hasCfg = GetEnvironmentVariableW(L"DXVK_CONFIG", cfg, 2048) && cfg[0];
+            if ( !hasCfg || !wcsstr(cfg, L"numCompilerThreads") )
+                config += L";dxvk.numCompilerThreads = 4";
+            if ( hasCfg )
                 config = std::wstring(cfg) + L";" + config;
             SetEnvironmentVariableW(L"DXVK_CONFIG", config.c_str());
         }

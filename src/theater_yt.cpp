@@ -564,7 +564,13 @@ void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char 
 void TheaterYT_UpdateAudio(const float listenerPos[3], float masterVol, bool paused)
 {
     extern void Lin_AudioSetMasterGain(float gain);
-    Lin_AudioSetMasterGain(paused ? 1.0f : TheaterYT_GameAudioScale());
+    const float desiredGameGain = paused ? 1.0f : TheaterYT_GameAudioScale();
+    static float s_lastGameGain = -1.0f;
+    if (desiredGameGain != s_lastGameGain)
+    {
+        s_lastGameGain = desiredGameGain;
+        Lin_AudioSetMasterGain(desiredGameGain);
+    }
 
     std::lock_guard<std::mutex> lk(g_audioMx);
     if (!g_audioStream)
