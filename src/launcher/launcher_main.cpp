@@ -364,11 +364,46 @@ void LoadFonts()
 // dynamic setting values (resolutions, monitors)
 std::vector<std::string> g_resValues, g_resLabels, g_monValues, g_monLabels, g_hzValues, g_hzLabels;
 std::vector<std::string> g_gpuValues, g_gpuLabels;
+std::vector<int> g_gpuPref; // 0 = auto, 1 = iGPU, 2 = dGPU
+
+static void ApplyWindowsGpuPreference(const std::string &exePath, const std::string &gpuDev)
+{
+#if defined(_WIN32)
+    int pref = 0;
+    for (size_t i = 0; i < g_gpuValues.size() && i < g_gpuPref.size(); ++i)
+    {
+        if (g_gpuValues[i] == gpuDev)
+        {
+            pref = g_gpuPref[i];
+            break;
+        }
+    }
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\DirectX\\UserGpuPreferences", 0, nullptr, 0,
+                        KEY_SET_VALUE, nullptr, &hKey, nullptr) == ERROR_SUCCESS)
+    {
+        if (pref == 1 || pref == 2)
+        {
+            std::string val = "GpuPreference=" + std::to_string(pref) + ";";
+            RegSetValueExA(hKey, exePath.c_str(), 0, REG_SZ, (const BYTE *)val.c_str(), (DWORD)(val.size() + 1));
+        }
+        else
+        {
+            RegDeleteValueA(hKey, exePath.c_str());
+        }
+        RegCloseKey(hKey);
+    }
+#else
+    (void)exePath;
+    (void)gpuDev;
+#endif
+}
 
 void ScanGpus()
 {
     g_gpuValues = { "auto" };
     g_gpuLabels = { "Automatic" };
+    g_gpuPref = { 0 };
 #if defined(_WIN32)
     HMODULE dxgi = LoadLibraryA("dxgi.dll");
     if (!dxgi)
@@ -397,6 +432,7 @@ void ScanGpus()
                         label += " (iGPU, " + std::to_string(vramMb) + " MB)";
                     g_gpuValues.push_back(name);
                     g_gpuLabels.push_back(label);
+                    g_gpuPref.push_back(vramMb >= 512 ? 2 : 1);
                 }
             }
             adapter->Release();
@@ -703,6 +739,7 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
     AllowSetForegroundWindow(ASFW_ANY); // the game may bring its window to the front
+    ApplyWindowsGpuPreference(g_exePath, gpuDev);
     if (!gpuDev.empty() && gpuDev != "auto")
         SetEnvironmentVariableA("DXVK_FILTER_DEVICE_NAME", gpuDev.c_str());
     else
@@ -1048,6 +1085,7 @@ bool PrecompileStartMap(const MapInfo &m)
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_SHOWNOACTIVATE; // rendering needs a window; it stays behind the launcher
     PROCESS_INFORMATION pi = {};
+    ApplyWindowsGpuPreference(g_exePath, gpuDev);
     if (!gpuDev.empty() && gpuDev != "auto")
         SetEnvironmentVariableA("DXVK_FILTER_DEVICE_NAME", gpuDev.c_str());
     else
