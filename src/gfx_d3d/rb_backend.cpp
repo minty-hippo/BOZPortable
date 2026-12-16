@@ -6120,7 +6120,7 @@ void     RB_RenderThread(unsigned int threadContext)
         // zombies: the loop as SP's render thread (SP 0x006EBE62..0x006EBFC5): the backend event is polled (SP 0x006EBE8E
         // Sys_WaitBackendEvent(0)), the remote screen update is the last else-if branch, and an idle pass sleeps 1 ms
         // (SP 0x006EBFBB). KB waited 1 ms on the event, slept 0 ms when idle and checked the remote update after every branch.
-        if ( Sys_WaitBackendEvent(0) )
+        if ( Sys_WaitBackendEvent(1) )
         {
             data = (GfxBackEndData *)Sys_RendererSleep();
             if (data)
@@ -6212,7 +6212,7 @@ void     RB_RenderThread(unsigned int threadContext)
         }
         else
         {
-            NET_Sleep(1u);
+            // Sys_WaitBackendEvent(1) already waited up to 1 ms for a frame; no extra NET_Sleep(1u) needed here.
         }
     }
 }

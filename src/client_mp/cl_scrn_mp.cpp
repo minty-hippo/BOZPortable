@@ -931,11 +931,21 @@ LABEL_31:
                         {
                             UI_DrawHandlePic(&scrPlaceFull, 0.0f, 0.0f, 640.0f, 480.0f, 4, 4, colorWhite, sharedUiInfo.loadingScreen);
                             // and the connect menu's loading bar over it (UI_SetLoadingScreenMaterial cached it)
-                            if ( g_bo1ConnectLoadBar.valid && zombiemode && zombiemode->current.enabled )
+                            if ( g_bo1ConnectLoadBar.valid
+                                && ((zombiemode && zombiemode->current.enabled)
+                                    || (bo1_zombies && bo1_zombies->current.enabled)) )
                             {
                                 const rectDef_s &r = g_bo1ConnectLoadBar.rect;
                                 UI_DrawLoadBar(&scrPlaceFull, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign,
                                                g_bo1ConnectLoadBar.color, g_bo1ConnectLoadBar.material);
+                                if ( const char *status = BO1_MatchLoad_Status(localClientNum); status && status[0] )
+                                {
+                                    Font_s *font = UI_GetFontHandle(&scrPlaceFull, 0, 0.35f);
+                                    const float width = (float)UI_TextWidth(status, 0, font, 0.35f);
+                                    const float y = r.y + r.h + 18.0f;
+                                    UI_DrawText(&scrPlaceFull, (char *)status, 0x7FFFFFFF, font,
+                                                (640.0f - width) * 0.5f, y, 0, 0, 0.35f, colorWhite, 3);
+                                }
                             }
                             static int s_loadFrames;
                             const bool shotOn = BO1_DvarOn("bo1_loadshot");
