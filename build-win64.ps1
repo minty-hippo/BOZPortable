@@ -96,6 +96,24 @@ if (-not $vcpkgRoot) {
     $manifest = Join-Path $PSScriptRoot "vcpkg.json"
     if (Test-Path $manifest) {
         Write-Host "[OK] vcpkg.json manifest found (CMake will provision sdl3, ffmpeg, libvpx for x64-windows)" -ForegroundColor Green
+        if (-not $env:VCPKG_DOWNLOADS -and ($vcpkgRoot -like "$env:ProgramFiles*")) {
+            $env:VCPKG_DOWNLOADS = Join-Path $env:LOCALAPPDATA "vcpkg\downloads"
+            New-Item -ItemType Directory -Force -Path $env:VCPKG_DOWNLOADS | Out-Null
+        }
+        # Ensure shallow vcpkg clones have the manifest's builtin-baseline commit
+        if (Test-Path (Join-Path $vcpkgRoot ".git\shallow")) {
+            try {
+                $vcpkgJson = Get-Content $manifest -Raw | ConvertFrom-Json
+                $baseline = $vcpkgJson.'builtin-baseline'
+                if ($baseline) {
+                    & git -C $vcpkgRoot cat-file -e "$baseline^{commit}" 2>$null
+                    if ($LASTEXITCODE -ne 0) {
+                        Write-Host "Fetching vcpkg baseline $baseline..." -ForegroundColor Yellow
+                        & git -C $vcpkgRoot fetch --depth 1 origin $baseline 2>&1 | Out-Null
+                    }
+                }
+            } catch {}
+        }
     } else {
         $prevEAP = $ErrorActionPreference
         $ErrorActionPreference = "Continue"

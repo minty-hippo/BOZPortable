@@ -375,7 +375,7 @@ bool EnsureBuildTools()
         if (fs::exists(dir, ec) && !fs::exists(fs::path(dir) / "bootstrap-vcpkg.bat", ec))
             fs::remove_all(dir, ec);
         if (!fs::exists(fs::path(dir) / "bootstrap-vcpkg.bat", ec))
-            Run("git clone --depth 1 https://github.com/microsoft/vcpkg " + Quote(dir), "");
+            Run("git clone --filter=blob:none https://github.com/microsoft/vcpkg " + Quote(dir), "");
         if (fs::exists(fs::path(dir) / "bootstrap-vcpkg.bat", ec))
             Run(Quote(dir + "\\bootstrap-vcpkg.bat") + " -disableMetrics", dir);
         vcpkg = VcpkgRoot(vsPath);
