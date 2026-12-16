@@ -203,9 +203,6 @@ const std::vector<Setting> &Settings()
         toggle("r_drawWater", "Water", "Graphics", G, "1");
         toggle("r_gfxopt_dynamic_foliage", "Dynamic Foliage", "Graphics", G, "1");
         toggle("cg_brass", "Shell Casings", "Graphics", G, "1");
-        toggle("r_shaderWarming", "Shader Warming at Map Load", "Graphics", G, "0",
-               "Compiles every shader of the map when it loads: a longer load, fewer hitches in play. Off: they are "
-               "compiled as they are first needed.");
 #ifdef __APPLE__
         toggle("r_asyncShaders", "Compile Shaders in Background", "Graphics", G, "1",
                "Shaders the game has not compiled yet are built while you keep playing (a few things appear a moment "

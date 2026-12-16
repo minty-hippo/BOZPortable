@@ -2429,9 +2429,46 @@ void DrawSettings()
     const char *tab = kSettingsTabs[g_settingsTab];
     if (!strcmp(tab, "Controls"))
         ImGui::TextColored(kDim, "Saved to profile \"%s\".", g_store.Active().name.c_str());
-    for (const Setting &s : Settings())
-        if (!strcmp(s.tab, tab) && !SettingHidden(s))
+    if (!strcmp(tab, "Graphics"))
+    {
+        static bool s_advGraphicsOpen = false;
+        auto isPresetControlled = [](const char *k) {
+            for (const char *pk : { "r_picmip", "r_texFilterAnisoMax", "r_aaSamples", "sm_enable", "r_glow_allowed",
+                                    "r_dof_enable", "r_specular", "r_distortion", "r_zfeather", "r_drawWater",
+                                    "r_gfxopt_dynamic_foliage", "cg_brass" })
+                if (!strcmp(k, pk))
+                    return true;
+            return false;
+        };
+        for (const Setting &s : Settings())
+        {
+            if (strcmp(s.tab, tab) || SettingHidden(s) || isPresetControlled(s.key))
+                continue;
             SettingRow(r++, s);
+            if (!strcmp(s.key, "_preset"))
+            {
+                if (Row(r++, "Advanced Graphics", s_advGraphicsOpen ? "Hide" : "Show", true,
+                        "Individual quality settings controlled by Quality Preset."))
+                {
+                    s_advGraphicsOpen = !s_advGraphicsOpen;
+                }
+                if (s_advGraphicsOpen)
+                {
+                    for (const Setting &adv : Settings())
+                    {
+                        if (!strcmp(adv.tab, tab) && !SettingHidden(adv) && isPresetControlled(adv.key))
+                            SettingRow(r++, adv);
+                    }
+                }
+            }
+        }
+    }
+    else
+    {
+        for (const Setting &s : Settings())
+            if (!strcmp(s.tab, tab) && !SettingHidden(s))
+                SettingRow(r++, s);
+    }
     if (!strcmp(tab, "Graphics"))
     {
         // build the shaders of one map or all of them (PrecompileBegin), any time

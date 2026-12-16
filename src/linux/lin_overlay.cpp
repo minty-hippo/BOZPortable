@@ -902,60 +902,102 @@ void DrawLobbyWindow() {
                         std::snprintf(cmd, sizeof(cmd), "set r_vsync %d\n", vsync ? 1 : 0);
                         Lin_QueueCommand(cmd);
                     }
-                    static const char* kAnisoLabels[] = { "Off (1x)", "2x", "4x", "8x", "16x" };
-                    static const int kAnisoVals[] = { 1, 2, 4, 8, 16 };
-                    int anisoIdx = 3;
-                    for (int ai = 0; ai < 5; ++ai) { if (snap.anisoMax <= kAnisoVals[ai]) { anisoIdx = ai; break; } }
+                    static const char* kPresetLabels[] = { "Custom", "Low", "Medium", "High", "Ultra" };
+                    static int s_presetIdx = 0;
                     ImGui::SetNextItemWidth(S(160.0f));
-                    if (ImGui::Combo("Anisotropic Filtering", &anisoIdx, kAnisoLabels, 5)) {
-                        std::snprintf(cmd, sizeof(cmd), "set r_texFilterAnisoMax %d\n", kAnisoVals[anisoIdx]);
-                        Lin_QueueCommand(cmd);
+                    if (ImGui::Combo("Quality Preset", &s_presetIdx, kPresetLabels, 5) && s_presetIdx > 0) {
+                        struct PV { const char* k; const char* v[4]; };
+                        static const PV kPresetVals[] = {
+                            { "r_picmip",                 { "3", "2", "1", "0" } },
+                            { "r_picmip_bump",            { "3", "2", "1", "0" } },
+                            { "r_picmip_spec",            { "3", "2", "1", "0" } },
+                            { "r_texFilterAnisoMax",      { "2", "4", "8", "16" } },
+                            { "r_aaSamples",              { "1", "1", "2", "4" } },
+                            { "sm_enable",                { "0", "1", "1", "1" } },
+                            { "r_glow_allowed",           { "0", "1", "1", "1" } },
+                            { "r_dof_enable",             { "0", "0", "1", "1" } },
+                            { "r_specular",               { "0", "1", "1", "1" } },
+                            { "r_distortion",             { "0", "1", "1", "1" } },
+                            { "r_zfeather",               { "0", "0", "1", "1" } },
+                            { "r_drawWater",              { "1", "1", "1", "1" } },
+                            { "r_gfxopt_dynamic_foliage", { "0", "0", "1", "1" } },
+                            { "cg_brass",                 { "0", "1", "1", "1" } },
+                        };
+                        std::string batch = "set r_picmip_manual 1\n";
+                        for (const PV& pv : kPresetVals) {
+                            batch += "set ";
+                            batch += pv.k;
+                            batch += " ";
+                            batch += pv.v[s_presetIdx - 1];
+                            batch += "\n";
+                        }
+                        Lin_QueueCommand(batch.c_str());
                     }
-                    bool shadows = snap.shadows;
-                    if (ImGui::Checkbox("Dynamic Shadows (sm_enable)", &shadows)) {
-                        std::snprintf(cmd, sizeof(cmd), "set sm_enable %d\n", shadows ? 1 : 0);
-                        Lin_QueueCommand(cmd);
-                    }
-                    bool glow = snap.glow;
-                    if (ImGui::Checkbox("Bloom / Glow (r_glow_allowed)", &glow)) {
-                        std::snprintf(cmd, sizeof(cmd), "set r_glow_allowed %d\n", glow ? 1 : 0);
-                        Lin_QueueCommand(cmd);
-                    }
-                    bool dof = snap.dof;
-                    if (ImGui::Checkbox("Depth of Field (r_dof_enable)", &dof)) {
-                        std::snprintf(cmd, sizeof(cmd), "set r_dof_enable %d\n", dof ? 1 : 0);
-                        Lin_QueueCommand(cmd);
-                    }
-                    bool dist = snap.distortion;
-                    if (ImGui::Checkbox("Distortion (r_distortion)", &dist)) {
-                        std::snprintf(cmd, sizeof(cmd), "set r_distortion %d\n", dist ? 1 : 0);
-                        Lin_QueueCommand(cmd);
-                    }
-                    bool norm = snap.normalMaps;
-                    if (ImGui::Checkbox("Normal Maps (r_normalMap)", &norm)) {
-                        std::snprintf(cmd, sizeof(cmd), "set r_normalMap %d\n", norm ? 1 : 0);
-                        Lin_QueueCommand(cmd);
-                    }
-                    bool spec = snap.specular;
-                    if (ImGui::Checkbox("Specular Lighting (r_specular)", &spec)) {
-                        std::snprintf(cmd, sizeof(cmd), "set r_specular %d\n", spec ? 1 : 0);
-                        Lin_QueueCommand(cmd);
-                    }
-                    static const char* kAaLabels[] = { "Off (1x)", "2x MSAA", "4x MSAA", "8x MSAA" };
-                    static const int kAaVals[] = { 1, 2, 4, 8 };
-                    int aaIdx = 0;
-                    for (int ai = 0; ai < 4; ++ai) { if (snap.aaSamples == kAaVals[ai]) { aaIdx = ai; break; } }
-                    ImGui::SetNextItemWidth(S(160.0f));
-                    if (ImGui::Combo("Anti-Aliasing (Apply Video)", &aaIdx, kAaLabels, 4)) {
-                        std::snprintf(cmd, sizeof(cmd), "set r_aaSamples %d\n", kAaVals[aaIdx]);
-                        Lin_QueueCommand(cmd);
-                    }
-                    static const char* kTexLabels[] = { "Extra", "High", "Normal", "Low" };
-                    int texIdx = snap.picmip;
-                    ImGui::SetNextItemWidth(S(160.0f));
-                    if (ImGui::Combo("Texture Quality (Apply Video)", &texIdx, kTexLabels, 4)) {
-                        std::snprintf(cmd, sizeof(cmd), "set r_picmip_manual 1\nset r_picmip %d\nset r_picmip_bump %d\nset r_picmip_spec %d\n", texIdx, texIdx, texIdx);
-                        Lin_QueueCommand(cmd);
+                    if (ImGui::CollapsingHeader("Advanced Graphics")) {
+                        static const char* kAnisoLabels[] = { "Off (1x)", "2x", "4x", "8x", "16x" };
+                        static const int kAnisoVals[] = { 1, 2, 4, 8, 16 };
+                        int anisoIdx = 3;
+                        for (int ai = 0; ai < 5; ++ai) { if (snap.anisoMax <= kAnisoVals[ai]) { anisoIdx = ai; break; } }
+                        ImGui::SetNextItemWidth(S(160.0f));
+                        if (ImGui::Combo("Anisotropic Filtering", &anisoIdx, kAnisoLabels, 5)) {
+                            std::snprintf(cmd, sizeof(cmd), "set r_texFilterAnisoMax %d\n", kAnisoVals[anisoIdx]);
+                            Lin_QueueCommand(cmd);
+                            s_presetIdx = 0;
+                        }
+                        bool shadows = snap.shadows;
+                        if (ImGui::Checkbox("Dynamic Shadows (sm_enable)", &shadows)) {
+                            std::snprintf(cmd, sizeof(cmd), "set sm_enable %d\n", shadows ? 1 : 0);
+                            Lin_QueueCommand(cmd);
+                            s_presetIdx = 0;
+                        }
+                        bool glow = snap.glow;
+                        if (ImGui::Checkbox("Bloom / Glow (r_glow_allowed)", &glow)) {
+                            std::snprintf(cmd, sizeof(cmd), "set r_glow_allowed %d\n", glow ? 1 : 0);
+                            Lin_QueueCommand(cmd);
+                            s_presetIdx = 0;
+                        }
+                        bool dof = snap.dof;
+                        if (ImGui::Checkbox("Depth of Field (r_dof_enable)", &dof)) {
+                            std::snprintf(cmd, sizeof(cmd), "set r_dof_enable %d\n", dof ? 1 : 0);
+                            Lin_QueueCommand(cmd);
+                            s_presetIdx = 0;
+                        }
+                        bool dist = snap.distortion;
+                        if (ImGui::Checkbox("Distortion (r_distortion)", &dist)) {
+                            std::snprintf(cmd, sizeof(cmd), "set r_distortion %d\n", dist ? 1 : 0);
+                            Lin_QueueCommand(cmd);
+                            s_presetIdx = 0;
+                        }
+                        bool norm = snap.normalMaps;
+                        if (ImGui::Checkbox("Normal Maps (r_normalMap)", &norm)) {
+                            std::snprintf(cmd, sizeof(cmd), "set r_normalMap %d\n", norm ? 1 : 0);
+                            Lin_QueueCommand(cmd);
+                            s_presetIdx = 0;
+                        }
+                        bool spec = snap.specular;
+                        if (ImGui::Checkbox("Specular Lighting (r_specular)", &spec)) {
+                            std::snprintf(cmd, sizeof(cmd), "set r_specular %d\n", spec ? 1 : 0);
+                            Lin_QueueCommand(cmd);
+                            s_presetIdx = 0;
+                        }
+                        static const char* kAaLabels[] = { "Off (1x)", "2x MSAA", "4x MSAA", "8x MSAA" };
+                        static const int kAaVals[] = { 1, 2, 4, 8 };
+                        int aaIdx = 0;
+                        for (int ai = 0; ai < 4; ++ai) { if (snap.aaSamples == kAaVals[ai]) { aaIdx = ai; break; } }
+                        ImGui::SetNextItemWidth(S(160.0f));
+                        if (ImGui::Combo("Anti-Aliasing (Apply Video)", &aaIdx, kAaLabels, 4)) {
+                            std::snprintf(cmd, sizeof(cmd), "set r_aaSamples %d\n", kAaVals[aaIdx]);
+                            Lin_QueueCommand(cmd);
+                            s_presetIdx = 0;
+                        }
+                        static const char* kTexLabels[] = { "Extra", "High", "Normal", "Low" };
+                        int texIdx = snap.picmip;
+                        ImGui::SetNextItemWidth(S(160.0f));
+                        if (ImGui::Combo("Texture Quality (Apply Video)", &texIdx, kTexLabels, 4)) {
+                            std::snprintf(cmd, sizeof(cmd), "set r_picmip_manual 1\nset r_picmip %d\nset r_picmip_bump %d\nset r_picmip_spec %d\n", texIdx, texIdx, texIdx);
+                            Lin_QueueCommand(cmd);
+                            s_presetIdx = 0;
+                        }
                     }
                     bool fs = snap.fullscreen;
                     if (ImGui::Checkbox("Fullscreen (requires Apply Video)", &fs)) {
