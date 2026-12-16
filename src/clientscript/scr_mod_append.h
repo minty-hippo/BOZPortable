@@ -437,6 +437,8 @@ bo1_yt_projroom_wait( players_in_proj_room )
 		level.bo1_yt_booth_pos = dest_room[0].origin;
 	minX = dest_room[0].origin[0];
 	maxX = dest_room[0].origin[0];
+	minY = dest_room[0].origin[1];
+	avgX = 0.0;
 	avgY = 0.0;
 	avgZ = 0.0;
 	for ( i = 0; i < dest_room.size; i++ )
@@ -445,20 +447,30 @@ bo1_yt_projroom_wait( players_in_proj_room )
 			minX = dest_room[i].origin[0];
 		if ( dest_room[i].origin[0] > maxX )
 			maxX = dest_room[i].origin[0];
+		if ( dest_room[i].origin[1] < minY )
+			minY = dest_room[i].origin[1];
+		avgX += dest_room[i].origin[0];
 		avgY += dest_room[i].origin[1];
 		avgZ += dest_room[i].origin[2];
 	}
+	avgX = avgX / dest_room.size;
 	avgY = avgY / dest_room.size;
 	avgZ = avgZ / dest_room.size;
-	exitLeft = Spawn( "trigger_radius_use", ( minX - 110, avgY, avgZ ), 0, 90, 96 );
+	println( "bo1_yt_projroom: minX=" + minX + " maxX=" + maxX + " avg=(" + avgX + "," + avgY + "," + avgZ + ")" );
+	exitLeft = Spawn( "trigger_radius_use", ( minX - 48, avgY, avgZ ), 0, 96, 96 );
 	exitLeft SetCursorHint( "HINT_NOICON" );
 	exitLeft SetHintString( "Hold ^3[{+activate}]^7 to Teleport Out Early" );
 	exitLeft thread bo1_yt_early_exit_watch( players_in_proj_room );
 
-	exitRight = Spawn( "trigger_radius_use", ( maxX + 110, avgY, avgZ ), 0, 90, 96 );
+	exitRight = Spawn( "trigger_radius_use", ( maxX + 48, avgY, avgZ ), 0, 96, 96 );
 	exitRight SetCursorHint( "HINT_NOICON" );
 	exitRight SetHintString( "Hold ^3[{+activate}]^7 to Teleport Out Early" );
 	exitRight thread bo1_yt_early_exit_watch( players_in_proj_room );
+
+	exitBack = Spawn( "trigger_radius_use", ( avgX, minY - 48, avgZ ), 0, 96, 96 );
+	exitBack SetCursorHint( "HINT_NOICON" );
+	exitBack SetHintString( "Hold ^3[{+activate}]^7 to Teleport Out Early" );
+	exitBack thread bo1_yt_early_exit_watch( players_in_proj_room );
 
 	level.bo1_yt_booth_active = players_in_proj_room.size;
 	for ( i = 0; i < players_in_proj_room.size; i++ )
@@ -472,6 +484,8 @@ bo1_yt_projroom_wait( players_in_proj_room )
 	exitLeft Delete();
 	exitRight notify( "bo1_yt_booth_done" );
 	exitRight Delete();
+	exitBack notify( "bo1_yt_booth_done" );
+	exitBack Delete();
 	return [];
 }
 

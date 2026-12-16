@@ -365,8 +365,27 @@ void DecodeWorker(std::string url)
     AVPacket *pkt = av_packet_alloc();
     AVFrame *frm = av_frame_alloc();
     std::vector<uint8_t> tmpBgra(static_cast<size_t>(targetW) * static_cast<size_t>(targetH) * 4);
-    const int64_t startUs = av_gettime_relative();
+    int64_t startUs = -1;
+    int64_t lastAudioPtsUs = -1;
     const AVRational vTb = fmt->streams[vIdx]->time_base;
+    const AVRational aTb = (aIdx >= 0) ? fmt->streams[aIdx]->time_base : AVRational{ 1, 1000000 };
+
+    auto getClockUs = [&]() -> int64_t {
+        if (aIdx >= 0 && lastAudioPtsUs >= 0)
+        {
+            int queued = 0;
+            {
+                std::lock_guard<std::mutex> lk(g_audioMx);
+                if (g_audioStream)
+                    queued = SDL_GetAudioStreamQueued(g_audioStream);
+            }
+            const int64_t queuedUs = (static_cast<int64_t>(queued) * 1000000LL) / (48000LL * 4LL);
+            return std::max<int64_t>(0, lastAudioPtsUs - queuedUs);
+        }
+        if (startUs < 0)
+            startUs = av_gettime_relative();
+        return av_gettime_relative() - startUs;
+    };
 
     SetStatusText("");
     while (!g_stop && av_read_frame(fmt, pkt) >= 0)
@@ -377,16 +396,18 @@ void DecodeWorker(std::string url)
             {
                 while (!g_stop && avcodec_receive_frame(vCtx, frm) == 0)
                 {
+                    int64_t ptsUs = -1;
                     if (frm->pts != AV_NOPTS_VALUE)
+                        ptsUs = av_rescale_q(frm->pts, vTb, { 1, 1000000 });
+                    if (ptsUs >= 0)
                     {
-                        const int64_t ptsUs = av_rescale_q(frm->pts, vTb, { 1, 1000000 });
-                        const int64_t elapsedUs = av_gettime_relative() - startUs;
-                        if (ptsUs > elapsedUs + 2000)
+                        while (!g_stop && ptsUs > getClockUs() + 5000)
                         {
-                            const int64_t waitMs = std::min<int64_t>((ptsUs - elapsedUs) / 1000, 100);
-                            if (waitMs > 0)
-                                std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
+                            const int64_t diffMs = (ptsUs - getClockUs()) / 1000;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp<int64_t>(diffMs, 1, 15)));
                         }
+                        if (ptsUs < getClockUs() - 80000)
+                            continue;
                     }
                     uint8_t *dstSlice[4] = { tmpBgra.data(), nullptr, nullptr, nullptr };
                     int dstStride[4] = { targetW * 4, 0, 0, 0 };
@@ -409,6 +430,8 @@ void DecodeWorker(std::string url)
             {
                 while (!g_stop && avcodec_receive_frame(aCtx, frm) == 0)
                 {
+                    if (frm->pts != AV_NOPTS_VALUE)
+                        lastAudioPtsUs = av_rescale_q(frm->pts, aTb, { 1, 1000000 });
                     const int outSamples = swr_get_out_samples(swr, frm->nb_samples);
                     std::vector<int16_t> pcm(static_cast<size_t>(outSamples) * 2);
                     uint8_t *outPtr[1] = { reinterpret_cast<uint8_t *>(pcm.data()) };
@@ -418,6 +441,18 @@ void DecodeWorker(std::string url)
                         std::lock_guard<std::mutex> lk(g_audioMx);
                         if (g_audioStream)
                             SDL_PutAudioStreamData(g_audioStream, pcm.data(), got * 2 * sizeof(int16_t));
+                    }
+                    while (!g_stop)
+                    {
+                        int queued = 0;
+                        {
+                            std::lock_guard<std::mutex> lk(g_audioMx);
+                            if (g_audioStream)
+                                queued = SDL_GetAudioStreamQueued(g_audioStream);
+                        }
+                        if (queued <= 48000 * 4 / 4)
+                            break;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     }
                 }
             }
@@ -599,10 +634,10 @@ void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const
     const float cz = origin[2] + fwd[2] * 4.0f;
 
     const YtVert verts[4] = {
-        { cx - right[0] * halfW + up[0] * halfH, cy - right[1] * halfW + up[1] * halfH, cz - right[2] * halfW + up[2] * halfH, 0.0f, 0.0f },
-        { cx + right[0] * halfW + up[0] * halfH, cy + right[1] * halfW + up[1] * halfH, cz + right[2] * halfW + up[2] * halfH, 1.0f, 0.0f },
-        { cx - right[0] * halfW - up[0] * halfH, cy - right[1] * halfW - up[1] * halfH, cz - right[2] * halfW - up[2] * halfH, 0.0f, 1.0f },
-        { cx + right[0] * halfW - up[0] * halfH, cy + right[1] * halfW - up[1] * halfH, cz + right[2] * halfW - up[2] * halfH, 1.0f, 1.0f },
+        { cx - right[0] * halfW + up[0] * halfH, cy - right[1] * halfW + up[1] * halfH, cz - right[2] * halfW + up[2] * halfH, 1.0f, 0.0f },
+        { cx + right[0] * halfW + up[0] * halfH, cy + right[1] * halfW + up[1] * halfH, cz + right[2] * halfW + up[2] * halfH, 0.0f, 0.0f },
+        { cx - right[0] * halfW - up[0] * halfH, cy - right[1] * halfW - up[1] * halfH, cz - right[2] * halfW - up[2] * halfH, 1.0f, 1.0f },
+        { cx + right[0] * halfW - up[0] * halfH, cy + right[1] * halfW - up[1] * halfH, cz + right[2] * halfW - up[2] * halfH, 0.0f, 1.0f },
     };
 
     IDirect3DStateBlock9 *sb = nullptr;
@@ -719,8 +754,12 @@ void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle)
                         size_t end = out.find_first_of("\r\n", start);
                         std::string t = (end == std::string::npos) ? out.substr(start) : out.substr(start, end - start);
                         for (char &c : t)
+                        {
                             if (c == '"')
                                 c = '\'';
+                            else if (c == ';')
+                                c = ',';
+                        }
                         if (!t.empty())
                             outTitle = t;
                     }
