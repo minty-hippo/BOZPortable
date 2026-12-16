@@ -586,6 +586,9 @@ int __cdecl R_GetDeviceType()
     _D3DADAPTER_IDENTIFIER9 id; // [esp+4h] [ebp-458h] BYREF
     unsigned int Adapter; // [esp+458h] [ebp-4h]
 
+    const char *pref = (r_gpuDevice && r_gpuDevice->current.string) ? r_gpuDevice->current.string : "";
+    const bool havePref = pref[0] && _stricmp(pref, "auto") != 0;
+    bool matchedPref = false;
     dx.adapterIndex = 0;
     for ( Adapter = 0; ; ++Adapter )
     {
@@ -594,11 +597,24 @@ int __cdecl R_GetDeviceType()
             break;
         if ( dx.d3d9->GetAdapterIdentifier(Adapter, 0, &id) >= 0 )
         {
-            ;
             if (strstr(id.Description, "PerfHUD"))
             {
                 dx.adapterIndex = Adapter;
                 return 2;
+            }
+            if ( havePref && !matchedPref )
+            {
+                // case-insensitive substring match against adapter description
+                const size_t plen = strlen(pref);
+                for ( const char *p = id.Description; *p; ++p )
+                {
+                    if ( _strnicmp(p, pref, plen) == 0 )
+                    {
+                        dx.adapterIndex = Adapter;
+                        matchedPref = true;
+                        break;
+                    }
+                }
             }
         }
     }
@@ -1429,6 +1445,16 @@ IDirect3D9 *R_CreateDxvk()
             if ( hasCfg )
                 config = std::wstring(cfg) + L";" + config;
             SetEnvironmentVariableW(L"DXVK_CONFIG", config.c_str());
+        }
+        // preferred GPU filter for DXVK (dGPU / iGPU selection)
+        if ( r_gpuDevice && r_gpuDevice->current.string && r_gpuDevice->current.string[0]
+             && _stricmp(r_gpuDevice->current.string, "auto") != 0 )
+        {
+            SetEnvironmentVariableA("DXVK_FILTER_DEVICE_NAME", r_gpuDevice->current.string);
+        }
+        else
+        {
+            SetEnvironmentVariableA("DXVK_FILTER_DEVICE_NAME", nullptr);
         }
         R_EnableDxvkLayer(dir);
         s_dxvk = LoadLibraryExW((dir + L"dxvk\\d3d9.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);

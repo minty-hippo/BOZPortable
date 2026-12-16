@@ -306,6 +306,7 @@ extern const dvar_s *r_flashLightFlickerAmount;
 extern const dvar_s *r_flashLightFlickerRate;
 extern const dvar_s *r_drawPrimCap;
 extern const dvar_s *r_backend;
+extern const dvar_s *r_gpuDevice;
 extern const dvar_s *r_renderScale;
 extern const dvar_s *r_vk_upscale;
 extern const dvar_s *r_vk_sharpness;

@@ -740,6 +740,19 @@ bool R_Vk_Init(HWND hwnd, int width, int height)
         VkPhysicalDeviceProperties props = {};
         vkGetPhysicalDeviceProperties(dev, &props);
         int score = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) ? 1000 : 100;
+        const char *pref = (r_gpuDevice && r_gpuDevice->current.string) ? r_gpuDevice->current.string : "";
+        if (pref[0] && _stricmp(pref, "auto") != 0)
+        {
+            const size_t plen = strlen(pref);
+            for (const char *p = props.deviceName; *p; ++p)
+            {
+                if (_strnicmp(p, pref, plen) == 0)
+                {
+                    score += 10000;
+                    break;
+                }
+            }
+        }
         if (score > bestScore)
         {
             bestScore = score;

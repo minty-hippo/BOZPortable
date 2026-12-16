@@ -185,6 +185,8 @@ const std::vector<Setting> &Settings()
               { "Direct3D 9", "D3D9 + Vulkan Upscalers", "Vulkan (DXVK)" }, "2", nullptr,
               "Vulkan (DXVK): the whole renderer on Vulkan with XeSS / FSR, the lowest latency and a sharp HUD at any "
               "Render Resolution. D3D9 + Vulkan Upscalers: the older path, Direct3D 9 frames copied to Vulkan.");
+        combo("r_gpuDevice", "Graphics Device", "Graphics", G, {}, {}, "auto", nullptr,
+              "Choose which GPU to use on systems with both integrated (iGPU) and dedicated (dGPU) graphics.");
 #endif
         combo("r_picmip", "Texture Quality", "Graphics", G, { "0", "1", "2", "3" }, { "Extra", "High", "Normal", "Low" },
               "0", "seta r_picmip_manual \"1\"\nseta r_picmip_bump \"$v\"\nseta r_picmip_spec \"$v\"\n");

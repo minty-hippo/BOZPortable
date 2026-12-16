@@ -547,6 +547,7 @@ void DoCheck()
         SetState(State::Failed, "Could not reach GitHub (or it has no '" + branch + "' branch). Check your connection.");
         return;
     }
+    out.clear();
     Run("git rev-parse --short HEAD", src, &out);
     const std::string local = Trim(out);
     out.clear();

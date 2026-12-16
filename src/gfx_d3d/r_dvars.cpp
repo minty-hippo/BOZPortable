@@ -12,6 +12,7 @@
 
 const dvar_s *r_ignore;
 const dvar_s *r_backend;
+const dvar_s *r_gpuDevice;
 const dvar_s *r_renderScale;
 const dvar_s *r_sceneScale;
 const dvar_s *r_vk_upscale;
@@ -1022,6 +1023,7 @@ void __cdecl R_RegisterDvars()
     static const char *r_backendNames[] = { "d3d9", "vulkan", "dxvk", NULL };
     // default: dxvk (the whole renderer on Vulkan, its own upscalers); without dxvk\d3d9.dll it falls back to d3d9
     r_backend = _Dvar_RegisterEnum("r_backend", r_backendNames, 2, 1u, "Graphics backend (d3d9, vulkan or dxvk)");
+    r_gpuDevice = _Dvar_RegisterString("r_gpuDevice", "auto", 1u, "Preferred graphics device name (auto, or substring of GPU name).");
     // BOZportable: the game's drawing resolution as a fraction of the borderless window (the monitor). Everything is
     // drawn at the lower resolution and stretched to the window (the Vulkan path upscales it with XeSS / FSR), so the
     // cost follows the drawing resolution, not the monitor's. Read when the window is made (vid_restart).

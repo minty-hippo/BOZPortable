@@ -31,6 +31,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <dxgi.h>
 #else
 #include <signal.h>
 #include <spawn.h>
@@ -362,6 +363,49 @@ void LoadFonts()
 // ---------------------------------------------------------------------------------------------------------------------
 // dynamic setting values (resolutions, monitors)
 std::vector<std::string> g_resValues, g_resLabels, g_monValues, g_monLabels, g_hzValues, g_hzLabels;
+std::vector<std::string> g_gpuValues, g_gpuLabels;
+
+void ScanGpus()
+{
+    g_gpuValues = { "auto" };
+    g_gpuLabels = { "Automatic" };
+#if defined(_WIN32)
+    HMODULE dxgi = LoadLibraryA("dxgi.dll");
+    if (!dxgi)
+        return;
+    typedef HRESULT (WINAPI *CreateDXGIFactory1Fn)(REFIID, void **);
+    auto createFactory = (CreateDXGIFactory1Fn)GetProcAddress(dxgi, "CreateDXGIFactory1");
+    IDXGIFactory1 *factory = nullptr;
+    if (createFactory && SUCCEEDED(createFactory(__uuidof(IDXGIFactory1), (void **)&factory)) && factory)
+    {
+        IDXGIAdapter1 *adapter = nullptr;
+        for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i)
+        {
+            DXGI_ADAPTER_DESC1 desc = {};
+            if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+            {
+                char utf8[256] = {};
+                WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, utf8, sizeof(utf8), nullptr, nullptr);
+                std::string name = utf8;
+                if (!name.empty() && std::find(g_gpuValues.begin(), g_gpuValues.end(), name) == g_gpuValues.end())
+                {
+                    const unsigned long long vramMb = desc.DedicatedVideoMemory / (1024ull * 1024ull);
+                    std::string label = name;
+                    if (vramMb >= 512)
+                        label += " (dGPU, " + std::to_string(vramMb) + " MB)";
+                    else if (vramMb > 0)
+                        label += " (iGPU, " + std::to_string(vramMb) + " MB)";
+                    g_gpuValues.push_back(name);
+                    g_gpuLabels.push_back(label);
+                }
+            }
+            adapter->Release();
+        }
+        factory->Release();
+    }
+    FreeLibrary(dxgi);
+#endif
+}
 
 void ScanDisplays()
 {
@@ -424,6 +468,8 @@ const std::vector<std::string> &ComboValues(const Setting &s)
         return g_monValues;
     if (!strcmp(s.key, "_refresh"))
         return g_hzValues;
+    if (!strcmp(s.key, "r_gpuDevice"))
+        return g_gpuValues;
     return s.values;
 }
 const std::vector<std::string> &ComboLabels(const Setting &s)
@@ -434,6 +480,8 @@ const std::vector<std::string> &ComboLabels(const Setting &s)
         return g_monLabels;
     if (!strcmp(s.key, "_refresh"))
         return g_hzLabels;
+    if (!strcmp(s.key, "r_gpuDevice"))
+        return g_gpuLabels;
     return s.labels;
 }
 
@@ -498,6 +546,7 @@ void ChangeSetting(const Setting &s, const std::string &v)
         g_store.SetGlobal("_preset", "");
     if (!strcmp(s.key, "r_monitor"))
         ScanDisplays();
+    ScanGpus();
     g_store.Save();
 }
 
@@ -849,6 +898,7 @@ void OnGameExited(int code)
     g_store.ReadBackGameConfig();
     g_store.Save();
     ScanDisplays();
+    ScanGpus();
     BringLauncherToFront();
     if (code != 0 && SDL_GetTicks() - g_childStarted < 15000)
         SetStatus("The game closed early (code " + std::to_string(code) + "). See main/console_mp.log.", 10000);
@@ -3635,6 +3685,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
 
     ScanMaps(gameDir);
     ScanDisplays();
+    ScanGpus();
     net::Init();
     Log("startup: checking the game files");
     RescanFiles();
