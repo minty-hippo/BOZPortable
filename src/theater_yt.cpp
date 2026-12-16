@@ -151,6 +151,39 @@ std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
     return out;
 }
 
+std::string DownloadLatestYtDlp()
+{
+    std::error_code ec;
+#if defined(_WIN32)
+    char exePath[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exePath, sizeof(exePath));
+    const fs::path base = fs::path(exePath).parent_path();
+    const fs::path local = base / "launcher" / "yt-dlp.exe";
+    SetStatusText("Downloading latest yt-dlp...");
+    fs::create_directories(local.parent_path(), ec);
+    int rc = 1;
+    RunCapture("powershell -NoProfile -Command \"Invoke-WebRequest -Uri "
+               "'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile '" +
+                   local.string() + "'\"",
+               &rc);
+    if (rc == 0 && fs::exists(local, ec))
+        return local.string();
+    return {};
+#else
+    const char *home = getenv("HOME");
+    const fs::path local = fs::path(home ? home : "/tmp") / ".bozportable" / "yt-dlp";
+    SetStatusText("Downloading latest yt-dlp...");
+    fs::create_directories(local.parent_path(), ec);
+    int rc = 1;
+    RunCapture("curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o '" +
+                   local.string() + "' && chmod +x '" + local.string() + "'",
+               &rc);
+    if (rc == 0 && fs::exists(local, ec))
+        return local.string();
+    return {};
+#endif
+}
+
 std::string FindOrFetchYtDlp()
 {
     std::error_code ec;
@@ -167,33 +200,34 @@ std::string FindOrFetchYtDlp()
     RunCapture("where yt-dlp.exe", &rc);
     if (rc == 0)
         return "yt-dlp.exe";
-    SetStatusText("Downloading yt-dlp...");
-    fs::create_directories(local.parent_path(), ec);
-    RunCapture("powershell -NoProfile -Command \"Invoke-WebRequest -Uri "
-               "'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile '" +
-                   local.string() + "'\"",
-               &rc);
-    if (rc == 0 && fs::exists(local, ec))
-        return local.string();
-    return {};
+    return DownloadLatestYtDlp();
 #else
-    int rc = 1;
-    RunCapture("command -v yt-dlp", &rc);
-    if (rc == 0)
-        return "yt-dlp";
     const char *home = getenv("HOME");
     const fs::path local = fs::path(home ? home : "/tmp") / ".bozportable" / "yt-dlp";
     if (fs::exists(local, ec))
         return local.string();
-    SetStatusText("Downloading yt-dlp...");
-    fs::create_directories(local.parent_path(), ec);
-    RunCapture("curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o '" +
-                   local.string() + "' && chmod +x '" + local.string() + "'",
-               &rc);
-    if (rc == 0 && fs::exists(local, ec))
-        return local.string();
-    return {};
+    int rc = 1;
+    RunCapture("command -v yt-dlp", &rc);
+    if (rc == 0)
+        return "yt-dlp";
+    return DownloadLatestYtDlp();
 #endif
+}
+
+std::string ExtractHttpLine(const std::string &out)
+{
+    size_t pos = 0;
+    while (pos < out.size())
+    {
+        size_t nl = out.find_first_of("\r\n", pos);
+        if (nl == std::string::npos)
+            nl = out.size();
+        const std::string line = out.substr(pos, nl - pos);
+        if (line.rfind("http://", 0) == 0 || line.rfind("https://", 0) == 0)
+            return line;
+        pos = nl + 1;
+    }
+    return {};
 }
 
 std::string ResolveStreamUrl(const std::string &url)
@@ -201,32 +235,29 @@ std::string ResolveStreamUrl(const std::string &url)
     // Direct media URLs or local files can open directly without yt-dlp
     if (url.find("youtube.com") == std::string::npos && url.find("youtu.be") == std::string::npos)
         return url;
-    const std::string ytdlp = FindOrFetchYtDlp();
+    std::string ytdlp = FindOrFetchYtDlp();
     if (ytdlp.empty())
         return {};
     SetStatusText("Resolving YouTube stream...");
+    const std::string args = " --no-update --no-warnings --no-playlist -f \"18/b[vcodec!=none][acodec!=none][height<=720]/b[vcodec!=none][acodec!=none]/b\" -g \"" + url + "\"";
     int rc = 1;
-    std::string out = RunCapture("\"" + ytdlp +
-                                     "\" --no-playlist -f \"18/b[vcodec!=none][acodec!=none][height<=720]/b[vcodec!=none][acodec!=none]/b\" -g \"" +
-                                     url + "\"",
-                                 &rc);
-    if (rc != 0)
+    std::string out = RunCapture("\"" + ytdlp + "\"" + args, &rc);
+    std::string streamUrl = (rc == 0) ? ExtractHttpLine(out) : std::string();
+    if (streamUrl.empty())
     {
-        Com_Printf(14, "TheaterYT: yt-dlp failed (rc=%d): %s\n", rc, out.c_str());
-        return {};
-    }
-    std::string firstLine;
-    for (char c : out)
-    {
-        if (c == '\r' || c == '\n')
+        Com_Printf(14, "TheaterYT: yt-dlp failed (rc=%d), updating yt-dlp and retrying...\n", rc);
+        const std::string updated = DownloadLatestYtDlp();
+        if (!updated.empty())
         {
-            if (!firstLine.empty())
-                break;
-            continue;
+            SetStatusText("Resolving YouTube stream...");
+            out = RunCapture("\"" + updated + "\"" + args, &rc);
+            if (rc == 0)
+                streamUrl = ExtractHttpLine(out);
         }
-        firstLine += c;
     }
-    return firstLine;
+    if (streamUrl.empty())
+        Com_Printf(14, "TheaterYT: yt-dlp failed (rc=%d): %s\n", rc, out.c_str());
+    return streamUrl;
 }
 
 void DecodeWorker(std::string url)
@@ -606,7 +637,7 @@ int TheaterYT_ProbeDurationSec(const char *url)
         if (!ytdlp.empty())
         {
             int rc = 1;
-            const std::string out = RunCapture("\"" + ytdlp + "\" --no-playlist --print duration \"" + u + "\"", &rc);
+            const std::string out = RunCapture("\"" + ytdlp + "\" --no-update --no-warnings --no-playlist --print duration \"" + u + "\"", &rc);
             if (rc == 0)
             {
                 const int sec = atoi(out.c_str());

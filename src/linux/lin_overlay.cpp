@@ -1432,7 +1432,9 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
     const bool hasBadgeContent =
         g_pinStatusBadge && (!Lin_LobbyGetRoomCode().empty() || !Lin_LobbyGetActivePeers().empty());
 
-    if (!g_open && !hasBadgeContent) {
+    const char* ytStatus = TheaterYT_StatusText();
+    const bool hasYtStatus = (ytStatus && *ytStatus);
+    if (!g_open && !hasBadgeContent && !TheaterYT_IsPromptOpen() && !hasYtStatus) {
         return;
     }
 
@@ -1559,6 +1561,19 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
         ImGui::End();
     } else if (g_open) {
         DrawLobbyWindow();
+    }
+    if (!TheaterYT_IsPromptOpen() && hasYtStatus) {
+        ImGuiIO& sio = ImGui::GetIO();
+        ImGui::SetNextWindowPos(ImVec2(sio.DisplaySize.x * 0.5f, 24.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+        ImGui::SetNextWindowBgAlpha(0.78f);
+        if (ImGui::Begin("##yt_status", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs)) {
+            ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "Theater: %s", ytStatus);
+            const float frac = 0.5f + 0.5f * sinf(static_cast<float>(ImGui::GetTime()) * 3.0f);
+            ImGui::ProgressBar(frac, ImVec2(280.0f, 6.0f), "");
+        }
+        ImGui::End();
     }
 
     ImGui::Render();
