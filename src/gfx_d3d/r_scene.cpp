@@ -2151,11 +2151,16 @@ void __cdecl R_SetEndTime(int endTime)
 {
     rg.endTime = endTime;
     const dvar_s *maxFpsDvar = Dvar_FindVar("com_maxfps");
+    const dvar_s *vsyncDvar = Dvar_FindVar("r_vsync");
     const int maxFps = maxFpsDvar ? maxFpsDvar->current.integer : 0;
-    if ( maxFps <= 0 )
+    const bool vsync = vsyncDvar && vsyncDvar->current.enabled;
+    // When VSync is active at <= 60 fps on a 60 Hz display, sleeping to 16.67 ms before Present() causes missed VBlanks.
+    if ( maxFps <= 0 || (vsync && maxFps <= 60) )
     {
         s_frameTargetUs = 0;
         s_frameTargetMaxFps = 0;
+        if ( vsync && maxFps > 0 && maxFps <= 60 )
+            rg.endTime = 0;
         return;
     }
     const uint64_t periodUs = static_cast<uint64_t>(1000000.0 / static_cast<double>(maxFps) + 0.5);
