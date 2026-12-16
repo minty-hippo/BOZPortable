@@ -45,7 +45,7 @@ struct MenuState
     unsigned int heldSince = 0;
     bool kbHeld = false;
     int sel = -1;
-    Option opts[12];
+    Option opts[16];
     int count = 0;
 };
 MenuState s_menu[MAX_LOCAL_CLIENTS];
@@ -107,10 +107,10 @@ void BuildOptions(int lc, MenuState &m)
     if ( TheaterYT_IsInBooth() )
         ++theaterCount;
     if ( TheaterYT_IsPlaying() )
-        theaterCount += 4;
-    const int maxBotOpts = 12 - theaterCount;
+        theaterCount += 6;
+    const int maxBotOpts = 16 - theaterCount;
     auto add = [&](const char *label, int type, int target, int ent) {
-        if ( m.count < 12 )
+        if ( m.count < 16 )
             m.opts[m.count++] = { label, type, target, ent };
     };
     if ( BotsActive() )
@@ -153,6 +153,8 @@ void BuildOptions(int lc, MenuState &m)
         add(TheaterYT_IsMuted() ? "Unmute Video" : "Mute Video", 97, -1, -1);
         add(s_volUpLabel, 96, -1, -1);
         add(s_volDnLabel, 95, -1, -1);
+        add(TheaterYT_IsAudioEverywhere() ? "Video Audio: Everywhere" : "Video Audio: Theater", 94, -1, -1);
+        add(TheaterYT_IsDuckGameAudio() ? "Game Audio 50%: On" : "Game Audio 50%: Off", 93, -1, -1);
     }
 }
 
@@ -181,6 +183,16 @@ void Send(int lc, const Option &o)
     if ( o.type == 95 )
     {
         TheaterYT_AdjustVolume(-0.20f);
+        return;
+    }
+    if ( o.type == 94 )
+    {
+        TheaterYT_ToggleAudioEverywhere();
+        return;
+    }
+    if ( o.type == 93 )
+    {
+        TheaterYT_ToggleDuckGameAudio();
         return;
     }
     const cg_s *cg = CG_GetLocalClientGlobals(lc);

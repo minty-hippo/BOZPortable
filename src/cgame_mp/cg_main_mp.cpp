@@ -2947,6 +2947,17 @@ void __cdecl CG_Init(int localClientNum, int serverMessageNum, int serverCommand
     CL_GetLocalClientConnection(localClientNum);
     destroy_client_gjkcc_info(localClientNum);
 
+    if ( localClientNum == 0 )
+    {
+        extern void TheaterYT_Stop();
+        extern void TheaterYT_SetPlaybackState(bool playing, int votes, int needed);
+        extern void TheaterYT_SetInBooth(bool inBooth);
+        extern void TheaterYT_SetPromptOpen(bool open);
+        TheaterYT_Stop();
+        TheaterYT_SetPlaybackState(false, 0, 0);
+        TheaterYT_SetInBooth(false);
+        TheaterYT_SetPromptOpen(false);
+    }
     memset(cgs, 0, sizeof(cgs_t));
     memset(cgameGlob, 0, sizeof(cg_s));
     CG_SP_ClearPhysicsGravityTable(); // zombies: SP clears it with cg (0x00490c4a)

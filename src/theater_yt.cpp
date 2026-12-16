@@ -57,6 +57,8 @@ std::atomic<int> g_remainingSec{ 0 };
 std::atomic<bool> g_inBooth{ false };
 std::atomic<bool> g_userMuted{ false };
 std::atomic<float> g_userVolume{ 1.0f };
+std::atomic<bool> g_audioEverywhere{ false };
+std::atomic<bool> g_duckGameAudio{ false };
 
 float g_screenOrigin[3] = { 0.0f, 0.0f, 0.0f };
 float g_screenAngles[3] = { 0.0f, 0.0f, 0.0f };
@@ -525,6 +527,8 @@ void TheaterYT_Stop()
         g_texW = 0;
         g_texH = 0;
     }
+    extern void Lin_AudioSetMasterGain(float gain);
+    Lin_AudioSetMasterGain(1.0f);
 }
 
 void TheaterYT_Shutdown()
@@ -553,6 +557,9 @@ void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char 
 
 void TheaterYT_UpdateAudio(const float listenerPos[3], float masterVol, bool paused)
 {
+    extern void Lin_AudioSetMasterGain(float gain);
+    Lin_AudioSetMasterGain(paused ? 1.0f : TheaterYT_GameAudioScale());
+
     std::lock_guard<std::mutex> lk(g_audioMx);
     if (!g_audioStream)
         return;
@@ -570,13 +577,17 @@ void TheaterYT_UpdateAudio(const float listenerPos[3], float masterVol, bool pau
     }
     if (!active)
         return;
-    const float dx = listenerPos[0] - origin[0];
-    const float dy = listenerPos[1] - origin[1];
-    const float dz = listenerPos[2] - origin[2];
-    const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-    const float atten = std::clamp(1.0f - (dist - 450.0f) / 1400.0f, 0.15f, 1.0f);
+    float atten = 1.0f;
+    if (!g_audioEverywhere.load())
+    {
+        const float dx = listenerPos[0] - origin[0];
+        const float dy = listenerPos[1] - origin[1];
+        const float dz = listenerPos[2] - origin[2];
+        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        atten = std::clamp(1.0f - (dist - 1100.0f) / 2200.0f, 0.25f, 1.0f);
+    }
     const float userGain = g_userMuted.load() ? 0.0f : g_userVolume.load();
-    SDL_SetAudioStreamGain(g_audioStream, std::clamp(masterVol, 0.0f, 1.0f) * atten * userGain);
+    SDL_SetAudioStreamGain(g_audioStream, 2.2f * std::clamp(masterVol, 0.0f, 1.0f) * atten * userGain);
 }
 
 void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const float projMatrix[16])
@@ -836,4 +847,29 @@ void TheaterYT_AdjustVolume(float delta)
 float TheaterYT_GetVolume()
 {
     return g_userVolume.load();
+}
+
+void TheaterYT_ToggleAudioEverywhere()
+{
+    g_audioEverywhere = !g_audioEverywhere.load();
+}
+
+bool TheaterYT_IsAudioEverywhere()
+{
+    return g_audioEverywhere.load();
+}
+
+void TheaterYT_ToggleDuckGameAudio()
+{
+    g_duckGameAudio = !g_duckGameAudio.load();
+}
+
+bool TheaterYT_IsDuckGameAudio()
+{
+    return g_duckGameAudio.load();
+}
+
+float TheaterYT_GameAudioScale()
+{
+    return (g_duckGameAudio.load() && g_netPlaying.load()) ? 0.5f : 1.0f;
 }

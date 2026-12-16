@@ -45,3 +45,9 @@ void TheaterYT_ToggleMute();
 bool TheaterYT_IsMuted();
 void TheaterYT_AdjustVolume(float delta);
 float TheaterYT_GetVolume();
+
+void TheaterYT_ToggleAudioEverywhere();
+bool TheaterYT_IsAudioEverywhere();
+void TheaterYT_ToggleDuckGameAudio();
+bool TheaterYT_IsDuckGameAudio();
+float TheaterYT_GameAudioScale();
