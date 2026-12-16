@@ -34,11 +34,24 @@ function Find-Exe([string]$name, [string[]]$dirs) {
 try {
     # tools
     $python = $null
-    foreach ($p in @("py", "python", "python3")) {
+    $pyCandidates = @()
+    foreach ($p in @("python", "python3", "py")) {
         $c = Get-Command $p -ErrorAction SilentlyContinue
-        if ($c -and $c.Source -notmatch "WindowsApps") { $python = $c.Source; break }
+        if ($c -and $c.Source -notmatch "WindowsApps") { $pyCandidates += $c.Source }
     }
-    if (-not $python) { throw "Python 3 not found (install it from python.org to build the patched DXVK)" }
+    foreach ($root in @("$env:LOCALAPPDATA\Programs\Python", "$env:ProgramFiles", "C:\")) {
+        if ($root -and (Test-Path $root)) {
+            Get-ChildItem -Path $root -Directory -Filter "Python*" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object {
+                $exe = Join-Path $_.FullName "python.exe"
+                if (Test-Path $exe) { $pyCandidates += $exe }
+            }
+        }
+    }
+    foreach ($cand in $pyCandidates) {
+        & $cand -c "import sys; sys.exit(0 if sys.version_info >= (3,7) else 1)" 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { $python = $cand; break }
+    }
+    if (-not $python) { throw "Python 3 not found (install Python 3 to build the patched DXVK)" }
     $git = Find-Exe "git" @("C:\Program Files\Git\cmd")
     if (-not $git) { throw "Git not found" }
     $sdkBins = @()

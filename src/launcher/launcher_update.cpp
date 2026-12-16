@@ -405,17 +405,22 @@ bool EnsureBuildTools()
         }
         if (EnvVar("VULKAN_SDK").empty() && !newestSdk().empty())
             SetEnvironmentVariableA("VULKAN_SDK", newestSdk().c_str());
+        const std::string vkSdk = EnvVar("VULKAN_SDK");
+        if (!vkSdk.empty())
+            AddLine("Vulkan SDK: " + vkSdk);
     }
     // Python: builds the game's own DXVK (tools\windows\build_dxvk.ps1: shaders compiled in the background on the
     // Vulkan renderer); without it the official DXVK is used. A fresh install is not on this process's PATH yet.
     {
         const std::string local = EnvVar("LOCALAPPDATA");
-        auto addPythonDirs = [&local]() {
+        const std::string pf = EnvVar("ProgramFiles");
+        auto addPythonDirs = [&local, &pf]() {
             PrependPath(local + "\\Programs\\Python\\Launcher");
             std::error_code ec;
-            for (const auto &e : fs::directory_iterator(local + "\\Programs\\Python", ec))
-                if (e.is_directory(ec) && fs::exists(e.path() / "python.exe", ec))
-                    PrependPath(e.path().string());
+            for (const std::string &root : { local + "\\Programs\\Python", pf.empty() ? std::string("C:\\Program Files") : pf })
+                for (const auto &e : fs::directory_iterator(root, ec))
+                    if (e.is_directory(ec) && fs::exists(e.path() / "python.exe", ec))
+                        PrependPath(e.path().string());
         };
         addPythonDirs();
         if (!HaveCommand("py -3 --version") && !HaveCommand("python --version") && winget)
