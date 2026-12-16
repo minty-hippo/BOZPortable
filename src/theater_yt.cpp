@@ -52,6 +52,8 @@ std::atomic<int> g_skipVotes{ 0 };
 std::atomic<int> g_skipNeeded{ 0 };
 std::atomic<bool> g_videoReadySignaled{ false };
 std::atomic<bool> g_goSignal{ false };
+std::atomic<int> g_elapsedSec{ 0 };
+std::atomic<int> g_remainingSec{ 0 };
 std::atomic<bool> g_inBooth{ false };
 std::atomic<bool> g_userMuted{ false };
 std::atomic<float> g_userVolume{ 1.0f };
@@ -367,9 +369,8 @@ void DecodeWorker(std::string url)
     AVFrame *frm = av_frame_alloc();
     std::vector<uint8_t> tmpBgra(static_cast<size_t>(targetW) * static_cast<size_t>(targetH) * 4);
     int64_t startUs = -1;
-    int64_t lastAudioPtsUs = -1;
     const AVRational vTb = fmt->streams[vIdx]->time_base;
-    const AVRational aTb = (aIdx >= 0) ? fmt->streams[aIdx]->time_base : AVRational{ 1, 1000000 };
+    const int64_t totalDurUs = (fmt->duration > 0 && fmt->duration != AV_NOPTS_VALUE) ? fmt->duration : 0;
 
     SetStatusText("Waiting for other players...");
     g_videoReadySignaled = true;
@@ -389,20 +390,15 @@ void DecodeWorker(std::string url)
     }
 
     auto getClockUs = [&]() -> int64_t {
-        if (aIdx >= 0 && lastAudioPtsUs >= 0)
-        {
-            int queued = 0;
-            {
-                std::lock_guard<std::mutex> lk(g_audioMx);
-                if (g_audioStream)
-                    queued = SDL_GetAudioStreamQueued(g_audioStream);
-            }
-            const int64_t queuedUs = (static_cast<int64_t>(queued) * 1000000LL) / (48000LL * 4LL);
-            return std::max<int64_t>(0, lastAudioPtsUs - queuedUs);
-        }
         if (startUs < 0)
             startUs = av_gettime_relative();
-        return av_gettime_relative() - startUs;
+        const int64_t nowUs = av_gettime_relative() - startUs;
+        g_elapsedSec = static_cast<int>(nowUs / 1000000LL);
+        if (totalDurUs > 0)
+            g_remainingSec = static_cast<int>(std::max<int64_t>(0, (totalDurUs - nowUs) / 1000000LL));
+        else
+            g_remainingSec = 0;
+        return nowUs;
     };
 
     SetStatusText("");
@@ -427,6 +423,10 @@ void DecodeWorker(std::string url)
                         if (ptsUs < getClockUs() - 80000)
                             continue;
                     }
+                    else
+                    {
+                        getClockUs();
+                    }
                     uint8_t *dstSlice[4] = { tmpBgra.data(), nullptr, nullptr, nullptr };
                     int dstStride[4] = { targetW * 4, 0, 0, 0 };
                     sws_scale(sws, frm->data, frm->linesize, 0, vCtx->height, dstSlice, dstStride);
@@ -446,8 +446,6 @@ void DecodeWorker(std::string url)
             {
                 while (!g_stop && avcodec_receive_frame(aCtx, frm) == 0)
                 {
-                    if (frm->pts != AV_NOPTS_VALUE)
-                        lastAudioPtsUs = av_rescale_q(frm->pts, aTb, { 1, 1000000 });
                     const int outSamples = swr_get_out_samples(swr, frm->nb_samples);
                     std::vector<int16_t> pcm(static_cast<size_t>(outSamples) * 2);
                     uint8_t *outPtr[1] = { reinterpret_cast<uint8_t *>(pcm.data()) };
@@ -457,18 +455,6 @@ void DecodeWorker(std::string url)
                         std::lock_guard<std::mutex> lk(g_audioMx);
                         if (g_audioStream)
                             SDL_PutAudioStreamData(g_audioStream, pcm.data(), got * 2 * sizeof(int16_t));
-                    }
-                    while (!g_stop)
-                    {
-                        int queued = 0;
-                        {
-                            std::lock_guard<std::mutex> lk(g_audioMx);
-                            if (g_audioStream)
-                                queued = SDL_GetAudioStreamQueued(g_audioStream);
-                        }
-                        if (queued <= 48000 * 4 / 4)
-                            break;
-                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     }
                 }
             }
@@ -644,7 +630,7 @@ void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const
 
     float fwd[3], right[3], up[3];
     AnglesToAxes(angles, fwd, right, up);
-    const float halfW = 192.0f;
+    const float halfW = 280.0f;
     const float halfH = halfW * (static_cast<float>(h) / static_cast<float>(w));
     const float cx = origin[0] + fwd[0] * 4.0f;
     const float cy = origin[1] + fwd[1] * 4.0f;
@@ -745,6 +731,12 @@ bool TheaterYT_ConsumeVideoReady()
 void TheaterYT_Go()
 {
     g_goSignal = true;
+}
+
+void TheaterYT_GetTimes(int &outElapsedSec, int &outRemainingSec)
+{
+    outElapsedSec = g_elapsedSec.load();
+    outRemainingSec = g_remainingSec.load();
 }
 
 void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle)

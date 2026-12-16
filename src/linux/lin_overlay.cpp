@@ -1575,8 +1575,9 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
         DrawLobbyWindow();
     }
     if (!TheaterYT_IsPromptOpen() && ytTicker) {
-        const float boxW = 380.0f;
-        ImGui::SetNextWindowPos(ImVec2(20.0f, 16.0f), ImGuiCond_Always);
+        const float boxW = 340.0f;
+        const float topY = 24.0f;
+        ImGui::SetNextWindowPos(ImVec2(16.0f, topY), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(boxW, 0.0f), ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.76f);
         if (ImGui::Begin("##yt_ticker", nullptr,
@@ -1613,6 +1614,19 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
             }
         }
         ImGui::End();
+
+        if (!hasYtStatus && TheaterYT_IsPlaying()) {
+            int el = 0, rem = 0;
+            TheaterYT_GetTimes(el, rem);
+            ImGui::SetNextWindowPos(ImVec2(16.0f + boxW + 8.0f, topY), ImGuiCond_Always);
+            ImGui::SetNextWindowBgAlpha(0.76f);
+            if (ImGui::Begin("##yt_time", nullptr,
+                             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav |
+                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs)) {
+                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "%d:%02d  |  -%d:%02d", el / 60, el % 60, rem / 60, rem % 60);
+            }
+            ImGui::End();
+        }
     }
 
     ImGui::Render();
