@@ -28,7 +28,7 @@ DXVK="$HOME/Library/Caches/BOZportable/dxvk-$DXVK_TAG-$ARCH-$KEY"
 if [ ! -f "$DXVK/lib/libdxvk_d3d9.0.dylib" ]; then
   echo "== building DXVK-Native $DXVK_TAG (once)"
   T="$(mktemp -d)"
-  git clone --depth 1 --recursive --branch "$DXVK_TAG" https://github.com/doitsujin/dxvk.git "$T/dxvk"
+  git clone --depth 1 --recursive --shallow-submodules --branch "$DXVK_TAG" https://github.com/doitsujin/dxvk.git "$T/dxvk" </dev/null
   for p in tools/macos/dxvk-patches/*.patch; do git -C "$T/dxvk" apply "$SRC/$p"; done
   meson setup "$T/build" "$T/dxvk" --buildtype release --prefix "$DXVK" \
     -Denable_d3d9=true -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false \
