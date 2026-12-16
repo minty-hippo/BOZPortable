@@ -675,9 +675,11 @@ bool StartGame(const std::vector<std::string> &matchArgs)
         SetStatus(err);
         return false;
     }
+    const std::string gpuDev = g_store.GetGlobal("r_gpuDevice", "auto");
     std::vector<std::string> args = { "+set", "bo1_zombies", "1", "+set", "fs_b", g_store.gameDir, "+set", "fs_h",
                                        g_store.gameDir, "+set", "logfile", "2", "+set", "bo1_launcherchild", "1",
                                        "+set", "bo1_refreshAuto", g_store.GetGlobal("_refresh", "auto") == "auto" ? "1" : "0",
+                                       "+set", "r_gpuDevice", gpuDev,
                                        "+exec", "bo1_launch.cfg" };
 #ifdef __APPLE__
     if (g_store.GetGlobal("_renderer", "dxvk") == "metal")
@@ -701,6 +703,10 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
     AllowSetForegroundWindow(ASFW_ANY); // the game may bring its window to the front
+    if (!gpuDev.empty() && gpuDev != "auto")
+        SetEnvironmentVariableA("DXVK_FILTER_DEVICE_NAME", gpuDev.c_str());
+    else
+        SetEnvironmentVariableA("DXVK_FILTER_DEVICE_NAME", nullptr);
     if (!CreateProcessA(g_exePath.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_store.gameDir.c_str(), &si,
                         &pi))
     {
@@ -1019,8 +1025,11 @@ bool PrecompileStartMap(const MapInfo &m)
     std::error_code ec;
     fs::remove(PrecompileProgressFile(), ec);
     fs::remove(PrecompileProgressFile().string() + ".tmp", ec);
+    const std::string gpuDev = g_store.GetGlobal("r_gpuDevice", "auto");
     std::vector<std::string> args = { "+set", "bo1_zombies", "1", "+set", "fs_b", g_store.gameDir, "+set", "fs_h",
-                                      g_store.gameDir, "+set", "logfile", "2", "+exec", "bo1_launch.cfg",
+                                      g_store.gameDir, "+set", "logfile", "2",
+                                      "+set", "r_gpuDevice", gpuDev,
+                                      "+exec", "bo1_launch.cfg",
                                       "+set", "r_fullscreen", "0", "+set", "r_vsync", "0", "+set", "r_shaderWarming", "1",
                                       "+set", "bo1_precompile", PrecompileProgressFile().string(),
                                       "+set", "zombiemode", "1", "+set", "onlinegame", "0", "+set", "systemlink", "0",
@@ -1039,6 +1048,10 @@ bool PrecompileStartMap(const MapInfo &m)
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_SHOWNOACTIVATE; // rendering needs a window; it stays behind the launcher
     PROCESS_INFORMATION pi = {};
+    if (!gpuDev.empty() && gpuDev != "auto")
+        SetEnvironmentVariableA("DXVK_FILTER_DEVICE_NAME", gpuDev.c_str());
+    else
+        SetEnvironmentVariableA("DXVK_FILTER_DEVICE_NAME", nullptr);
     if (!CreateProcessA(g_exePath.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_store.gameDir.c_str(), &si,
                         &pi))
         return false;

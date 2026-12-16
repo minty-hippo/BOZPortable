@@ -586,6 +586,8 @@ int __cdecl R_GetDeviceType()
     _D3DADAPTER_IDENTIFIER9 id; // [esp+4h] [ebp-458h] BYREF
     unsigned int Adapter; // [esp+458h] [ebp-4h]
 
+    if ( r_gpuDevice )
+        Dvar_MakeLatchedValueCurrent((dvar_s*)r_gpuDevice);
     const char *pref = (r_gpuDevice && r_gpuDevice->current.string) ? r_gpuDevice->current.string : "";
     const bool havePref = pref[0] && _stricmp(pref, "auto") != 0;
     bool matchedPref = false;
@@ -1447,6 +1449,8 @@ IDirect3D9 *R_CreateDxvk()
             SetEnvironmentVariableW(L"DXVK_CONFIG", config.c_str());
         }
         // preferred GPU filter for DXVK (dGPU / iGPU selection)
+        if ( r_gpuDevice )
+            Dvar_MakeLatchedValueCurrent((dvar_s*)r_gpuDevice);
         if ( r_gpuDevice && r_gpuDevice->current.string && r_gpuDevice->current.string[0]
              && _stricmp(r_gpuDevice->current.string, "auto") != 0 )
         {
