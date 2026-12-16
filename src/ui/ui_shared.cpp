@@ -6032,7 +6032,7 @@ int __cdecl Item_List_NextEntryForKey(int key, int current, int count)
     }
     else
     {
-        v5 = key == 13 || key == 163 || key == 157 || key == 31 || key == 23;
+        v5 = key == 157 || key == 31 || key == 23;
         v7 = v5;
     }
     if ( v7 )
@@ -11330,6 +11330,53 @@ static bool BO1_IsInPausedMenu(UiContext *dc)
 
 static void BO1_ApplyVideoSettings(int localClientNum);
 static std::string BO1_VideoValue(const char *name);
+static bool s_advGraphicsOpen[MAX_LOCAL_CLIENTS];
+static int s_qualityPreset[MAX_LOCAL_CLIENTS];
+
+static bool BO1_LatchedBool(const char *name)
+{
+    const dvar_s *d = Dvar_FindVar(name);
+    return d ? d->latched.enabled : false;
+}
+
+static int BO1_LatchedInt(const char *name)
+{
+    const dvar_s *d = Dvar_FindVar(name);
+    return d ? d->latched.integer : 0;
+}
+
+static float BO1_LatchedFloat(const char *name)
+{
+    const dvar_s *d = Dvar_FindVar(name);
+    return d ? d->latched.value : 0.0f;
+}
+
+static void BO1_ApplyQualityPreset(int localClientNum, int presetIdx)
+{
+    if ( presetIdx < 1 || presetIdx > 4 )
+        return;
+    struct PV { const char *k; const char *v[4]; };
+    static const PV kVals[] = {
+        { "r_picmip",                 { "3", "2", "1", "0" } },
+        { "r_picmip_bump",            { "3", "2", "1", "0" } },
+        { "r_picmip_spec",            { "3", "2", "1", "0" } },
+        { "r_texFilterAnisoMax",      { "2", "4", "8", "16" } },
+        { "r_aaSamples",              { "1", "1", "2", "4" } },
+        { "sm_enable",                { "0", "1", "1", "1" } },
+        { "r_glow_allowed",           { "0", "1", "1", "1" } },
+        { "r_dof_enable",             { "0", "0", "1", "1" } },
+        { "r_specular",               { "0", "1", "1", "1" } },
+        { "r_distortion",             { "0", "1", "1", "1" } },
+        { "r_zfeather",               { "0", "0", "1", "1" } },
+        { "r_drawWater",              { "1", "1", "1", "1" } },
+        { "r_gfxopt_dynamic_foliage", { "0", "0", "1", "1" } },
+        { "cg_brass",                 { "0", "1", "1", "1" } },
+    };
+    std::string cmd = "set r_picmip_manual 1\n";
+    for ( const PV &pv : kVals )
+        cmd += va("set %s %s\n", pv.k, pv.v[presetIdx - 1]);
+    Cbuf_AddText(localClientNum, cmd.c_str());
+}
 
 static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
 {
@@ -11338,7 +11385,7 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
         case 0: // Graphics Backend (D3D9 / Vulkan)
         {
             static const char *const kBackends[] = { "d3d9", "vulkan", "dxvk" };
-            const int cur = std::clamp(Dvar_GetInt("r_backend"), 0, 2);
+            const int cur = std::clamp(BO1_LatchedInt("r_backend"), 0, 2);
             Cbuf_AddText(localClientNum, va("set r_backend %s\n", kBackends[(cur + dir + 3) % 3]));
             break;
         }
@@ -11354,7 +11401,7 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
         case 2: // Upscaler Quality: a render resolution (Apply Video)
         {
             static const float kModes[] = { 1.00f, 0.77f, 0.67f, 0.59f, 0.50f };
-            const float cur = (float)Dvar_GetFloat("r_renderScale");
+            const float cur = BO1_LatchedFloat("r_renderScale");
             int at = -1;
             for ( int k = 0; k < 5; ++k )
                 if ( fabsf(kModes[k] - cur) < 0.005f )
@@ -11398,12 +11445,15 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
             break;
         case 8: // Dynamic Shadows
             Cbuf_AddText(localClientNum, va("set sm_enable %d\n", Dvar_GetBool("sm_enable") ? 0 : 1));
+            s_qualityPreset[localClientNum] = 0;
             break;
         case 9: // Bloom / Glow
             Cbuf_AddText(localClientNum, va("set r_glow_allowed %d\n", Dvar_GetBool("r_glow_allowed") ? 0 : 1));
+            s_qualityPreset[localClientNum] = 0;
             break;
         case 10: // Depth of Field
             Cbuf_AddText(localClientNum, va("set r_dof_enable %d\n", Dvar_GetBool("r_dof_enable") ? 0 : 1));
+            s_qualityPreset[localClientNum] = 0;
             break;
         case 11: // Aim Assist
         {
@@ -11470,14 +11520,14 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
             break;
         case 20: // Display Mode: windowed / borderless / fullscreen (latched: Apply Video)
         {
-            int mode = Dvar_GetBool("r_fullscreen") ? 2 : (Dvar_GetBool("r_borderless") ? 1 : 0);
+            int mode = BO1_LatchedBool("r_fullscreen") ? 2 : (BO1_LatchedBool("r_borderless") ? 1 : 0);
             mode = (mode + dir + 3) % 3;
             Cbuf_AddText(localClientNum, va("set r_fullscreen %d; set r_borderless %d\n", mode == 2 ? 1 : 0, mode == 1 ? 1 : 0));
             break;
         }
         case 21: // Monitor
         {
-            const int m = std::clamp(Dvar_GetInt("r_monitor") + dir, 0, 8);
+            const int m = std::clamp(BO1_LatchedInt("r_monitor") + dir, 0, 8);
             Cbuf_AddText(localClientNum, va("set r_monitor %d\n", m));
             break;
         }
@@ -11505,6 +11555,18 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
                 BO1_Mods_OpenPage(localClientNum);
             }
             break;
+        case 25: // Advanced Graphics dropdown
+            s_advGraphicsOpen[localClientNum] = !s_advGraphicsOpen[localClientNum];
+            break;
+        case 26: // Quality Preset
+        {
+            int p = (s_qualityPreset[localClientNum] + dir + 5) % 5;
+            if ( p == 0 )
+                p = dir > 0 ? 1 : 4;
+            s_qualityPreset[localClientNum] = p;
+            BO1_ApplyQualityPreset(localClientNum, p);
+            break;
+        }
         default:
             break;
     }
@@ -11668,24 +11730,33 @@ const PortGeneric kGeneric[] = {
 };
 
 struct PortTab { const char *name; std::vector<int> rows; };
-const std::vector<PortTab> &PortTabs()
+const std::vector<PortTab> &PortTabs(int localClientNum)
 {
-    static const std::vector<PortTab> allTabs = {
-#if defined(_WIN32)
-        { "Graphics", { 0, 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 108, 109, 6, 111 } },
-        { "Display", { 20, 120, 21, 121, 122, 7, 22, 110, 1, 2, 125, 5, 123, 124, 19 } },
-#else
-        // no Shader Warming on macOS: compiling every Metal pipeline at once stalls the game for minutes
-        { "Graphics", { 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 109, 6, 111 } },
-        { "Display", { 20, 120, 21, 121, 122, 7, 22, 110, 123, 124, 19 } },
-#endif
-        { "Audio", { 130, 131, 132, 133, 134, 15 } },
-        { "Controls", { 140, 141, 142, 143, 11, 12, 13, 14, 144, 145, 23 } },
-        { "Game", { 17, 16, 18, 24 } },
-    };
-    // the upscaler's quality (2) and sharpness (5) only with an upscaler on (r_vk_upscale "off" hides them)
+    const int lc = (localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS) ? localClientNum : 0;
     static std::vector<PortTab> tabs;
-    tabs = allTabs;
+    tabs.clear();
+    std::vector<int> gfxRows = { 26, 25 };
+    if ( s_advGraphicsOpen[lc] )
+    {
+        for ( int id : { 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 109 } )
+            gfxRows.push_back(id);
+    }
+#if defined(_WIN32)
+    gfxRows.push_back(0);
+#endif
+    gfxRows.push_back(6);
+    gfxRows.push_back(111);
+    gfxRows.push_back(19);
+    tabs.push_back({ "Graphics", std::move(gfxRows) });
+#if defined(_WIN32)
+    tabs.push_back({ "Display", { 20, 120, 21, 121, 122, 7, 22, 110, 1, 2, 125, 5, 123, 124, 19 } });
+#else
+    tabs.push_back({ "Display", { 20, 120, 21, 121, 122, 7, 22, 110, 123, 124, 19 } });
+#endif
+    tabs.push_back({ "Audio", { 130, 131, 132, 133, 134, 15 } });
+    tabs.push_back({ "Controls", { 140, 141, 142, 143, 11, 12, 13, 14, 144, 145, 23 } });
+    tabs.push_back({ "Game", { 17, 16, 18, 24 } });
+    // the upscaler's quality (2) and sharpness (5) only with an upscaler on (r_vk_upscale "off" hides them)
     if ( Dvar_GetInt("r_vk_upscale") == 0 )
         for ( PortTab &t : tabs )
             t.rows.erase(std::remove_if(t.rows.begin(), t.rows.end(), [](int id) { return id == 2 || id == 5; }),
@@ -11720,14 +11791,24 @@ void PortGenericValue(const PortGeneric &g, char *out, int outSize)
     }
     switch (g.kind)
     {
-    case PK_BOOL: Com_sprintf(out, outSize, "%s", d->current.enabled ? "On" : "Off"); break;
-    case PK_FLOAT:
-        if (g.maxV <= 1.0f && g.minV >= 0.0f)
-            Com_sprintf(out, outSize, "%d%%", (int)(d->current.value * 100.0f + 0.5f));
-        else
-            Com_sprintf(out, outSize, "%.2f", d->current.value);
+    case PK_BOOL:
+    {
+        const bool v = g.latched ? d->latched.enabled : d->current.enabled;
+        Com_sprintf(out, outSize, "%s", v ? "On" : "Off");
         break;
-    case PK_INT: Com_sprintf(out, outSize, "%d", d->current.integer); break;
+    }
+    case PK_FLOAT:
+    {
+        const float v = g.latched ? d->latched.value : d->current.value;
+        if (g.maxV <= 1.0f && g.minV >= 0.0f)
+            Com_sprintf(out, outSize, "%d%%", (int)(v * 100.0f + 0.5f));
+        else
+            Com_sprintf(out, outSize, "%.2f", v);
+        break;
+    }
+    case PK_INT:
+        Com_sprintf(out, outSize, "%d", g.latched ? d->latched.integer : d->current.integer);
+        break;
     case PK_ENUM:
     {
         const int i = g.latched ? d->latched.integer : d->current.integer;
@@ -11757,17 +11838,25 @@ void PortGenericAdjust(int localClientNum, const PortGeneric &g, int dir)
     char value[128] = {};
     switch (g.kind)
     {
-    case PK_BOOL: Com_sprintf(value, sizeof(value), "%d", d->current.enabled ? 0 : 1); break;
+    case PK_BOOL:
+    {
+        const bool v = g.latched ? d->latched.enabled : d->current.enabled;
+        Com_sprintf(value, sizeof(value), "%d", v ? 0 : 1);
+        break;
+    }
     case PK_FLOAT:
     {
-        float v = d->current.value + dir * g.step;
+        float v = (g.latched ? d->latched.value : d->current.value) + dir * g.step;
         v = std::clamp(v, g.minV, g.maxV);
         Com_sprintf(value, sizeof(value), "%g", v);
         break;
     }
     case PK_INT:
-        Com_sprintf(value, sizeof(value), "%d", std::clamp(d->current.integer + dir * (int)g.step, (int)g.minV, (int)g.maxV));
+    {
+        const int cur = g.latched ? d->latched.integer : d->current.integer;
+        Com_sprintf(value, sizeof(value), "%d", std::clamp(cur + dir * (int)g.step, (int)g.minV, (int)g.maxV));
         break;
+    }
     case PK_ENUM:
     {
         const int n = d->domain.enumeration.stringCount;
@@ -11797,6 +11886,8 @@ void PortGenericAdjust(int localClientNum, const PortGeneric &g, int dir)
             cmd.replace(p, 2, value);
         Cbuf_AddText(localClientNum, cmd.c_str());
     }
+    if ((g.id >= 100 && g.id <= 107) || g.id == 109)
+        s_qualityPreset[localClientNum] = 0;
 }
 } // namespace
 
@@ -11838,7 +11929,7 @@ bool BO1_HandleNativePortableOptionsKey(int localClientNum, int key, int down)
     if ( !s_nativePortableOpen[localClientNum] )
         return false;
 
-    const std::vector<PortTab> &tabs = PortTabs();
+    const std::vector<PortTab> &tabs = PortTabs(localClientNum);
     int &tab = s_portTab[localClientNum];
     tab = std::clamp(tab, 0, (int)tabs.size() - 1);
     const int kNumRows = (int)tabs[tab].rows.size();
@@ -11869,10 +11960,24 @@ bool BO1_HandleNativePortableOptionsKey(int localClientNum, int key, int down)
     }
     const int row = tabs[tab].rows[sel];
     int dir = 0;
+    const bool isAccept = (key == 1 || key == 13 || key == 14);
     if ( key == 156 || key == 185 || key == 22 ) // LEFTARROW / dpad left
         dir = -1;
-    else if ( key == 157 || key == 187 || key == 23 || key == 1 || key == 13 || key == 14 ) // RIGHTARROW / A / ENTER
+    else if ( key == 157 || key == 187 || key == 23 ) // RIGHTARROW / dpad right
         dir = 1;
+    else if ( isAccept )
+    {
+        if ( const PortGeneric *g = PortGenericRow(row) )
+        {
+            if ( g->kind == PK_BOOL )
+                dir = 1;
+        }
+        else if ( row == 3 || row == 7 || row == 8 || row == 9 || row == 10 || row == 12 || row == 15 || row == 16
+                  || row == 18 || row == 19 || row == 24 || row == 25 )
+        {
+            dir = 1;
+        }
+    }
     if ( dir )
     {
         if ( const PortGeneric *g = PortGenericRow(row) )
@@ -11973,10 +12078,13 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     const int dynPct = (int)(R_Vk_GetDynamicRenderScale() * 100.0f + 0.5f);
 
     struct Row { const char *label; char val[48]; };
-    Row rows[25] = {};
+    Row rows[27] = {};
     rows[0].label = "Renderer";
-    Com_sprintf(rows[0].val, 48, "%s%s", Dvar_GetInt("r_backend") == 2 ? "Vulkan (DXVK)" : Dvar_GetInt("r_backend") == 1 ? "D3D9 + Vulkan Upscalers" : "Direct3D 9",
-                BO1_VideoSettingPending("r_backend") ? " *" : "");
+    {
+        const int be = std::clamp(BO1_LatchedInt("r_backend"), 0, 2);
+        Com_sprintf(rows[0].val, 48, "%s%s", be == 2 ? "Vulkan (DXVK)" : be == 1 ? "D3D9 + Vulkan Upscalers" : "Direct3D 9",
+                    BO1_VideoSettingPending("r_backend") ? " *" : "");
+    }
     rows[1].label = "Upscaler";
     Com_sprintf(rows[1].val, 48, "%s", upIdx >= 7 ? "AMD FSR" : upIdx >= 1 ? "Intel XeSS" : "Off");
     rows[2].label = "Upscaler Quality";
@@ -11984,8 +12092,9 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
         static const float kModes[] = { 1.00f, 0.77f, 0.67f, 0.59f, 0.50f };
         static const char *const kModeNames[] = { "Native AA", "Ultra Quality", "Quality", "Balanced", "Performance" };
         const char *mode = "Custom";
+        const float rs = BO1_LatchedFloat("r_renderScale");
         for ( int k = 0; k < 5; ++k )
-            if ( fabsf(kModes[k] - (float)Dvar_GetFloat("r_renderScale")) < 0.005f )
+            if ( fabsf(kModes[k] - rs) < 0.005f )
                 mode = kModeNames[k];
         Com_sprintf(rows[2].val, 48, "%s%s", mode, BO1_VideoSettingPending("r_renderScale") ? " *" : "");
     }
@@ -12041,12 +12150,12 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     }
     {
         static const char *const kDisplayModes[] = { "Windowed", "Borderless", "Fullscreen" };
-        const int mode = Dvar_GetBool("r_fullscreen") ? 2 : (Dvar_GetBool("r_borderless") ? 1 : 0);
+        const int mode = BO1_LatchedBool("r_fullscreen") ? 2 : (BO1_LatchedBool("r_borderless") ? 1 : 0);
         rows[20].label = "Display Mode";
         Com_sprintf(rows[20].val, 48, "%s%s", kDisplayModes[mode],
                     BO1_VideoSettingPending("r_fullscreen") || BO1_VideoSettingPending("r_borderless") ? " *" : "");
         rows[21].label = "Monitor";
-        Com_sprintf(rows[21].val, 48, "%d%s", Dvar_GetInt("r_monitor") + 1, BO1_VideoSettingPending("r_monitor") ? " *" : "");
+        Com_sprintf(rows[21].val, 48, "%d%s", BO1_LatchedInt("r_monitor") + 1, BO1_VideoSettingPending("r_monitor") ? " *" : "");
         rows[22].label = "Max FPS";
         const int maxFps = Dvar_GetInt("com_maxfps");
         Com_sprintf(rows[22].val, 48, maxFps > 0 ? "%d" : "Unlimited", maxFps);
@@ -12058,9 +12167,14 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
         const BO1PadStyle padStyleMods = BO1Pad_Style();
         const char *modsBtn = padStyleMods == BO1PAD_STYLE_PLAYSTATION ? "X" : (padStyleMods == BO1PAD_STYLE_NINTENDO ? "B" : "A");
         Com_sprintf(rows[24].val, 48, "%d enabled  [%s]", BO1_Mods_EnabledCount(), modsBtn);
+        rows[25].label = "Advanced Graphics";
+        Com_sprintf(rows[25].val, 48, "%s", s_advGraphicsOpen[localClientNum] ? "Hide [-]" : "Show [+]");
+        static const char *const kPresetNames[] = { "Custom", "Low", "Medium", "High", "Ultra" };
+        rows[26].label = "Quality Preset";
+        Com_sprintf(rows[26].val, 48, "%s", kPresetNames[std::clamp(s_qualityPreset[localClientNum], 0, 4)]);
     }
 
-    const std::vector<PortTab> &tabs = PortTabs();
+    const std::vector<PortTab> &tabs = PortTabs(localClientNum);
     const int tab = std::clamp(s_portTab[localClientNum], 0, (int)tabs.size() - 1);
     const std::vector<int> &tabRows = tabs[tab].rows;
     const int nRows = (int)tabRows.size();
@@ -12118,7 +12232,7 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
         {
             label = rows[id].label;
             Com_sprintf(valBuf, sizeof(valBuf), "%s", rows[id].val);
-            adjustable = id < 18 || (id >= 20 && id < 24);
+            adjustable = id < 18 || (id >= 20 && id < 24) || id == 26;
         }
         const float ry = y0 + headerH + 12.0f + (float)(i - first) * rowH;
         if ( i == sel )
