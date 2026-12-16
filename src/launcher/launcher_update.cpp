@@ -290,11 +290,23 @@ const char *kVsComponents = "--add Microsoft.VisualStudio.Workload.VCTools --inc
                             "--add Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset "
                             "--add Microsoft.VisualStudio.Component.VC.CMake.Project";
 
-std::string VcpkgRoot()
+std::string VcpkgRoot(const std::string &vsDir = {})
 {
     std::error_code ec;
-    for (const std::string &dir : { EnvVar("VCPKG_ROOT"), EnvVar("VCPKG_INSTALLATION_ROOT"), std::string("C:\\vcpkg"),
-                                    std::string("C:\\src\\vcpkg"), EnvVar("USERPROFILE") + "\\vcpkg" })
+    const std::string userProfile = EnvVar("USERPROFILE");
+    std::vector<std::string> candidates = {
+        EnvVar("VCPKG_ROOT"),
+        EnvVar("VCPKG_INSTALLATION_ROOT"),
+        "C:\\vcpkg",
+        "C:\\src\\vcpkg",
+        userProfile.empty() ? std::string() : userProfile + "\\vcpkg",
+        vsDir.empty() ? std::string() : vsDir + "\\VC\\vcpkg",
+        "C:\\Program Files\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\vcpkg",
+        "C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\vcpkg",
+        "C:\\Program Files\\Microsoft Visual Studio\\2022\\Professional\\VC\\vcpkg",
+        "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\\VC\\vcpkg",
+    };
+    for (const std::string &dir : candidates)
         if (!dir.empty() && fs::exists(fs::path(dir) / "vcpkg.exe", ec))
             return dir;
     return {};
@@ -350,24 +362,31 @@ bool EnsureBuildTools()
             return false;
         }
     }
-    AddLine("C++ build tools: " + VsInstall(true));
+    const std::string vsPath = VsInstall(true);
+    AddLine("C++ build tools: " + vsPath);
     // vcpkg (the build's libraries: SDL3, ffmpeg)
-    if (VcpkgRoot().empty())
+    std::string vcpkg = VcpkgRoot(vsPath);
+    if (vcpkg.empty())
     {
         Progress("Downloading vcpkg...", 0.08f, "Installing vcpkg...");
-        const std::string dir = EnvVar("USERPROFILE") + "\\vcpkg";
+        const std::string userProfile = EnvVar("USERPROFILE");
+        const std::string dir = (userProfile.empty() ? std::string("C:") : userProfile) + "\\vcpkg";
         std::error_code ec;
-        if (!fs::exists(fs::path(dir) / ".git", ec))
-            Run("git clone https://github.com/microsoft/vcpkg " + Quote(dir), "");
-        Run(Quote(dir + "\\bootstrap-vcpkg.bat") + " -disableMetrics", dir);
-        if (VcpkgRoot().empty())
+        if (fs::exists(dir, ec) && !fs::exists(fs::path(dir) / "bootstrap-vcpkg.bat", ec))
+            fs::remove_all(dir, ec);
+        if (!fs::exists(fs::path(dir) / "bootstrap-vcpkg.bat", ec))
+            Run("git clone --depth 1 https://github.com/microsoft/vcpkg " + Quote(dir), "");
+        if (fs::exists(fs::path(dir) / "bootstrap-vcpkg.bat", ec))
+            Run(Quote(dir + "\\bootstrap-vcpkg.bat") + " -disableMetrics", dir);
+        vcpkg = VcpkgRoot(vsPath);
+        if (vcpkg.empty())
         {
             SetState(State::Failed, "vcpkg could not be set up (see the log below).");
             return false;
         }
     }
-    SetEnvironmentVariableA("VCPKG_ROOT", VcpkgRoot().c_str());
-    AddLine("vcpkg: " + VcpkgRoot());
+    SetEnvironmentVariableA("VCPKG_ROOT", vcpkg.c_str());
+    AddLine("vcpkg: " + vcpkg);
     // the Vulkan SDK (the Vulkan renderer; the build works without it, with Direct3D 9 only)
     {
         std::error_code ec;
