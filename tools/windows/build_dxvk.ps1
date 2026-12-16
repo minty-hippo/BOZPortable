@@ -90,7 +90,7 @@ try {
     & $git -c advice.detachedHead=false clone --quiet --depth 1 --recursive --shallow-submodules --branch "v$Version" "https://github.com/doitsujin/dxvk.git" $src 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "git clone failed ($LASTEXITCODE)" }
     foreach ($p in $patches) {
-        & $git -C $src apply --whitespace=nowarn $p.FullName 2>&1 | Out-Null
+        & $git -C $src apply --ignore-whitespace --whitespace=nowarn $p.FullName 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "patch $($p.Name) did not apply" }
     }
 
