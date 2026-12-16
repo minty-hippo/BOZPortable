@@ -3572,7 +3572,7 @@ unsigned int Com_Frame_Try_Block_Function()
             if (com_frameTime - com_lastFrameTime[lastFrameIndex] < 0)
                 com_lastFrameTime[lastFrameIndex] = com_frameTime;
 
-            if (com_frameTime - com_lastFrameTime[lastFrameIndex] > 0)
+            if (maxFPS > 0 || com_frameTime - com_lastFrameTime[lastFrameIndex] > 0)
             {
                 break;
             }

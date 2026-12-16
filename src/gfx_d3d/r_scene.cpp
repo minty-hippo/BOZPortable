@@ -1,4 +1,5 @@
 #include <portable/bo1_diag.h>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <qcommon/cm_mapkit.h>
@@ -2136,14 +2137,64 @@ bool __cdecl R_DynamicFencePending()
     return currentFrame && currentFrame < frontEndDataOut->frameCount;
 }
 
+static uint64_t s_frameTargetUs = 0;
+static int s_frameTargetMaxFps = 0;
+
+static uint64_t R_NowUs()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
 void __cdecl R_SetEndTime(int endTime)
 {
     rg.endTime = endTime;
+    const dvar_s *maxFpsDvar = Dvar_FindVar("com_maxfps");
+    const int maxFps = maxFpsDvar ? maxFpsDvar->current.integer : 0;
+    if ( maxFps <= 0 )
+    {
+        s_frameTargetUs = 0;
+        s_frameTargetMaxFps = 0;
+        return;
+    }
+    const uint64_t periodUs = static_cast<uint64_t>(1000000.0 / static_cast<double>(maxFps) + 0.5);
+    const uint64_t nowUs = R_NowUs();
+    if ( s_frameTargetMaxFps != maxFps || s_frameTargetUs == 0 || nowUs >= s_frameTargetUs + periodUs )
+        s_frameTargetUs = nowUs + periodUs;
+    else
+        s_frameTargetUs += periodUs;
+    s_frameTargetMaxFps = maxFps;
 }
 
 void __cdecl R_WaitEndTime()
 {
     PROF_SCOPED("max fps spin");
+    if ( s_frameTargetUs > 0 )
+    {
+        for ( ;; )
+        {
+            const uint64_t nowUs = R_NowUs();
+            if ( nowUs >= s_frameTargetUs )
+                break;
+            const uint64_t remUs = s_frameTargetUs - nowUs;
+            if ( remUs > 2000 )
+            {
+                NET_Sleep(1u);
+            }
+            else
+            {
+#ifdef _WIN32
+                YieldProcessor();
+#elif defined(__aarch64__)
+                __asm__ __volatile__("yield");
+#else
+                __asm__ __volatile__("pause");
+#endif
+            }
+        }
+        return;
+    }
     for ( ;; )
     {
         const int rem = rg.endTime - Sys_Milliseconds();
