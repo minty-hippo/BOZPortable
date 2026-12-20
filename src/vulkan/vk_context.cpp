@@ -529,6 +529,36 @@ void SavePipelineCache()
     }
 }
 
+// an environment variable as Windows has it (getenv reads the C runtime's copy, which SetEnvironmentVariable misses)
+static std::string EnvVar(const char *name)
+{
+    char buf[512] = {};
+    const DWORD n = GetEnvironmentVariableA(name, buf, sizeof(buf));
+    return n && n < sizeof(buf) ? std::string(buf, n) : std::string();
+}
+
+// validation (BO1_VK_VALIDATE, or a main\vk_validate file next to the game): its errors go to the game's log
+static VKAPI_ATTR VkBool32 VKAPI_CALL ValidationMessage(VkDebugUtilsMessageSeverityFlagBitsEXT sev,
+                                                        VkDebugUtilsMessageTypeFlagsEXT,
+                                                        const VkDebugUtilsMessengerCallbackDataEXT *d, void *)
+{
+    static std::atomic<int> count{ 0 };
+    if ((sev & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) && count++ < 200)
+        Log("validation: %.900s", d->pMessage ? d->pMessage : "");
+    return VK_FALSE;
+}
+
+static bool ValidationWanted()
+{
+    if (!EnvVar("BO1_VK_VALIDATE").empty())
+        return true;
+    char exe[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    std::string dir = exe;
+    dir = dir.substr(0, dir.find_last_of("\\/") + 1);
+    return GetFileAttributesA((dir + "main\\vk_validate").c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 bool EnsureContext()
 {
     if (g_vk.dev)
@@ -537,28 +567,52 @@ bool EnsureContext()
     app.pApplicationName = "BOZportable";
     app.pEngineName = "BOZportable";
     app.apiVersion = VK_API_VERSION_1_3;
-    const char *instExts[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
+    const char *instExts[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
+                               VK_EXT_DEBUG_UTILS_EXTENSION_NAME };
     VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = 2;
     ici.ppEnabledExtensionNames = instExts;
     const char *validation = "VK_LAYER_KHRONOS_validation";
-    if (getenv("BO1_VK_VALIDATE"))
+    const bool validate = ValidationWanted();
+    if (validate)
     {
         ici.enabledLayerCount = 1;
         ici.ppEnabledLayerNames = &validation;
+        ici.enabledExtensionCount = 3;
     }
-    if (vkCreateInstance(&ici, nullptr, &g_vk.instance) != VK_SUCCESS)
+    if (vkCreateInstance(&ici, nullptr, &g_vk.instance) != VK_SUCCESS && validate)
+    {
+        Log("validation layer unavailable (install the Vulkan SDK)");
+        ici.enabledLayerCount = 0;
+        ici.enabledExtensionCount = 2;
+        g_vk.instance = VK_NULL_HANDLE;
+        vkCreateInstance(&ici, nullptr, &g_vk.instance);
+    }
+    if (!g_vk.instance)
     {
         Log("no Vulkan 1.3 instance");
         return false;
+    }
+    if (validate && ici.enabledLayerCount)
+    {
+        auto create = (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.instance, "vkCreateDebugUtilsMessengerEXT");
+        VkDebugUtilsMessengerCreateInfoEXT mi = { VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
+        mi.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        mi.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
+        mi.pfnUserCallback = ValidationMessage;
+        VkDebugUtilsMessengerEXT m = VK_NULL_HANDLE;
+        if (create)
+            create(g_vk.instance, &mi, nullptr, &m);
+        Log("validation layer on");
     }
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(g_vk.instance, &n, nullptr);
     std::vector<VkPhysicalDevice> devs(n);
     vkEnumeratePhysicalDevices(g_vk.instance, &n, devs.data());
     // the GPU the launcher's Graphics Device picked (DXVK_FILTER_DEVICE_NAME, as for DXVK), else discrete first
-    const char *filter = getenv("DXVK_FILTER_DEVICE_NAME");
+    const std::string filterStr = EnvVar("DXVK_FILTER_DEVICE_NAME");
+    const char *filter = filterStr.empty() ? nullptr : filterStr.c_str();
     int best = -1, bestScore = -1;
     for (uint32_t i = 0; i < n; ++i)
     {
