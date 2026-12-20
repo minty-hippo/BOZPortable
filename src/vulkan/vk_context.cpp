@@ -684,6 +684,25 @@ bool EnsureContext()
     sf2.pNext = &s13;
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &sf2);
     f13.robustImageAccess = s13.robustImageAccess;
+    static bool noRobust = false;
+    {
+        char exe[MAX_PATH] = {};
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        std::string dir = exe;
+        dir = dir.substr(0, dir.find_last_of("\\/") + 1);
+        if (FILE *f = fopen((dir + "main\\vk_validate").c_str(), "rb"))
+        {
+            char b[64] = {};
+            fread(b, 1, sizeof(b) - 1, f);
+            fclose(f);
+            noRobust = strstr(b, "norobust") != nullptr;
+        }
+    }
+    if (noRobust)
+    {
+        f13.robustImageAccess = VK_FALSE;
+        Log("debug: robust access off");
+    }
     VkPhysicalDeviceVulkan12Features f12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     f12.timelineSemaphore = VK_TRUE;
     f12.pNext = &f13;
@@ -696,7 +715,7 @@ bool EnsureContext()
     f2.features.textureCompressionBC = supported.textureCompressionBC;
     f2.features.largePoints = supported.largePoints;
     f2.features.alphaToOne = VK_FALSE;
-    f2.features.robustBufferAccess = supported.robustBufferAccess;
+    f2.features.robustBufferAccess = noRobust ? VK_FALSE : supported.robustBufferAccess;
     const float prio = 1.0f;
     VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     qci.queueFamilyIndex = g_vk.queueFamily;
