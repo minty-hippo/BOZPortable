@@ -99,7 +99,7 @@ struct Context
     std::string cacheDir; // SPIR-V and pipeline cache files
     char deviceName[256] = {};
     bool dumpGlsl = false; // write each translated shader to cacheDir\glsl
-    bool dbgNoCull = false, dbgNoDepth = false, dbgNoScissor = false, dbgStream0Only = false, dbgWorldAlways = false, dbgWorldRed = false, dbgWorldSimpleVs = false, dbgCopyIb = false, dbgSkipAfterWorld = false, dbgPosOnly = false; // debug switches (main\vk_validate: nocull / nodepth)
+    bool dbgNoCull = false, dbgNoDepth = false, dbgNoScissor = false, dbgStream0Only = false, dbgWorldAlways = false, dbgWorldRed = false, dbgWorldSimpleVs = false, dbgCopyIb = false, dbgSkipAfterWorld = false, dbgPosOnly = false, dbgCopyVb = false; // debug switches (main\vk_validate: nocull / nodepth)
 };
 extern Context g_vk;
 bool EnsureContext();

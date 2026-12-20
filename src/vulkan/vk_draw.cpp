@@ -1058,6 +1058,18 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             }
             vb->m_b.m_lastUse = now;
             const VkDeviceSize off = m_streams[st].offset;
+            if (g_vk.dbgCopyVb && st == 0 && vb->m_b.m_size > (16u << 20))
+            {
+                // debug: bind a copy of the stream's tail (vertices past 16 MB) at a small offset
+                const size_t bytes = std::min<size_t>(vb->m_b.m_size - off, 256u << 10);
+                LinearSlice sl;
+                if (LinearAlloc(bytes, 16, sl))
+                {
+                    memcpy(sl.ptr, vb->m_b.m_cur.ptr + off, bytes);
+                    vkCmdBindVertexBuffers(cb, st, 1, &sl.buf, &sl.offset);
+                    continue;
+                }
+            }
             vkCmdBindVertexBuffers(cb, st, 1, &vb->m_b.m_cur.buf, &off);
         }
     const UINT count = VertexCount(type, primCount);
