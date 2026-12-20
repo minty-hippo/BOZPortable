@@ -762,6 +762,10 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         pk = Mix(pk, (uint64_t)srcB | (uint64_t)dstB << 5 | (uint64_t)srcA << 10 | (uint64_t)dstA << 15 | (uint64_t)opC << 20 |
                          (uint64_t)opA << 24);
     pk = Mix(pk, wm[0] | wm[1] << 4 | wm[2] << 8 | wm[3] << 12);
+    const bool red = g_vk.dbgWorldRed && m_streams[0].stride == 44 && m_streams[1].vb && m_rt[0] &&
+                     m_rt[0]->m_format != D3DFMT_R32F && !upVerts;
+    if (red)
+        pk = Mix(pk, 0xBADC0DEull);
 
     auto &pslot = m_pipes[pk];
     if (!pslot)
@@ -797,6 +801,14 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             stages[0].pName = "main";
             stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
             stages[1].module = pm->module;
+            if (red)
+            {
+                // debug: these draws in solid red
+                static VkShaderModule redModule = CompileModule(
+                    "#version 450\nlayout(location = 0) out vec4 c0;\nvoid main() { c0 = vec4(1.0, 0.0, 0.0, 1.0); }\n", true,
+                    "red", nullptr);
+                stages[1].module = redModule;
+            }
             stages[1].pName = "main";
             VkPipelineVertexInputStateCreateInfo vin = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
             vin.vertexBindingDescriptionCount = (uint32_t)bindings.size();
