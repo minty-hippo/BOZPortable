@@ -1097,10 +1097,15 @@ void __cdecl R_DrawIndexedPrimitive(GfxCmdBufPrimState *state, const GfxDrawPrim
 
     triCount = args->triCount;
     {
-        // BOZportable debug (BO1_DRAWSTATS set): indexed draws by stream layout, to compare renderers
+        // BOZportable debug (a main\\drawstats file next to the game): indexed draws by stream layout, to compare renderers
         static int enabled = -1;
         if ( enabled < 0 )
-            enabled = getenv("BO1_DRAWSTATS") ? 1 : 0;
+        {
+            FILE *f = fopen("main/drawstats", "rb");
+            enabled = f ? 1 : 0;
+            if ( f )
+                fclose(f);
+        }
         if ( enabled )
         {
             static unsigned long long n44, n44s1, n32, nother, t44, t44s1, total;
