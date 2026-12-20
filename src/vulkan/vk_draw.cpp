@@ -911,11 +911,11 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         ++m_dropPass;
         return D3D_OK;
     }
-    if (g_vk.dumpGlsl && m_frame > 900 && m_frame < 903 && !upVerts && m_streams[0].stride == 44)
+    if (g_vk.dumpGlsl && m_frame > 900 && m_frame < 903 && !upVerts && m_streams[0].stride == 44 && m_rt[0] && m_rt[0]->m_format != D3DFMT_R32F)
     {
         // debug: a world draw's state (two frames' worth, once the map is running)
         static int n = 0;
-        if (n++ < 12)
+        if (n++ < 16)
             Log("world draw f%llu: %s prims %u start %u base %d | rt0 %08x %ux%u ds %08x %ux%u samples %u | vp %u %u %u %u z "
                 "%.2f-%.2f | zen %u zfn %u zw %u | sten %u fn %u ref %u mask %x | cull %u | cw %x | blend %u %u %u | "
                 "scissor %u | fill %u | atest %u | bias %08x %08x | srgbw %u",
