@@ -1214,9 +1214,24 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                     (int)m_rs[D3DRS_SCISSORTESTENABLE], (long)m_scissor.left, (long)m_scissor.top, (long)m_scissor.right,
                     (long)m_scissor.bottom, m_passExtent.width, m_passExtent.height);
             }
-            vkCmdBindIndexBuffer(cb, ib->m_b.m_cur.buf, 0,
-                                 ib->m_format == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
-            vkCmdDrawIndexed(cb, count, 1, startIndex, baseVertex, 0);
+            if (g_vk.dbgCopyIb)
+            {
+                // debug: draw from a copy of this draw's indices
+                const size_t isz = ib->m_format == D3DFMT_INDEX32 ? 4 : 2;
+                LinearSlice sl;
+                if (LinearAlloc(count * isz, 16, sl))
+                {
+                    memcpy(sl.ptr, ib->m_b.m_cur.ptr + (size_t)startIndex * isz, count * isz);
+                    vkCmdBindIndexBuffer(cb, sl.buf, sl.offset, isz == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+                    vkCmdDrawIndexed(cb, count, 1, 0, baseVertex, 0);
+                }
+            }
+            else
+            {
+                vkCmdBindIndexBuffer(cb, ib->m_b.m_cur.buf, 0,
+                                     ib->m_format == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+                vkCmdDrawIndexed(cb, count, 1, startIndex, baseVertex, 0);
+            }
         }
     }
     else
