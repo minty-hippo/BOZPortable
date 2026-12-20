@@ -485,7 +485,7 @@ static Image *ImageOf(IDirect3DBaseTexture9 *t, D3DFORMAT *fmt)
 }
 
 // the view a sampler slot reads (a dummy when nothing usable is bound); want: 2 2D, 3 cube, 4 volume
-VkImageView Device::TextureView(int slot, int want, bool *depth, D3DFORMAT *fmt)
+VkImageView Device::TextureView(int slot, int want, bool *depth, D3DFORMAT *fmt, Image **used)
 {
     *depth = false;
     *fmt = D3DFMT_UNKNOWN;
@@ -498,11 +498,15 @@ VkImageView Device::TextureView(int slot, int want, bool *depth, D3DFORMAT *fmt)
         {
             *depth = img->depth;
             MarkUsed(img);
+            if (used)
+                *used = img;
             return img->SampleView(m_ss[slot][D3DSAMP_SRGBTEXTURE] != 0);
         }
     }
     Image *d = want == 3 ? m_dummyCube.get() : want == 4 ? m_dummy3D.get() : m_dummy2D.get();
     MarkUsed(d);
+    if (used)
+        *used = d;
     return d->SampleView(false);
 }
 
@@ -576,98 +580,119 @@ void Device::SetDynamicState(D3DPRIMITIVETYPE type)
 }
 
 // constants (when they changed) and the textures the shaders read, as push descriptors
-void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi, bool samplersOnly)
+void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi, bool)
 {
+    // A push replaces the whole push descriptor set: what a push leaves out is undefined afterwards. So nothing is
+    // pushed while nothing changed, and when anything did, the push carries every binding the current shaders read:
+    // changed constants in new memory, unchanged ones from where they were last put.
+    const uint32_t psUsed = pi.samplersUsed & 0xFFFF, vsUsed = vi.samplersUsed & 0xF;
+    const bool anyDirty = m_dirtyVsF || m_dirtyPsF || m_dirtyVsIB || m_dirtyPsIB || m_dirtyDriver ||
+                          (m_dirtyTex & (psUsed | vsUsed << 16));
+    if (!anyDirty && (psUsed & ~m_pushedPs) == 0 && (vsUsed & ~m_pushedVs) == 0)
+    {
+        // the same descriptors stay in force: keep what they read alive
+        for (uint32_t m = psUsed; m; m &= m - 1)
+            MarkUsed(m_lastTexImg[__builtin_ctz(m)]);
+        for (uint32_t m = vsUsed; m; m &= m - 1)
+            MarkUsed(m_lastTexImg[16 + __builtin_ctz(m)]);
+        return;
+    }
     VkWriteDescriptorSet w[32];
-    VkDescriptorBufferInfo bi[8];
-    VkDescriptorImageInfo ii[24];
-    uint32_t nw = 0, nb = 0, ni = 0;
+    uint32_t nw = 0;
     const VkDeviceSize align = std::max<VkDeviceSize>(16, g_vk.props.limits.minUniformBufferOffsetAlignment);
-    auto pushBuffer = [&](uint32_t binding, const void *data, size_t size) {
+    auto upload = [&](int i, const void *data, size_t size) {
         LinearSlice sl;
         if (!LinearAlloc(size, align, sl))
             return;
         memcpy(sl.ptr, data, size);
-        bi[nb] = { sl.buf, sl.offset, size };
-        VkWriteDescriptorSet &x = w[nw++];
-        x = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-        x.dstBinding = binding;
-        x.descriptorCount = 1;
-        x.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        x.pBufferInfo = &bi[nb++];
+        m_lastUbo[i] = { sl.buf, sl.offset, size };
     };
-    if (!samplersOnly)
+    if (m_dirtyVsF)
+        upload(0, m_vsF, sizeof(m_vsF));
+    if (m_dirtyPsF)
+        upload(3, m_psF, sizeof(m_psF));
+    if (m_dirtyVsIB || m_dirtyPsIB)
     {
-        if (m_dirtyVsF)
-            pushBuffer(kBindVsConstF, m_vsF, sizeof(m_vsF));
-        if (m_dirtyPsF)
-            pushBuffer(kBindPsConstF, m_psF, sizeof(m_psF));
-        if (m_dirtyVsIB || m_dirtyPsIB)
+        struct IB
         {
-            struct IB
-            {
-                int i[16][4];
-                int b[16][4];
-            } ib[2];
-            for (int s = 0; s < 2; ++s)
-            {
-                memcpy(ib[s].i, s ? m_psI : m_vsI, sizeof(ib[s].i));
-                for (int k = 0; k < 16; ++k)
-                    ib[s].b[k][0] = ib[s].b[k][1] = ib[s].b[k][2] = ib[s].b[k][3] = (s ? m_psB[k] : m_vsB[k]) ? 1 : 0;
-            }
-            if (m_dirtyVsIB)
-                pushBuffer(kBindVsConstIB, &ib[0], sizeof(IB));
-            if (m_dirtyPsIB)
-                pushBuffer(kBindPsConstIB, &ib[1], sizeof(IB));
-        }
-        if (m_dirtyDriver)
+            int i[16][4];
+            int b[16][4];
+        } ib[2];
+        for (int s = 0; s < 2; ++s)
         {
-            m_driver.halfPixel[0] = m_vp.Width ? -1.0f / (float)m_vp.Width : 0.0f; // Direct3D 9 pixel centres
-            m_driver.halfPixel[1] = m_vp.Height ? 1.0f / (float)m_vp.Height : 0.0f;
-            m_driver.alphaRef = (m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
-            m_driver.alphaFunc = m_rs[D3DRS_ALPHATESTENABLE] ? (int)m_rs[D3DRS_ALPHAFUNC] : 8;
-            pushBuffer(kBindDriver, &m_driver, sizeof(m_driver));
+            memcpy(ib[s].i, s ? m_psI : m_vsI, sizeof(ib[s].i));
+            for (int k = 0; k < 16; ++k)
+                ib[s].b[k][0] = ib[s].b[k][1] = ib[s].b[k][2] = ib[s].b[k][3] = (s ? m_psB[k] : m_vsB[k]) ? 1 : 0;
         }
-        m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = false;
+        if (m_dirtyVsIB)
+            upload(1, &ib[0], sizeof(IB));
+        if (m_dirtyPsIB)
+            upload(4, &ib[1], sizeof(IB));
     }
-    auto pushTex = [&](int slot, uint32_t binding, int want, bool compareWanted) {
-        m_pushedWant[slot] = want;
-        bool depth;
-        D3DFORMAT fmt;
-        VkImageView v = TextureView(slot, want, &depth, &fmt);
-        bool compare = compareWanted;
-        if (compare && !depth)
+    if (m_dirtyDriver)
+    {
+        m_driver.halfPixel[0] = m_vp.Width ? -1.0f / (float)m_vp.Width : 0.0f; // Direct3D 9 pixel centres
+        m_driver.halfPixel[1] = m_vp.Height ? 1.0f / (float)m_vp.Height : 0.0f;
+        m_driver.alphaRef = (m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
+        m_driver.alphaFunc = m_rs[D3DRS_ALPHATESTENABLE] ? (int)m_rs[D3DRS_ALPHAFUNC] : 8;
+        upload(2, &m_driver, sizeof(m_driver));
+    }
+    m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = false;
+    static const uint32_t kUboBinding[5] = { kBindVsConstF, kBindVsConstIB, kBindDriver, kBindPsConstF, kBindPsConstIB };
+    for (int i = 0; i < 5; ++i)
+        if (m_lastUbo[i].buffer)
         {
-            // a shadow comparison on something not a depth texture: compare against the far-depth dummy
-            v = m_dummyDepth->SampleView(false);
-            MarkUsed(m_dummyDepth.get());
+            VkWriteDescriptorSet &x = w[nw++];
+            x = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+            x.dstBinding = kUboBinding[i];
+            x.descriptorCount = 1;
+            x.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            x.pBufferInfo = &m_lastUbo[i];
         }
-        ii[ni] = { SamplerFor(slot, compare), v, VK_IMAGE_LAYOUT_GENERAL };
+    auto tex = [&](int slot, uint32_t binding, int want, bool compareWanted) {
+        if (m_dirtyTex & (1u << slot))
+        {
+            m_pushedWant[slot] = want;
+            bool depth;
+            D3DFORMAT fmt;
+            Image *used = nullptr;
+            VkImageView v = TextureView(slot, want, &depth, &fmt, &used);
+            const bool compare = compareWanted;
+            if (compare && !depth)
+            {
+                // a shadow comparison on something not a depth texture: compare against the far-depth dummy
+                v = m_dummyDepth->SampleView(false);
+                used = m_dummyDepth.get();
+                MarkUsed(used);
+            }
+            m_lastTex[slot] = { SamplerFor(slot, compare), v, VK_IMAGE_LAYOUT_GENERAL };
+            m_lastTexImg[slot] = used;
+            m_dirtyTex &= ~(1u << slot);
+        }
+        else
+            MarkUsed(m_lastTexImg[slot]);
         VkWriteDescriptorSet &x = w[nw++];
         x = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         x.dstBinding = binding;
         x.descriptorCount = 1;
         x.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        x.pImageInfo = &ii[ni++];
+        x.pImageInfo = &m_lastTex[slot];
     };
-    const uint32_t psDirty = pi.samplersUsed & m_dirtyTex;
-    for (uint32_t m = psDirty; m; m &= m - 1)
+    for (uint32_t m = psUsed; m; m &= m - 1)
     {
         const int k = __builtin_ctz(m);
-        bool depth;
         D3DFORMAT fmt;
         Image *img = ImageOf(m_tex[k], &fmt);
         const bool compare = img && img->depth && pi.samplerType[k] == 2 && IsShadowFormat(fmt);
-        pushTex(k, kBindPsSampler0 + k, pi.samplerType[k] ? pi.samplerType[k] : 2, compare);
-        (void)depth;
+        tex(k, kBindPsSampler0 + k, pi.samplerType[k] ? pi.samplerType[k] : 2, compare);
     }
-    const uint32_t vsDirty = vi.samplersUsed & 0xF & (m_dirtyTex >> 16);
-    for (uint32_t m = vsDirty; m; m &= m - 1)
+    for (uint32_t m = vsUsed; m; m &= m - 1)
     {
         const int k = __builtin_ctz(m);
-        pushTex(16 + k, kBindVsSampler0 + k, vi.samplerType[k] ? vi.samplerType[k] : 2, false);
+        tex(16 + k, kBindVsSampler0 + k, vi.samplerType[k] ? vi.samplerType[k] : 2, false);
     }
-    m_dirtyTex &= ~(psDirty | vsDirty << 16);
+    m_pushedPs = psUsed;
+    m_pushedVs = vsUsed;
     if (nw)
         g_vk.pushDescriptorSet(m_cur->main, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 0, nw, w);
 }

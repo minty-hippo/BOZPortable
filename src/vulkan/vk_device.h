@@ -228,7 +228,7 @@ class Device final : public IDirect3DDevice9
     std::shared_ptr<ShaderModule> VsModule(Shader &vs, const VertexVariant &v, bool points);
     std::shared_ptr<ShaderModule> PsModule(Shader &ps, const PixelVariant &v);
     VkSampler SamplerFor(int slot, bool compare);
-    VkImageView TextureView(int slot, int want, bool *depth, D3DFORMAT *fmt);
+    VkImageView TextureView(int slot, int want, bool *depth, D3DFORMAT *fmt, Image **used = nullptr);
     void SetDynamicState(D3DPRIMITIVETYPE type);
     void PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi, bool samplersOnly);
 
@@ -284,6 +284,12 @@ class Device final : public IDirect3DDevice9
     bool m_dirtyVsF = true, m_dirtyPsF = true, m_dirtyVsIB = true, m_dirtyPsIB = true, m_dirtyDriver = true;
     uint32_t m_dirtyTex = 0xFFFFFu;
     int m_pushedWant[20] = {}; // the sampler type each slot was last pushed as (2D / cube / volume)
+    // the last pushed descriptors: a push replaces the whole set, so every push carries everything the shaders read;
+    // unchanged ones are pushed again from these (constants without a new copy)
+    VkDescriptorBufferInfo m_lastUbo[5] = {}; // VS constF, VS int/bool, driver, PS constF, PS int/bool
+    VkDescriptorImageInfo m_lastTex[20] = {};
+    Image *m_lastTexImg[20] = {};
+    uint32_t m_pushedPs = 0, m_pushedVs = 0; // the sampler slots the last push carried
     DriverUniforms m_driver = {};
 };
 } // namespace bo1vk
