@@ -678,7 +678,7 @@ class Translator
     {
         switch (declType)
         {
-        case 5: return "uvec4"; // UBYTE4: R8G8B8A8_UINT
+        // UBYTE4: R8G8B8A8_UNORM scaled back to 0..255 in the shader (integer vertex fetch misbehaves on some drivers)
         case 6: return "ivec2"; // SHORT2: R16G16_SINT
         case 7: return "ivec4"; // SHORT4: R16G16B16A16_SINT
         case 13: return "uint"; // UDEC3: R32_UINT
@@ -689,7 +689,7 @@ class Translator
     {
         switch (declType)
         {
-        case 5: return "vec4(" + e + ")";
+        case 5: return "(" + e + " * 255.0)";
         case 6: return "vec4(vec2(" + e + "), 0.0, 1.0)";
         case 7: return "vec4(" + e + ")";
         case 13: return "vec4(float(" + e + " & 1023u), float((" + e + " >> 10) & 1023u), float((" + e + " >> 20) & 1023u), 1.0)";
