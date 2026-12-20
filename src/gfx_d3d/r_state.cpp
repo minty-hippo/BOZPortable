@@ -1096,6 +1096,24 @@ void __cdecl R_DrawIndexedPrimitive(GfxCmdBufPrimState *state, const GfxDrawPrim
     IDirect3DDevice9 *device; // [esp+Ch] [ebp-4h]
 
     triCount = args->triCount;
+    {
+        // BOZportable debug (BO1_DRAWSTATS set): indexed draws by stream layout, to compare renderers
+        static int enabled = -1;
+        if ( enabled < 0 )
+            enabled = getenv("BO1_DRAWSTATS") ? 1 : 0;
+        if ( enabled )
+        {
+            static unsigned long long n44, n44s1, n32, nother, t44, t44s1, total;
+            const unsigned int st = state->streams[0].stride;
+            if ( st == 44 && state->streams[1].vb ) { ++n44s1; t44s1 += triCount; }
+            else if ( st == 44 ) { ++n44; t44 += triCount; }
+            else if ( st == 32 ) ++n32;
+            else ++nother;
+            if ( ++total % 300000 == 0 )
+                Com_Printf(8, "drawstats: stride44 %llu (%llu tris) stride44+s1 %llu (%llu tris) stride32 %llu other %llu\n",
+                           n44, t44, n44s1, t44s1, n32, nother);
+        }
+    }
     if ( triCount >= r_drawPrimFloor->current.integer
         && (!r_drawPrimCap->current.integer || triCount <= r_drawPrimCap->current.integer) )
     {
