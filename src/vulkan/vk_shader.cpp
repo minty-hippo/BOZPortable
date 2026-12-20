@@ -435,7 +435,7 @@ class Translator
         }
         if (m_p.major >= 3)
             for (int k = 0; k <= std::max(m_maxOut, 11); ++k)
-                s += Fmt("    vec4 o%d = vec4(0.0);\n", k);
+                s += Fmt("    precise vec4 o%d = vec4(0.0);\n", k);
         else
         {
             s += "    vec4 oPos = vec4(0.0), oFog = vec4(0.0), oPts = vec4(0.0);\n";
@@ -474,7 +474,7 @@ class Translator
                 s += "    gl_PointSize = oPts.x;\n";
         }
         // D3D9 pixel centres (half a pixel off Vulkan's); the y flip is the viewport's (negative height)
-        s += "    vec4 pos_ = " + pos + ";\n";
+        s += "    precise vec4 pos_ = " + pos + ";\n";
         s += "    pos_.xy += du.halfPixel * pos_.w;\n";
         s += "    gl_Position = pos_;\n}\n";
         out = s;
@@ -657,8 +657,11 @@ class Translator
     std::string Locals() const
     {
         std::string s;
+        // vertex shaders: no contraction or reassociation, so two shaders computing a position the same way get
+        // bit-identical results (a depth prepass and the lit pass compare depth for LESSEQUAL / EQUAL)
+        const char *q = m_p.pixel ? "" : "precise ";
         for (int k = 0; k <= m_maxTemp; ++k)
-            s += Fmt("    vec4 r%d = vec4(0.0);\n", k);
+            s += Fmt("    %svec4 r%d = vec4(0.0);\n", q, k);
         if (m_usesA0)
             s += "    ivec4 a0 = ivec4(0);\n";
         if (m_usesAL)
