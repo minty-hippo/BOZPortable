@@ -821,6 +821,17 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                                                           { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO } };
             stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
             stages[0].module = vm->module;
+            if (red && g_vk.dbgWorldSimpleVs)
+            {
+                // debug: only the position transform, from the position input at location 0
+                static VkShaderModule simpleVs = CompileModule(
+                    "#version 450\nlayout(location = 0) in vec4 p;\n"
+                    "layout(std140, set = 0, binding = 0) uniform VSConstF { vec4 cf[256]; };\n"
+                    "void main() { vec4 q = vec4(p.xyz, 1.0); vec4 w = vec4(dot(q, cf[4]), dot(q, cf[5]), dot(q, cf[6]), "
+                    "dot(q, cf[7])); gl_Position = vec4(dot(w, cf[0]), dot(w, cf[1]), dot(w, cf[2]), dot(w, cf[3])); }\n",
+                    false, "simplevs", nullptr);
+                stages[0].module = simpleVs;
+            }
             stages[0].pName = "main";
             stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
             stages[1].module = pm->module;
