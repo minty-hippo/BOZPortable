@@ -2542,6 +2542,13 @@ void __cdecl ClientEndFrame(gentity_s *ent)
         }
         else if ( client->sess.sessionState == SESS_STATE_SPECTATOR )
         {
+            // BOZportable: a zombies player who bled out spectates; the per-frame "needs revive" below is only worked
+            // out for players in play, so it kept the downed flag and teammates kept a revive marker on them
+            if ( zombiemode && zombiemode->current.enabled )
+            {
+                G_GetClientState(client->ps.clientNum)->needsRevive = 0;
+                level_bgs.clientinfo[client->ps.clientNum].needsRevive = 0;
+            }
             SpectatorClientEndFrame(ent);
             v18 = &ent->client->button_bitsSinceLastFrame;
             for ( j = 0; j < 2; ++j )

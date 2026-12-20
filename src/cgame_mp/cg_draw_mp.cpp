@@ -539,7 +539,13 @@ static void CG_DrawZombiesTeamHud(int localClientNum)
         const centity_s *cent = CG_GetEntity(localClientNum, ci);
         if ( cent->nextState.eType != 1 || (cent->nextState.lerp.eFlags & 0x20000) != 0 )
             continue;
-        const bool downed = info->needsRevive != 0;
+        bool downed = info->needsRevive != 0;
+        // past the bleed-out time (plus a second for the server to catch up) the player is dead, not downed: no marker
+        // even if a stale flag is still around (an older host)
+        if ( info->needsRevive == 1 && info->lastStandStartTime > 0 && player_lastStandBleedoutTime
+             && player_lastStandBleedoutTime->current.value > 1.0f
+             && cgameGlob->time - info->lastStandStartTime > (int)(player_lastStandBleedoutTime->current.value * 1000.0f) + 1000 )
+            continue;
         const float *col = kTeamColors[CG_ZombiesPlayerSlot(ci) & 3];
         float worldPos[3] = { cent->pose.origin[0], cent->pose.origin[1], cent->pose.origin[2] + (downed ? 44.0f : 72.0f) };
         float screenPos[2] = {};
