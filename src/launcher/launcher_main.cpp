@@ -718,7 +718,7 @@ bool StartGame(const std::vector<std::string> &matchArgs)
                                        "+set", "r_gpuDevice", gpuDev,
                                        "+exec", "bo1_launch.cfg" };
 #ifdef __APPLE__
-    if (g_store.GetGlobal("_renderer", "dxvk") == "metal")
+    if (g_store.GetGlobal("_renderer", "metal") == "metal")
         args.insert(args.begin(), { "+set", "bo1_renderer", "metal" });
 #endif
     args.insert(args.end(), matchArgs.begin(), matchArgs.end());
@@ -985,7 +985,7 @@ std::string PrecompileKey()
     std::error_code ec;
     const auto size = fs::file_size(g_exePath, ec);
     const auto time = fs::last_write_time(g_exePath, ec).time_since_epoch().count();
-    return std::to_string(size) + "-" + std::to_string((long long)time) + "-" + g_store.GetGlobal("_renderer", "dxvk");
+    return std::to_string(size) + "-" + std::to_string((long long)time) + "-" + g_store.GetGlobal("_renderer", "metal");
 }
 
 fs::path PrecompileMarker()
@@ -1072,7 +1072,7 @@ bool PrecompileStartMap(const MapInfo &m)
                                       "+set", "zombiemode", "1", "+set", "onlinegame", "0", "+set", "systemlink", "0",
                                       "+set", "sv_maxclients", "1", "+map", m.ff };
 #ifdef __APPLE__
-    if (g_store.GetGlobal("_renderer", "dxvk") == "metal")
+    if (g_store.GetGlobal("_renderer", "metal") == "metal")
         args.insert(args.begin(), { "+set", "bo1_renderer", "metal" });
 #endif
     Log("shader precompile: %s", m.ff);
@@ -3161,7 +3161,7 @@ void DrawPrecompilePopup()
 
     ImGui::SetCursorPosX(20.0f * g_scale);
 #ifdef __APPLE__
-    const bool isMetal = g_store.GetGlobal("_renderer", "dxvk") == "metal";
+    const bool isMetal = g_store.GetGlobal("_renderer", "metal") == "metal";
     ImGui::TextColored(kDim, "[B] Skip     |     Renderer: %s",
                        isMetal ? "Metal (native)" : "Vulkan (DXVK + MoltenVK) - tip: Metal compiles ~10x faster");
 #else
