@@ -980,6 +980,31 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             vkCmdBindVertexBuffers(cb, st, 1, &vb->m_b.m_cur.buf, &off);
         }
     const UINT count = VertexCount(type, primCount);
+    if (g_vk.dumpGlsl && m_frame == 1200)
+    {
+        // debug: one frame's draws in order, with their depth state (runs of the same state collapsed)
+        static std::string last;
+        static int runs = 0, same = 0;
+        char b[300];
+        snprintf(b, sizeof(b), "rt %08x/%ux%u ds %08x s%u | vp z %.3f-%.3f | zen %u fn %u zw %u | stride %u streams %x | cw %x "
+                 "blend %u | cull %u | vs %llu",
+                 m_rt[0] ? (unsigned)m_rt[0]->m_format : 0u, m_rt[0] ? m_rt[0]->m_w : 0u, m_rt[0] ? m_rt[0]->m_h : 0u,
+                 m_depth ? (unsigned)m_depth->m_format : 0u, m_depth && m_depth->m_img ? m_depth->m_img->samples : 0u,
+                 m_vp.MinZ, m_vp.MaxZ, (unsigned)m_rs[D3DRS_ZENABLE], (unsigned)m_rs[D3DRS_ZFUNC],
+                 (unsigned)m_rs[D3DRS_ZWRITEENABLE], upVerts ? upStride : m_streams[0].stride, le->streamsUsed,
+                 (unsigned)m_rs[D3DRS_COLORWRITEENABLE], (unsigned)m_rs[D3DRS_ALPHABLENDENABLE],
+                 (unsigned)m_rs[D3DRS_CULLMODE], (unsigned long long)(vs.m_hash % 100000));
+        if (last == b)
+            ++same;
+        else
+        {
+            if (!last.empty() && runs < 400)
+                Log("draws x%d: %s", same, last.c_str());
+            ++runs;
+            last = b;
+            same = 1;
+        }
+    }
     if (g_vk.dumpGlsl && g_recording.load() <= 8)
     {
         // debug: every draw of the first submissions
