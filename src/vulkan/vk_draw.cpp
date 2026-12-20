@@ -1033,6 +1033,11 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         if (m_pushedWant[16 + k] != (vs.m_info.samplerType[k] ? vs.m_info.samplerType[k] : 2))
             m_dirtyTex |= 1u << (16 + k);
     }
+    if (g_vk.dbgPushAlways)
+    {
+        m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
+        m_dirtyTex = 0xFFFFFu;
+    }
     PushConstantsAndTextures(vs.m_info, ps.m_info, false);
 
     // vertices
