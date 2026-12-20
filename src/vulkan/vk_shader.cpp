@@ -586,6 +586,10 @@ class Translator
     static std::string Header(bool pixel)
     {
         std::string s = "#version 450\n";
+        // a depth prepass and the lit pass draw the same geometry with different shaders and test depth for EQUAL:
+        // the position must come out bit-identical, as Direct3D 9 drivers guarantee
+        if (!pixel)
+            s += "invariant gl_Position;\n";
         s += "#define float4 vec4\n#define float3 vec3\n#define float2 vec2\n#define int4 ivec4\n#define int2 ivec2\n"
              "#define uint4 uvec4\n#define bool4 bvec4\n#define FLT_MAX 3.402823466e+38\n";
         s += "float saturate(float x) { return clamp(x, 0.0, 1.0); }\n"
