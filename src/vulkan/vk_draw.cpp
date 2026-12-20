@@ -980,6 +980,30 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             vkCmdBindVertexBuffers(cb, st, 1, &vb->m_b.m_cur.buf, &off);
         }
     const UINT count = VertexCount(type, primCount);
+    if (g_vk.dumpGlsl && g_recording.load() <= 8)
+    {
+        // debug: every draw of the first submissions
+        static int n = 0;
+        if (n++ < 600)
+        {
+            std::string t;
+            for (uint32_t m = le->streamsUsed; m; m &= m - 1)
+            {
+                const uint32_t st = (uint32_t)__builtin_ctz(m);
+                const VertexBuffer *vbs = static_cast<const VertexBuffer *>(m_streams[st].vb);
+                char b[120];
+                snprintf(b, sizeof(b), " s%u(off %u stride %u size %u)", st, m_streams[st].offset, m_streams[st].stride,
+                         vbs ? vbs->m_b.m_size : 0u);
+                t += b;
+            }
+            Log("sub %llu draw: type %d prims %u count %u %s%s start %u base %d upstride %u ib %u attrs %zu%s rt %08x %ux%u",
+                (unsigned long long)g_recording.load(), (int)type, primCount, count, upVerts ? "UP" : "VB",
+                indexed ? " indexed" : "", indexed ? startIndex : startVertex, baseVertex, upStride,
+                (!upIndices && indexed && m_ib) ? static_cast<IndexBuffer *>(m_ib)->m_b.m_size : 0u, le->attrs.size(),
+                upVerts ? "" : t.c_str(), m_rt[0] ? (unsigned)m_rt[0]->m_format : 0u, m_rt[0] ? m_rt[0]->m_w : 0u,
+                m_rt[0] ? m_rt[0]->m_h : 0u);
+        }
+    }
     if (g_vk.dumpGlsl)
     {
         // debug: attributes that read past a vertex's stride (UP data), and non-indexed draws past a stream's end
