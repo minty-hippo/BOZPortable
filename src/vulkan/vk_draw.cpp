@@ -1040,7 +1040,7 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                 }
             }
             static int dumped = 0;
-            if (g_vk.dumpGlsl && dumped < 3 && m_streams[0].stride == 44 && m_streams[0].vb)
+            if (g_vk.dumpGlsl && dumped < 6 && m_frame > 900 && m_streams[0].stride == 44 && m_streams[0].vb)
             {
                 // a world vertex as the GPU will read it, and the pixel constants in force
                 ++dumped;
@@ -1056,9 +1056,25 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                     t += hx;
                 }
                 Log("world vertex idx %u base %d at %zu of %u: %s", idx, baseVertex, at, vb0->m_b.m_size, t.c_str());
-                Log("ps consts: c0 %g %g %g %g  c5 %g %g %g %g  c10 %g %g %g %g", m_psF[0][0], m_psF[0][1], m_psF[0][2],
-                    m_psF[0][3], m_psF[5][0], m_psF[5][1], m_psF[5][2], m_psF[5][3], m_psF[10][0], m_psF[10][1],
-                    m_psF[10][2], m_psF[10][3]);
+                std::string vc;
+                for (int r = 0; r < 8; ++r)
+                {
+                    char b[120];
+                    snprintf(b, sizeof(b), " c%d(%g %g %g %g)", r, m_vsF[r][0], m_vsF[r][1], m_vsF[r][2], m_vsF[r][3]);
+                    vc += b;
+                }
+                // the vertex through those constants, as the world shader computes it
+                float p[4];
+                memcpy(p, vb0->m_b.m_cur.ptr + at, 12);
+                p[3] = 1.0f;
+                float wp[4], cp[4];
+                for (int r = 0; r < 4; ++r)
+                    wp[r] = p[0] * m_vsF[4 + r][0] + p[1] * m_vsF[4 + r][1] + p[2] * m_vsF[4 + r][2] + p[3] * m_vsF[4 + r][3];
+                for (int r = 0; r < 4; ++r)
+                    cp[r] = wp[0] * m_vsF[r][0] + wp[1] * m_vsF[r][1] + wp[2] * m_vsF[r][2] + wp[3] * m_vsF[r][3];
+                Log("vs consts%s | clip %g %g %g %g  ndc %g %g %g | shader %llu frame %llu rt %08x", vc.c_str(), cp[0], cp[1],
+                    cp[2], cp[3], cp[0] / cp[3], cp[1] / cp[3], cp[2] / cp[3], (unsigned long long)vs.m_hash,
+                    (unsigned long long)m_frame, m_rt[0] ? (unsigned)m_rt[0]->m_format : 0u);
             }
             vkCmdBindIndexBuffer(cb, ib->m_b.m_cur.buf, 0,
                                  ib->m_format == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
