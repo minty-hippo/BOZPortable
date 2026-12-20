@@ -1107,7 +1107,7 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                 // debug: does this draw read past the end of a stream or of the index buffer?
                 static int bad = 0, checked = 0;
                 const size_t isz = ib->m_format == D3DFMT_INDEX32 ? 4 : 2;
-                if (checked++ < 200000 && bad < 12)
+                if (m_frame > 900 && m_streams[0].stride == 44 && checked++ < 200000 && bad < 12)
                 {
                     if ((size_t)(startIndex + count) * isz > ib->m_b.m_size)
                     {
