@@ -980,6 +980,42 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             vkCmdBindVertexBuffers(cb, st, 1, &vb->m_b.m_cur.buf, &off);
         }
     const UINT count = VertexCount(type, primCount);
+    if (g_vk.dumpGlsl)
+    {
+        // debug: attributes that read past a vertex's stride (UP data), and non-indexed draws past a stream's end
+        static int bad = 0;
+        if (bad < 16)
+        {
+            for (const auto &a : le->attrs)
+            {
+                const uint32_t stride = upVerts ? upStride : m_streams[a.binding].stride;
+                const VkFormat f = a.format;
+                const uint32_t sz = (f == VK_FORMAT_R32G32B32A32_SFLOAT) ? 16 : (f == VK_FORMAT_R32G32B32_SFLOAT) ? 12
+                                    : (f == VK_FORMAT_R32G32_SFLOAT || f == VK_FORMAT_R16G16B16A16_SINT ||
+                                       f == VK_FORMAT_R16G16B16A16_SNORM || f == VK_FORMAT_R16G16B16A16_UNORM ||
+                                       f == VK_FORMAT_R16G16B16A16_SFLOAT) ? 8 : 4;
+                if (a.offset + sz > stride)
+                {
+                    ++bad;
+                    Log("attribute past the vertex: %s stream %u stride %u attr offset %u size %u (location %u) count %u",
+                        upVerts ? "UP" : "VB", a.binding, stride, a.offset, sz, a.location, count);
+                }
+            }
+            if (!upVerts && !indexed)
+                for (uint32_t m = le->streamsUsed; m; m &= m - 1)
+                {
+                    const uint32_t st = (uint32_t)__builtin_ctz(m);
+                    const VertexBuffer *vbs = static_cast<const VertexBuffer *>(m_streams[st].vb);
+                    const int64_t end = (int64_t)m_streams[st].offset + ((int64_t)startVertex + count) * m_streams[st].stride;
+                    if (vbs && end > (int64_t)vbs->m_b.m_size)
+                    {
+                        ++bad;
+                        Log("OOB plain draw: stream %u stride %u off %u start %u count %u needs %lld size %u", st,
+                            m_streams[st].stride, m_streams[st].offset, startVertex, count, (long long)end, vbs->m_b.m_size);
+                    }
+                }
+        }
+    }
     if (indexed)
     {
         if (upIndices)
