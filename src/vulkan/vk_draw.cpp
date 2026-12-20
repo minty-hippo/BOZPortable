@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <map>
 
 namespace bo1vk
 {
@@ -676,6 +677,28 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                      UINT startIndex, UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices,
                      D3DFORMAT upIndexFormat)
 {
+    if (g_vk.dumpGlsl && (m_frame == 1200 || m_frame == 1201))
+    {
+        // debug: every draw call of one frame by stream layout, before any early return (printed on the next frame)
+        static std::map<std::string, int> calls;
+        static bool printed = false;
+        if (m_frame == 1200)
+        {
+            char k[200];
+            snprintf(k, sizeof(k), "rt %08x | s0 %u s1 %d s2 %d s3 %d | vs %d ps %d prims %d indexed %d up %d",
+                     m_rt[0] ? (unsigned)m_rt[0]->m_format : 0u, m_streams[0].stride,
+                     m_streams[1].vb ? (int)m_streams[1].stride : -1, m_streams[2].vb ? (int)m_streams[2].stride : -1,
+                     m_streams[3].vb ? (int)m_streams[3].stride : -1, m_vs != nullptr, m_ps != nullptr, primCount > 0,
+                     indexed, upVerts != nullptr);
+            ++calls[k];
+        }
+        else if (!printed)
+        {
+            printed = true;
+            for (const auto &kv : calls)
+                Log("calls x%d: %s", kv.second, kv.first.c_str());
+        }
+    }
     if (!primCount || !m_vs || !m_ps)
         return D3D_OK; // fixed function: the engine draws everything with shaders
     Shader &vs = static_cast<VertexShader *>(m_vs)->m_s;
