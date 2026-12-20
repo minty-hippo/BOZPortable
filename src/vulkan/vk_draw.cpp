@@ -1164,7 +1164,7 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                 }
             }
             static int dumped = 0;
-            if (g_vk.dumpGlsl && dumped < 6 && m_frame > 900 && m_streams[0].stride == 44 && m_streams[0].vb)
+            if (g_vk.dumpGlsl && dumped < 8 && m_frame > 900 && m_streams[0].stride == 44 && m_streams[0].vb && m_rt[0] && m_rt[0]->m_format != D3DFMT_R32F && !m_streams[1].vb)
             {
                 // a world vertex as the GPU will read it, and the pixel constants in force
                 ++dumped;
