@@ -978,7 +978,8 @@ void Device::Submit(VkSemaphore wait, VkSemaphore signal)
     si.signalSemaphoreInfoCount = signal ? 2 : 1;
     si.pSignalSemaphoreInfos = sig;
     const VkResult r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
-    if (r != VK_SUCCESS)
+    static int failures = 0;
+    if (r != VK_SUCCESS && failures++ < 3)
         Log("submit failed (%d)%s", (int)r, r == VK_ERROR_DEVICE_LOST ? ": device lost" : "");
     m_cur->value = value;
     m_cur = nullptr;

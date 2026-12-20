@@ -661,6 +661,8 @@ bool EnsureContext()
     VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     f13.dynamicRendering = VK_TRUE;
     f13.synchronization2 = VK_TRUE;
+    f13.shaderDemoteToHelperInvocation = VK_TRUE; // discard (required by Vulkan 1.3)
+    f13.shaderTerminateInvocation = VK_TRUE;
     VkPhysicalDeviceVulkan12Features f12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     f12.timelineSemaphore = VK_TRUE;
     f12.pNext = &f13;
