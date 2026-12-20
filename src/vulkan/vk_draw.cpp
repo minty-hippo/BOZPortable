@@ -911,6 +911,25 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         ++m_dropPass;
         return D3D_OK;
     }
+    if (g_vk.dumpGlsl && m_frame > 900 && m_frame < 903 && !upVerts && m_streams[0].stride == 44)
+    {
+        // debug: a world draw's state (two frames' worth, once the map is running)
+        static int n = 0;
+        if (n++ < 12)
+            Log("world draw f%llu: %s prims %u start %u base %d | rt0 %08x %ux%u ds %08x %ux%u samples %u | vp %u %u %u %u z "
+                "%.2f-%.2f | zen %u zfn %u zw %u | sten %u fn %u ref %u mask %x | cull %u | cw %x | blend %u %u %u | "
+                "scissor %u | fill %u | atest %u | bias %08x %08x | srgbw %u",
+                (unsigned long long)m_frame, indexed ? "indexed" : "plain", primCount, startIndex, baseVertex,
+                m_rt[0] ? (unsigned)m_rt[0]->m_format : 0u, m_rt[0] ? m_rt[0]->m_w : 0u, m_rt[0] ? m_rt[0]->m_h : 0u,
+                m_depth ? (unsigned)m_depth->m_format : 0u, m_depth ? m_depth->m_w : 0u, m_depth ? m_depth->m_h : 0u, samples,
+                (unsigned)m_vp.X, (unsigned)m_vp.Y, (unsigned)m_vp.Width, (unsigned)m_vp.Height, m_vp.MinZ, m_vp.MaxZ,
+                (unsigned)m_rs[D3DRS_ZENABLE], (unsigned)m_rs[D3DRS_ZFUNC], (unsigned)m_rs[D3DRS_ZWRITEENABLE],
+                (unsigned)m_rs[D3DRS_STENCILENABLE], (unsigned)m_rs[D3DRS_STENCILFUNC], (unsigned)m_rs[D3DRS_STENCILREF],
+                (unsigned)m_rs[D3DRS_STENCILMASK], (unsigned)m_rs[D3DRS_CULLMODE], (unsigned)m_rs[D3DRS_COLORWRITEENABLE],
+                (unsigned)m_rs[D3DRS_ALPHABLENDENABLE], (unsigned)srcB, (unsigned)dstB, (unsigned)m_rs[D3DRS_SCISSORTESTENABLE],
+                (unsigned)m_rs[D3DRS_FILLMODE], (unsigned)m_rs[D3DRS_ALPHATESTENABLE], (unsigned)m_rs[D3DRS_DEPTHBIAS],
+                (unsigned)m_rs[D3DRS_SLOPESCALEDEPTHBIAS], (unsigned)m_rs[D3DRS_SRGBWRITEENABLE]);
+    }
     VkCommandBuffer cb = m_cur->main;
     if (m_boundPipe != pipe.pipe)
     {
