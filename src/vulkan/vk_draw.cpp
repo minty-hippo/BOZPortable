@@ -119,6 +119,24 @@ static void BuildModule(ShaderModule &m, const std::vector<uint32_t> &code, uint
         if (at != std::string::npos)
             glsl.insert(at, "    gl_PointSize = 1.0;\n");
     }
+    if (g_vk.dumpGlsl)
+    {
+        // main\vkcache\glsl\<shader>.<variant>.vs/ps.glsl (main\vk_validate containing "glsl")
+        static std::once_flag once;
+        const std::string dir = g_vk.cacheDir + "\\glsl";
+        std::call_once(once, [&] {
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+        });
+        char fn[80];
+        snprintf(fn, sizeof(fn), "\\%016llx.%08x.%s.glsl", (unsigned long long)hash,
+                 (unsigned)HashBytes(glsl.data(), glsl.size()), pixel ? "ps" : "vs");
+        if (FILE *f = fopen((dir + fn).c_str(), "wb"))
+        {
+            fwrite(glsl.data(), 1, glsl.size(), f);
+            fclose(f);
+        }
+    }
     std::string err;
     char name[40];
     snprintf(name, sizeof(name), "%016llx.%s", (unsigned long long)hash, pixel ? "ps" : "vs");
@@ -639,7 +657,10 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
     Shader &vs = static_cast<VertexShader *>(m_vs)->m_s;
     Shader &ps = static_cast<PixelShader *>(m_ps)->m_s;
     if (!vs.m_info.ok || !ps.m_info.ok)
+    {
+        ++m_dropInfo;
         return D3D_OK;
+    }
     ++m_draws;
     Layout *le = GetLayout(vs, upVerts != nullptr, upStride);
     const bool points = type == D3DPT_POINTLIST;
@@ -686,7 +707,10 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             samples = m_depth->m_img->samples;
     }
     if (!ncolor && depthFmt == VK_FORMAT_UNDEFINED)
+    {
+        ++m_dropTarget;
         return D3D_OK;
+    }
 
     // blend state
     const bool blend = m_rs[D3DRS_ALPHABLENDENABLE] != 0;
@@ -835,11 +859,15 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
     if (pipe.state.load() != 1)
     {
         ++m_drawsSkipped; // compiling (or failed): this draw waits for a later frame
+        ++(pipe.state.load() < 0 ? m_dropFailed : m_dropCompiling);
         return D3D_OK;
     }
 
     if (!BeginPass())
+    {
+        ++m_dropPass;
         return D3D_OK;
+    }
     VkCommandBuffer cb = m_cur->main;
     if (m_boundPipe != pipe.pipe)
     {
@@ -880,7 +908,10 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             const uint32_t st = (uint32_t)__builtin_ctz(m);
             VertexBuffer *vb = static_cast<VertexBuffer *>(m_streams[st].vb);
             if (!vb)
+            {
+                ++m_dropStream;
                 return D3D_OK;
+            }
             vb->m_b.m_lastUse = now;
             const VkDeviceSize off = m_streams[st].offset;
             vkCmdBindVertexBuffers(cb, st, 1, &vb->m_b.m_cur.buf, &off);
@@ -902,7 +933,10 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         {
             IndexBuffer *ib = static_cast<IndexBuffer *>(m_ib);
             if (!ib)
+            {
+                ++m_dropStream;
                 return D3D_OK;
+            }
             ib->m_b.m_lastUse = now;
             vkCmdBindIndexBuffer(cb, ib->m_b.m_cur.buf, 0,
                                  ib->m_format == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);

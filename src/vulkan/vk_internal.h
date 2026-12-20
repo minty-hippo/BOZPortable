@@ -98,6 +98,7 @@ struct Context
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     std::string cacheDir; // SPIR-V and pipeline cache files
     char deviceName[256] = {};
+    bool dumpGlsl = false; // write each translated shader to cacheDir\glsl
 };
 extern Context g_vk;
 bool EnsureContext();

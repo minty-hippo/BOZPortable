@@ -246,6 +246,9 @@ class Device final : public IDirect3DDevice9
     std::unordered_map<uint64_t, VkSampler> m_samplers;
     std::shared_ptr<Image> m_dummy2D, m_dummyCube, m_dummy3D, m_dummyDepth;
     uint64_t m_drawsSkipped = 0, m_draws = 0, m_lastStatsFrame = 0;
+    // why draws were dropped (logged every 300 frames): no shader info, compiling, failed, no target, no stream / index
+    // buffer, no pass
+    uint64_t m_dropInfo = 0, m_dropCompiling = 0, m_dropFailed = 0, m_dropTarget = 0, m_dropStream = 0, m_dropPass = 0;
     uint64_t m_frame = 0;
     VkPipeline m_boundPipe = VK_NULL_HANDLE;
 

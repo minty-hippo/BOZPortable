@@ -1619,6 +1619,16 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     WaitCompleted(s_frames[s_fi]);
     if (m_frame % 600 == 0)
         SavePipelineCache();
+    if (m_frame % 300 == 0)
+    {
+        Log("frame %llu: %llu draws; dropped: %llu compiling, %llu failed, %llu no shader info, %llu no target, %llu no "
+            "stream, %llu no pass; pipelines %u / %u built",
+            (unsigned long long)m_frame, (unsigned long long)m_draws, (unsigned long long)m_dropCompiling,
+            (unsigned long long)m_dropFailed, (unsigned long long)m_dropInfo, (unsigned long long)m_dropTarget,
+            (unsigned long long)m_dropStream, (unsigned long long)m_dropPass, (unsigned)m_jobsDone.load(),
+            (unsigned)m_jobsTotal.load());
+        m_draws = m_dropCompiling = m_dropFailed = m_dropInfo = m_dropTarget = m_dropStream = m_dropPass = 0;
+    }
     return D3D_OK;
 }
 

@@ -564,6 +564,7 @@ static bool ValidationWanted()
     char buf[64] = {};
     fread(buf, 1, sizeof(buf) - 1, f);
     fclose(f);
+    g_vk.dumpGlsl = strstr(buf, "glsl") != nullptr;
     if (strstr(buf, "gpu"))
         SetEnvironmentVariableA("VK_KHRONOS_VALIDATION_VALIDATE_GPU_BASED", "GPU_BASED_GPU_ASSISTED");
     return true;
