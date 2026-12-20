@@ -251,6 +251,8 @@ class Device final : public IDirect3DDevice9
     // buffer, no pass
     uint64_t m_dropInfo = 0, m_dropCompiling = 0, m_dropFailed = 0, m_dropTarget = 0, m_dropStream = 0, m_dropPass = 0;
     uint64_t m_frame = 0;
+    double m_frameMsSum = 0.0, m_frameMsMax = 0.0;
+    unsigned m_hitches = 0;
     VkPipeline m_boundPipe = VK_NULL_HANDLE;
 
     std::atomic<ULONG> m_refs{ 1 };
