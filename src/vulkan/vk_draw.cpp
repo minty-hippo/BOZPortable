@@ -510,13 +510,14 @@ void Device::SetDynamicState(D3DPRIMITIVETYPE type)
     vkCmdSetScissor(cb, 0, 1, &sc);
     vkCmdSetPrimitiveTopology(cb, Topology(type));
     const DWORD cull = m_rs[D3DRS_CULLMODE];
-    vkCmdSetCullMode(cb, cull == D3DCULL_CCW ? VK_CULL_MODE_BACK_BIT : cull == D3DCULL_CW ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE);
+    vkCmdSetCullMode(cb, g_vk.dbgNoCull ? VK_CULL_MODE_NONE
+                         : cull == D3DCULL_CCW ? VK_CULL_MODE_BACK_BIT : cull == D3DCULL_CW ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE);
     vkCmdSetFrontFace(cb, VK_FRONT_FACE_CLOCKWISE);
     const bool hasDepth = m_passDepth != VK_FORMAT_UNDEFINED;
     const bool depthTest = hasDepth && m_rs[D3DRS_ZENABLE] != D3DZB_FALSE;
     vkCmdSetDepthTestEnable(cb, depthTest);
     vkCmdSetDepthWriteEnable(cb, depthTest && m_rs[D3DRS_ZWRITEENABLE]);
-    vkCmdSetDepthCompareOp(cb, CompareOp(m_rs[D3DRS_ZFUNC]));
+    vkCmdSetDepthCompareOp(cb, g_vk.dbgNoDepth ? VK_COMPARE_OP_ALWAYS : CompareOp(m_rs[D3DRS_ZFUNC]));
     vkCmdSetDepthBoundsTestEnable(cb, VK_FALSE);
     const bool stencil = hasDepth && m_depth && m_depth->m_img && m_depth->m_img->stencil && m_rs[D3DRS_STENCILENABLE];
     vkCmdSetStencilTestEnable(cb, stencil);
