@@ -11384,9 +11384,9 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
     {
         case 0: // Graphics Backend (D3D9 / Vulkan)
         {
-            static const char *const kBackends[] = { "d3d9", "vulkan", "dxvk" };
-            const int cur = std::clamp(BO1_LatchedInt("r_backend"), 0, 2);
-            Cbuf_AddText(localClientNum, va("set r_backend %s\n", kBackends[(cur + dir + 3) % 3]));
+            static const char *const kBackends[] = { "d3d9", "vulkan", "dxvk", "native" };
+            const int cur = std::clamp(BO1_LatchedInt("r_backend"), 0, 3);
+            Cbuf_AddText(localClientNum, va("set r_backend %s\n", kBackends[(cur + dir + 4) % 4]));
             break;
         }
         case 1: // Upscaler: Off / XeSS / FSR (live; the quality follows the render resolution)
@@ -12081,8 +12081,8 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     Row rows[27] = {};
     rows[0].label = "Renderer";
     {
-        const int be = std::clamp(BO1_LatchedInt("r_backend"), 0, 2);
-        Com_sprintf(rows[0].val, 48, "%s%s", be == 2 ? "Vulkan (DXVK)" : be == 1 ? "D3D9 + Vulkan Upscalers" : "Direct3D 9",
+        const int be = std::clamp(BO1_LatchedInt("r_backend"), 0, 3);
+        Com_sprintf(rows[0].val, 48, "%s%s", be == 3 ? "Vulkan (Native)" : be == 2 ? "Vulkan (DXVK)" : be == 1 ? "D3D9 + Vulkan Upscalers" : "Direct3D 9",
                     BO1_VideoSettingPending("r_backend") ? " *" : "");
     }
     rows[1].label = "Upscaler";

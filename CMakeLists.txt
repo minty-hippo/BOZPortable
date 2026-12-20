@@ -170,6 +170,21 @@ elseif(WIN32 AND BO1Z_64BIT)
         message(STATUS "BO1Zombies: Experimental Vulkan backend enabled (${Vulkan_LIBRARIES})")
         target_compile_definitions(BO1Zombies PUBLIC BO1Z_HAS_VULKAN=1)
         target_sources(BO1Zombies PRIVATE "${IMGUI_DIR}/backends/imgui_impl_vulkan.cpp")
+        # r_backend native: Direct3D 9 implemented on Vulkan 1.3 in the game itself (src/vulkan), no DXVK
+        if(DEFINED ENV{VULKAN_SDK} AND EXISTS "$ENV{VULKAN_SDK}/Lib/shaderc_shared.lib")
+            target_compile_definitions(BO1Zombies PUBLIC BO1Z_HAS_NATIVE_VK=1)
+            target_sources(BO1Zombies PRIVATE
+                "${SRC_DIR}/vulkan/vk_context.cpp"
+                "${SRC_DIR}/vulkan/vk_objects.cpp"
+                "${SRC_DIR}/vulkan/vk_device.cpp"
+                "${SRC_DIR}/vulkan/vk_draw.cpp"
+                "${SRC_DIR}/vulkan/vk_shader.cpp"
+                "${SRC_DIR}/vulkan/vk_d3d9.cpp")
+            set_source_files_properties(
+                "${SRC_DIR}/vulkan/vk_context.cpp" "${SRC_DIR}/vulkan/vk_objects.cpp" "${SRC_DIR}/vulkan/vk_device.cpp"
+                "${SRC_DIR}/vulkan/vk_draw.cpp" "${SRC_DIR}/vulkan/vk_shader.cpp" "${SRC_DIR}/vulkan/vk_d3d9.cpp"
+                PROPERTIES COMPILE_DEFINITIONS "VK_USE_PLATFORM_WIN32_KHR;NOMINMAX")
+        endif()
         target_include_directories(BO1Zombies PRIVATE ${Vulkan_INCLUDE_DIRS})
         target_link_libraries(BO1Zombies PUBLIC ${Vulkan_LIBRARIES})
         if(DEFINED ENV{VULKAN_SDK} AND EXISTS "$ENV{VULKAN_SDK}/Lib/shaderc_shared.lib")

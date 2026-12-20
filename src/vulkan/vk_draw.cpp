@@ -1,0 +1,916 @@
+// BOZportable native Vulkan renderer: draws. The Direct3D 9 state at each draw becomes a pipeline (shaders, vertex
+// layout, blend, target formats: everything else is dynamic state), push descriptors (constants, textures) and the
+// draw call. Shaders and pipelines the draw needs are built on worker threads; until they are ready the draw is
+// skipped, so the game never waits for a compile (r_asyncShaders).
+#include "vk_device.h"
+
+#include <shaderc/shaderc.hpp>
+
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+
+namespace bo1vk
+{
+// ---------------------------------------------------------------------------------------------------------------------
+// GLSL -> SPIR-V (shaderc), kept on disk by the source's hash
+static bool LoadFile(const std::string &path, std::vector<uint32_t> &out)
+{
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f)
+        return false;
+    fseek(f, 0, SEEK_END);
+    const long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    bool ok = n > 0 && n % 4 == 0;
+    if (ok)
+    {
+        out.resize((size_t)n / 4);
+        ok = fread(out.data(), 1, (size_t)n, f) == (size_t)n && out[0] == 0x07230203u;
+    }
+    fclose(f);
+    return ok;
+}
+
+static VkShaderModule CompileModule(const std::string &glsl, bool pixel, const char *name, std::string *err)
+{
+    static std::once_flag dirOnce;
+    const std::string dir = g_vk.cacheDir + "\\spirv";
+    std::call_once(dirOnce, [&] {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+    });
+    char file[64];
+    snprintf(file, sizeof(file), "\\%016llx.spv", (unsigned long long)HashBytes(glsl.data(), glsl.size()));
+    std::vector<uint32_t> spv;
+    if (!LoadFile(dir + file, spv))
+    {
+        thread_local shaderc::Compiler compiler;
+        shaderc::CompileOptions opt;
+        opt.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+        opt.SetOptimizationLevel(shaderc_optimization_level_zero); // the driver optimises; this keeps compiles short
+        auto r = compiler.CompileGlslToSpv(glsl, pixel ? shaderc_fragment_shader : shaderc_vertex_shader, name, opt);
+        if (r.GetCompilationStatus() != shaderc_compilation_status_success)
+        {
+            if (err)
+                *err = r.GetErrorMessage();
+            return VK_NULL_HANDLE;
+        }
+        spv.assign(r.cbegin(), r.cend());
+        const std::string tmp = dir + file + ".tmp";
+        if (FILE *f = fopen(tmp.c_str(), "wb"))
+        {
+            fwrite(spv.data(), 4, spv.size(), f);
+            fclose(f);
+            MoveFileExA(tmp.c_str(), (dir + file).c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+    }
+    VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    ci.codeSize = spv.size() * 4;
+    ci.pCode = spv.data();
+    VkShaderModule m = VK_NULL_HANDLE;
+    vkCreateShaderModule(g_vk.dev, &ci, nullptr, &m);
+    return m;
+}
+
+// a failed translation / compile, once per shader, with the GLSL (main\vkcache\failed\*.glsl)
+static void LogFailure(uint64_t hash, bool pixel, const std::string &glsl, const std::string &err)
+{
+    static std::mutex mx;
+    static std::unordered_map<uint64_t, bool> seen;
+    std::lock_guard<std::mutex> lock(mx);
+    if (seen[hash])
+        return;
+    seen[hash] = true;
+    Log("%s shader %016llx failed: %.300s", pixel ? "pixel" : "vertex", (unsigned long long)hash, err.c_str());
+    const std::string dir = g_vk.cacheDir + "\\failed";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    char name[64];
+    snprintf(name, sizeof(name), "\\%016llx.%s.glsl", (unsigned long long)hash, pixel ? "ps" : "vs");
+    if (FILE *f = fopen((dir + name).c_str(), "wb"))
+    {
+        fprintf(f, "// %s\n", err.c_str());
+        fwrite(glsl.data(), 1, glsl.size(), f);
+        fclose(f);
+    }
+}
+
+// builds a variant (call with its mutex held, or from the one thread that has it)
+static void BuildModule(ShaderModule &m, const std::vector<uint32_t> &code, uint64_t hash, bool pixel,
+                        const VertexVariant *vv, const PixelVariant *pv, bool points)
+{
+    if (m.state.load() != 0)
+        return;
+    std::string glsl;
+    ShaderInfo info;
+    const bool ok = pixel ? TranslatePixelShader(code.data(), code.size(), *pv, glsl, info)
+                          : TranslateVertexShader(code.data(), code.size(), *vv, glsl, info);
+    if (!ok)
+    {
+        LogFailure(hash, pixel, glsl, "translation: " + info.error);
+        m.state = -1;
+        return;
+    }
+    if (points && !info.writesPointSize)
+    {
+        // Vulkan needs a point size for point lists: Direct3D 9's default (1)
+        const size_t at = glsl.rfind("    gl_Position = pos_;");
+        if (at != std::string::npos)
+            glsl.insert(at, "    gl_PointSize = 1.0;\n");
+    }
+    std::string err;
+    char name[40];
+    snprintf(name, sizeof(name), "%016llx.%s", (unsigned long long)hash, pixel ? "ps" : "vs");
+    m.module = CompileModule(glsl, pixel, name, &err);
+    if (!m.module)
+    {
+        LogFailure(hash, pixel, glsl, err);
+        m.state = -1;
+        return;
+    }
+    m.info = info;
+    m.state = 1;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// workers
+void Device::Enqueue(std::function<void()> job)
+{
+    ++m_jobsTotal;
+    {
+        std::lock_guard<std::mutex> lock(m_jobMx);
+        m_jobs.push_back(std::move(job));
+    }
+    m_jobCv.notify_one();
+}
+
+void Device::WorkerLoop()
+{
+    for (;;)
+    {
+        std::function<void()> job;
+        {
+            std::unique_lock<std::mutex> lock(m_jobMx);
+            m_jobCv.wait(lock, [this] { return m_quit || !m_jobs.empty(); });
+            if (m_quit)
+                return;
+            job = std::move(m_jobs.front());
+            m_jobs.pop_front();
+        }
+        job();
+        ++m_jobsDone;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// formats and state translation
+static VkFormat DeclFormat(int t)
+{
+    switch (t)
+    {
+    case D3DDECLTYPE_FLOAT1: return VK_FORMAT_R32_SFLOAT;
+    case D3DDECLTYPE_FLOAT2: return VK_FORMAT_R32G32_SFLOAT;
+    case D3DDECLTYPE_FLOAT3: return VK_FORMAT_R32G32B32_SFLOAT;
+    case D3DDECLTYPE_FLOAT4: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case D3DDECLTYPE_D3DCOLOR: return VK_FORMAT_B8G8R8A8_UNORM;
+    case D3DDECLTYPE_UBYTE4: return VK_FORMAT_R8G8B8A8_UINT;
+    case D3DDECLTYPE_SHORT2: return VK_FORMAT_R16G16_SINT;
+    case D3DDECLTYPE_SHORT4: return VK_FORMAT_R16G16B16A16_SINT;
+    case D3DDECLTYPE_UBYTE4N: return VK_FORMAT_R8G8B8A8_UNORM;
+    case D3DDECLTYPE_SHORT2N: return VK_FORMAT_R16G16_SNORM;
+    case D3DDECLTYPE_SHORT4N: return VK_FORMAT_R16G16B16A16_SNORM;
+    case D3DDECLTYPE_USHORT2N: return VK_FORMAT_R16G16_UNORM;
+    case D3DDECLTYPE_USHORT4N: return VK_FORMAT_R16G16B16A16_UNORM;
+    case D3DDECLTYPE_UDEC3: return VK_FORMAT_R32_UINT;
+    case D3DDECLTYPE_DEC3N: return VK_FORMAT_A2B10G10R10_SNORM_PACK32;
+    case D3DDECLTYPE_FLOAT16_2: return VK_FORMAT_R16G16_SFLOAT;
+    case D3DDECLTYPE_FLOAT16_4: return VK_FORMAT_R16G16B16A16_SFLOAT;
+    default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
+static VkBlendFactor BlendFactor(DWORD b, bool noDestAlpha)
+{
+    switch (b)
+    {
+    case D3DBLEND_ZERO: return VK_BLEND_FACTOR_ZERO;
+    case D3DBLEND_ONE: return VK_BLEND_FACTOR_ONE;
+    case D3DBLEND_SRCCOLOR: return VK_BLEND_FACTOR_SRC_COLOR;
+    case D3DBLEND_INVSRCCOLOR: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    case D3DBLEND_SRCALPHA: return VK_BLEND_FACTOR_SRC_ALPHA;
+    case D3DBLEND_INVSRCALPHA: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    case D3DBLEND_DESTALPHA: return noDestAlpha ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_DST_ALPHA;
+    case D3DBLEND_INVDESTALPHA: return noDestAlpha ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+    case D3DBLEND_DESTCOLOR: return VK_BLEND_FACTOR_DST_COLOR;
+    case D3DBLEND_INVDESTCOLOR: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+    case D3DBLEND_SRCALPHASAT: return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+    case D3DBLEND_BLENDFACTOR: return VK_BLEND_FACTOR_CONSTANT_COLOR;
+    case D3DBLEND_INVBLENDFACTOR: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+    default: return VK_BLEND_FACTOR_ONE;
+    }
+}
+
+static VkBlendOp BlendOp(DWORD op)
+{
+    switch (op)
+    {
+    case D3DBLENDOP_SUBTRACT: return VK_BLEND_OP_SUBTRACT;
+    case D3DBLENDOP_REVSUBTRACT: return VK_BLEND_OP_REVERSE_SUBTRACT;
+    case D3DBLENDOP_MIN: return VK_BLEND_OP_MIN;
+    case D3DBLENDOP_MAX: return VK_BLEND_OP_MAX;
+    default: return VK_BLEND_OP_ADD;
+    }
+}
+
+static VkCompareOp CompareOp(DWORD f)
+{
+    return f >= 1 && f <= 8 ? (VkCompareOp)(f - 1) : VK_COMPARE_OP_ALWAYS;
+}
+
+static VkStencilOp StencilOp(DWORD op)
+{
+    return op >= 1 && op <= 8 ? (VkStencilOp)(op - 1) : VK_STENCIL_OP_KEEP;
+}
+
+static VkSamplerAddressMode AddressMode(DWORD a)
+{
+    switch (a)
+    {
+    case D3DTADDRESS_MIRROR: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+    case D3DTADDRESS_CLAMP: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    case D3DTADDRESS_BORDER: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    case D3DTADDRESS_MIRRORONCE: return VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE;
+    default: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    }
+}
+
+static UINT VertexCount(D3DPRIMITIVETYPE t, UINT prims)
+{
+    switch (t)
+    {
+    case D3DPT_POINTLIST: return prims;
+    case D3DPT_LINELIST: return prims * 2;
+    case D3DPT_LINESTRIP: return prims + 1;
+    case D3DPT_TRIANGLELIST: return prims * 3;
+    case D3DPT_TRIANGLESTRIP:
+    case D3DPT_TRIANGLEFAN: return prims + 2;
+    default: return 0;
+    }
+}
+
+static VkPrimitiveTopology Topology(D3DPRIMITIVETYPE t)
+{
+    switch (t)
+    {
+    case D3DPT_POINTLIST: return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+    case D3DPT_LINELIST: return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+    case D3DPT_LINESTRIP: return VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
+    case D3DPT_TRIANGLESTRIP: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+    case D3DPT_TRIANGLEFAN: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+    default: return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    }
+}
+
+static float AsFloat(DWORD v)
+{
+    float f;
+    memcpy(&f, &v, 4);
+    return f;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// vertex layouts and shader variants
+Layout *Device::GetLayout(Shader &vs, bool up, UINT upStride)
+{
+    const VertexDecl *decl = static_cast<const VertexDecl *>(m_decl);
+    uint64_t key = Mix(Mix(vs.m_hash, decl ? decl->m_hash : 0), up ? upStride : 0);
+    if (!up)
+        for (int st = 0; st < 16; ++st)
+            key = Mix(key, (uint64_t)m_streams[st].stride << 8 | (uint64_t)st);
+    auto it = m_layouts.find(key);
+    if (it != m_layouts.end())
+        return it->second.get();
+    auto le = std::make_unique<Layout>();
+    const ShaderInfo &vi = vs.m_info;
+    le->variant.inputTypes.assign(vi.inputs.size(), -1);
+    for (size_t k = 0; k < vi.inputs.size(); ++k)
+    {
+        if (!decl)
+            break;
+        for (const D3DVERTEXELEMENT9 &e : decl->m_elems)
+        {
+            if (e.Usage != vi.inputs[k].sem.usage || e.UsageIndex != vi.inputs[k].sem.index)
+                continue;
+            const VkFormat f = DeclFormat(e.Type);
+            if (f == VK_FORMAT_UNDEFINED)
+                break;
+            VkVertexInputAttributeDescription a = {};
+            a.location = (uint32_t)vi.inputs[k].reg;
+            a.binding = e.Stream;
+            a.format = f;
+            a.offset = e.Offset;
+            le->attrs.push_back(a);
+            le->variant.inputTypes[k] = e.Type;
+            le->streamsUsed |= 1u << e.Stream;
+            break;
+        }
+    }
+    for (uint32_t m = le->streamsUsed; m; m &= m - 1)
+    {
+        const uint32_t st = (uint32_t)__builtin_ctz(m);
+        VkVertexInputBindingDescription b = {};
+        b.binding = st;
+        b.stride = up ? upStride : m_streams[st].stride;
+        b.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+        le->bindings.push_back(b);
+    }
+    le->hash = HashBytes(le->attrs.data(), le->attrs.size() * sizeof(VkVertexInputAttributeDescription),
+                         HashBytes(le->bindings.data(), le->bindings.size() * sizeof(VkVertexInputBindingDescription)));
+    Layout *raw = le.get();
+    m_layouts[key] = std::move(le);
+    return raw;
+}
+
+std::shared_ptr<ShaderModule> Device::VsModule(Shader &vs, const VertexVariant &v, bool points)
+{
+    uint64_t key = HashBytes(v.inputTypes.data(), v.inputTypes.size() * sizeof(int), points ? 7 : 3);
+    std::lock_guard<std::mutex> lock(vs.m_mx);
+    auto &slot = vs.m_variants[key];
+    if (!slot)
+        slot = std::make_shared<ShaderModule>();
+    return slot;
+}
+
+std::shared_ptr<ShaderModule> Device::PsModule(Shader &ps, const PixelVariant &v)
+{
+    uint64_t key = HashBytes(v.provided.data(), v.provided.size() * sizeof(Semantic), 11);
+    key = Mix(Mix(Mix(key, v.depthSamplers), (uint64_t)v.compareSamplers << 20), v.alphaTest ? 1 : 2);
+    std::lock_guard<std::mutex> lock(ps.m_mx);
+    auto &slot = ps.m_variants[key];
+    if (!slot)
+        slot = std::make_shared<ShaderModule>();
+    return slot;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// textures and samplers
+VkSampler Device::SamplerFor(int slot, bool compare)
+{
+    const auto &st = m_ss[slot];
+    const DWORD minF = st[D3DSAMP_MINFILTER], magF = st[D3DSAMP_MAGFILTER], mipF = st[D3DSAMP_MIPFILTER];
+    const DWORD aniso = (minF == D3DTEXF_ANISOTROPIC || magF == D3DTEXF_ANISOTROPIC) ? std::clamp<DWORD>(st[D3DSAMP_MAXANISOTROPY], 1, 16) : 1;
+    const DWORD border = st[D3DSAMP_BORDERCOLOR];
+    const int borderKind = (border >> 24) < 0x80 ? 0 : (border & 0xFFFFFF) > 0x7F7F7F ? 2 : 1;
+    const uint64_t key = (uint64_t)(st[D3DSAMP_ADDRESSU] & 7) | (uint64_t)(st[D3DSAMP_ADDRESSV] & 7) << 3 |
+                         (uint64_t)(st[D3DSAMP_ADDRESSW] & 7) << 6 | (uint64_t)(minF & 7) << 9 | (uint64_t)(magF & 7) << 12 |
+                         (uint64_t)(mipF & 7) << 15 | (uint64_t)aniso << 18 | (uint64_t)borderKind << 23 |
+                         (uint64_t)(st[D3DSAMP_MAXMIPLEVEL] & 0xF) << 25 | (uint64_t)compare << 30 |
+                         (uint64_t)st[D3DSAMP_MIPMAPLODBIAS] << 32;
+    auto it = m_samplers.find(key);
+    if (it != m_samplers.end())
+        return it->second;
+    VkSamplerCreateInfo si = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    si.magFilter = magF == D3DTEXF_POINT || magF == D3DTEXF_NONE ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    si.minFilter = minF == D3DTEXF_POINT || minF == D3DTEXF_NONE ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    si.mipmapMode = mipF == D3DTEXF_LINEAR ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    si.addressModeU = AddressMode(st[D3DSAMP_ADDRESSU]);
+    si.addressModeV = AddressMode(st[D3DSAMP_ADDRESSV]);
+    si.addressModeW = AddressMode(st[D3DSAMP_ADDRESSW]);
+    si.mipLodBias = std::clamp(AsFloat(st[D3DSAMP_MIPMAPLODBIAS]), -15.0f, 15.0f);
+    si.anisotropyEnable = aniso > 1 ? VK_TRUE : VK_FALSE;
+    si.maxAnisotropy = (float)aniso;
+    si.minLod = (float)st[D3DSAMP_MAXMIPLEVEL];
+    si.maxLod = mipF == D3DTEXF_NONE ? si.minLod + 0.25f : VK_LOD_CLAMP_NONE;
+    si.borderColor = borderKind == 0 ? VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK
+                     : borderKind == 1 ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK : VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+    if (compare)
+    {
+        si.compareEnable = VK_TRUE;
+        si.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+        si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        si.maxLod = si.minLod + 0.25f;
+    }
+    VkSampler s = VK_NULL_HANDLE;
+    vkCreateSampler(g_vk.dev, &si, nullptr, &s);
+    m_samplers[key] = s;
+    return s;
+}
+
+static Image *ImageOf(IDirect3DBaseTexture9 *t, D3DFORMAT *fmt)
+{
+    if (!t)
+        return nullptr;
+    switch (t->GetType())
+    {
+    case D3DRTYPE_TEXTURE:
+    {
+        auto *x = static_cast<Texture *>(static_cast<IDirect3DTexture9 *>(t));
+        *fmt = x->m_format;
+        return x->m_img.get();
+    }
+    case D3DRTYPE_CUBETEXTURE:
+    {
+        auto *x = static_cast<CubeTexture *>(static_cast<IDirect3DCubeTexture9 *>(t));
+        *fmt = x->m_format;
+        return x->m_img.get();
+    }
+    case D3DRTYPE_VOLUMETEXTURE:
+    {
+        auto *x = static_cast<VolumeTexture *>(static_cast<IDirect3DVolumeTexture9 *>(t));
+        *fmt = x->m_format;
+        return x->m_img.get();
+    }
+    default: return nullptr;
+    }
+}
+
+// the view a sampler slot reads (a dummy when nothing usable is bound); want: 2 2D, 3 cube, 4 volume
+VkImageView Device::TextureView(int slot, int want, bool *depth, D3DFORMAT *fmt)
+{
+    *depth = false;
+    *fmt = D3DFMT_UNKNOWN;
+    Image *img = ImageOf(m_tex[slot], fmt);
+    if (img)
+    {
+        const VkImageViewType vt = img->viewType;
+        const bool match = want == 3 ? vt == VK_IMAGE_VIEW_TYPE_CUBE : want == 4 ? vt == VK_IMAGE_VIEW_TYPE_3D : vt == VK_IMAGE_VIEW_TYPE_2D;
+        if (match && img->samples == 1)
+        {
+            *depth = img->depth;
+            MarkUsed(img);
+            return img->SampleView(m_ss[slot][D3DSAMP_SRGBTEXTURE] != 0);
+        }
+    }
+    Image *d = want == 3 ? m_dummyCube.get() : want == 4 ? m_dummy3D.get() : m_dummy2D.get();
+    MarkUsed(d);
+    return d->SampleView(false);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// dynamic state (everything but shaders, layout, blend and formats)
+void Device::SetDynamicState(D3DPRIMITIVETYPE type)
+{
+    VkCommandBuffer cb = m_cur->main;
+    VkViewport vp;
+    vp.x = (float)m_vp.X;
+    vp.width = std::max(1.0f, (float)m_vp.Width);
+    // y up like Direct3D: the negative height flips Vulkan's
+    vp.y = (float)m_vp.Y + (float)m_vp.Height;
+    vp.height = -std::max(1.0f, (float)m_vp.Height);
+    vp.minDepth = m_vp.MinZ;
+    vp.maxDepth = m_vp.MaxZ;
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    VkRect2D sc = { { 0, 0 }, m_passExtent };
+    if (m_rs[D3DRS_SCISSORTESTENABLE])
+    {
+        const LONG x0 = std::clamp<LONG>(m_scissor.left, 0, (LONG)m_passExtent.width);
+        const LONG y0 = std::clamp<LONG>(m_scissor.top, 0, (LONG)m_passExtent.height);
+        const LONG x1 = std::clamp<LONG>(m_scissor.right, x0, (LONG)m_passExtent.width);
+        const LONG y1 = std::clamp<LONG>(m_scissor.bottom, y0, (LONG)m_passExtent.height);
+        sc = { { x0, y0 }, { (uint32_t)(x1 - x0), (uint32_t)(y1 - y0) } };
+    }
+    vkCmdSetScissor(cb, 0, 1, &sc);
+    vkCmdSetPrimitiveTopology(cb, Topology(type));
+    const DWORD cull = m_rs[D3DRS_CULLMODE];
+    vkCmdSetCullMode(cb, cull == D3DCULL_CCW ? VK_CULL_MODE_BACK_BIT : cull == D3DCULL_CW ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE);
+    vkCmdSetFrontFace(cb, VK_FRONT_FACE_CLOCKWISE);
+    const bool hasDepth = m_passDepth != VK_FORMAT_UNDEFINED;
+    const bool depthTest = hasDepth && m_rs[D3DRS_ZENABLE] != D3DZB_FALSE;
+    vkCmdSetDepthTestEnable(cb, depthTest);
+    vkCmdSetDepthWriteEnable(cb, depthTest && m_rs[D3DRS_ZWRITEENABLE]);
+    vkCmdSetDepthCompareOp(cb, CompareOp(m_rs[D3DRS_ZFUNC]));
+    vkCmdSetDepthBoundsTestEnable(cb, VK_FALSE);
+    const bool stencil = hasDepth && m_depth && m_depth->m_img && m_depth->m_img->stencil && m_rs[D3DRS_STENCILENABLE];
+    vkCmdSetStencilTestEnable(cb, stencil);
+    if (stencil)
+    {
+        const bool twoSided = m_rs[D3DRS_TWOSIDEDSTENCILMODE] != 0;
+        vkCmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_BIT, StencilOp(m_rs[D3DRS_STENCILFAIL]), StencilOp(m_rs[D3DRS_STENCILPASS]),
+                          StencilOp(m_rs[D3DRS_STENCILZFAIL]), CompareOp(m_rs[D3DRS_STENCILFUNC]));
+        if (twoSided)
+            vkCmdSetStencilOp(cb, VK_STENCIL_FACE_BACK_BIT, StencilOp(m_rs[D3DRS_CCW_STENCILFAIL]),
+                              StencilOp(m_rs[D3DRS_CCW_STENCILPASS]), StencilOp(m_rs[D3DRS_CCW_STENCILZFAIL]),
+                              CompareOp(m_rs[D3DRS_CCW_STENCILFUNC]));
+        else
+            vkCmdSetStencilOp(cb, VK_STENCIL_FACE_BACK_BIT, StencilOp(m_rs[D3DRS_STENCILFAIL]), StencilOp(m_rs[D3DRS_STENCILPASS]),
+                              StencilOp(m_rs[D3DRS_STENCILZFAIL]), CompareOp(m_rs[D3DRS_STENCILFUNC]));
+        vkCmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, m_rs[D3DRS_STENCILMASK] & 0xFF);
+        vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, m_rs[D3DRS_STENCILWRITEMASK] & 0xFF);
+        vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, m_rs[D3DRS_STENCILREF] & 0xFF);
+    }
+    const float bias = AsFloat(m_rs[D3DRS_DEPTHBIAS]), slope = AsFloat(m_rs[D3DRS_SLOPESCALEDEPTHBIAS]);
+    vkCmdSetDepthBiasEnable(cb, bias != 0.0f || slope != 0.0f);
+    if (bias != 0.0f || slope != 0.0f)
+    {
+        // Direct3D 9's bias is in depth units; Vulkan's in steps of the format
+        const float scale = m_passDepth == VK_FORMAT_D16_UNORM ? 65535.0f : m_passDepth == VK_FORMAT_D24_UNORM_S8_UINT ? 16777215.0f : 8388608.0f;
+        vkCmdSetDepthBias(cb, bias * scale, 0.0f, slope);
+    }
+    vkCmdSetPrimitiveRestartEnable(cb, VK_FALSE);
+    const DWORD bf = m_rs[D3DRS_BLENDFACTOR];
+    const float consts[4] = { ((bf >> 16) & 0xFF) / 255.0f, ((bf >> 8) & 0xFF) / 255.0f, (bf & 0xFF) / 255.0f, ((bf >> 24) & 0xFF) / 255.0f };
+    vkCmdSetBlendConstants(cb, consts);
+}
+
+// constants (when they changed) and the textures the shaders read, as push descriptors
+void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi, bool samplersOnly)
+{
+    VkWriteDescriptorSet w[32];
+    VkDescriptorBufferInfo bi[8];
+    VkDescriptorImageInfo ii[24];
+    uint32_t nw = 0, nb = 0, ni = 0;
+    const VkDeviceSize align = std::max<VkDeviceSize>(16, g_vk.props.limits.minUniformBufferOffsetAlignment);
+    auto pushBuffer = [&](uint32_t binding, const void *data, size_t size) {
+        LinearSlice sl;
+        if (!LinearAlloc(size, align, sl))
+            return;
+        memcpy(sl.ptr, data, size);
+        bi[nb] = { sl.buf, sl.offset, size };
+        VkWriteDescriptorSet &x = w[nw++];
+        x = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        x.dstBinding = binding;
+        x.descriptorCount = 1;
+        x.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        x.pBufferInfo = &bi[nb++];
+    };
+    if (!samplersOnly)
+    {
+        if (m_dirtyVsF)
+            pushBuffer(kBindVsConstF, m_vsF, sizeof(m_vsF));
+        if (m_dirtyPsF)
+            pushBuffer(kBindPsConstF, m_psF, sizeof(m_psF));
+        if (m_dirtyVsIB || m_dirtyPsIB)
+        {
+            struct IB
+            {
+                int i[16][4];
+                int b[16][4];
+            } ib[2];
+            for (int s = 0; s < 2; ++s)
+            {
+                memcpy(ib[s].i, s ? m_psI : m_vsI, sizeof(ib[s].i));
+                for (int k = 0; k < 16; ++k)
+                    ib[s].b[k][0] = ib[s].b[k][1] = ib[s].b[k][2] = ib[s].b[k][3] = (s ? m_psB[k] : m_vsB[k]) ? 1 : 0;
+            }
+            if (m_dirtyVsIB)
+                pushBuffer(kBindVsConstIB, &ib[0], sizeof(IB));
+            if (m_dirtyPsIB)
+                pushBuffer(kBindPsConstIB, &ib[1], sizeof(IB));
+        }
+        if (m_dirtyDriver)
+        {
+            m_driver.halfPixel[0] = m_vp.Width ? -1.0f / (float)m_vp.Width : 0.0f; // Direct3D 9 pixel centres
+            m_driver.halfPixel[1] = m_vp.Height ? 1.0f / (float)m_vp.Height : 0.0f;
+            m_driver.alphaRef = (m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
+            m_driver.alphaFunc = m_rs[D3DRS_ALPHATESTENABLE] ? (int)m_rs[D3DRS_ALPHAFUNC] : 8;
+            pushBuffer(kBindDriver, &m_driver, sizeof(m_driver));
+        }
+        m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = false;
+    }
+    auto pushTex = [&](int slot, uint32_t binding, int want, bool compareWanted) {
+        m_pushedWant[slot] = want;
+        bool depth;
+        D3DFORMAT fmt;
+        VkImageView v = TextureView(slot, want, &depth, &fmt);
+        bool compare = compareWanted;
+        if (compare && !depth)
+        {
+            // a shadow comparison on something not a depth texture: compare against the far-depth dummy
+            v = m_dummyDepth->SampleView(false);
+            MarkUsed(m_dummyDepth.get());
+        }
+        ii[ni] = { SamplerFor(slot, compare), v, VK_IMAGE_LAYOUT_GENERAL };
+        VkWriteDescriptorSet &x = w[nw++];
+        x = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        x.dstBinding = binding;
+        x.descriptorCount = 1;
+        x.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        x.pImageInfo = &ii[ni++];
+    };
+    const uint32_t psDirty = pi.samplersUsed & m_dirtyTex;
+    for (uint32_t m = psDirty; m; m &= m - 1)
+    {
+        const int k = __builtin_ctz(m);
+        bool depth;
+        D3DFORMAT fmt;
+        Image *img = ImageOf(m_tex[k], &fmt);
+        const bool compare = img && img->depth && pi.samplerType[k] == 2 && IsShadowFormat(fmt);
+        pushTex(k, kBindPsSampler0 + k, pi.samplerType[k] ? pi.samplerType[k] : 2, compare);
+        (void)depth;
+    }
+    const uint32_t vsDirty = vi.samplersUsed & 0xF & (m_dirtyTex >> 16);
+    for (uint32_t m = vsDirty; m; m &= m - 1)
+    {
+        const int k = __builtin_ctz(m);
+        pushTex(16 + k, kBindVsSampler0 + k, vi.samplerType[k] ? vi.samplerType[k] : 2, false);
+    }
+    m_dirtyTex &= ~(psDirty | vsDirty << 16);
+    if (nw)
+        g_vk.pushDescriptorSet(m_cur->main, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 0, nw, w);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// draws
+HRESULT STDMETHODCALLTYPE Device::DrawPrimitive(D3DPRIMITIVETYPE t, UINT start, UINT prims)
+{
+    return Draw(t, start, prims, false, 0, 0, 0, nullptr, 0, nullptr, D3DFMT_UNKNOWN);
+}
+HRESULT STDMETHODCALLTYPE Device::DrawIndexedPrimitive(D3DPRIMITIVETYPE t, INT base, UINT, UINT, UINT start, UINT prims)
+{
+    return Draw(t, 0, prims, true, base, start, 0, nullptr, 0, nullptr, D3DFMT_UNKNOWN);
+}
+HRESULT STDMETHODCALLTYPE Device::DrawPrimitiveUP(D3DPRIMITIVETYPE t, UINT prims, const void *data, UINT stride)
+{
+    return Draw(t, 0, prims, false, 0, 0, stride, data, VertexCount(t, prims), nullptr, D3DFMT_UNKNOWN);
+}
+HRESULT STDMETHODCALLTYPE Device::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE t, UINT minIdx, UINT count, UINT prims,
+                                                         const void *idx, D3DFORMAT idxFmt, const void *data, UINT stride)
+{
+    return Draw(t, 0, prims, true, 0, 0, stride, data, minIdx + count, idx, idxFmt);
+}
+
+HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bool indexed, INT baseVertex,
+                     UINT startIndex, UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices,
+                     D3DFORMAT upIndexFormat)
+{
+    if (!primCount || !m_vs || !m_ps)
+        return D3D_OK; // fixed function: the engine draws everything with shaders
+    Shader &vs = static_cast<VertexShader *>(m_vs)->m_s;
+    Shader &ps = static_cast<PixelShader *>(m_ps)->m_s;
+    if (!vs.m_info.ok || !ps.m_info.ok)
+        return D3D_OK;
+    ++m_draws;
+    Layout *le = GetLayout(vs, upVerts != nullptr, upStride);
+    const bool points = type == D3DPT_POINTLIST;
+    std::shared_ptr<ShaderModule> vm = VsModule(vs, le->variant, points);
+
+    // the pixel shader's variant: which varyings arrive, depth / shadow samplers, alpha test
+    PixelVariant pv;
+    pv.provided = vs.m_info.varyings;
+    for (uint32_t m = ps.m_info.samplersUsed; m; m &= m - 1)
+    {
+        const int k = __builtin_ctz(m);
+        D3DFORMAT fmt;
+        Image *img = ImageOf(m_tex[k], &fmt);
+        if (img && img->depth && ps.m_info.samplerType[k] == 2)
+        {
+            pv.depthSamplers |= 1u << k;
+            if (IsShadowFormat(fmt))
+                pv.compareSamplers |= 1u << k;
+        }
+    }
+    pv.alphaTest = m_rs[D3DRS_ALPHATESTENABLE] != 0 && m_rs[D3DRS_ALPHAFUNC] != D3DCMP_ALWAYS;
+    std::shared_ptr<ShaderModule> pm = PsModule(ps, pv);
+
+    // the targets (their formats are part of the pipeline)
+    const bool srgb = m_rs[D3DRS_SRGBWRITEENABLE] != 0;
+    VkFormat colorFmt[4] = {};
+    uint32_t ncolor = 0, samples = 1;
+    bool x8[4] = {};
+    for (int i = 0; i < 4; ++i)
+        if (m_rt[i] && m_rt[i]->m_img)
+        {
+            colorFmt[i] = m_rt[i]->m_img->AttachFormat(srgb);
+            ncolor = (uint32_t)i + 1;
+            samples = m_rt[i]->m_img->samples;
+            x8[i] = m_rt[i]->m_format == D3DFMT_X8R8G8B8 || m_rt[i]->m_format == D3DFMT_X8B8G8R8;
+        }
+    VkFormat depthFmt = VK_FORMAT_UNDEFINED;
+    bool depthStencil = false;
+    if (m_depth && m_depth->m_img && (!ncolor || m_depth->m_img->samples == samples))
+    {
+        depthFmt = m_depth->m_img->format;
+        depthStencil = m_depth->m_img->stencil;
+        if (!ncolor)
+            samples = m_depth->m_img->samples;
+    }
+    if (!ncolor && depthFmt == VK_FORMAT_UNDEFINED)
+        return D3D_OK;
+
+    // blend state
+    const bool blend = m_rs[D3DRS_ALPHABLENDENABLE] != 0;
+    DWORD srcB = m_rs[D3DRS_SRCBLEND], dstB = m_rs[D3DRS_DESTBLEND];
+    if (srcB == D3DBLEND_BOTHSRCALPHA)
+        srcB = D3DBLEND_SRCALPHA, dstB = D3DBLEND_INVSRCALPHA;
+    else if (srcB == D3DBLEND_BOTHINVSRCALPHA)
+        srcB = D3DBLEND_INVSRCALPHA, dstB = D3DBLEND_SRCALPHA;
+    const bool sepAlpha = m_rs[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
+    const DWORD srcA = sepAlpha ? m_rs[D3DRS_SRCBLENDALPHA] : srcB, dstA = sepAlpha ? m_rs[D3DRS_DESTBLENDALPHA] : dstB;
+    const DWORD opC = m_rs[D3DRS_BLENDOP], opA = sepAlpha ? m_rs[D3DRS_BLENDOPALPHA] : opC;
+    DWORD wm[4];
+    for (int a = 0; a < 4; ++a)
+        wm[a] = m_rs[a == 0 ? D3DRS_COLORWRITEENABLE : D3DRS_COLORWRITEENABLE1 + a - 1] & 0xF;
+    const bool atoc = samples > 1 && m_rs[D3DRS_ADAPTIVETESS_Y] == MAKEFOURCC('A', 'T', 'O', 'C');
+    const bool wire = m_rs[D3DRS_FILLMODE] == D3DFILL_WIREFRAME;
+    const int topoClass = points ? 0 : (type == D3DPT_LINELIST || type == D3DPT_LINESTRIP) ? 1 : 2;
+
+    uint64_t pk = Mix(Mix((uint64_t)(uintptr_t)vm.get(), (uint64_t)(uintptr_t)pm.get()), le->hash);
+    for (int i = 0; i < 4; ++i)
+        pk = Mix(pk, (uint64_t)colorFmt[i] << 8 | (uint64_t)x8[i]);
+    pk = Mix(pk, (uint64_t)depthFmt | (uint64_t)samples << 32 | (uint64_t)topoClass << 40 | (uint64_t)blend << 44 |
+                     (uint64_t)atoc << 45 | (uint64_t)wire << 46 | (uint64_t)depthStencil << 47);
+    if (blend)
+        pk = Mix(pk, (uint64_t)srcB | (uint64_t)dstB << 5 | (uint64_t)srcA << 10 | (uint64_t)dstA << 15 | (uint64_t)opC << 20 |
+                         (uint64_t)opA << 24);
+    pk = Mix(pk, wm[0] | wm[1] << 4 | wm[2] << 8 | wm[3] << 12);
+
+    auto &pslot = m_pipes[pk];
+    if (!pslot)
+    {
+        pslot = std::make_shared<Pipeline>();
+        // everything the build needs, by value (the shaders may be released before a worker gets to it)
+        auto pipe = pslot;
+        auto vsCode = vs.m_code;
+        auto psCode = ps.m_code;
+        const uint64_t vsHash = vs.m_hash, psHash = ps.m_hash;
+        const VertexVariant vv = le->variant;
+        auto bindings = le->bindings;
+        auto attrs = le->attrs;
+        const bool x8a[4] = { x8[0], x8[1], x8[2], x8[3] };
+        auto job = [=]() {
+            {
+                std::lock_guard<std::mutex> l(vm->mx);
+                BuildModule(*vm, vsCode, vsHash, false, &vv, nullptr, points);
+            }
+            {
+                std::lock_guard<std::mutex> l(pm->mx);
+                BuildModule(*pm, psCode, psHash, true, nullptr, &pv, false);
+            }
+            if (vm->state != 1 || pm->state != 1)
+            {
+                pipe->state = -1;
+                return;
+            }
+            VkPipelineShaderStageCreateInfo stages[2] = { { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO },
+                                                          { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO } };
+            stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+            stages[0].module = vm->module;
+            stages[0].pName = "main";
+            stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+            stages[1].module = pm->module;
+            stages[1].pName = "main";
+            VkPipelineVertexInputStateCreateInfo vin = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+            vin.vertexBindingDescriptionCount = (uint32_t)bindings.size();
+            vin.pVertexBindingDescriptions = bindings.data();
+            vin.vertexAttributeDescriptionCount = (uint32_t)attrs.size();
+            vin.pVertexAttributeDescriptions = attrs.data();
+            VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+            ia.topology = topoClass == 0 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : topoClass == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+                                                                                              : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            VkPipelineViewportStateCreateInfo vps = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+            vps.viewportCount = 1;
+            vps.scissorCount = 1;
+            VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+            rs.polygonMode = wire ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
+            rs.lineWidth = 1.0f;
+            VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+            ms.rasterizationSamples = (VkSampleCountFlagBits)samples;
+            ms.alphaToCoverageEnable = atoc;
+            VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+            VkPipelineColorBlendAttachmentState cba[4] = {};
+            for (uint32_t i = 0; i < ncolor; ++i)
+            {
+                cba[i].blendEnable = blend;
+                cba[i].srcColorBlendFactor = BlendFactor(srcB, x8a[0]);
+                cba[i].dstColorBlendFactor = BlendFactor(dstB, x8a[0]);
+                cba[i].colorBlendOp = BlendOp(opC);
+                cba[i].srcAlphaBlendFactor = BlendFactor(srcA, x8a[0]);
+                cba[i].dstAlphaBlendFactor = BlendFactor(dstA, x8a[0]);
+                cba[i].alphaBlendOp = BlendOp(opA);
+                cba[i].colorWriteMask = wm[i];
+            }
+            VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+            cb.attachmentCount = ncolor;
+            cb.pAttachments = cba;
+            const VkDynamicState dyn[] = {
+                VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+                VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+                VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,
+                VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+                VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP,
+                VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE,
+            };
+            VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+            dy.dynamicStateCount = (uint32_t)(sizeof(dyn) / sizeof(dyn[0]));
+            dy.pDynamicStates = dyn;
+            VkPipelineRenderingCreateInfo ri = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
+            ri.colorAttachmentCount = ncolor;
+            ri.pColorAttachmentFormats = colorFmt;
+            ri.depthAttachmentFormat = depthFmt;
+            ri.stencilAttachmentFormat = depthStencil ? depthFmt : VK_FORMAT_UNDEFINED;
+            VkGraphicsPipelineCreateInfo gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+            gi.pNext = &ri;
+            gi.stageCount = 2;
+            gi.pStages = stages;
+            gi.pVertexInputState = &vin;
+            gi.pInputAssemblyState = &ia;
+            gi.pViewportState = &vps;
+            gi.pRasterizationState = &rs;
+            gi.pMultisampleState = &ms;
+            gi.pDepthStencilState = &ds;
+            gi.pColorBlendState = &cb;
+            gi.pDynamicState = &dy;
+            gi.layout = g_vk.pipelineLayout;
+            VkPipeline p = VK_NULL_HANDLE;
+            if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pipelineCache, 1, &gi, nullptr, &p) != VK_SUCCESS)
+            {
+                Log("pipeline creation failed (vs %016llx, ps %016llx)", (unsigned long long)vsHash, (unsigned long long)psHash);
+                pipe->state = -1;
+                return;
+            }
+            pipe->pipe = p;
+            pipe->state = 1;
+        };
+        if (m_async)
+            Enqueue(job);
+        else
+        {
+            ++m_jobsTotal;
+            job();
+            ++m_jobsDone;
+        }
+    }
+    Pipeline &pipe = *pslot;
+    if (pipe.state.load() != 1)
+    {
+        ++m_drawsSkipped; // compiling (or failed): this draw waits for a later frame
+        return D3D_OK;
+    }
+
+    if (!BeginPass())
+        return D3D_OK;
+    VkCommandBuffer cb = m_cur->main;
+    if (m_boundPipe != pipe.pipe)
+    {
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe.pipe);
+        m_boundPipe = pipe.pipe;
+    }
+    SetDynamicState(type);
+    if (pv.depthSamplers || pv.compareSamplers)
+        m_dirtyTex |= ps.m_info.samplersUsed; // compare / plain samplers can change with the bound texture
+    for (uint32_t m = ps.m_info.samplersUsed; m; m &= m - 1)
+    {
+        const int k = __builtin_ctz(m);
+        if (m_pushedWant[k] != (ps.m_info.samplerType[k] ? ps.m_info.samplerType[k] : 2))
+            m_dirtyTex |= 1u << k; // this shader reads the slot as another type (2D / cube / volume)
+    }
+    for (uint32_t m = vs.m_info.samplersUsed & 0xF; m; m &= m - 1)
+    {
+        const int k = __builtin_ctz(m);
+        if (m_pushedWant[16 + k] != (vs.m_info.samplerType[k] ? vs.m_info.samplerType[k] : 2))
+            m_dirtyTex |= 1u << (16 + k);
+    }
+    PushConstantsAndTextures(vs.m_info, ps.m_info, false);
+
+    // vertices
+    const uint64_t now = g_recording.load();
+    if (upVerts)
+    {
+        LinearSlice sl;
+        const size_t bytes = (size_t)upVertCount * upStride;
+        if (!LinearAlloc(bytes, 16, sl))
+            return D3D_OK;
+        memcpy(sl.ptr, upVerts, bytes);
+        vkCmdBindVertexBuffers(cb, 0, 1, &sl.buf, &sl.offset);
+    }
+    else
+        for (uint32_t m = le->streamsUsed; m; m &= m - 1)
+        {
+            const uint32_t st = (uint32_t)__builtin_ctz(m);
+            VertexBuffer *vb = static_cast<VertexBuffer *>(m_streams[st].vb);
+            if (!vb)
+                return D3D_OK;
+            vb->m_b.m_lastUse = now;
+            const VkDeviceSize off = m_streams[st].offset;
+            vkCmdBindVertexBuffers(cb, st, 1, &vb->m_b.m_cur.buf, &off);
+        }
+    const UINT count = VertexCount(type, primCount);
+    if (indexed)
+    {
+        if (upIndices)
+        {
+            const size_t isz = upIndexFormat == D3DFMT_INDEX32 ? 4 : 2;
+            LinearSlice sl;
+            if (!LinearAlloc(count * isz, 16, sl))
+                return D3D_OK;
+            memcpy(sl.ptr, upIndices, count * isz);
+            vkCmdBindIndexBuffer(cb, sl.buf, sl.offset, isz == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+            vkCmdDrawIndexed(cb, count, 1, 0, 0, 0);
+        }
+        else
+        {
+            IndexBuffer *ib = static_cast<IndexBuffer *>(m_ib);
+            if (!ib)
+                return D3D_OK;
+            ib->m_b.m_lastUse = now;
+            vkCmdBindIndexBuffer(cb, ib->m_b.m_cur.buf, 0,
+                                 ib->m_format == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+            vkCmdDrawIndexed(cb, count, 1, startIndex, baseVertex, 0);
+        }
+    }
+    else
+        vkCmdDraw(cb, count, 1, upVerts ? 0 : startVertex, 0);
+    return D3D_OK;
+}
+} // namespace bo1vk

@@ -1,0 +1,163 @@
+// BOZportable native Vulkan renderer: shared internals.
+//
+// Direct3D 9 implemented on Vulkan 1.3, the way src/metal implements it on Metal: the engine's Direct3D 9 calls go
+// straight to Vulkan (no DXVK). Design:
+//  - every image lives in VK_IMAGE_LAYOUT_GENERAL (one transition at creation); render-to / sample-from hazards are
+//    covered by a memory barrier whenever a rendering scope ends
+//  - dynamic rendering + Vulkan 1.3 dynamic state (cull, depth, stencil, topology, viewport, scissor, bias, blend
+//    constants): a pipeline is only shaders + vertex layout + blend / write masks + target formats, so there are few
+//  - push descriptors (VK_KHR_push_descriptor): constants come from a per-submission ring, textures as combined
+//    image samplers; no descriptor pools
+//  - pipelines (and the GLSL -> SPIR-V compiles) on worker threads; a draw whose pipeline is not ready is skipped
+//    instead of stalling the frame (r_asyncShaders); SPIR-V and the VkPipelineCache are kept on disk
+//  - a timeline semaphore numbers the submissions; resources remember the last submission that used them
+#pragma once
+
+#define VK_USE_PLATFORM_WIN32_KHR
+#define NOMINMAX
+#include <windows.h>
+#include <d3d9.h>
+#include <vulkan/vulkan.h>
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "vk_shader.h"
+
+namespace bo1vk
+{
+void Log(const char *fmt, ...);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// formats
+struct FormatInfo
+{
+    VkFormat vk = VK_FORMAT_UNDEFINED;
+    uint32_t bytesPerBlock = 4; // bytes per pixel, or per 4x4 block
+    uint32_t blockDim = 1;
+    bool depth = false;
+    bool stencil = false;
+    VkComponentMapping swizzle = {}; // the view's swizzle for sampling (L8, A8, X8 ...)
+    VkFormat srgb = VK_FORMAT_UNDEFINED; // the sRGB twin (SRGBTEXTURE / SRGBWRITEENABLE views)
+};
+const FormatInfo &GetFormat(D3DFORMAT f);
+bool FormatSupported(D3DFORMAT f);
+uint32_t RowPitch(D3DFORMAT f, uint32_t width);
+uint32_t RowCount(D3DFORMAT f, uint32_t height);
+bool IsShadowFormat(D3DFORMAT f);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// memory: blocks per memory type, first-fit free lists
+struct MemBlock;
+struct Allocation
+{
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkDeviceSize offset = 0, size = 0;
+    uint8_t *mapped = nullptr;
+    MemBlock *block = nullptr; // null: a dedicated allocation
+};
+bool MemAlloc(const VkMemoryRequirements &req, VkMemoryPropertyFlags want, VkMemoryPropertyFlags fallback, bool linear,
+              Allocation &out);
+void MemFree(Allocation &a);
+
+// a buffer with its memory (host-visible ones are mapped)
+struct BufferAlloc
+{
+    VkBuffer buf = VK_NULL_HANDLE;
+    Allocation mem;
+    VkDeviceSize size = 0;
+    uint8_t *ptr = nullptr;
+};
+bool CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible, BufferAlloc &out);
+void DestroyBuffer(BufferAlloc &b); // immediately (the caller knows the GPU is done with it)
+
+// ---------------------------------------------------------------------------------------------------------------------
+// the Vulkan device
+struct Context
+{
+    VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice phys = VK_NULL_HANDLE;
+    VkDevice dev = VK_NULL_HANDLE;
+    uint32_t queueFamily = 0;
+    VkQueue queue = VK_NULL_HANDLE;
+    VkPhysicalDeviceProperties props = {};
+    VkPhysicalDeviceMemoryProperties memProps = {};
+    bool d24s8 = false;      // VK_FORMAT_D24_UNORM_S8_UINT usable (not on AMD): else D32_SFLOAT_S8_UINT
+    bool hostVisibleVram = false; // a big DEVICE_LOCAL | HOST_VISIBLE heap (resizable BAR): buffers live there
+    VkSemaphore timeline = VK_NULL_HANDLE; // signalled with the submission number
+    PFN_vkCmdPushDescriptorSetKHR pushDescriptorSet = nullptr;
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+    std::string cacheDir; // SPIR-V and pipeline cache files
+    char deviceName[256] = {};
+};
+extern Context g_vk;
+bool EnsureContext();
+
+// submissions: the number being recorded (first submission is 1), and the last one the GPU has finished
+extern std::atomic<uint64_t> g_recording, g_completed;
+uint64_t PollCompleted();
+void WaitCompleted(uint64_t value);
+
+// destroy once the GPU has finished the current submission (or a given one)
+void DeferDestroy(std::function<void()> fn, uint64_t after = 0);
+void RunDeferred(bool all);
+void SavePipelineCache();
+
+// per-submission linear memory (constants, user-pointer vertices, staging for uploads), recycled when finished
+struct LinearSlice
+{
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceSize offset = 0;
+    uint8_t *ptr = nullptr;
+};
+bool LinearAlloc(VkDeviceSize size, VkDeviceSize align, LinearSlice &out);
+void LinearRetire(uint64_t submission); // the slices handed out so far belong to this submission
+
+// ---------------------------------------------------------------------------------------------------------------------
+// a COM object: reference counted, deleted at zero
+template <class Iface> class Unknown : public Iface
+{
+  public:
+    virtual ~Unknown() = default;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override
+    {
+        if (!ppv)
+            return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(Iface))
+        {
+            *ppv = this;
+            this->AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refs; }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG r = --m_refs;
+        if (r == 0)
+            delete this;
+        return r;
+    }
+
+  protected:
+    std::atomic<ULONG> m_refs{ 1 };
+};
+
+uint64_t HashBytes(const void *data, size_t n, uint64_t seed = 1469598103934665603ull);
+inline uint64_t Mix(uint64_t h, uint64_t v)
+{
+    h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    return h;
+}
+} // namespace bo1vk

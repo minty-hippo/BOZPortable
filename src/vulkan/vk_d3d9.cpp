@@ -1,0 +1,215 @@
+// BOZportable native Vulkan renderer: IDirect3D9 (the adapter questions go to Windows' own Direct3D 9, which knows the
+// displays and modes; the device is ours), and the functions the engine calls.
+#include "vk_device.h"
+#include "vk_d3d9.h"
+
+#include <cstdio>
+#include <cstring>
+
+namespace bo1vk
+{
+class D3D9 final : public Unknown<IDirect3D9>
+{
+  public:
+    explicit D3D9(IDirect3D9 *real) : m_real(real) {}
+    ~D3D9()
+    {
+        if (m_real)
+            m_real->Release();
+    }
+    HRESULT STDMETHODCALLTYPE RegisterSoftwareDevice(void *) override { return D3DERR_INVALIDCALL; }
+    UINT STDMETHODCALLTYPE GetAdapterCount() override { return 1; }
+    HRESULT STDMETHODCALLTYPE GetAdapterIdentifier(UINT adapter, DWORD flags, D3DADAPTER_IDENTIFIER9 *id) override
+    {
+        if (adapter != 0 || !id)
+            return D3DERR_INVALIDCALL;
+        if (!m_real || m_real->GetAdapterIdentifier(0, flags, id) < 0)
+            memset(id, 0, sizeof(*id));
+        snprintf(id->Driver, sizeof(id->Driver), "BOZportable Vulkan");
+        snprintf(id->Description, sizeof(id->Description), "%s (Vulkan)", g_vk.deviceName);
+        id->VendorId = g_vk.props.vendorID;
+        id->DeviceId = g_vk.props.deviceID;
+        return D3D_OK;
+    }
+    UINT STDMETHODCALLTYPE GetAdapterModeCount(UINT adapter, D3DFORMAT f) override
+    {
+        return m_real ? m_real->GetAdapterModeCount(adapter, f) : 0;
+    }
+    HRESULT STDMETHODCALLTYPE EnumAdapterModes(UINT adapter, D3DFORMAT f, UINT mode, D3DDISPLAYMODE *m) override
+    {
+        return m_real ? m_real->EnumAdapterModes(adapter, f, mode, m) : D3DERR_INVALIDCALL;
+    }
+    HRESULT STDMETHODCALLTYPE GetAdapterDisplayMode(UINT adapter, D3DDISPLAYMODE *m) override
+    {
+        return m_real ? m_real->GetAdapterDisplayMode(adapter, m) : D3DERR_INVALIDCALL;
+    }
+    HRESULT STDMETHODCALLTYPE CheckDeviceType(UINT adapter, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, BOOL) override
+    {
+        return adapter == 0 ? D3D_OK : D3DERR_INVALIDCALL;
+    }
+    HRESULT STDMETHODCALLTYPE CheckDeviceFormat(UINT adapter, D3DDEVTYPE, D3DFORMAT, DWORD usage, D3DRESOURCETYPE type,
+                                                D3DFORMAT fmt) override
+    {
+        if (adapter != 0)
+            return D3DERR_INVALIDCALL;
+        if (fmt == (D3DFORMAT)MAKEFOURCC('N', 'U', 'L', 'L'))
+            return (type == D3DRTYPE_SURFACE && (usage & D3DUSAGE_RENDERTARGET)) ? D3D_OK : D3DERR_NOTAVAILABLE;
+        if (!FormatSupported(fmt))
+            return D3DERR_NOTAVAILABLE; // RESZ, ATOC-style FOURCC queries, ... are not offered
+        const FormatInfo &fi = GetFormat(fmt);
+        if ((usage & D3DUSAGE_RENDERTARGET) && (fi.depth || fi.blockDim > 1))
+            return D3DERR_NOTAVAILABLE;
+        if ((usage & D3DUSAGE_DEPTHSTENCIL) && !fi.depth)
+            return D3DERR_NOTAVAILABLE;
+        VkFormatProperties fp;
+        vkGetPhysicalDeviceFormatProperties(g_vk.phys, fi.vk, &fp);
+        VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        if (usage & D3DUSAGE_RENDERTARGET)
+            need |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+        if (usage & D3DUSAGE_DEPTHSTENCIL)
+            need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        if ((usage & D3DUSAGE_QUERY_POSTPIXELSHADER_BLENDING) || (usage & D3DUSAGE_QUERY_FILTER))
+            need |= (usage & D3DUSAGE_QUERY_FILTER) ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT : 0;
+        return (fp.optimalTilingFeatures & need) == need ? D3D_OK : D3DERR_NOTAVAILABLE;
+    }
+    HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT adapter, D3DDEVTYPE, D3DFORMAT, BOOL, D3DMULTISAMPLE_TYPE ms,
+                                                         DWORD *quality) override
+    {
+        if (adapter != 0)
+            return D3DERR_INVALIDCALL;
+        if (quality)
+            *quality = 1;
+        if (ms <= D3DMULTISAMPLE_NONMASKABLE)
+            return D3D_OK;
+        const VkSampleCountFlags ok = g_vk.props.limits.framebufferColorSampleCounts & g_vk.props.limits.framebufferDepthSampleCounts;
+        return (ms == 2 || ms == 4 || ms == 8 || ms == 16) && (ok & (VkSampleCountFlags)ms) ? D3D_OK : D3DERR_NOTAVAILABLE;
+    }
+    HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT adapter, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, D3DFORMAT ds) override
+    {
+        return adapter == 0 && GetFormat(ds).depth ? D3D_OK : D3DERR_NOTAVAILABLE;
+    }
+    HRESULT STDMETHODCALLTYPE CheckDeviceFormatConversion(UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT) override { return D3D_OK; }
+    HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT adapter, D3DDEVTYPE type, D3DCAPS9 *c) override
+    {
+        if (adapter != 0 || !c)
+            return D3DERR_INVALIDCALL;
+        // as the Metal renderer reports them (src/metal/mtl_render.mm): a full Direct3D 9 / shader model 3 device
+        memset(c, 0, sizeof(*c));
+        c->DeviceType = type;
+        c->Caps = c->Caps2 = c->Caps3 = c->PresentationIntervals = c->CursorCaps = c->DevCaps = ~0u;
+        c->PrimitiveMiscCaps = c->RasterCaps = c->ZCmpCaps = c->SrcBlendCaps = c->DestBlendCaps = c->AlphaCmpCaps = ~0u;
+        c->ShadeCaps = c->TextureFilterCaps = c->CubeTextureFilterCaps = c->VolumeTextureFilterCaps = ~0u;
+        c->TextureAddressCaps = c->VolumeTextureAddressCaps = c->LineCaps = c->StencilCaps = ~0u;
+        c->TextureOpCaps = c->VertexProcessingCaps = c->DevCaps2 = c->DeclTypes = ~0u;
+        c->StretchRectFilterCaps = c->VertexTextureFilterCaps = ~0u;
+        c->TextureCaps = D3DPTEXTURECAPS_PERSPECTIVE | D3DPTEXTURECAPS_ALPHA | D3DPTEXTURECAPS_PROJECTED |
+                         D3DPTEXTURECAPS_CUBEMAP | D3DPTEXTURECAPS_VOLUMEMAP | D3DPTEXTURECAPS_MIPMAP |
+                         D3DPTEXTURECAPS_MIPVOLUMEMAP | D3DPTEXTURECAPS_MIPCUBEMAP | D3DPTEXTURECAPS_NONPOW2CONDITIONAL;
+        c->FVFCaps = 8;
+        c->MaxTextureWidth = c->MaxTextureHeight = 16384;
+        c->MaxVolumeExtent = 2048;
+        c->MaxTextureRepeat = 8192;
+        c->MaxTextureAspectRatio = 16384;
+        c->MaxAnisotropy = 16;
+        c->MaxVertexW = 1e10f;
+        c->GuardBandLeft = c->GuardBandTop = -32768.0f;
+        c->GuardBandRight = c->GuardBandBottom = 32768.0f;
+        c->MaxTextureBlendStages = 8;
+        c->MaxSimultaneousTextures = 8;
+        c->MaxActiveLights = 8;
+        c->MaxUserClipPlanes = 6;
+        c->MaxVertexBlendMatrices = 4;
+        c->MaxPointSize = 256.0f;
+        c->MaxPrimitiveCount = 0x7FFFFF;
+        c->MaxVertexIndex = 0x7FFFFF;
+        c->MaxStreams = 16;
+        c->MaxStreamStride = 508;
+        c->VertexShaderVersion = D3DVS_VERSION(3, 0);
+        c->MaxVertexShaderConst = 256;
+        c->PixelShaderVersion = D3DPS_VERSION(3, 0);
+        c->PixelShader1xMaxValue = 65504.0f;
+        c->NumberOfAdaptersInGroup = 1;
+        c->NumSimultaneousRTs = 4;
+        c->VS20Caps.Caps = 1;
+        c->VS20Caps.DynamicFlowControlDepth = 24;
+        c->VS20Caps.NumTemps = 32;
+        c->VS20Caps.StaticFlowControlDepth = 4;
+        c->PS20Caps.Caps = 0x1F;
+        c->PS20Caps.DynamicFlowControlDepth = 24;
+        c->PS20Caps.NumTemps = 32;
+        c->PS20Caps.StaticFlowControlDepth = 4;
+        c->PS20Caps.NumInstructionSlots = 512;
+        c->MaxVShaderInstructionsExecuted = 65535;
+        c->MaxPShaderInstructionsExecuted = 65535;
+        c->MaxVertexShader30InstructionSlots = 32768;
+        c->MaxPixelShader30InstructionSlots = 32768;
+        return D3D_OK;
+    }
+    HMONITOR STDMETHODCALLTYPE GetAdapterMonitor(UINT adapter) override
+    {
+        return m_real ? m_real->GetAdapterMonitor(adapter) : nullptr;
+    }
+    HRESULT STDMETHODCALLTYPE CreateDevice(UINT adapter, D3DDEVTYPE, HWND focus, DWORD behavior, D3DPRESENT_PARAMETERS *pp,
+                                           IDirect3DDevice9 **out) override
+    {
+        if (adapter != 0 || !pp || !out)
+            return D3DERR_INVALIDCALL;
+        if (g_device)
+            return D3DERR_NOTAVAILABLE; // one device at a time
+        HWND wnd = pp->hDeviceWindow ? pp->hDeviceWindow : focus;
+        Device *d = new Device(this, wnd, behavior, *pp);
+        pp->BackBufferWidth = d->m_pp.BackBufferWidth;
+        pp->BackBufferHeight = d->m_pp.BackBufferHeight;
+        if (pp->BackBufferCount == 0)
+            pp->BackBufferCount = 1;
+        *out = d;
+        return D3D_OK;
+    }
+
+  private:
+    IDirect3D9 *m_real;
+};
+
+// r_asyncShaders and the in-game "compiling shaders" progress, through the BO1Dxvk_* names the engine looks up
+static void SetParallelWarm(int on)
+{
+    if (g_device)
+        g_device->SetAsync(on != 0);
+}
+
+static int GetWarmStatus(unsigned int *done, unsigned int *total)
+{
+    if (!g_device)
+        return 0;
+    g_device->CompileStatus(done, total);
+    return 1;
+}
+} // namespace bo1vk
+
+using namespace bo1vk;
+
+static bool s_active = false;
+
+IDirect3D9 *BO1Vk_Create9()
+{
+    if (!EnsureContext())
+        return nullptr;
+    s_active = true;
+    return new D3D9(Direct3DCreate9(D3D_SDK_VERSION));
+}
+
+bool BO1Vk_Active()
+{
+    return s_active;
+}
+
+void *BO1Vk_Proc(const char *name)
+{
+    if (!s_active || !name)
+        return nullptr;
+    if (!strcmp(name, "BO1Dxvk_SetParallelWarm"))
+        return (void *)&SetParallelWarm;
+    if (!strcmp(name, "BO1Dxvk_GetWarmStatus"))
+        return (void *)&GetWarmStatus;
+    return nullptr;
+}

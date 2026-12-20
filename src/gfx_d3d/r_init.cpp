@@ -1,3 +1,6 @@
+#ifdef BO1Z_HAS_NATIVE_VK
+#include "../vulkan/vk_d3d9.h"
+#endif
 #include <win32/win_foreground.h>
 #ifdef BO1Z_METAL
 #include "../metal/mtl_d3d9.h"
@@ -355,7 +358,7 @@ char __cdecl R_CreateDevice(const GfxWindowParms *wndParms)
     Dvar_MakeLatchedValueCurrent((dvar_s*)r_multithreaded_device);
     behavior = D3DCREATE_HARDWARE_VERTEXPROCESSING;
 
-    const bool isDxvk = r_backend && r_backend->current.integer == 2;
+    const bool isDxvk = r_backend && r_backend->current.integer >= 2; // DXVK / native Vulkan: no D3D9 locking needed
     if (r_multithreaded_device->current.enabled && !isDxvk)
         behavior |= D3DCREATE_MULTITHREADED;
 
@@ -1334,8 +1337,25 @@ char __cdecl R_PreCreateWindow()
             if ( !dx.d3d9 )
 #endif
 #if defined(_WIN32) && !defined(BO1Z_METAL)
+#ifdef BO1Z_HAS_NATIVE_VK
+            // r_backend native: the game's own Vulkan renderer (src/vulkan); without a Vulkan 1.3 GPU, DXVK
+            if ( r_backend && r_backend->current.integer == 3 )
+            {
+                if ( r_gpuDevice )
+                    Dvar_MakeLatchedValueCurrent((dvar_s*)r_gpuDevice);
+                const char *gpu = r_gpuDevice && r_gpuDevice->current.string ? r_gpuDevice->current.string : "";
+                SetEnvironmentVariableA("DXVK_FILTER_DEVICE_NAME", gpu[0] && _stricmp(gpu, "auto") ? gpu : nullptr);
+                dx.d3d9 = BO1Vk_Create9();
+                if ( dx.d3d9 )
+                    Com_Printf(8, "Renderer: Vulkan (native)\n");
+                else
+                    Com_PrintWarning(8, "r_backend native: no Vulkan 1.3 device with push descriptors; using DXVK\n");
+            }
+            if ( !dx.d3d9 && r_backend && r_backend->current.integer >= 2 )
+#else
             // r_backend dxvk: the whole renderer on Vulkan through DXVK's Direct3D 9 (dxvk\d3d9.dll next to the game)
-            if ( r_backend && r_backend->current.integer == 2 )
+            if ( r_backend && r_backend->current.integer >= 2 )
+#endif
                 dx.d3d9 = R_CreateDxvk();
             if ( !dx.d3d9 )
 #endif
@@ -1409,6 +1429,10 @@ static HMODULE s_dxvk; // dxvk\d3d9.dll once loaded
 // an export of the loaded DXVK (the BOZportable build's BO1Dxvk_* functions); null without DXVK or with the official one
 void *BO1_DxvkProc(const char *name)
 {
+#ifdef BO1Z_HAS_NATIVE_VK
+    if ( BO1Vk_Active() )
+        return BO1Vk_Proc(name); // the native renderer answers the same questions
+#endif
     return s_dxvk ? (void *)GetProcAddress(s_dxvk, name) : nullptr;
 }
 

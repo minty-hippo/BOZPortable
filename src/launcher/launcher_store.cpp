@@ -181,10 +181,11 @@ const std::vector<Setting> &Settings()
               { "Custom", "Low", "Medium", "High", "Ultra" }, "", nullptr,
               "Sets the options below at once; change any of them afterwards to fine-tune.");
 #if defined(_WIN32)
-        combo("r_backend", "Renderer", "Graphics", G, { "0", "1", "2" },
-              { "Direct3D 9", "D3D9 + Vulkan Upscalers", "Vulkan (DXVK)" }, "2", nullptr,
+        combo("r_backend", "Renderer", "Graphics", G, { "0", "1", "2", "3" },
+              { "Direct3D 9", "D3D9 + Vulkan Upscalers", "Vulkan (DXVK)", "Vulkan (Native, experimental)" }, "2", nullptr,
               "Vulkan (DXVK): the whole renderer on Vulkan with XeSS / FSR, the lowest latency and a sharp HUD at any "
-              "Render Resolution. D3D9 + Vulkan Upscalers: the older path, Direct3D 9 frames copied to Vulkan.");
+              "Render Resolution. Vulkan (Native): the game's own Vulkan renderer, no translation layer; shaders build in "
+              "the background so gameplay never stalls (no XeSS / FSR yet). D3D9 + Vulkan Upscalers: the older path.");
         combo("r_gpuDevice", "Graphics Device", "Graphics", G, {}, {}, "auto", nullptr,
               "Choose which GPU to use on systems with both integrated (iGPU) and dedicated (dGPU) graphics.");
 #endif

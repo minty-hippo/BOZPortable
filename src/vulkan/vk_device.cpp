@@ -1,0 +1,1646 @@
+// BOZportable native Vulkan renderer: the Direct3D 9 device (state, resources, recording, rendering scopes, copies,
+// swap chain). Draws and pipelines are in vk_draw.cpp.
+#include "vk_device.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace bo1vk
+{
+// ---------------------------------------------------------------------------------------------------------------------
+class SwapChain : public Unknown<IDirect3DSwapChain9>
+{
+  public:
+    explicit SwapChain(Device *dev) : m_dev(dev) {}
+    HRESULT STDMETHODCALLTYPE Present(const RECT *src, const RECT *dst, HWND wnd, const RGNDATA *dirty, DWORD) override
+    {
+        return m_dev->Present(src, dst, wnd, dirty);
+    }
+    HRESULT STDMETHODCALLTYPE GetFrontBufferData(IDirect3DSurface9 *dst) override { return m_dev->GetFrontBufferData(0, dst); }
+    HRESULT STDMETHODCALLTYPE GetBackBuffer(UINT i, D3DBACKBUFFER_TYPE t, IDirect3DSurface9 **pp) override
+    {
+        return m_dev->GetBackBuffer(0, i, t, pp);
+    }
+    HRESULT STDMETHODCALLTYPE GetRasterStatus(D3DRASTER_STATUS *rs) override { return m_dev->GetRasterStatus(0, rs); }
+    HRESULT STDMETHODCALLTYPE GetDisplayMode(D3DDISPLAYMODE *m) override { return m_dev->GetDisplayMode(0, m); }
+    HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9 **pp) override
+    {
+        *pp = m_dev;
+        m_dev->AddRef();
+        return D3D_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPresentParameters(D3DPRESENT_PARAMETERS *pp) override
+    {
+        if (!pp)
+            return D3DERR_INVALIDCALL;
+        *pp = m_dev->m_pp;
+        return D3D_OK;
+    }
+    Device *m_dev;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+Device::Device(IDirect3D9 *d3d, HWND window, DWORD behavior, const D3DPRESENT_PARAMETERS &pp)
+    : m_pp(pp), m_d3d(d3d), m_window(window), m_behavior(behavior)
+{
+    g_device = this;
+    m_d3d->AddRef();
+    m_swapChain = new SwapChain(this);
+    m_rs.fill(0);
+    m_rs[D3DRS_ZENABLE] = D3DZB_TRUE;
+    m_rs[D3DRS_ZWRITEENABLE] = TRUE;
+    m_rs[D3DRS_ZFUNC] = D3DCMP_LESSEQUAL;
+    m_rs[D3DRS_CULLMODE] = D3DCULL_CCW;
+    m_rs[D3DRS_SRCBLEND] = D3DBLEND_ONE;
+    m_rs[D3DRS_DESTBLEND] = D3DBLEND_ZERO;
+    m_rs[D3DRS_BLENDOP] = D3DBLENDOP_ADD;
+    m_rs[D3DRS_SRCBLENDALPHA] = D3DBLEND_ONE;
+    m_rs[D3DRS_DESTBLENDALPHA] = D3DBLEND_ZERO;
+    m_rs[D3DRS_BLENDOPALPHA] = D3DBLENDOP_ADD;
+    m_rs[D3DRS_ALPHAFUNC] = D3DCMP_ALWAYS;
+    m_rs[D3DRS_COLORWRITEENABLE] = m_rs[D3DRS_COLORWRITEENABLE1] = m_rs[D3DRS_COLORWRITEENABLE2] = m_rs[D3DRS_COLORWRITEENABLE3] = 0xF;
+    m_rs[D3DRS_STENCILMASK] = m_rs[D3DRS_STENCILWRITEMASK] = 0xFFFFFFFF;
+    m_rs[D3DRS_STENCILFUNC] = m_rs[D3DRS_CCW_STENCILFUNC] = D3DCMP_ALWAYS;
+    m_rs[D3DRS_STENCILFAIL] = m_rs[D3DRS_STENCILZFAIL] = m_rs[D3DRS_STENCILPASS] = D3DSTENCILOP_KEEP;
+    m_rs[D3DRS_CCW_STENCILFAIL] = m_rs[D3DRS_CCW_STENCILZFAIL] = m_rs[D3DRS_CCW_STENCILPASS] = D3DSTENCILOP_KEEP;
+    m_rs[D3DRS_FILLMODE] = D3DFILL_SOLID;
+    m_rs[D3DRS_SHADEMODE] = D3DSHADE_GOURAUD;
+    m_rs[D3DRS_MULTISAMPLEMASK] = 0xFFFFFFFF;
+    m_rs[D3DRS_POINTSIZE] = 0x3F800000u;
+    m_rs[D3DRS_BLENDFACTOR] = 0xFFFFFFFF;
+    for (auto &st : m_ss)
+    {
+        st.fill(0);
+        st[D3DSAMP_ADDRESSU] = st[D3DSAMP_ADDRESSV] = st[D3DSAMP_ADDRESSW] = D3DTADDRESS_WRAP;
+        st[D3DSAMP_MAGFILTER] = st[D3DSAMP_MINFILTER] = D3DTEXF_POINT;
+        st[D3DSAMP_MIPFILTER] = D3DTEXF_NONE;
+        st[D3DSAMP_MAXANISOTROPY] = 1;
+    }
+    // background compiles: the cores but two (the game's own threads), at least two
+    const unsigned cores = std::max(2u, std::thread::hardware_concurrency());
+    const unsigned workers = std::max(2u, cores > 4 ? cores - 2 : cores / 2);
+    for (unsigned i = 0; i < workers; ++i)
+        m_workers.emplace_back([this] { WorkerLoop(); });
+
+    // what an unbound sampler reads: black (opaque), a far depth
+    m_dummy2D = CreateImage(D3DFMT_A8R8G8B8, VK_IMAGE_VIEW_TYPE_2D, 1, 1, 1, 1, 1, false, false);
+    m_dummyCube = CreateImage(D3DFMT_A8R8G8B8, VK_IMAGE_VIEW_TYPE_CUBE, 1, 1, 1, 1, 1, false, false);
+    m_dummy3D = CreateImage(D3DFMT_A8R8G8B8, VK_IMAGE_VIEW_TYPE_3D, 1, 1, 1, 1, 1, false, false);
+    m_dummyDepth = CreateImage(D3DFMT_D24S8, VK_IMAGE_VIEW_TYPE_2D, 1, 1, 1, 1, 1, false, true);
+    const uint32_t black = 0xFF000000u, blacks[6] = { black, black, black, black, black, black };
+    const RECT one = { 0, 0, 1, 1 };
+    UploadImage(*m_dummy2D, 0, 0, one, 0, 1, &black, 4, 4);
+    for (uint32_t f = 0; f < 6; ++f)
+        UploadImage(*m_dummyCube, 0, f, one, 0, 1, &blacks[f], 4, 4);
+    UploadImage(*m_dummy3D, 0, 0, one, 0, 1, &black, 4, 4);
+    {
+        VkCommandBuffer cb = UploadCmd();
+        VkClearDepthStencilValue dv = { 1.0f, 0 };
+        VkImageSubresourceRange r = { VK_IMAGE_ASPECT_DEPTH_BIT | (m_dummyDepth->stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u), 0, 1, 0, 1 };
+        vkCmdClearDepthStencilImage(cb, m_dummyDepth->image, VK_IMAGE_LAYOUT_GENERAL, &dv, 1, &r);
+    }
+    CreateBackBuffer();
+    Log("device: %ux%u back buffer, %u compile threads", m_pp.BackBufferWidth, m_pp.BackBufferHeight, workers);
+}
+
+Device::~Device()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_jobMx);
+        m_quit = true;
+    }
+    m_jobCv.notify_all();
+    for (auto &t : m_workers)
+        t.join();
+    Flush(true);
+    vkDeviceWaitIdle(g_vk.dev);
+    SavePipelineCache();
+    SetRenderTargetInternal(0, nullptr);
+    for (int i = 1; i < 4; ++i)
+        SetRenderTargetInternal(i, nullptr);
+    if (m_depth)
+        m_depth->Release();
+    if (m_backBuffer)
+        m_backBuffer->Release();
+    if (m_autoDepth)
+        m_autoDepth->Release();
+    for (auto &kv : m_pipes)
+        if (kv.second->pipe)
+            vkDestroyPipeline(g_vk.dev, kv.second->pipe, nullptr);
+    for (auto &kv : m_samplers)
+        vkDestroySampler(g_vk.dev, kv.second, nullptr);
+    m_dummy2D.reset();
+    m_dummyCube.reset();
+    m_dummy3D.reset();
+    m_dummyDepth.reset();
+    DestroySwapchain();
+    RunDeferred(true);
+    for (auto &b : m_batches)
+        vkDestroyCommandPool(g_vk.dev, b.pool, nullptr);
+    m_swapChain->Release();
+    m_d3d->Release();
+    g_device = nullptr;
+}
+
+void Device::CreateBackBuffer()
+{
+    if (m_pp.BackBufferWidth == 0 || m_pp.BackBufferHeight == 0)
+    {
+        RECT rc = {};
+        GetClientRect(m_window, &rc);
+        m_pp.BackBufferWidth = std::max<LONG>(1, rc.right - rc.left);
+        m_pp.BackBufferHeight = std::max<LONG>(1, rc.bottom - rc.top);
+    }
+    if (m_pp.BackBufferFormat == D3DFMT_UNKNOWN)
+        m_pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+    const uint32_t samples = m_pp.MultiSampleType > D3DMULTISAMPLE_NONMASKABLE ? (uint32_t)m_pp.MultiSampleType : 1;
+    if (m_backBuffer)
+        m_backBuffer->Release();
+    m_backBuffer = new Surface(nullptr,
+                               CreateImage(m_pp.BackBufferFormat, VK_IMAGE_VIEW_TYPE_2D, m_pp.BackBufferWidth,
+                                           m_pp.BackBufferHeight, 1, 1, samples, true, false),
+                               0, 0, m_pp.BackBufferFormat, D3DPOOL_DEFAULT, D3DUSAGE_RENDERTARGET, m_pp.BackBufferWidth,
+                               m_pp.BackBufferHeight, m_pp.MultiSampleType);
+    SetRenderTargetInternal(0, m_backBuffer);
+    if (m_autoDepth)
+    {
+        if (m_depth == m_autoDepth)
+        {
+            m_depth->Release();
+            m_depth = nullptr;
+        }
+        m_autoDepth->Release();
+        m_autoDepth = nullptr;
+    }
+    if (m_pp.EnableAutoDepthStencil)
+    {
+        m_autoDepth = new Surface(nullptr,
+                                  CreateImage(m_pp.AutoDepthStencilFormat, VK_IMAGE_VIEW_TYPE_2D, m_pp.BackBufferWidth,
+                                              m_pp.BackBufferHeight, 1, 1, samples, false, true),
+                                  0, 0, m_pp.AutoDepthStencilFormat, D3DPOOL_DEFAULT, D3DUSAGE_DEPTHSTENCIL,
+                                  m_pp.BackBufferWidth, m_pp.BackBufferHeight, m_pp.MultiSampleType);
+        SetDepthStencilSurface(m_autoDepth);
+    }
+    m_vp = { 0, 0, m_pp.BackBufferWidth, m_pp.BackBufferHeight, 0.0f, 1.0f };
+    m_scissor = { 0, 0, (LONG)m_pp.BackBufferWidth, (LONG)m_pp.BackBufferHeight };
+    m_scDirty = true;
+}
+
+void Device::SetRenderTargetInternal(DWORD index, Surface *s)
+{
+    if (m_rt[index] == s)
+        return;
+    if (s)
+        s->AddRef();
+    if (m_rt[index])
+        m_rt[index]->Release();
+    m_rt[index] = s;
+    m_passDirty = true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// IUnknown and simple queries
+HRESULT STDMETHODCALLTYPE Device::QueryInterface(REFIID riid, void **ppv)
+{
+    if (!ppv)
+        return E_POINTER;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(IDirect3DDevice9))
+    {
+        *ppv = this;
+        AddRef();
+        return S_OK;
+    }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+}
+ULONG STDMETHODCALLTYPE Device::AddRef()
+{
+    return ++m_refs;
+}
+ULONG STDMETHODCALLTYPE Device::Release()
+{
+    const ULONG r = --m_refs;
+    if (!r)
+        delete this;
+    return r;
+}
+HRESULT STDMETHODCALLTYPE Device::TestCooperativeLevel()
+{
+    return D3D_OK;
+}
+UINT STDMETHODCALLTYPE Device::GetAvailableTextureMem()
+{
+    VkDeviceSize best = 0;
+    for (uint32_t i = 0; i < g_vk.memProps.memoryHeapCount; ++i)
+        if (g_vk.memProps.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            best = std::max(best, g_vk.memProps.memoryHeaps[i].size);
+    return (UINT)std::min<VkDeviceSize>(best, 0xFFF00000ull);
+}
+HRESULT STDMETHODCALLTYPE Device::EvictManagedResources()
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetDirect3D(IDirect3D9 **pp)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    *pp = m_d3d;
+    m_d3d->AddRef();
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetDeviceCaps(D3DCAPS9 *caps)
+{
+    return m_d3d->GetDeviceCaps(0, D3DDEVTYPE_HAL, caps);
+}
+HRESULT STDMETHODCALLTYPE Device::GetDisplayMode(UINT, D3DDISPLAYMODE *m)
+{
+    return m_d3d->GetAdapterDisplayMode(0, m);
+}
+HRESULT STDMETHODCALLTYPE Device::GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS *p)
+{
+    if (!p)
+        return D3DERR_INVALIDCALL;
+    p->AdapterOrdinal = 0;
+    p->DeviceType = D3DDEVTYPE_HAL;
+    p->hFocusWindow = m_window;
+    p->BehaviorFlags = m_behavior;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetCursorProperties(UINT, UINT, IDirect3DSurface9 *)
+{
+    return D3D_OK;
+}
+void STDMETHODCALLTYPE Device::SetCursorPosition(int, int, DWORD) {}
+BOOL STDMETHODCALLTYPE Device::ShowCursor(BOOL)
+{
+    return FALSE;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateAdditionalSwapChain(D3DPRESENT_PARAMETERS *, IDirect3DSwapChain9 **)
+{
+    return D3DERR_NOTAVAILABLE;
+}
+HRESULT STDMETHODCALLTYPE Device::GetSwapChain(UINT i, IDirect3DSwapChain9 **pp)
+{
+    if (!pp || i)
+        return D3DERR_INVALIDCALL;
+    *pp = m_swapChain;
+    m_swapChain->AddRef();
+    return D3D_OK;
+}
+UINT STDMETHODCALLTYPE Device::GetNumberOfSwapChains()
+{
+    return 1;
+}
+HRESULT STDMETHODCALLTYPE Device::GetBackBuffer(UINT, UINT, D3DBACKBUFFER_TYPE, IDirect3DSurface9 **pp)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    *pp = m_backBuffer;
+    m_backBuffer->AddRef();
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetRasterStatus(UINT, D3DRASTER_STATUS *rs)
+{
+    if (!rs)
+        return D3DERR_INVALIDCALL;
+    rs->InVBlank = FALSE;
+    rs->ScanLine = 0;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetDialogBoxMode(BOOL)
+{
+    return D3D_OK;
+}
+void STDMETHODCALLTYPE Device::SetGammaRamp(UINT, DWORD, const D3DGAMMARAMP *ramp)
+{
+    if (ramp)
+        m_gamma = *ramp;
+}
+void STDMETHODCALLTYPE Device::GetGammaRamp(UINT, D3DGAMMARAMP *ramp)
+{
+    if (ramp)
+        *ramp = m_gamma;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// resources
+HRESULT STDMETHODCALLTYPE Device::CreateTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
+                                                IDirect3DTexture9 **pp, HANDLE *)
+{
+    if (!pp || !FormatSupported(fmt))
+        return D3DERR_INVALIDCALL;
+    Texture *t = new Texture(w, h, levels, usage, fmt, pool);
+    if ((pool != D3DPOOL_SYSTEMMEM && pool != D3DPOOL_SCRATCH) && !t->m_img)
+    {
+        t->Release();
+        return D3DERR_OUTOFVIDEOMEMORY;
+    }
+    *pp = t;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateVolumeTexture(UINT w, UINT h, UINT d, UINT levels, DWORD usage, D3DFORMAT fmt,
+                                                      D3DPOOL pool, IDirect3DVolumeTexture9 **pp, HANDLE *)
+{
+    if (!pp || !FormatSupported(fmt))
+        return D3DERR_INVALIDCALL;
+    *pp = new VolumeTexture(w, h, d, levels, usage, fmt, pool);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateCubeTexture(UINT edge, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
+                                                    IDirect3DCubeTexture9 **pp, HANDLE *)
+{
+    if (!pp || !FormatSupported(fmt))
+        return D3DERR_INVALIDCALL;
+    *pp = new CubeTexture(edge, levels, usage, fmt, pool);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateVertexBuffer(UINT len, DWORD usage, DWORD fvf, D3DPOOL pool,
+                                                     IDirect3DVertexBuffer9 **pp, HANDLE *)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    *pp = new VertexBuffer(len, usage, fvf, pool);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateIndexBuffer(UINT len, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
+                                                    IDirect3DIndexBuffer9 **pp, HANDLE *)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    *pp = new IndexBuffer(len, usage, fmt, pool);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateRenderTarget(UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, DWORD, BOOL,
+                                                     IDirect3DSurface9 **pp, HANDLE *)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    const uint32_t samples = ms > D3DMULTISAMPLE_NONMASKABLE ? (uint32_t)ms : 1;
+    std::shared_ptr<Image> img;
+    if (fmt != (D3DFORMAT)MAKEFOURCC('N', 'U', 'L', 'L'))
+    {
+        img = CreateImage(fmt, VK_IMAGE_VIEW_TYPE_2D, w, h, 1, 1, samples, true, false);
+        if (!img)
+            return D3DERR_OUTOFVIDEOMEMORY;
+    }
+    *pp = new Surface(nullptr, img, 0, 0, fmt, D3DPOOL_DEFAULT, D3DUSAGE_RENDERTARGET, w, h, ms);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateDepthStencilSurface(UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, DWORD,
+                                                            BOOL, IDirect3DSurface9 **pp, HANDLE *)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    const uint32_t samples = ms > D3DMULTISAMPLE_NONMASKABLE ? (uint32_t)ms : 1;
+    auto img = CreateImage(fmt, VK_IMAGE_VIEW_TYPE_2D, w, h, 1, 1, samples, false, true);
+    if (!img)
+        return D3DERR_OUTOFVIDEOMEMORY;
+    *pp = new Surface(nullptr, img, 0, 0, fmt, D3DPOOL_DEFAULT, D3DUSAGE_DEPTHSTENCIL, w, h, ms);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateOffscreenPlainSurface(UINT w, UINT h, D3DFORMAT fmt, D3DPOOL pool,
+                                                              IDirect3DSurface9 **pp, HANDLE *)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    std::shared_ptr<Image> img;
+    if (pool == D3DPOOL_DEFAULT)
+        img = CreateImage(fmt, VK_IMAGE_VIEW_TYPE_2D, w, h, 1, 1, 1, false, false);
+    *pp = new Surface(nullptr, img, 0, 0, fmt, pool, 0, w, h, D3DMULTISAMPLE_NONE);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateVertexDeclaration(const D3DVERTEXELEMENT9 *e, IDirect3DVertexDeclaration9 **pp)
+{
+    if (!pp || !e)
+        return D3DERR_INVALIDCALL;
+    *pp = new VertexDecl(e);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateVertexShader(const DWORD *code, IDirect3DVertexShader9 **pp)
+{
+    if (!pp || !code)
+        return D3DERR_INVALIDCALL;
+    *pp = new VertexShader(code);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreatePixelShader(const DWORD *code, IDirect3DPixelShader9 **pp)
+{
+    if (!pp || !code)
+        return D3DERR_INVALIDCALL;
+    *pp = new PixelShader(code);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateQuery(D3DQUERYTYPE type, IDirect3DQuery9 **pp)
+{
+    if (type != D3DQUERYTYPE_EVENT && type != D3DQUERYTYPE_OCCLUSION)
+        return D3DERR_NOTAVAILABLE;
+    if (!pp) // a support check
+        return D3D_OK;
+    *pp = new Query(type);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::CreateStateBlock(D3DSTATEBLOCKTYPE, IDirect3DStateBlock9 **)
+{
+    return D3DERR_NOTAVAILABLE;
+}
+HRESULT STDMETHODCALLTYPE Device::BeginStateBlock()
+{
+    return D3DERR_NOTAVAILABLE;
+}
+HRESULT STDMETHODCALLTYPE Device::EndStateBlock(IDirect3DStateBlock9 **)
+{
+    return D3DERR_NOTAVAILABLE;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// state
+template <class T> static void Swap(T *&slot, T *v)
+{
+    if (slot == v)
+        return;
+    if (v)
+        v->AddRef();
+    if (slot)
+        slot->Release();
+    slot = v;
+}
+
+HRESULT STDMETHODCALLTYPE Device::SetRenderTarget(DWORD index, IDirect3DSurface9 *rt)
+{
+    if (index >= 4 || (index == 0 && !rt))
+        return D3DERR_INVALIDCALL;
+    SetRenderTargetInternal(index, static_cast<Surface *>(rt));
+    if (index == 0 && rt)
+    {
+        // Direct3D 9 resets the viewport and scissor to the new target
+        Surface *s = static_cast<Surface *>(rt);
+        m_vp = { 0, 0, s->m_w, s->m_h, m_vp.MinZ, m_vp.MaxZ };
+        m_scissor = { 0, 0, (LONG)s->m_w, (LONG)s->m_h };
+        m_dirtyDriver = true;
+    }
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetRenderTarget(DWORD index, IDirect3DSurface9 **pp)
+{
+    if (!pp || index >= 4)
+        return D3DERR_INVALIDCALL;
+    *pp = m_rt[index];
+    if (!*pp)
+        return D3DERR_NOTFOUND;
+    m_rt[index]->AddRef();
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetDepthStencilSurface(IDirect3DSurface9 *ds)
+{
+    if (m_depth != ds)
+        m_passDirty = true;
+    Swap(m_depth, static_cast<Surface *>(ds));
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetDepthStencilSurface(IDirect3DSurface9 **pp)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    *pp = m_depth;
+    if (!m_depth)
+        return D3DERR_NOTFOUND;
+    m_depth->AddRef();
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::BeginScene()
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::EndScene()
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetTransform(D3DTRANSFORMSTATETYPE, const D3DMATRIX *)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetTransform(D3DTRANSFORMSTATETYPE, D3DMATRIX *m)
+{
+    if (m)
+        memset(m, 0, sizeof(*m));
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::MultiplyTransform(D3DTRANSFORMSTATETYPE, const D3DMATRIX *)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetViewport(const D3DVIEWPORT9 *vp)
+{
+    if (!vp)
+        return D3DERR_INVALIDCALL;
+    m_vp = *vp;
+    m_dirtyDriver = true;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetViewport(D3DVIEWPORT9 *vp)
+{
+    if (!vp)
+        return D3DERR_INVALIDCALL;
+    *vp = m_vp;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetMaterial(const D3DMATERIAL9 *)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetMaterial(D3DMATERIAL9 *)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetLight(DWORD, const D3DLIGHT9 *)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetLight(DWORD, D3DLIGHT9 *)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::LightEnable(DWORD, BOOL)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetLightEnable(DWORD, BOOL *e)
+{
+    if (e)
+        *e = FALSE;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetClipPlane(DWORD, const float *)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetClipPlane(DWORD, float *p)
+{
+    if (p)
+        memset(p, 0, 16);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetRenderState(D3DRENDERSTATETYPE s, DWORD v)
+{
+    if ((UINT)s >= 256)
+        return D3D_OK;
+    if (m_rs[s] == v)
+        return D3D_OK;
+    m_rs[s] = v;
+    if (s == D3DRS_SRGBWRITEENABLE)
+        m_passDirty = true;
+    if (s == D3DRS_ALPHAREF || s == D3DRS_ALPHAFUNC || s == D3DRS_ALPHATESTENABLE)
+        m_dirtyDriver = true;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetRenderState(D3DRENDERSTATETYPE s, DWORD *v)
+{
+    if (!v || (UINT)s >= 256)
+        return D3DERR_INVALIDCALL;
+    *v = m_rs[s];
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetClipStatus(const D3DCLIPSTATUS9 *)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetClipStatus(D3DCLIPSTATUS9 *)
+{
+    return D3D_OK;
+}
+static int SamplerSlot(DWORD stage)
+{
+    if (stage < 16)
+        return (int)stage;
+    if (stage >= D3DVERTEXTEXTURESAMPLER0 && stage <= D3DVERTEXTEXTURESAMPLER3)
+        return 16 + (int)(stage - D3DVERTEXTEXTURESAMPLER0);
+    return -1;
+}
+HRESULT STDMETHODCALLTYPE Device::GetTexture(DWORD stage, IDirect3DBaseTexture9 **pp)
+{
+    const int s = SamplerSlot(stage);
+    if (!pp || s < 0)
+        return D3DERR_INVALIDCALL;
+    *pp = m_tex[s];
+    if (*pp)
+        (*pp)->AddRef();
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetTexture(DWORD stage, IDirect3DBaseTexture9 *t)
+{
+    const int s = SamplerSlot(stage);
+    if (s < 0)
+        return D3D_OK;
+    if (m_tex[s] != t)
+        m_dirtyTex |= 1u << s;
+    Swap(m_tex[s], t);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD *v)
+{
+    if (v)
+        *v = 0;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE t, DWORD *v)
+{
+    const int s = SamplerSlot(stage);
+    if (!v || s < 0 || (UINT)t >= 14)
+        return D3DERR_INVALIDCALL;
+    *v = m_ss[s][t];
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE t, DWORD v)
+{
+    const int s = SamplerSlot(stage);
+    if (s < 0 || (UINT)t >= 14)
+        return D3D_OK;
+    if (m_ss[s][t] != v)
+    {
+        m_ss[s][t] = v;
+        m_dirtyTex |= 1u << s;
+    }
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::ValidateDevice(DWORD *passes)
+{
+    if (passes)
+        *passes = 1;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetPaletteEntries(UINT, const PALETTEENTRY *)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetPaletteEntries(UINT, PALETTEENTRY *)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetCurrentTexturePalette(UINT)
+{
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetCurrentTexturePalette(UINT *p)
+{
+    if (p)
+        *p = 0;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetScissorRect(const RECT *r)
+{
+    if (!r)
+        return D3DERR_INVALIDCALL;
+    m_scissor = *r;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetScissorRect(RECT *r)
+{
+    if (!r)
+        return D3DERR_INVALIDCALL;
+    *r = m_scissor;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetSoftwareVertexProcessing(BOOL)
+{
+    return D3D_OK;
+}
+BOOL STDMETHODCALLTYPE Device::GetSoftwareVertexProcessing()
+{
+    return FALSE;
+}
+HRESULT STDMETHODCALLTYPE Device::SetNPatchMode(float)
+{
+    return D3D_OK;
+}
+float STDMETHODCALLTYPE Device::GetNPatchMode()
+{
+    return 0.0f;
+}
+HRESULT STDMETHODCALLTYPE Device::ProcessVertices(UINT, UINT, UINT, IDirect3DVertexBuffer9 *, IDirect3DVertexDeclaration9 *, DWORD)
+{
+    return D3DERR_INVALIDCALL;
+}
+HRESULT STDMETHODCALLTYPE Device::SetVertexDeclaration(IDirect3DVertexDeclaration9 *d)
+{
+    Swap(m_decl, d);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetVertexDeclaration(IDirect3DVertexDeclaration9 **pp)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    *pp = m_decl;
+    if (m_decl)
+        m_decl->AddRef();
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetFVF(DWORD fvf)
+{
+    m_fvf = fvf;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetFVF(DWORD *fvf)
+{
+    if (fvf)
+        *fvf = m_fvf;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetVertexShader(IDirect3DVertexShader9 *s)
+{
+    Swap(m_vs, s);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetVertexShader(IDirect3DVertexShader9 **pp)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    *pp = m_vs;
+    if (m_vs)
+        m_vs->AddRef();
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetPixelShader(IDirect3DPixelShader9 *s)
+{
+    Swap(m_ps, s);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetPixelShader(IDirect3DPixelShader9 **pp)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    *pp = m_ps;
+    if (m_ps)
+        m_ps->AddRef();
+    return D3D_OK;
+}
+#define CONST_SETGET(Name, arr, n, T, dirty)                                                                          \
+    HRESULT STDMETHODCALLTYPE Device::Set##Name(UINT reg, const T *data, UINT count)                                  \
+    {                                                                                                                 \
+        if (!data || reg >= n)                                                                                        \
+            return D3DERR_INVALIDCALL;                                                                                \
+        count = std::min<UINT>(count, n - reg);                                                                       \
+        memcpy(&arr[reg], data, count * sizeof(arr[0]));                                                              \
+        dirty = true;                                                                                                 \
+        return D3D_OK;                                                                                                \
+    }                                                                                                                 \
+    HRESULT STDMETHODCALLTYPE Device::Get##Name(UINT reg, T *data, UINT count)                                        \
+    {                                                                                                                 \
+        if (!data || reg >= n)                                                                                        \
+            return D3DERR_INVALIDCALL;                                                                                \
+        count = std::min<UINT>(count, n - reg);                                                                       \
+        memcpy(data, &arr[reg], count * sizeof(arr[0]));                                                              \
+        return D3D_OK;                                                                                                \
+    }
+CONST_SETGET(VertexShaderConstantF, m_vsF, 256, float, m_dirtyVsF)
+CONST_SETGET(PixelShaderConstantF, m_psF, 224, float, m_dirtyPsF)
+CONST_SETGET(VertexShaderConstantI, m_vsI, 16, int, m_dirtyVsIB)
+CONST_SETGET(PixelShaderConstantI, m_psI, 16, int, m_dirtyPsIB)
+CONST_SETGET(VertexShaderConstantB, m_vsB, 16, BOOL, m_dirtyVsIB)
+CONST_SETGET(PixelShaderConstantB, m_psB, 16, BOOL, m_dirtyPsIB)
+#undef CONST_SETGET
+HRESULT STDMETHODCALLTYPE Device::SetStreamSource(UINT n, IDirect3DVertexBuffer9 *vb, UINT offset, UINT stride)
+{
+    if (n >= 16)
+        return D3DERR_INVALIDCALL;
+    Swap(m_streams[n].vb, vb);
+    m_streams[n].offset = offset;
+    m_streams[n].stride = stride;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetStreamSource(UINT n, IDirect3DVertexBuffer9 **pp, UINT *offset, UINT *stride)
+{
+    if (n >= 16 || !pp)
+        return D3DERR_INVALIDCALL;
+    *pp = m_streams[n].vb;
+    if (*pp)
+        (*pp)->AddRef();
+    if (offset)
+        *offset = m_streams[n].offset;
+    if (stride)
+        *stride = m_streams[n].stride;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetStreamSourceFreq(UINT n, UINT div)
+{
+    if (n < 16)
+        m_streams[n].freq = div;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetStreamSourceFreq(UINT n, UINT *div)
+{
+    if (n < 16 && div)
+        *div = m_streams[n].freq;
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::SetIndices(IDirect3DIndexBuffer9 *ib)
+{
+    Swap(m_ib, ib);
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::GetIndices(IDirect3DIndexBuffer9 **pp)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    *pp = m_ib;
+    if (m_ib)
+        m_ib->AddRef();
+    return D3D_OK;
+}
+HRESULT STDMETHODCALLTYPE Device::DrawRectPatch(UINT, const float *, const D3DRECTPATCH_INFO *)
+{
+    return D3DERR_INVALIDCALL;
+}
+HRESULT STDMETHODCALLTYPE Device::DrawTriPatch(UINT, const float *, const D3DTRIPATCH_INFO *)
+{
+    return D3DERR_INVALIDCALL;
+}
+HRESULT STDMETHODCALLTYPE Device::DeletePatch(UINT)
+{
+    return D3D_OK;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// recording: a submission is an upload command buffer (layouts, texture uploads) and a main one (everything else)
+void Device::EnsureRecording()
+{
+    if (m_cur)
+        return;
+    const uint64_t done = PollCompleted();
+    for (auto &b : m_batches)
+        if (b.value <= done)
+        {
+            m_cur = &b;
+            break;
+        }
+    if (!m_cur)
+    {
+        Batch b;
+        VkCommandPoolCreateInfo pi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+        pi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+        pi.queueFamilyIndex = g_vk.queueFamily;
+        vkCreateCommandPool(g_vk.dev, &pi, nullptr, &b.pool);
+        VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+        ai.commandPool = b.pool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 2;
+        VkCommandBuffer cbs[2];
+        vkAllocateCommandBuffers(g_vk.dev, &ai, cbs);
+        b.up = cbs[0];
+        b.main = cbs[1];
+        // batches are found again by pointer: keep the vector from moving them (it only grows up to a few)
+        m_batches.reserve(64);
+        m_batches.push_back(b);
+        m_cur = &m_batches.back();
+    }
+    vkResetCommandPool(g_vk.dev, m_cur->pool, 0);
+    VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(m_cur->up, &bi);
+    vkBeginCommandBuffer(m_cur->main, &bi);
+    m_cur->upUsed = false;
+    m_cur->value = UINT64_MAX; // in use
+    // a new command buffer has no state
+    m_boundPipe = VK_NULL_HANDLE;
+    m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
+    m_dirtyTex = 0xFFFFFu;
+}
+
+VkCommandBuffer Device::UploadCmd()
+{
+    EnsureRecording();
+    m_cur->upUsed = true;
+    return m_cur->up;
+}
+
+VkCommandBuffer Device::MainCmd()
+{
+    EnsureRecording();
+    return m_cur->main;
+}
+
+void Device::Barrier()
+{
+    VkMemoryBarrier2 mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(MainCmd(), &di);
+}
+
+void Device::Submit(VkSemaphore wait, VkSemaphore signal)
+{
+    if (!m_cur)
+        return;
+    EndPass();
+    const uint64_t value = g_recording.load();
+    if (m_cur->upUsed)
+    {
+        // uploads are visible to everything in the main command buffer
+        VkMemoryBarrier2 mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        di.memoryBarrierCount = 1;
+        di.pMemoryBarriers = &mb;
+        vkCmdPipelineBarrier2(m_cur->up, &di);
+    }
+    vkEndCommandBuffer(m_cur->up);
+    vkEndCommandBuffer(m_cur->main);
+    VkCommandBufferSubmitInfo cbs[2] = { { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO }, { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO } };
+    uint32_t ncb = 0;
+    if (m_cur->upUsed)
+        cbs[ncb++].commandBuffer = m_cur->up;
+    cbs[ncb++].commandBuffer = m_cur->main;
+    VkSemaphoreSubmitInfo waitInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+    waitInfo.semaphore = wait;
+    waitInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    VkSemaphoreSubmitInfo sig[2] = { { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO }, { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO } };
+    sig[0].semaphore = g_vk.timeline;
+    sig[0].value = value;
+    sig[0].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    sig[1].semaphore = signal;
+    sig[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    VkSubmitInfo2 si = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+    si.waitSemaphoreInfoCount = wait ? 1 : 0;
+    si.pWaitSemaphoreInfos = &waitInfo;
+    si.commandBufferInfoCount = ncb;
+    si.pCommandBufferInfos = cbs;
+    si.signalSemaphoreInfoCount = signal ? 2 : 1;
+    si.pSignalSemaphoreInfos = sig;
+    const VkResult r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+    if (r != VK_SUCCESS)
+        Log("submit failed (%d)%s", (int)r, r == VK_ERROR_DEVICE_LOST ? ": device lost" : "");
+    m_cur->value = value;
+    m_cur = nullptr;
+    LinearRetire(value);
+    g_recording.store(value + 1);
+    RunDeferred(false);
+}
+
+void Device::Flush(bool wait)
+{
+    const uint64_t value = g_recording.load();
+    if (m_cur)
+        Submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
+    if (wait)
+        WaitCompleted(m_cur ? value : value);
+}
+
+void Device::InitImageLayout(VkImage img, VkImageAspectFlags aspect, uint32_t levels, uint32_t layers)
+{
+    VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+    b.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = img;
+    b.subresourceRange = { aspect, 0, levels, 0, layers };
+    VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    di.imageMemoryBarrierCount = 1;
+    di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(UploadCmd(), &di);
+}
+
+void Device::UploadImage(Image &img, uint32_t level, uint32_t layer, const RECT &r, uint32_t z0, uint32_t depth,
+                         const void *data, uint32_t rowPitch, uint32_t slicePitch)
+{
+    if (!img.image || !data || img.depth)
+        return;
+    const FormatInfo &fi = GetFormat(img.d3dFormat);
+    const uint32_t lw = std::max(1u, img.w >> level), lh = std::max(1u, img.h >> level);
+    uint32_t x0 = (uint32_t)std::max<LONG>(0, r.left) / fi.blockDim * fi.blockDim;
+    uint32_t y0 = (uint32_t)std::max<LONG>(0, r.top) / fi.blockDim * fi.blockDim;
+    uint32_t x1 = std::min<uint32_t>(lw, (uint32_t)r.right), y1 = std::min<uint32_t>(lh, (uint32_t)r.bottom);
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    const uint32_t rows = RowCount(img.d3dFormat, y1 - y0);
+    const uint32_t copyPitch = RowPitch(img.d3dFormat, x1 - x0);
+    const uint32_t slices = std::max(1u, depth);
+    LinearSlice st;
+    if (!LinearAlloc((VkDeviceSize)copyPitch * rows * slices, 16, st))
+        return;
+    for (uint32_t z = 0; z < slices; ++z)
+        for (uint32_t row = 0; row < rows; ++row)
+            memcpy(st.ptr + ((size_t)z * rows + row) * copyPitch,
+                   (const uint8_t *)data + (size_t)z * slicePitch + (size_t)row * rowPitch, copyPitch);
+    VkBufferImageCopy c = {};
+    c.bufferOffset = st.offset;
+    c.bufferRowLength = (copyPitch / fi.bytesPerBlock) * fi.blockDim;
+    c.bufferImageHeight = rows * fi.blockDim;
+    c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1 };
+    c.imageOffset = { (int32_t)x0, (int32_t)y0, (int32_t)z0 };
+    // block-compressed: whole blocks, except at the level's right / bottom edge
+    uint32_t cw = x1 - x0, ch = y1 - y0;
+    if (fi.blockDim > 1)
+    {
+        cw = std::min((cw + 3) & ~3u, lw - x0);
+        ch = std::min((ch + 3) & ~3u, lh - y0);
+    }
+    c.imageExtent = { cw, ch, slices };
+    vkCmdCopyBufferToImage(UploadCmd(), st.buf, img.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+}
+
+bool Device::ReadbackImage(Image &img, uint32_t level, uint32_t layer, const RECT &r, void *dst, uint32_t dstPitch)
+{
+    if (!img.image)
+        return false;
+    // a multisampled image is resolved into a temporary one first
+    std::shared_ptr<Image> resolved;
+    Image *src = &img;
+    if (img.samples > 1 && !img.depth)
+    {
+        resolved = CreateImage(img.d3dFormat, VK_IMAGE_VIEW_TYPE_2D, img.w, img.h, 1, 1, 1, true, false);
+        if (!resolved)
+            return false;
+        EndPass();
+        VkImageResolve rv = {};
+        rv.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        rv.dstSubresource = rv.srcSubresource;
+        rv.extent = { img.w, img.h, 1 };
+        Barrier();
+        vkCmdResolveImage(MainCmd(), img.image, VK_IMAGE_LAYOUT_GENERAL, resolved->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rv);
+        Barrier();
+        src = resolved.get();
+        level = layer = 0;
+    }
+    const FormatInfo &fi = GetFormat(img.d3dFormat);
+    const uint32_t w = (uint32_t)(r.right - r.left), h = (uint32_t)(r.bottom - r.top);
+    const uint32_t pitch = RowPitch(img.d3dFormat, w), rows = RowCount(img.d3dFormat, h);
+    BufferAlloc rb;
+    if (!CreateBuffer((VkDeviceSize)pitch * rows, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, rb))
+        return false;
+    EndPass();
+    Barrier();
+    VkBufferImageCopy c = {};
+    c.bufferRowLength = (pitch / std::max(1u, fi.bytesPerBlock)) * fi.blockDim;
+    c.imageSubresource = { img.depth ? (VkImageAspectFlags)VK_IMAGE_ASPECT_DEPTH_BIT : (VkImageAspectFlags)VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1 };
+    c.imageOffset = { (int32_t)r.left, (int32_t)r.top, 0 };
+    c.imageExtent = { w, h, 1 };
+    vkCmdCopyImageToBuffer(MainCmd(), src->image, VK_IMAGE_LAYOUT_GENERAL, rb.buf, 1, &c);
+    MarkUsed(src);
+    Flush(true);
+    for (uint32_t y = 0; y < rows; ++y)
+        memcpy((uint8_t *)dst + (size_t)y * dstPitch, rb.ptr + (size_t)y * pitch, std::min(pitch, dstPitch));
+    DestroyBuffer(rb);
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// rendering scopes
+bool Device::BeginPass()
+{
+    const bool srgb = m_rs[D3DRS_SRGBWRITEENABLE] != 0;
+    if (m_inPass && !m_passDirty && srgb == m_passSrgb)
+        return true;
+    EndPass();
+    VkRenderingAttachmentInfo color[4] = {};
+    uint32_t ncolor = 0;
+    uint32_t w = UINT32_MAX, h = UINT32_MAX, samples = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+        m_passColor[i] = VK_FORMAT_UNDEFINED;
+        Surface *s = m_rt[i];
+        color[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        if (!s || !s->m_img)
+            continue;
+        Image &img = *s->m_img;
+        color[i].imageView = img.AttachView(s->m_level, s->m_layer, srgb);
+        color[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        color[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        color[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        m_passColor[i] = img.AttachFormat(srgb);
+        ncolor = (uint32_t)i + 1;
+        w = std::min(w, s->m_w);
+        h = std::min(h, s->m_h);
+        samples = img.samples;
+        MarkUsed(&img);
+    }
+    VkRenderingAttachmentInfo depth = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    VkRenderingAttachmentInfo stencil = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    m_passDepth = VK_FORMAT_UNDEFINED;
+    bool hasStencil = false;
+    if (m_depth && m_depth->m_img && (!samples || m_depth->m_img->samples == samples))
+    {
+        Image &img = *m_depth->m_img;
+        depth.imageView = img.AttachView(m_depth->m_level, m_depth->m_layer, false);
+        depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        stencil = depth;
+        hasStencil = img.stencil;
+        m_passDepth = img.format;
+        w = std::min(w, m_depth->m_w);
+        h = std::min(h, m_depth->m_h);
+        if (!samples)
+            samples = img.samples;
+        MarkUsed(&img);
+    }
+    if (w == UINT32_MAX || (!ncolor && m_passDepth == VK_FORMAT_UNDEFINED))
+        return false;
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+    ri.renderArea = { { 0, 0 }, { w, h } };
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = ncolor;
+    ri.pColorAttachments = color;
+    ri.pDepthAttachment = m_passDepth ? &depth : nullptr;
+    ri.pStencilAttachment = hasStencil ? &stencil : nullptr;
+    vkCmdBeginRendering(MainCmd(), &ri);
+    m_inPass = true;
+    m_passDirty = false;
+    m_passSrgb = srgb;
+    m_passExtent = { w, h };
+    m_passSamples = std::max(1u, samples);
+    return true;
+}
+
+void Device::EndPass()
+{
+    if (!m_inPass)
+        return;
+    vkCmdEndRendering(m_cur->main);
+    m_inPass = false;
+    // whatever was drawn is visible to what follows (sampling, copies, the next pass)
+    Barrier();
+}
+
+static void ColorFromD3D(D3DCOLOR c, float rgba[4])
+{
+    rgba[0] = ((c >> 16) & 0xFF) / 255.0f;
+    rgba[1] = ((c >> 8) & 0xFF) / 255.0f;
+    rgba[2] = (c & 0xFF) / 255.0f;
+    rgba[3] = ((c >> 24) & 0xFF) / 255.0f;
+}
+
+HRESULT STDMETHODCALLTYPE Device::Clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
+{
+    if (!BeginPass())
+        return D3D_OK;
+    std::vector<VkClearAttachment> atts;
+    if (flags & D3DCLEAR_TARGET)
+    {
+        float rgba[4];
+        ColorFromD3D(color, rgba);
+        for (uint32_t i = 0; i < 4; ++i)
+            if (m_passColor[i])
+            {
+                VkClearAttachment a = {};
+                a.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                a.colorAttachment = i;
+                memcpy(a.clearValue.color.float32, rgba, 16);
+                atts.push_back(a);
+            }
+    }
+    if (m_passDepth && (flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL)))
+    {
+        VkClearAttachment a = {};
+        if (flags & D3DCLEAR_ZBUFFER)
+            a.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
+        if ((flags & D3DCLEAR_STENCIL) && m_depth->m_img->stencil)
+            a.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        a.clearValue.depthStencil = { std::clamp(z, 0.0f, 1.0f), stencil };
+        if (a.aspectMask)
+            atts.push_back(a);
+    }
+    if (atts.empty())
+        return D3D_OK;
+    // the viewport (and scissor, when on), or the rects inside it
+    LONG vx0 = (LONG)m_vp.X, vy0 = (LONG)m_vp.Y, vx1 = (LONG)(m_vp.X + m_vp.Width), vy1 = (LONG)(m_vp.Y + m_vp.Height);
+    if (m_rs[D3DRS_SCISSORTESTENABLE])
+    {
+        vx0 = std::max(vx0, m_scissor.left);
+        vy0 = std::max(vy0, m_scissor.top);
+        vx1 = std::min(vx1, m_scissor.right);
+        vy1 = std::min(vy1, m_scissor.bottom);
+    }
+    vx1 = std::min<LONG>(vx1, (LONG)m_passExtent.width);
+    vy1 = std::min<LONG>(vy1, (LONG)m_passExtent.height);
+    std::vector<VkClearRect> cr;
+    auto add = [&](LONG x0, LONG y0, LONG x1, LONG y1) {
+        x0 = std::max(x0, vx0);
+        y0 = std::max(y0, vy0);
+        x1 = std::min(x1, vx1);
+        y1 = std::min(y1, vy1);
+        if (x1 > x0 && y1 > y0)
+            cr.push_back({ { { x0, y0 }, { (uint32_t)(x1 - x0), (uint32_t)(y1 - y0) } }, 0, 1 });
+    };
+    if (count && rects)
+        for (DWORD i = 0; i < count; ++i)
+            add(rects[i].x1, rects[i].y1, rects[i].x2, rects[i].y2);
+    else
+        add(vx0, vy0, vx1, vy1);
+    if (!cr.empty())
+        vkCmdClearAttachments(MainCmd(), (uint32_t)atts.size(), atts.data(), (uint32_t)cr.size(), cr.data());
+    return D3D_OK;
+}
+
+// clears a rect of a surface outside the current pass (ColorFill)
+void Device::ClearRect(Surface *s, const RECT *r, const float rgba[4])
+{
+    if (!s || !s->m_img)
+        return;
+    EndPass();
+    Image &img = *s->m_img;
+    if (!r || (r->left <= 0 && r->top <= 0 && (UINT)r->right >= s->m_w && (UINT)r->bottom >= s->m_h))
+    {
+        VkClearColorValue cv;
+        memcpy(cv.float32, rgba, 16);
+        VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, s->m_level, 1, s->m_layer, 1 };
+        vkCmdClearColorImage(MainCmd(), img.image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &range);
+    }
+    else
+    {
+        VkRenderingAttachmentInfo a = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        a.imageView = img.AttachView(s->m_level, s->m_layer, false);
+        a.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+        ri.renderArea = { { 0, 0 }, { s->m_w, s->m_h } };
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments = &a;
+        vkCmdBeginRendering(MainCmd(), &ri);
+        VkClearAttachment ca = {};
+        ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        memcpy(ca.clearValue.color.float32, rgba, 16);
+        const LONG x0 = std::max<LONG>(0, r->left), y0 = std::max<LONG>(0, r->top);
+        const LONG x1 = std::min<LONG>((LONG)s->m_w, r->right), y1 = std::min<LONG>((LONG)s->m_h, r->bottom);
+        if (x1 > x0 && y1 > y0)
+        {
+            VkClearRect cr = { { { x0, y0 }, { (uint32_t)(x1 - x0), (uint32_t)(y1 - y0) } }, 0, 1 };
+            vkCmdClearAttachments(MainCmd(), 1, &ca, 1, &cr);
+        }
+        vkCmdEndRendering(MainCmd());
+    }
+    MarkUsed(&img);
+    Barrier();
+}
+
+HRESULT STDMETHODCALLTYPE Device::ColorFill(IDirect3DSurface9 *surface, const RECT *rect, D3DCOLOR color)
+{
+    float rgba[4];
+    ColorFromD3D(color, rgba);
+    ClearRect(static_cast<Surface *>(surface), rect, rgba);
+    return D3D_OK;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// copies
+HRESULT STDMETHODCALLTYPE Device::StretchRect(IDirect3DSurface9 *srcS, const RECT *sr, IDirect3DSurface9 *dstS, const RECT *dr,
+                                              D3DTEXTUREFILTERTYPE filter)
+{
+    Surface *src = static_cast<Surface *>(srcS), *dst = static_cast<Surface *>(dstS);
+    if (!src || !dst || !src->m_img || !dst->m_img)
+        return D3D_OK;
+    RECT s = sr ? *sr : RECT{ 0, 0, (LONG)src->m_w, (LONG)src->m_h };
+    RECT d = dr ? *dr : RECT{ 0, 0, (LONG)dst->m_w, (LONG)dst->m_h };
+    Image &si = *src->m_img, &di = *dst->m_img;
+    EndPass();
+    VkCommandBuffer cb = MainCmd();
+    const bool sameSize = s.right - s.left == d.right - d.left && s.bottom - s.top == d.bottom - d.top;
+    if (si.samples > 1 && di.samples == 1 && !si.depth)
+    {
+        if (sameSize && si.format == di.format)
+        {
+            VkImageResolve rv = {};
+            rv.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, src->m_level, src->m_layer, 1 };
+            rv.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, dst->m_level, dst->m_layer, 1 };
+            rv.srcOffset = { s.left, s.top, 0 };
+            rv.dstOffset = { d.left, d.top, 0 };
+            rv.extent = { (uint32_t)(s.right - s.left), (uint32_t)(s.bottom - s.top), 1 };
+            vkCmdResolveImage(cb, si.image, VK_IMAGE_LAYOUT_GENERAL, di.image, VK_IMAGE_LAYOUT_GENERAL, 1, &rv);
+        }
+        else
+        {
+            // resolve, then scale / convert
+            auto tmp = CreateImage(src->m_format, VK_IMAGE_VIEW_TYPE_2D, si.w, si.h, 1, 1, 1, true, false);
+            if (tmp)
+            {
+                VkImageResolve rv = {};
+                rv.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+                rv.dstSubresource = rv.srcSubresource;
+                rv.extent = { si.w, si.h, 1 };
+                vkCmdResolveImage(cb, si.image, VK_IMAGE_LAYOUT_GENERAL, tmp->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rv);
+                Barrier();
+                VkImageBlit b = {};
+                b.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+                b.srcOffsets[0] = { s.left, s.top, 0 };
+                b.srcOffsets[1] = { s.right, s.bottom, 1 };
+                b.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, dst->m_level, dst->m_layer, 1 };
+                b.dstOffsets[0] = { d.left, d.top, 0 };
+                b.dstOffsets[1] = { d.right, d.bottom, 1 };
+                vkCmdBlitImage(cb, tmp->image, VK_IMAGE_LAYOUT_GENERAL, di.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b,
+                               filter == D3DTEXF_POINT ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+                MarkUsed(tmp.get());
+            }
+        }
+    }
+    else if (si.depth || di.depth)
+    {
+        // depth: same size copies only (Direct3D 9's rule too)
+        if (si.depth && di.depth && sameSize && si.format == di.format && si.samples == di.samples)
+        {
+            VkImageCopy c = {};
+            c.srcSubresource = { si.aspect, src->m_level, src->m_layer, 1 };
+            c.dstSubresource = { di.aspect, dst->m_level, dst->m_layer, 1 };
+            c.srcOffset = { s.left, s.top, 0 };
+            c.dstOffset = { d.left, d.top, 0 };
+            c.extent = { (uint32_t)(s.right - s.left), (uint32_t)(s.bottom - s.top), 1 };
+            vkCmdCopyImage(cb, si.image, VK_IMAGE_LAYOUT_GENERAL, di.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        }
+    }
+    else if (si.samples == di.samples)
+    {
+        VkImageBlit b = {};
+        b.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, src->m_level, src->m_layer, 1 };
+        b.srcOffsets[0] = { s.left, s.top, 0 };
+        b.srcOffsets[1] = { s.right, s.bottom, 1 };
+        b.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, dst->m_level, dst->m_layer, 1 };
+        b.dstOffsets[0] = { d.left, d.top, 0 };
+        b.dstOffsets[1] = { d.right, d.bottom, 1 };
+        vkCmdBlitImage(cb, si.image, VK_IMAGE_LAYOUT_GENERAL, di.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b,
+                       filter == D3DTEXF_POINT || sameSize ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    }
+    MarkUsed(&si);
+    MarkUsed(&di);
+    Barrier();
+    return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE Device::UpdateSurface(IDirect3DSurface9 *srcS, const RECT *sr, IDirect3DSurface9 *dstS, const POINT *dp)
+{
+    Surface *src = static_cast<Surface *>(srcS), *dst = static_cast<Surface *>(dstS);
+    if (!src || !dst || src->m_img || !dst->m_img)
+        return D3DERR_INVALIDCALL;
+    const FormatInfo &fi = GetFormat(src->m_format);
+    RECT s = sr ? *sr : RECT{ 0, 0, (LONG)src->m_w, (LONG)src->m_h };
+    const LONG dx = dp ? dp->x : s.left, dy = dp ? dp->y : s.top;
+    RECT d = { dx, dy, dx + (s.right - s.left), dy + (s.bottom - s.top) };
+    const uint8_t *base = src->Cpu() + (size_t)(s.top / fi.blockDim) * src->Pitch() + (size_t)(s.left / fi.blockDim) * fi.bytesPerBlock;
+    UploadImage(*dst->m_img, dst->m_level, dst->m_layer, d, 0, 1, base, src->Pitch(), 0);
+    return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE Device::UpdateTexture(IDirect3DBaseTexture9 *, IDirect3DBaseTexture9 *)
+{
+    return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE Device::GetRenderTargetData(IDirect3DSurface9 *rtS, IDirect3DSurface9 *dstS)
+{
+    Surface *rt = static_cast<Surface *>(rtS), *dst = static_cast<Surface *>(dstS);
+    if (!rt || !dst || !rt->m_img || dst->m_img)
+        return D3DERR_INVALIDCALL;
+    RECT r = { 0, 0, (LONG)std::min(rt->m_w, dst->m_w), (LONG)std::min(rt->m_h, dst->m_h) };
+    ReadbackImage(*rt->m_img, rt->m_level, rt->m_layer, r, dst->Cpu(), dst->Pitch());
+    return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE Device::GetFrontBufferData(UINT, IDirect3DSurface9 *dst)
+{
+    return GetRenderTargetData(m_backBuffer, dst);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// swap chain and present
+bool Device::CreateSwapchain()
+{
+    if (!m_surface)
+    {
+        VkWin32SurfaceCreateInfoKHR si = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
+        si.hinstance = GetModuleHandleA(nullptr);
+        si.hwnd = m_window;
+        if (vkCreateWin32SurfaceKHR(g_vk.instance, &si, nullptr, &m_surface) != VK_SUCCESS)
+        {
+            Log("no Vulkan surface on the game window");
+            return false;
+        }
+        VkBool32 ok = VK_FALSE;
+        vkGetPhysicalDeviceSurfaceSupportKHR(g_vk.phys, g_vk.queueFamily, m_surface, &ok);
+        if (!ok)
+            Log("the graphics queue cannot present to the game window");
+    }
+    vkQueueWaitIdle(g_vk.queue);
+    VkSurfaceCapabilitiesKHR caps;
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, m_surface, &caps);
+    VkExtent2D ext = caps.currentExtent;
+    if (ext.width == UINT32_MAX)
+        ext = { m_pp.BackBufferWidth, m_pp.BackBufferHeight };
+    if (!ext.width || !ext.height)
+        return false; // minimised
+    uint32_t nf = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, m_surface, &nf, nullptr);
+    std::vector<VkSurfaceFormatKHR> fmts(nf);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(g_vk.phys, m_surface, &nf, fmts.data());
+    VkSurfaceFormatKHR fmt = fmts.empty() ? VkSurfaceFormatKHR{ VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR } : fmts[0];
+    for (auto &f : fmts)
+        if (f.format == VK_FORMAT_B8G8R8A8_UNORM && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+            fmt = f;
+    // vsync (D3DPRESENT_INTERVAL_ONE..): FIFO; off: mailbox (no tearing, lowest latency), else immediate
+    uint32_t nm = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, m_surface, &nm, nullptr);
+    std::vector<VkPresentModeKHR> modes(nm);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, m_surface, &nm, modes.data());
+    VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
+    if (m_pp.PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE)
+    {
+        for (auto m : modes)
+            if (m == VK_PRESENT_MODE_IMMEDIATE_KHR)
+                mode = m;
+        for (auto m : modes)
+            if (m == VK_PRESENT_MODE_MAILBOX_KHR)
+                mode = m;
+    }
+    VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
+    ci.surface = m_surface;
+    ci.minImageCount = std::max(caps.minImageCount, 3u);
+    if (caps.maxImageCount)
+        ci.minImageCount = std::min(ci.minImageCount, caps.maxImageCount);
+    ci.imageFormat = fmt.format;
+    ci.imageColorSpace = fmt.colorSpace;
+    ci.imageExtent = ext;
+    ci.imageArrayLayers = 1;
+    ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.preTransform = caps.currentTransform;
+    ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    ci.presentMode = mode;
+    ci.clipped = VK_TRUE;
+    ci.oldSwapchain = m_swapchain;
+    VkSwapchainKHR sc = VK_NULL_HANDLE;
+    if (vkCreateSwapchainKHR(g_vk.dev, &ci, nullptr, &sc) != VK_SUCCESS)
+    {
+        Log("could not create the swap chain (%ux%u)", ext.width, ext.height);
+        return false;
+    }
+    DestroySwapchain();
+    m_swapchain = sc;
+    uint32_t ni = 0;
+    vkGetSwapchainImagesKHR(g_vk.dev, sc, &ni, nullptr);
+    m_scImages.resize(ni);
+    vkGetSwapchainImagesKHR(g_vk.dev, sc, &ni, m_scImages.data());
+    VkSemaphoreCreateInfo sci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    m_scDone.resize(ni);
+    for (auto &s : m_scDone)
+        vkCreateSemaphore(g_vk.dev, &sci, nullptr, &s);
+    for (auto &s : m_acquire)
+        vkCreateSemaphore(g_vk.dev, &sci, nullptr, &s);
+    m_scExtent = ext;
+    m_scFormat = fmt.format;
+    m_scMode = mode;
+    m_scDirty = false;
+    Log("swap chain: %ux%u, %u images, %s", ext.width, ext.height, ni,
+        mode == VK_PRESENT_MODE_FIFO_KHR ? "vsync" : mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "immediate");
+    return true;
+}
+
+void Device::DestroySwapchain()
+{
+    if (!m_swapchain)
+        return;
+    vkQueueWaitIdle(g_vk.queue);
+    for (auto s : m_scDone)
+        vkDestroySemaphore(g_vk.dev, s, nullptr);
+    for (auto &s : m_acquire)
+    {
+        if (s)
+            vkDestroySemaphore(g_vk.dev, s, nullptr);
+        s = VK_NULL_HANDLE;
+    }
+    m_scDone.clear();
+    m_scImages.clear();
+    vkDestroySwapchainKHR(g_vk.dev, m_swapchain, nullptr);
+    m_swapchain = VK_NULL_HANDLE;
+}
+
+HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
+{
+    ++m_frame;
+    if (m_scDirty || !m_swapchain)
+        CreateSwapchain();
+    EndPass();
+    if (!m_swapchain || !m_backBuffer || !m_backBuffer->m_img)
+    {
+        Flush(false);
+        return D3D_OK;
+    }
+    VkSemaphore acquire = m_acquire[m_acquireIdx];
+    m_acquireIdx = (m_acquireIdx + 1) % 4;
+    uint32_t idx = 0;
+    VkResult r = vkAcquireNextImageKHR(g_vk.dev, m_swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR)
+    {
+        m_scDirty = true;
+        Flush(false);
+        return D3D_OK;
+    }
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
+    {
+        Flush(false);
+        return D3D_OK;
+    }
+    Image &bb = *m_backBuffer->m_img;
+    VkCommandBuffer cb = MainCmd();
+    std::shared_ptr<Image> resolved;
+    VkImage srcImage = bb.image;
+    if (bb.samples > 1)
+    {
+        resolved = CreateImage(m_backBuffer->m_format, VK_IMAGE_VIEW_TYPE_2D, bb.w, bb.h, 1, 1, 1, true, false);
+        if (resolved)
+        {
+            VkImageResolve rv = {};
+            rv.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            rv.dstSubresource = rv.srcSubresource;
+            rv.extent = { bb.w, bb.h, 1 };
+            vkCmdResolveImage(cb, bb.image, VK_IMAGE_LAYOUT_GENERAL, resolved->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rv);
+            Barrier();
+            srcImage = resolved->image;
+            MarkUsed(resolved.get());
+        }
+    }
+    VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = m_scImages[idx];
+    b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    di.imageMemoryBarrierCount = 1;
+    di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cb, &di);
+    VkImageBlit blit = {};
+    blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    blit.srcOffsets[1] = { (int32_t)bb.w, (int32_t)bb.h, 1 };
+    blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    blit.dstOffsets[1] = { (int32_t)m_scExtent.width, (int32_t)m_scExtent.height, 1 };
+    const bool same = bb.w == m_scExtent.width && bb.h == m_scExtent.height;
+    vkCmdBlitImage(cb, srcImage, VK_IMAGE_LAYOUT_GENERAL, m_scImages[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                   same ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
+    b.dstAccessMask = 0;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier2(cb, &di);
+    MarkUsed(&bb);
+    const uint64_t frameValue = g_recording.load();
+    Submit(acquire, m_scDone[idx]);
+    VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores = &m_scDone[idx];
+    pi.swapchainCount = 1;
+    pi.pSwapchains = &m_swapchain;
+    pi.pImageIndices = &idx;
+    r = vkQueuePresentKHR(g_vk.queue, &pi);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
+        m_scDirty = true;
+    // at most two frames queued on the GPU (input latency, and the CPU can't run away)
+    static uint64_t s_frames[3];
+    static int s_fi;
+    s_frames[s_fi] = frameValue;
+    s_fi = (s_fi + 1) % 3;
+    WaitCompleted(s_frames[s_fi]);
+    if (m_frame % 600 == 0)
+        SavePipelineCache();
+    return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE Device::Reset(D3DPRESENT_PARAMETERS *pp)
+{
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    Flush(true);
+    m_pp = *pp;
+    m_pp.BackBufferWidth = pp->BackBufferWidth;
+    m_pp.BackBufferHeight = pp->BackBufferHeight;
+    CreateBackBuffer();
+    pp->BackBufferWidth = m_pp.BackBufferWidth;
+    pp->BackBufferHeight = m_pp.BackBufferHeight;
+    m_scDirty = true;
+    return D3D_OK;
+}
+
+void Device::CompileStatus(unsigned int *done, unsigned int *total)
+{
+    if (done)
+        *done = m_jobsDone.load();
+    if (total)
+        *total = m_jobsTotal.load();
+}
+} // namespace bo1vk

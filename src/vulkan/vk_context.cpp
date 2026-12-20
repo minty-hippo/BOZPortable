@@ -1,0 +1,700 @@
+// BOZportable native Vulkan renderer: the Vulkan instance and device, formats, memory, submission tracking.
+#include "vk_internal.h"
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <filesystem>
+
+void Com_Printf(int channel, const char *fmt, ...);
+
+namespace bo1vk
+{
+void Log(const char *fmt, ...)
+{
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    Com_Printf(8, "[vulkan] %s\n", buf);
+}
+
+uint64_t HashBytes(const void *data, size_t n, uint64_t h)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < n; ++i)
+        h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+Context g_vk;
+std::atomic<uint64_t> g_recording{ 1 }, g_completed{ 0 };
+
+// ---------------------------------------------------------------------------------------------------------------------
+// formats
+static VkComponentMapping Swz(VkComponentSwizzle r, VkComponentSwizzle g, VkComponentSwizzle b, VkComponentSwizzle a)
+{
+    return { r, g, b, a };
+}
+
+const FormatInfo &GetFormat(D3DFORMAT f)
+{
+    static std::unordered_map<uint32_t, FormatInfo> table;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const auto I = VK_COMPONENT_SWIZZLE_IDENTITY, R = VK_COMPONENT_SWIZZLE_R, G = VK_COMPONENT_SWIZZLE_G,
+                   ONE = VK_COMPONENT_SWIZZLE_ONE, ZERO = VK_COMPONENT_SWIZZLE_ZERO;
+        auto add = [&](D3DFORMAT d, VkFormat v, uint32_t bpb, uint32_t dim, VkComponentMapping sw = {}, VkFormat srgb = VK_FORMAT_UNDEFINED) {
+            FormatInfo fi;
+            fi.vk = v;
+            fi.bytesPerBlock = bpb;
+            fi.blockDim = dim;
+            fi.swizzle = sw;
+            fi.srgb = srgb;
+            table[(uint32_t)d] = fi;
+        };
+        add(D3DFMT_A8R8G8B8, VK_FORMAT_B8G8R8A8_UNORM, 4, 1, {}, VK_FORMAT_B8G8R8A8_SRGB);
+        add(D3DFMT_X8R8G8B8, VK_FORMAT_B8G8R8A8_UNORM, 4, 1, Swz(I, I, I, ONE), VK_FORMAT_B8G8R8A8_SRGB);
+        add(D3DFMT_A8B8G8R8, VK_FORMAT_R8G8B8A8_UNORM, 4, 1, {}, VK_FORMAT_R8G8B8A8_SRGB);
+        add(D3DFMT_X8B8G8R8, VK_FORMAT_R8G8B8A8_UNORM, 4, 1, Swz(I, I, I, ONE), VK_FORMAT_R8G8B8A8_SRGB);
+        add(D3DFMT_R5G6B5, VK_FORMAT_R5G6B5_UNORM_PACK16, 2, 1);
+        add(D3DFMT_A1R5G5B5, VK_FORMAT_A1R5G5B5_UNORM_PACK16, 2, 1);
+        add(D3DFMT_A4R4G4B4, VK_FORMAT_A4R4G4B4_UNORM_PACK16, 2, 1);
+        add(D3DFMT_A2R10G10B10, VK_FORMAT_A2R10G10B10_UNORM_PACK32, 4, 1);
+        add(D3DFMT_A2B10G10R10, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 4, 1);
+        add(D3DFMT_A8, VK_FORMAT_R8_UNORM, 1, 1, Swz(ZERO, ZERO, ZERO, R));
+        add(D3DFMT_L8, VK_FORMAT_R8_UNORM, 1, 1, Swz(R, R, R, ONE));
+        add(D3DFMT_A8L8, VK_FORMAT_R8G8_UNORM, 2, 1, Swz(R, R, R, G));
+        add(D3DFMT_L16, VK_FORMAT_R16_UNORM, 2, 1, Swz(R, R, R, ONE));
+        add(D3DFMT_V8U8, VK_FORMAT_R8G8_SNORM, 2, 1, Swz(I, I, ONE, ONE));
+        add(D3DFMT_G16R16, VK_FORMAT_R16G16_UNORM, 4, 1, Swz(I, I, ONE, ONE));
+        add(D3DFMT_A16B16G16R16, VK_FORMAT_R16G16B16A16_UNORM, 8, 1);
+        add(D3DFMT_R16F, VK_FORMAT_R16_SFLOAT, 2, 1, Swz(I, ONE, ONE, ONE));
+        add(D3DFMT_G16R16F, VK_FORMAT_R16G16_SFLOAT, 4, 1, Swz(I, I, ONE, ONE));
+        add(D3DFMT_A16B16G16R16F, VK_FORMAT_R16G16B16A16_SFLOAT, 8, 1);
+        add(D3DFMT_R32F, VK_FORMAT_R32_SFLOAT, 4, 1, Swz(I, ONE, ONE, ONE));
+        add(D3DFMT_G32R32F, VK_FORMAT_R32G32_SFLOAT, 8, 1, Swz(I, I, ONE, ONE));
+        add(D3DFMT_A32B32G32R32F, VK_FORMAT_R32G32B32A32_SFLOAT, 16, 1);
+        add(D3DFMT_DXT1, VK_FORMAT_BC1_RGBA_UNORM_BLOCK, 8, 4, {}, VK_FORMAT_BC1_RGBA_SRGB_BLOCK);
+        add(D3DFMT_DXT2, VK_FORMAT_BC2_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC2_SRGB_BLOCK);
+        add(D3DFMT_DXT3, VK_FORMAT_BC2_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC2_SRGB_BLOCK);
+        add(D3DFMT_DXT4, VK_FORMAT_BC3_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC3_SRGB_BLOCK);
+        add(D3DFMT_DXT5, VK_FORMAT_BC3_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC3_SRGB_BLOCK);
+        add((D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '1'), VK_FORMAT_BC4_UNORM_BLOCK, 8, 4, Swz(R, R, R, R));
+        add((D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '2'), VK_FORMAT_BC5_UNORM_BLOCK, 16, 4, Swz(I, I, ONE, ONE));
+        // depth: D24S8 where the GPU has it (not AMD), else 32-bit float + stencil
+        const VkFormat d24 = g_vk.d24s8 ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
+        for (D3DFORMAT d : { D3DFMT_D24S8, D3DFMT_D24X8, D3DFMT_D24FS8, D3DFMT_D32, D3DFMT_D32F_LOCKABLE,
+                             (D3DFORMAT)MAKEFOURCC('I', 'N', 'T', 'Z'), (D3DFORMAT)MAKEFOURCC('D', 'F', '2', '4') })
+        {
+            add(d, d24, 4, 1, Swz(R, R, R, R));
+            table[(uint32_t)d].depth = table[(uint32_t)d].stencil = true;
+        }
+        for (D3DFORMAT d : { D3DFMT_D16, D3DFMT_D16_LOCKABLE, (D3DFORMAT)MAKEFOURCC('D', 'F', '1', '6') })
+        {
+            add(d, VK_FORMAT_D16_UNORM, 2, 1, Swz(R, R, R, R));
+            table[(uint32_t)d].depth = true;
+        }
+        // NULL: a render target with no memory (depth-only passes)
+        add((D3DFORMAT)MAKEFOURCC('N', 'U', 'L', 'L'), VK_FORMAT_UNDEFINED, 0, 1);
+    });
+    static const FormatInfo kUnknown;
+    auto it = table.find((uint32_t)f);
+    return it != table.end() ? it->second : kUnknown;
+}
+
+bool FormatSupported(D3DFORMAT f)
+{
+    return GetFormat(f).vk != VK_FORMAT_UNDEFINED || f == (D3DFORMAT)MAKEFOURCC('N', 'U', 'L', 'L');
+}
+
+uint32_t RowPitch(D3DFORMAT f, uint32_t width)
+{
+    const FormatInfo &fi = GetFormat(f);
+    const uint32_t blocks = (width + fi.blockDim - 1) / fi.blockDim;
+    return std::max(1u, blocks) * std::max(1u, fi.bytesPerBlock);
+}
+
+uint32_t RowCount(D3DFORMAT f, uint32_t height)
+{
+    const FormatInfo &fi = GetFormat(f);
+    return std::max(1u, (height + fi.blockDim - 1) / fi.blockDim);
+}
+
+bool IsShadowFormat(D3DFORMAT f)
+{
+    // the depth formats Direct3D 9 drivers sample with a hardware comparison (INTZ / DF24 / DF16 read raw depth)
+    return f == D3DFMT_D24S8 || f == D3DFMT_D24X8 || f == D3DFMT_D16 || f == D3DFMT_D24FS8;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// memory
+struct MemBlock
+{
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkDeviceSize size = 0;
+    uint32_t type = 0;
+    bool linear = false;
+    uint8_t *mapped = nullptr;
+    std::map<VkDeviceSize, VkDeviceSize> free; // offset -> size
+    VkDeviceSize used = 0;
+};
+static std::mutex s_memMx;
+static std::vector<std::unique_ptr<MemBlock>> s_blocks;
+
+static int FindMemoryType(uint32_t bits, VkMemoryPropertyFlags want)
+{
+    for (uint32_t i = 0; i < g_vk.memProps.memoryTypeCount; ++i)
+        if ((bits & (1u << i)) && (g_vk.memProps.memoryTypes[i].propertyFlags & want) == want)
+            return (int)i;
+    return -1;
+}
+
+static bool AllocFromBlocks(const VkMemoryRequirements &req, uint32_t type, bool linear, Allocation &out)
+{
+    for (auto &b : s_blocks)
+    {
+        if (b->type != type || b->linear != linear)
+            continue;
+        for (auto it = b->free.begin(); it != b->free.end(); ++it)
+        {
+            const VkDeviceSize start = (it->first + req.alignment - 1) / req.alignment * req.alignment;
+            const VkDeviceSize end = it->first + it->second;
+            if (start + req.size > end)
+                continue;
+            const VkDeviceSize fOff = it->first, fEnd = end;
+            b->free.erase(it);
+            if (start > fOff)
+                b->free[fOff] = start - fOff;
+            if (fEnd > start + req.size)
+                b->free[start + req.size] = fEnd - (start + req.size);
+            out.mem = b->mem;
+            out.offset = start;
+            out.size = req.size;
+            out.block = b.get();
+            out.mapped = b->mapped ? b->mapped + start : nullptr;
+            b->used += req.size;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MemAlloc(const VkMemoryRequirements &req, VkMemoryPropertyFlags want, VkMemoryPropertyFlags fallback, bool linear,
+              Allocation &out)
+{
+    out = Allocation();
+    int type = FindMemoryType(req.memoryTypeBits, want);
+    if (type < 0 && fallback)
+        type = FindMemoryType(req.memoryTypeBits, fallback);
+    if (type < 0)
+        return false;
+    const bool host = (g_vk.memProps.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+    const VkDeviceSize blockSize = host ? (32ull << 20) : (64ull << 20);
+    std::lock_guard<std::mutex> lock(s_memMx);
+    if (req.size <= blockSize / 2)
+    {
+        if (AllocFromBlocks(req, (uint32_t)type, linear, out))
+            return true;
+        auto b = std::make_unique<MemBlock>();
+        VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        ai.allocationSize = blockSize;
+        ai.memoryTypeIndex = (uint32_t)type;
+        if (vkAllocateMemory(g_vk.dev, &ai, nullptr, &b->mem) == VK_SUCCESS)
+        {
+            b->size = blockSize;
+            b->type = (uint32_t)type;
+            b->linear = linear;
+            b->free[0] = blockSize;
+            if (host)
+                vkMapMemory(g_vk.dev, b->mem, 0, VK_WHOLE_SIZE, 0, (void **)&b->mapped);
+            s_blocks.push_back(std::move(b));
+            if (AllocFromBlocks(req, (uint32_t)type, linear, out))
+                return true;
+        }
+    }
+    // a dedicated allocation (big, or no room for a new block)
+    VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = (uint32_t)type;
+    if (vkAllocateMemory(g_vk.dev, &ai, nullptr, &out.mem) != VK_SUCCESS)
+        return false;
+    out.offset = 0;
+    out.size = req.size;
+    if (host)
+        vkMapMemory(g_vk.dev, out.mem, 0, VK_WHOLE_SIZE, 0, (void **)&out.mapped);
+    return true;
+}
+
+void MemFree(Allocation &a)
+{
+    if (!a.mem)
+        return;
+    if (!a.block)
+    {
+        vkFreeMemory(g_vk.dev, a.mem, nullptr);
+        a = Allocation();
+        return;
+    }
+    std::lock_guard<std::mutex> lock(s_memMx);
+    MemBlock *b = a.block;
+    VkDeviceSize off = a.offset, size = a.size;
+    b->used -= size;
+    // merge with the neighbours
+    auto next = b->free.lower_bound(off);
+    if (next != b->free.end() && off + size == next->first)
+    {
+        size += next->second;
+        next = b->free.erase(next);
+    }
+    if (next != b->free.begin())
+    {
+        auto prev = std::prev(next);
+        if (prev->first + prev->second == off)
+        {
+            off = prev->first;
+            size += prev->second;
+            b->free.erase(prev);
+        }
+    }
+    b->free[off] = size;
+    a = Allocation();
+}
+
+bool CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible, BufferAlloc &out)
+{
+    out = BufferAlloc();
+    VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    bi.size = std::max<VkDeviceSize>(size, 16);
+    bi.usage = usage;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(g_vk.dev, &bi, nullptr, &out.buf) != VK_SUCCESS)
+        return false;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(g_vk.dev, out.buf, &req);
+    bool ok;
+    if (hostVisible)
+    {
+        // resizable BAR: buffers in VRAM the CPU writes directly; else system memory the GPU reads over PCIe
+        const VkMemoryPropertyFlags coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        ok = g_vk.hostVisibleVram ? MemAlloc(req, coherent | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, coherent, true, out.mem)
+                                  : MemAlloc(req, coherent, 0, true, out.mem);
+    }
+    else
+        ok = MemAlloc(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, true, out.mem);
+    if (!ok || vkBindBufferMemory(g_vk.dev, out.buf, out.mem.mem, out.mem.offset) != VK_SUCCESS)
+    {
+        vkDestroyBuffer(g_vk.dev, out.buf, nullptr);
+        MemFree(out.mem);
+        out = BufferAlloc();
+        return false;
+    }
+    out.size = size;
+    out.ptr = out.mem.mapped;
+    return true;
+}
+
+void DestroyBuffer(BufferAlloc &b)
+{
+    if (b.buf)
+        vkDestroyBuffer(g_vk.dev, b.buf, nullptr);
+    MemFree(b.mem);
+    b = BufferAlloc();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// submissions and deferred destruction
+uint64_t PollCompleted()
+{
+    uint64_t v = 0;
+    if (g_vk.timeline && vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &v) == VK_SUCCESS)
+    {
+        uint64_t cur = g_completed.load();
+        while (v > cur && !g_completed.compare_exchange_weak(cur, v))
+            ;
+    }
+    return g_completed.load();
+}
+
+void WaitCompleted(uint64_t value)
+{
+    if (value == 0 || PollCompleted() >= value)
+        return;
+    VkSemaphoreWaitInfo wi = { VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO };
+    wi.semaphoreCount = 1;
+    wi.pSemaphores = &g_vk.timeline;
+    wi.pValues = &value;
+    vkWaitSemaphores(g_vk.dev, &wi, UINT64_MAX);
+    PollCompleted();
+}
+
+struct Deferred
+{
+    uint64_t after;
+    std::function<void()> fn;
+};
+static std::mutex s_defMx;
+static std::deque<Deferred> s_deferred;
+
+void DeferDestroy(std::function<void()> fn, uint64_t after)
+{
+    if (!after)
+        after = g_recording.load();
+    std::lock_guard<std::mutex> lock(s_defMx);
+    s_deferred.push_back({ after, std::move(fn) });
+}
+
+void RunDeferred(bool all)
+{
+    const uint64_t done = PollCompleted();
+    std::vector<std::function<void()>> run;
+    {
+        std::lock_guard<std::mutex> lock(s_defMx);
+        for (auto it = s_deferred.begin(); it != s_deferred.end();)
+        {
+            if (all || it->after <= done)
+            {
+                run.push_back(std::move(it->fn));
+                it = s_deferred.erase(it);
+            }
+            else
+                ++it;
+        }
+    }
+    for (auto &f : run)
+        f();
+}
+
+// per-submission linear memory: 8 MB chunks, recycled once their submission is finished
+struct LinearChunk
+{
+    BufferAlloc b;
+    VkDeviceSize used = 0;
+    uint64_t submission = 0; // 0: in use by the recording submission
+    bool dedicated = false;
+};
+static std::mutex s_linMx;
+static std::vector<std::unique_ptr<LinearChunk>> s_chunks;
+static LinearChunk *s_cur = nullptr;
+static std::vector<LinearChunk *> s_curList;
+static const VkDeviceSize kChunk = 8ull << 20;
+
+bool LinearAlloc(VkDeviceSize size, VkDeviceSize align, LinearSlice &out)
+{
+    std::lock_guard<std::mutex> lock(s_linMx);
+    const VkBufferUsageFlags usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (size > kChunk / 2)
+    {
+        auto c = std::make_unique<LinearChunk>();
+        if (!CreateBuffer(size, usage, true, c->b))
+            return false;
+        c->dedicated = true;
+        c->used = size;
+        out.buf = c->b.buf;
+        out.offset = 0;
+        out.ptr = c->b.ptr;
+        s_curList.push_back(c.get());
+        s_chunks.push_back(std::move(c));
+        return true;
+    }
+    if (s_cur)
+    {
+        const VkDeviceSize off = (s_cur->used + align - 1) / align * align;
+        if (off + size <= kChunk)
+        {
+            s_cur->used = off + size;
+            out.buf = s_cur->b.buf;
+            out.offset = off;
+            out.ptr = s_cur->b.ptr + off;
+            return true;
+        }
+    }
+    // a free chunk, else a new one
+    const uint64_t done = PollCompleted();
+    s_cur = nullptr;
+    for (auto &c : s_chunks)
+        if (!c->dedicated && c->submission && c->submission <= done)
+        {
+            s_cur = c.get();
+            break;
+        }
+    if (!s_cur)
+    {
+        auto c = std::make_unique<LinearChunk>();
+        if (!CreateBuffer(kChunk, usage, true, c->b))
+            return false;
+        s_cur = c.get();
+        s_chunks.push_back(std::move(c));
+    }
+    s_cur->submission = 0;
+    s_cur->used = size;
+    s_curList.push_back(s_cur);
+    out.buf = s_cur->b.buf;
+    out.offset = 0;
+    out.ptr = s_cur->b.ptr;
+    return true;
+}
+
+void LinearRetire(uint64_t submission)
+{
+    std::lock_guard<std::mutex> lock(s_linMx);
+    for (LinearChunk *c : s_curList)
+        c->submission = submission;
+    s_curList.clear();
+    s_cur = nullptr;
+    // dedicated chunks go once finished
+    const uint64_t done = PollCompleted();
+    for (auto it = s_chunks.begin(); it != s_chunks.end();)
+    {
+        if ((*it)->dedicated && (*it)->submission && (*it)->submission <= done)
+        {
+            DestroyBuffer((*it)->b);
+            it = s_chunks.erase(it);
+        }
+        else
+            ++it;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// instance and device
+static bool HasExt(const std::vector<VkExtensionProperties> &exts, const char *name)
+{
+    for (auto &e : exts)
+        if (!strcmp(e.extensionName, name))
+            return true;
+    return false;
+}
+
+static std::string CacheDir()
+{
+    char path[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, path, MAX_PATH);
+    std::filesystem::path p(path);
+    p = p.parent_path() / "main" / "vkcache";
+    std::error_code ec;
+    std::filesystem::create_directories(p, ec);
+    return p.string();
+}
+
+static void LoadPipelineCache()
+{
+    std::vector<char> data;
+    if (FILE *f = fopen((g_vk.cacheDir + "\\pipelines.bin").c_str(), "rb"))
+    {
+        fseek(f, 0, SEEK_END);
+        const long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (n > 0)
+        {
+            data.resize((size_t)n);
+            if (fread(data.data(), 1, (size_t)n, f) != (size_t)n)
+                data.clear();
+        }
+        fclose(f);
+    }
+    VkPipelineCacheCreateInfo ci = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+    ci.initialDataSize = data.size();
+    ci.pInitialData = data.empty() ? nullptr : data.data();
+    if (vkCreatePipelineCache(g_vk.dev, &ci, nullptr, &g_vk.pipelineCache) != VK_SUCCESS)
+    {
+        ci.initialDataSize = 0; // stale (another driver): start empty
+        ci.pInitialData = nullptr;
+        vkCreatePipelineCache(g_vk.dev, &ci, nullptr, &g_vk.pipelineCache);
+    }
+    Log("pipeline cache: %zu KB from disk", data.size() / 1024);
+}
+
+void SavePipelineCache()
+{
+    if (!g_vk.pipelineCache)
+        return;
+    size_t n = 0;
+    if (vkGetPipelineCacheData(g_vk.dev, g_vk.pipelineCache, &n, nullptr) != VK_SUCCESS || !n)
+        return;
+    std::vector<char> data(n);
+    if (vkGetPipelineCacheData(g_vk.dev, g_vk.pipelineCache, &n, data.data()) != VK_SUCCESS)
+        return;
+    const std::string tmp = g_vk.cacheDir + "\\pipelines.tmp";
+    if (FILE *f = fopen(tmp.c_str(), "wb"))
+    {
+        fwrite(data.data(), 1, n, f);
+        fclose(f);
+        MoveFileExA(tmp.c_str(), (g_vk.cacheDir + "\\pipelines.bin").c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+}
+
+bool EnsureContext()
+{
+    if (g_vk.dev)
+        return true;
+    VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
+    app.pApplicationName = "BOZportable";
+    app.pEngineName = "BOZportable";
+    app.apiVersion = VK_API_VERSION_1_3;
+    const char *instExts[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
+    VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+    ici.pApplicationInfo = &app;
+    ici.enabledExtensionCount = 2;
+    ici.ppEnabledExtensionNames = instExts;
+    const char *validation = "VK_LAYER_KHRONOS_validation";
+    if (getenv("BO1_VK_VALIDATE"))
+    {
+        ici.enabledLayerCount = 1;
+        ici.ppEnabledLayerNames = &validation;
+    }
+    if (vkCreateInstance(&ici, nullptr, &g_vk.instance) != VK_SUCCESS)
+    {
+        Log("no Vulkan 1.3 instance");
+        return false;
+    }
+    uint32_t n = 0;
+    vkEnumeratePhysicalDevices(g_vk.instance, &n, nullptr);
+    std::vector<VkPhysicalDevice> devs(n);
+    vkEnumeratePhysicalDevices(g_vk.instance, &n, devs.data());
+    // the GPU the launcher's Graphics Device picked (DXVK_FILTER_DEVICE_NAME, as for DXVK), else discrete first
+    const char *filter = getenv("DXVK_FILTER_DEVICE_NAME");
+    int best = -1, bestScore = -1;
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        VkPhysicalDeviceProperties p;
+        vkGetPhysicalDeviceProperties(devs[i], &p);
+        if (p.apiVersion < VK_API_VERSION_1_3)
+            continue;
+        uint32_t ne = 0;
+        vkEnumerateDeviceExtensionProperties(devs[i], nullptr, &ne, nullptr);
+        std::vector<VkExtensionProperties> exts(ne);
+        vkEnumerateDeviceExtensionProperties(devs[i], nullptr, &ne, exts.data());
+        if (!HasExt(exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME) || !HasExt(exts, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
+            continue;
+        int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
+        if (filter && *filter && strstr(p.deviceName, filter))
+            score += 10;
+        if (score > bestScore)
+            best = (int)i, bestScore = score;
+    }
+    if (best < 0)
+    {
+        Log("no GPU with Vulkan 1.3, swapchain and push descriptors");
+        return false;
+    }
+    g_vk.phys = devs[best];
+    vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
+    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &g_vk.memProps);
+    snprintf(g_vk.deviceName, sizeof(g_vk.deviceName), "%s", g_vk.props.deviceName);
+
+    uint32_t nq = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, nullptr);
+    std::vector<VkQueueFamilyProperties> qf(nq);
+    vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, qf.data());
+    g_vk.queueFamily = UINT32_MAX;
+    for (uint32_t i = 0; i < nq; ++i)
+        if (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+        {
+            g_vk.queueFamily = i;
+            break;
+        }
+    if (g_vk.queueFamily == UINT32_MAX)
+        return false;
+
+    VkPhysicalDeviceFeatures supported = {};
+    vkGetPhysicalDeviceFeatures(g_vk.phys, &supported);
+    VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+    f13.dynamicRendering = VK_TRUE;
+    f13.synchronization2 = VK_TRUE;
+    VkPhysicalDeviceVulkan12Features f12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+    f12.timelineSemaphore = VK_TRUE;
+    f12.pNext = &f13;
+    VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    f2.pNext = &f12;
+    f2.features.samplerAnisotropy = supported.samplerAnisotropy;
+    f2.features.fillModeNonSolid = supported.fillModeNonSolid;
+    f2.features.independentBlend = supported.independentBlend;
+    f2.features.depthBiasClamp = supported.depthBiasClamp;
+    f2.features.textureCompressionBC = supported.textureCompressionBC;
+    f2.features.largePoints = supported.largePoints;
+    f2.features.alphaToOne = VK_FALSE;
+    const float prio = 1.0f;
+    VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
+    qci.queueFamilyIndex = g_vk.queueFamily;
+    qci.queueCount = 1;
+    qci.pQueuePriorities = &prio;
+    const char *devExts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
+    VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+    dci.pNext = &f2;
+    dci.queueCreateInfoCount = 1;
+    dci.pQueueCreateInfos = &qci;
+    dci.enabledExtensionCount = 2;
+    dci.ppEnabledExtensionNames = devExts;
+    if (vkCreateDevice(g_vk.phys, &dci, nullptr, &g_vk.dev) != VK_SUCCESS)
+    {
+        Log("could not create the Vulkan device on %s", g_vk.deviceName);
+        return false;
+    }
+    vkGetDeviceQueue(g_vk.dev, g_vk.queueFamily, 0, &g_vk.queue);
+    g_vk.pushDescriptorSet = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(g_vk.dev, "vkCmdPushDescriptorSetKHR");
+
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(g_vk.phys, VK_FORMAT_D24_UNORM_S8_UINT, &fp);
+    g_vk.d24s8 = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
+                 (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+    // resizable BAR: a device-local, host-visible heap bigger than the old 256 MB window
+    for (uint32_t i = 0; i < g_vk.memProps.memoryTypeCount; ++i)
+    {
+        const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const auto &t = g_vk.memProps.memoryTypes[i];
+        if ((t.propertyFlags & want) == want && g_vk.memProps.memoryHeaps[t.heapIndex].size > (512ull << 20))
+            g_vk.hostVisibleVram = true;
+    }
+
+    VkSemaphoreTypeCreateInfo st = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
+    st.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    st.initialValue = 0;
+    VkSemaphoreCreateInfo sci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    sci.pNext = &st;
+    vkCreateSemaphore(g_vk.dev, &sci, nullptr, &g_vk.timeline);
+
+    // one descriptor set layout for every pipeline (push descriptors): constants, driver values, 4 vertex and 16
+    // pixel samplers
+    std::vector<VkDescriptorSetLayoutBinding> binds;
+    auto bind = [&](uint32_t b, VkDescriptorType t, VkShaderStageFlags stages) {
+        VkDescriptorSetLayoutBinding x = {};
+        x.binding = b;
+        x.descriptorType = t;
+        x.descriptorCount = 1;
+        x.stageFlags = stages;
+        binds.push_back(x);
+    };
+    bind(kBindVsConstF, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_VERTEX_BIT);
+    bind(kBindVsConstIB, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_VERTEX_BIT);
+    bind(kBindDriver, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+    bind(kBindPsConstF, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT);
+    bind(kBindPsConstIB, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT);
+    for (int k = 0; k < 4; ++k)
+        bind(kBindVsSampler0 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_VERTEX_BIT);
+    for (int k = 0; k < 16; ++k)
+        bind(kBindPsSampler0 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
+    VkDescriptorSetLayoutCreateInfo dl = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    dl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    dl.bindingCount = (uint32_t)binds.size();
+    dl.pBindings = binds.data();
+    vkCreateDescriptorSetLayout(g_vk.dev, &dl, nullptr, &g_vk.setLayout);
+    VkPipelineLayoutCreateInfo pl = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &g_vk.setLayout;
+    vkCreatePipelineLayout(g_vk.dev, &pl, nullptr, &g_vk.pipelineLayout);
+
+    g_vk.cacheDir = CacheDir();
+    LoadPipelineCache();
+    Log("device: %s (Vulkan %u.%u.%u, driver %08x)%s%s", g_vk.deviceName, VK_API_VERSION_MAJOR(g_vk.props.apiVersion),
+        VK_API_VERSION_MINOR(g_vk.props.apiVersion), VK_API_VERSION_PATCH(g_vk.props.apiVersion), g_vk.props.driverVersion,
+        g_vk.d24s8 ? "" : ", depth as D32S8", g_vk.hostVisibleVram ? ", resizable BAR" : "");
+    return true;
+}
+} // namespace bo1vk
