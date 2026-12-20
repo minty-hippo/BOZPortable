@@ -347,6 +347,25 @@ Layout *Device::GetLayout(Shader &vs, bool up, UINT upStride)
                          HashBytes(le->bindings.data(), le->bindings.size() * sizeof(VkVertexInputBindingDescription)));
     Layout *raw = le.get();
     m_layouts[key] = std::move(le);
+    static int logged = 0;
+    if (g_vk.dumpGlsl && logged++ < 60)
+    {
+        std::string t = "layout vs " + std::to_string(vs.m_hash) + ":";
+        for (size_t k = 0; k < vi.inputs.size(); ++k)
+            t += " in(u" + std::to_string(vi.inputs[k].sem.usage) + "." + std::to_string(vi.inputs[k].sem.index) + "->v" +
+                 std::to_string(vi.inputs[k].reg) + " t" + std::to_string(raw->variant.inputTypes[k]) + ")";
+        if (decl)
+            for (const D3DVERTEXELEMENT9 &e : decl->m_elems)
+                t += " el(s" + std::to_string(e.Stream) + " +" + std::to_string(e.Offset) + " t" + std::to_string(e.Type) + " u" +
+                     std::to_string(e.Usage) + "." + std::to_string(e.UsageIndex) + ")";
+        for (const auto &b : raw->bindings)
+        {
+            const VertexBuffer *vb = static_cast<const VertexBuffer *>(m_streams[b.binding].vb);
+            t += " stream" + std::to_string(b.binding) + "(stride " + std::to_string(b.stride) + " off " +
+                 std::to_string(m_streams[b.binding].offset) + " size " + std::to_string(vb ? vb->m_b.m_size : 0) + ")";
+        }
+        Log("%s", t.c_str());
+    }
     return raw;
 }
 
