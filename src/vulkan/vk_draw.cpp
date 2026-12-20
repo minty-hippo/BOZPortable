@@ -320,6 +320,8 @@ Layout *Device::GetLayout(Shader &vs, bool up, UINT upStride)
         {
             if (e.Usage != vi.inputs[k].sem.usage || e.UsageIndex != vi.inputs[k].sem.index)
                 continue;
+            if (g_vk.dbgStream0Only && e.Stream != 0)
+                break;
             const VkFormat f = DeclFormat(e.Type);
             if (f == VK_FORMAT_UNDEFINED)
                 break;
