@@ -707,7 +707,9 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         static uint64_t worldFrame = 0;
         if (m_streams[0].stride == 44 && m_streams[1].vb)
             worldFrame = m_frame;
-        if (worldFrame == m_frame && m_streams[0].stride != 44)
+        if (worldFrame == m_frame && m_streams[0].stride != 44 &&
+            !(m_streams[0].stride == 32 && m_streams[0].vb &&
+              static_cast<VertexBuffer *>(m_streams[0].vb)->m_b.m_size != 1048576))
             return D3D_OK;
     }
     Shader &vs = static_cast<VertexShader *>(m_vs)->m_s;
@@ -795,6 +797,7 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                          (uint64_t)opA << 24);
     pk = Mix(pk, wm[0] | wm[1] << 4 | wm[2] << 8 | wm[3] << 12);
     const bool red = g_vk.dbgWorldRed && m_streams[0].stride == (g_vk.dbgWorldSimpleVs ? 44u : 32u) && m_rt[0] &&
+                     m_streams[0].vb && static_cast<VertexBuffer *>(m_streams[0].vb)->m_b.m_size != 1048576 &&
                      m_rt[0]->m_format != D3DFMT_R32F && !upVerts;
     if (red)
         pk = Mix(pk, 0xBADC0DEull);
