@@ -1051,6 +1051,7 @@ void Device::UploadImage(Image &img, uint32_t level, uint32_t layer, const RECT 
     }
     c.imageExtent = { cw, ch, slices };
     vkCmdCopyBufferToImage(UploadCmd(), st.buf, img.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    ++img.uploads;
 }
 
 bool Device::ReadbackImage(Image &img, uint32_t level, uint32_t layer, const RECT &r, void *dst, uint32_t dstPitch)
@@ -1122,6 +1123,7 @@ bool Device::BeginPass()
         color[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         color[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         m_passColor[i] = img.AttachFormat(srgb);
+        ++img.renders;
         ncolor = (uint32_t)i + 1;
         w = std::min(w, s->m_w);
         h = std::min(h, s->m_h);

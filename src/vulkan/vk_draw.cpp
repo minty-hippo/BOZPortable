@@ -874,6 +874,30 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             ++m_jobsDone;
         }
     }
+    if (g_vk.dumpGlsl)
+    {
+        // debug: what each sampler of a new pixel shader reads (main\vk_validate containing glsl)
+        static std::unordered_map<uint64_t, int> seenPs;
+        if (seenPs.size() < 150 && seenPs[ps.m_hash]++ == 0)
+        {
+            std::string t = "ps " + std::to_string(ps.m_hash) + " samplers:";
+            for (uint32_t m = ps.m_info.samplersUsed; m; m &= m - 1)
+            {
+                const int k = __builtin_ctz(m);
+                D3DFORMAT f;
+                Image *img = ImageOf(m_tex[k], &f);
+                char b[200];
+                if (!img)
+                    snprintf(b, sizeof(b), " s%d(type %d: none)", k, ps.m_info.samplerType[k]);
+                else
+                    snprintf(b, sizeof(b), " s%d(type %d: fmt %08x %ux%u view %d lv %u up %u rt %u%s)", k,
+                             ps.m_info.samplerType[k], (unsigned)f, img->w, img->h, (int)img->viewType, img->levels,
+                             img->uploads, img->renders, img->depth ? " depth" : "");
+                t += b;
+            }
+            Log("%s", t.c_str());
+        }
+    }
     Pipeline &pipe = *pslot;
     if (pipe.state.load() != 1)
     {
