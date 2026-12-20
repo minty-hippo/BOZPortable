@@ -574,6 +574,7 @@ static bool ValidationWanted()
     g_vk.dbgWorldSimpleVs = strstr(buf, "simplevs") != nullptr;
     g_vk.dbgCopyIb = strstr(buf, "copyib") != nullptr;
     g_vk.dbgSkipAfterWorld = strstr(buf, "skipafter") != nullptr;
+    g_vk.dbgPosOnly = strstr(buf, "posonly") != nullptr;
     if (strstr(buf, "gpu"))
         SetEnvironmentVariableA("VK_KHRONOS_VALIDATION_VALIDATE_GPU_BASED", "GPU_BASED_GPU_ASSISTED");
     return true;

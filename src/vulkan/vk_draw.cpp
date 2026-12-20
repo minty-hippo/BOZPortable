@@ -340,6 +340,8 @@ Layout *Device::GetLayout(Shader &vs, bool up, UINT upStride)
                 continue;
             if (g_vk.dbgStream0Only && e.Stream != 0)
                 break;
+            if (g_vk.dbgPosOnly && e.Usage != D3DDECLUSAGE_POSITION)
+                break;
             const VkFormat f = DeclFormat(e.Type);
             if (f == VK_FORMAT_UNDEFINED)
                 break;
