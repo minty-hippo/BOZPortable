@@ -519,7 +519,9 @@ void Device::SetDynamicState(D3DPRIMITIVETYPE type)
     const bool depthTest = hasDepth && m_rs[D3DRS_ZENABLE] != D3DZB_FALSE;
     vkCmdSetDepthTestEnable(cb, depthTest);
     vkCmdSetDepthWriteEnable(cb, depthTest && m_rs[D3DRS_ZWRITEENABLE]);
-    vkCmdSetDepthCompareOp(cb, g_vk.dbgNoDepth ? VK_COMPARE_OP_ALWAYS : CompareOp(m_rs[D3DRS_ZFUNC]));
+    const bool worldLit = g_vk.dbgWorldAlways && m_streams[0].stride == 44 && m_streams[1].vb && m_rt[0] &&
+                          m_rt[0]->m_format != D3DFMT_R32F;
+    vkCmdSetDepthCompareOp(cb, g_vk.dbgNoDepth || worldLit ? VK_COMPARE_OP_ALWAYS : CompareOp(m_rs[D3DRS_ZFUNC]));
     vkCmdSetDepthBoundsTestEnable(cb, VK_FALSE);
     const bool stencil = hasDepth && m_depth && m_depth->m_img && m_depth->m_img->stencil && m_rs[D3DRS_STENCILENABLE];
     vkCmdSetStencilTestEnable(cb, stencil);
