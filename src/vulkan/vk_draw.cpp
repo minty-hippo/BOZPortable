@@ -519,7 +519,7 @@ void Device::SetDynamicState(D3DPRIMITIVETYPE type)
     const bool depthTest = hasDepth && m_rs[D3DRS_ZENABLE] != D3DZB_FALSE;
     vkCmdSetDepthTestEnable(cb, depthTest);
     vkCmdSetDepthWriteEnable(cb, depthTest && m_rs[D3DRS_ZWRITEENABLE]);
-    const bool worldLit = g_vk.dbgWorldAlways && m_streams[0].stride == 44 && m_streams[1].vb && m_rt[0] &&
+    const bool worldLit = g_vk.dbgWorldAlways && m_streams[0].stride == 44 && m_rt[0] &&
                           m_rt[0]->m_format != D3DFMT_R32F;
     vkCmdSetDepthCompareOp(cb, g_vk.dbgNoDepth || worldLit ? VK_COMPARE_OP_ALWAYS : CompareOp(m_rs[D3DRS_ZFUNC]));
     vkCmdSetDepthBoundsTestEnable(cb, VK_FALSE);
@@ -762,7 +762,7 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         pk = Mix(pk, (uint64_t)srcB | (uint64_t)dstB << 5 | (uint64_t)srcA << 10 | (uint64_t)dstA << 15 | (uint64_t)opC << 20 |
                          (uint64_t)opA << 24);
     pk = Mix(pk, wm[0] | wm[1] << 4 | wm[2] << 8 | wm[3] << 12);
-    const bool red = g_vk.dbgWorldRed && m_streams[0].stride == 44 && m_streams[1].vb && m_rt[0] &&
+    const bool red = g_vk.dbgWorldRed && m_streams[0].stride == 44 && m_rt[0] &&
                      m_rt[0]->m_format != D3DFMT_R32F && !upVerts;
     if (red)
         pk = Mix(pk, 0xBADC0DEull);
