@@ -10,6 +10,7 @@
 
 namespace bo1vk
 {
+void DbgSeq(const char *line);
 class SwapChain;
 
 // a graphics pipeline, built on a worker thread

@@ -13,6 +13,23 @@
 
 namespace bo1vk
 {
+// debug: one frame's device calls in order, runs of identical lines collapsed (main\\vk_validate containing glsl)
+void DbgSeq(const char *line)
+{
+    static std::string last;
+    static int runs = 0, same = 0;
+    if (last == line)
+    {
+        ++same;
+        return;
+    }
+    if (!last.empty() && runs < 1500)
+        Log("seq x%d: %s", same, last.c_str());
+    ++runs;
+    last = line;
+    same = 1;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // GLSL -> SPIR-V (shaderc), kept on disk by the source's hash
 static bool LoadFile(const std::string &path, std::vector<uint32_t> &out)
@@ -1044,28 +1061,16 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
     const UINT count = VertexCount(type, primCount);
     if (g_vk.dumpGlsl && m_frame == 1200)
     {
-        // debug: one frame's draws in order, with their depth state (runs of the same state collapsed)
-        static std::string last;
-        static int runs = 0, same = 0;
         char b[300];
-        snprintf(b, sizeof(b), "rt %08x/%ux%u ds %08x s%u | vp z %.3f-%.3f | zen %u fn %u zw %u | stride %u streams %x | cw %x "
-                 "blend %u | cull %u | vs %llu",
+        snprintf(b, sizeof(b), "draw rt %04x(%08x %ux%u s%u) ds %04x | zen %u fn %u zw %u | stride %u streams %x | blend %u cw %x | vs %05llu",
+                 m_rt[0] && m_rt[0]->m_img ? (unsigned)((uintptr_t)m_rt[0]->m_img.get() >> 4 & 0xFFFF) : 0u,
                  m_rt[0] ? (unsigned)m_rt[0]->m_format : 0u, m_rt[0] ? m_rt[0]->m_w : 0u, m_rt[0] ? m_rt[0]->m_h : 0u,
-                 m_depth ? (unsigned)m_depth->m_format : 0u, m_depth && m_depth->m_img ? m_depth->m_img->samples : 0u,
-                 m_vp.MinZ, m_vp.MaxZ, (unsigned)m_rs[D3DRS_ZENABLE], (unsigned)m_rs[D3DRS_ZFUNC],
-                 (unsigned)m_rs[D3DRS_ZWRITEENABLE], upVerts ? upStride : m_streams[0].stride, le->streamsUsed,
-                 (unsigned)m_rs[D3DRS_COLORWRITEENABLE], (unsigned)m_rs[D3DRS_ALPHABLENDENABLE],
-                 (unsigned)m_rs[D3DRS_CULLMODE], (unsigned long long)(vs.m_hash % 100000));
-        if (last == b)
-            ++same;
-        else
-        {
-            if (!last.empty() && runs < 400)
-                Log("draws x%d: %s", same, last.c_str());
-            ++runs;
-            last = b;
-            same = 1;
-        }
+                 m_rt[0] && m_rt[0]->m_img ? m_rt[0]->m_img->samples : 0u,
+                 m_depth && m_depth->m_img ? (unsigned)((uintptr_t)m_depth->m_img.get() >> 4 & 0xFFFF) : 0u,
+                 (unsigned)m_rs[D3DRS_ZENABLE], (unsigned)m_rs[D3DRS_ZFUNC], (unsigned)m_rs[D3DRS_ZWRITEENABLE],
+                 upVerts ? upStride : m_streams[0].stride, le->streamsUsed, (unsigned)m_rs[D3DRS_ALPHABLENDENABLE],
+                 (unsigned)m_rs[D3DRS_COLORWRITEENABLE], (unsigned long long)(vs.m_hash % 100000));
+        DbgSeq(b);
     }
     if (g_vk.dumpGlsl && g_recording.load() <= 8)
     {

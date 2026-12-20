@@ -1188,6 +1188,14 @@ static void ColorFromD3D(D3DCOLOR c, float rgba[4])
 
 HRESULT STDMETHODCALLTYPE Device::Clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
 {
+    if (g_vk.dumpGlsl && m_frame == 1200)
+    {
+        char b[160];
+        snprintf(b, sizeof(b), "Clear flags %x color %08x z %g rt %04x ds %04x rects %u", (unsigned)flags, (unsigned)color, z,
+                 m_rt[0] && m_rt[0]->m_img ? (unsigned)((uintptr_t)m_rt[0]->m_img.get() >> 4 & 0xFFFF) : 0u,
+                 m_depth && m_depth->m_img ? (unsigned)((uintptr_t)m_depth->m_img.get() >> 4 & 0xFFFF) : 0u, (unsigned)count);
+        DbgSeq(b);
+    }
     if (!BeginPass())
         return D3D_OK;
     std::vector<VkClearAttachment> atts;
@@ -1310,6 +1318,15 @@ HRESULT STDMETHODCALLTYPE Device::StretchRect(IDirect3DSurface9 *srcS, const REC
     RECT s = sr ? *sr : RECT{ 0, 0, (LONG)src->m_w, (LONG)src->m_h };
     RECT d = dr ? *dr : RECT{ 0, 0, (LONG)dst->m_w, (LONG)dst->m_h };
     Image &si = *src->m_img, &di = *dst->m_img;
+    if (g_vk.dumpGlsl && m_frame == 1200)
+    {
+        char b[200];
+        snprintf(b, sizeof(b), "StretchRect %04x(%08x %ux%u s%u) -> %04x(%08x %ux%u s%u) src %ld,%ld,%ld,%ld dst %ld,%ld,%ld,%ld",
+                 (unsigned)((uintptr_t)&si >> 4 & 0xFFFF), (unsigned)src->m_format, src->m_w, src->m_h, si.samples,
+                 (unsigned)((uintptr_t)&di >> 4 & 0xFFFF), (unsigned)dst->m_format, dst->m_w, dst->m_h, di.samples, (long)s.left,
+                 (long)s.top, (long)s.right, (long)s.bottom, (long)d.left, (long)d.top, (long)d.right, (long)d.bottom);
+        DbgSeq(b);
+    }
     EndPass();
     VkCommandBuffer cb = MainCmd();
     const bool sameSize = s.right - s.left == d.right - d.left && s.bottom - s.top == d.bottom - d.top;
@@ -1530,6 +1547,14 @@ void Device::DestroySwapchain()
 
 HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
+    if (g_vk.dumpGlsl && m_frame == 1200)
+    {
+        char b[80];
+        snprintf(b, sizeof(b), "Present backbuffer %04x",
+                 m_backBuffer && m_backBuffer->m_img ? (unsigned)((uintptr_t)m_backBuffer->m_img.get() >> 4 & 0xFFFF) : 0u);
+        DbgSeq(b);
+        DbgSeq("end");
+    }
     ++m_frame;
     if (m_scDirty || !m_swapchain)
         CreateSwapchain();
