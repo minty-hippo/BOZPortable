@@ -499,7 +499,7 @@ void Device::SetDynamicState(D3DPRIMITIVETYPE type)
     vp.maxDepth = m_vp.MaxZ;
     vkCmdSetViewport(cb, 0, 1, &vp);
     VkRect2D sc = { { 0, 0 }, m_passExtent };
-    if (m_rs[D3DRS_SCISSORTESTENABLE])
+    if (m_rs[D3DRS_SCISSORTESTENABLE] && !g_vk.dbgNoScissor)
     {
         const LONG x0 = std::clamp<LONG>(m_scissor.left, 0, (LONG)m_passExtent.width);
         const LONG y0 = std::clamp<LONG>(m_scissor.top, 0, (LONG)m_passExtent.height);
@@ -1072,9 +1072,12 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                     wp[r] = p[0] * m_vsF[4 + r][0] + p[1] * m_vsF[4 + r][1] + p[2] * m_vsF[4 + r][2] + p[3] * m_vsF[4 + r][3];
                 for (int r = 0; r < 4; ++r)
                     cp[r] = wp[0] * m_vsF[r][0] + wp[1] * m_vsF[r][1] + wp[2] * m_vsF[r][2] + wp[3] * m_vsF[r][3];
-                Log("vs consts%s | clip %g %g %g %g  ndc %g %g %g | shader %llu frame %llu rt %08x", vc.c_str(), cp[0], cp[1],
-                    cp[2], cp[3], cp[0] / cp[3], cp[1] / cp[3], cp[2] / cp[3], (unsigned long long)vs.m_hash,
-                    (unsigned long long)m_frame, m_rt[0] ? (unsigned)m_rt[0]->m_format : 0u);
+                Log("vs consts%s | clip %g %g %g %g  ndc %g %g %g | shader %llu frame %llu rt %08x | scissor %d: %ld %ld %ld %ld "
+                    "pass %ux%u",
+                    vc.c_str(), cp[0], cp[1], cp[2], cp[3], cp[0] / cp[3], cp[1] / cp[3], cp[2] / cp[3],
+                    (unsigned long long)vs.m_hash, (unsigned long long)m_frame, m_rt[0] ? (unsigned)m_rt[0]->m_format : 0u,
+                    (int)m_rs[D3DRS_SCISSORTESTENABLE], (long)m_scissor.left, (long)m_scissor.top, (long)m_scissor.right,
+                    (long)m_scissor.bottom, m_passExtent.width, m_passExtent.height);
             }
             vkCmdBindIndexBuffer(cb, ib->m_b.m_cur.buf, 0,
                                  ib->m_format == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
