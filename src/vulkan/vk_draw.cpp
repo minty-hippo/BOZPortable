@@ -701,6 +701,15 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
     }
     if (!primCount || !m_vs || !m_ps)
         return D3D_OK; // fixed function: the engine draws everything with shaders
+    if (g_vk.dbgSkipAfterWorld && m_rt[0] && m_rt[0]->m_format != D3DFMT_R32F)
+    {
+        // debug: once the lit world has started this frame, draw only 44-byte-vertex geometry into colour targets
+        static uint64_t worldFrame = 0;
+        if (m_streams[0].stride == 44 && m_streams[1].vb)
+            worldFrame = m_frame;
+        if (worldFrame == m_frame && m_streams[0].stride != 44)
+            return D3D_OK;
+    }
     Shader &vs = static_cast<VertexShader *>(m_vs)->m_s;
     Shader &ps = static_cast<PixelShader *>(m_ps)->m_s;
     if (!vs.m_info.ok || !ps.m_info.ok)
