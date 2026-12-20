@@ -785,7 +785,7 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         pk = Mix(pk, (uint64_t)srcB | (uint64_t)dstB << 5 | (uint64_t)srcA << 10 | (uint64_t)dstA << 15 | (uint64_t)opC << 20 |
                          (uint64_t)opA << 24);
     pk = Mix(pk, wm[0] | wm[1] << 4 | wm[2] << 8 | wm[3] << 12);
-    const bool red = g_vk.dbgWorldRed && m_streams[0].stride == 44 && m_rt[0] &&
+    const bool red = g_vk.dbgWorldRed && m_streams[0].stride == (g_vk.dbgWorldSimpleVs ? 44u : 32u) && m_rt[0] &&
                      m_rt[0]->m_format != D3DFMT_R32F && !upVerts;
     if (red)
         pk = Mix(pk, 0xBADC0DEull);
