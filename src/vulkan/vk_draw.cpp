@@ -957,6 +957,27 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                 return D3D_OK;
             }
             ib->m_b.m_lastUse = now;
+            static int dumped = 0;
+            if (g_vk.dumpGlsl && dumped < 3 && m_streams[0].stride == 44 && m_streams[0].vb)
+            {
+                // a world vertex as the GPU will read it, and the pixel constants in force
+                ++dumped;
+                VertexBuffer *vb0 = static_cast<VertexBuffer *>(m_streams[0].vb);
+                const uint32_t idx = ib->m_format == D3DFMT_INDEX32 ? ((const uint32_t *)ib->m_b.m_cur.ptr)[startIndex]
+                                                                     : ((const uint16_t *)ib->m_b.m_cur.ptr)[startIndex];
+                const size_t at = m_streams[0].offset + (size_t)((int64_t)idx + baseVertex) * 44;
+                std::string t;
+                char hx[8];
+                for (int k = 0; k < 44 && at + k < vb0->m_b.m_size; ++k)
+                {
+                    snprintf(hx, sizeof(hx), "%02x%s", vb0->m_b.m_cur.ptr[at + k], (k % 4 == 3) ? " " : "");
+                    t += hx;
+                }
+                Log("world vertex idx %u base %d at %zu of %u: %s", idx, baseVertex, at, vb0->m_b.m_size, t.c_str());
+                Log("ps consts: c0 %g %g %g %g  c5 %g %g %g %g  c10 %g %g %g %g", m_psF[0][0], m_psF[0][1], m_psF[0][2],
+                    m_psF[0][3], m_psF[5][0], m_psF[5][1], m_psF[5][2], m_psF[5][3], m_psF[10][0], m_psF[10][1],
+                    m_psF[10][2], m_psF[10][3]);
+            }
             vkCmdBindIndexBuffer(cb, ib->m_b.m_cur.buf, 0,
                                  ib->m_format == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
             vkCmdDrawIndexed(cb, count, 1, startIndex, baseVertex, 0);
