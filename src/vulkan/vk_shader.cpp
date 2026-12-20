@@ -407,7 +407,7 @@ class Translator
             const int t = k < v.inputTypes.size() ? v.inputTypes[k] : -1;
             if (t < 0)
                 continue;
-            s += Fmt("layout(location = %d) in %s a%d;\n", m_info.inputs[k].reg, AttrType(t), m_info.inputs[k].reg);
+            s += Fmt("layout(location = %d) in %s vin%d;\n", m_info.inputs[k].reg, AttrType(t), m_info.inputs[k].reg);
         }
         for (const Semantic &sem : m_info.varyings)
             s += Fmt("layout(location = %d) out vec4 %s;\n", VaryingLocation(sem), SemName(sem).c_str());
@@ -423,7 +423,7 @@ class Translator
             if (t < 0)
                 s += Fmt("    vec4 v%d = vec4(0.0, 0.0, 0.0, 1.0);\n", reg);
             else
-                s += Fmt("    vec4 v%d = %s;\n", reg, AttrConvert(t, Fmt("a%d", reg)).c_str());
+                s += Fmt("    vec4 v%d = %s;\n", reg, AttrConvert(t, Fmt("vin%d", reg)).c_str());
         }
         for (int k = 0; k <= m_maxInput; ++k)
         {
