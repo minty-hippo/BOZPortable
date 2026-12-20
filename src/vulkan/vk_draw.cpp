@@ -1001,6 +1001,44 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                 return D3D_OK;
             }
             ib->m_b.m_lastUse = now;
+            if (g_vk.dumpGlsl)
+            {
+                // debug: does this draw read past the end of a stream or of the index buffer?
+                static int bad = 0, checked = 0;
+                const size_t isz = ib->m_format == D3DFMT_INDEX32 ? 4 : 2;
+                if (checked++ < 200000 && bad < 12)
+                {
+                    if ((size_t)(startIndex + count) * isz > ib->m_b.m_size)
+                    {
+                        ++bad;
+                        Log("OOB indices: start %u count %u size %u", startIndex, count, ib->m_b.m_size);
+                    }
+                    else
+                    {
+                        uint32_t mx = 0, mn = UINT32_MAX;
+                        for (UINT q = 0; q < count; ++q)
+                        {
+                            const uint32_t v = isz == 4 ? ((const uint32_t *)ib->m_b.m_cur.ptr)[startIndex + q]
+                                                        : ((const uint16_t *)ib->m_b.m_cur.ptr)[startIndex + q];
+                            mx = std::max(mx, v);
+                            mn = std::min(mn, v);
+                        }
+                        for (uint32_t m = le->streamsUsed; m; m &= m - 1)
+                        {
+                            const uint32_t st = (uint32_t)__builtin_ctz(m);
+                            const VertexBuffer *vbs = static_cast<const VertexBuffer *>(m_streams[st].vb);
+                            const int64_t end = (int64_t)m_streams[st].offset + ((int64_t)mx + baseVertex + 1) * m_streams[st].stride;
+                            if (vbs && end > (int64_t)vbs->m_b.m_size)
+                            {
+                                ++bad;
+                                Log("OOB vertices: stream %u stride %u off %u base %d idx %u-%u needs %lld size %u (prims %u start %u)",
+                                    st, m_streams[st].stride, m_streams[st].offset, baseVertex, mn, mx, (long long)end,
+                                    vbs->m_b.m_size, primCount, startIndex);
+                            }
+                        }
+                    }
+                }
+            }
             static int dumped = 0;
             if (g_vk.dumpGlsl && dumped < 3 && m_streams[0].stride == 44 && m_streams[0].vb)
             {
