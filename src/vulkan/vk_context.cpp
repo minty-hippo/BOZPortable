@@ -556,7 +556,17 @@ static bool ValidationWanted()
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     std::string dir = exe;
     dir = dir.substr(0, dir.find_last_of("\\/") + 1);
-    return GetFileAttributesA((dir + "main\\vk_validate").c_str()) != INVALID_FILE_ATTRIBUTES;
+    const std::string path = dir + "main\\vk_validate";
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f)
+        return false;
+    // "gpu" in the file: also check what shaders read and write (GPU-assisted validation, slow)
+    char buf[64] = {};
+    fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (strstr(buf, "gpu"))
+        SetEnvironmentVariableA("VK_KHRONOS_VALIDATION_VALIDATE_GPU_BASED", "GPU_BASED_GPU_ASSISTED");
+    return true;
 }
 
 bool EnsureContext()
@@ -663,6 +673,13 @@ bool EnsureContext()
     f13.synchronization2 = VK_TRUE;
     f13.shaderDemoteToHelperInvocation = VK_TRUE; // discard (required by Vulkan 1.3)
     f13.shaderTerminateInvocation = VK_TRUE;
+    // Direct3D 9 reads outside a buffer (relative constant indexing, vertices past a stream's end) give zeros, not a
+    // GPU fault: robust access, as DXVK enables
+    VkPhysicalDeviceVulkan13Features s13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+    VkPhysicalDeviceFeatures2 sf2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    sf2.pNext = &s13;
+    vkGetPhysicalDeviceFeatures2(g_vk.phys, &sf2);
+    f13.robustImageAccess = s13.robustImageAccess;
     VkPhysicalDeviceVulkan12Features f12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     f12.timelineSemaphore = VK_TRUE;
     f12.pNext = &f13;
@@ -675,6 +692,7 @@ bool EnsureContext()
     f2.features.textureCompressionBC = supported.textureCompressionBC;
     f2.features.largePoints = supported.largePoints;
     f2.features.alphaToOne = VK_FALSE;
+    f2.features.robustBufferAccess = supported.robustBufferAccess;
     const float prio = 1.0f;
     VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     qci.queueFamilyIndex = g_vk.queueFamily;
