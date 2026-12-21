@@ -4176,6 +4176,26 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                 if (SDL_GetTicks() - selfTestPhaseAt > 120000)
                     g_running = false;
             }
+            else if (g_selfTestLevel == 8)
+            {
+                // Export Clean Portable into launcher/export_test (not the Desktop), then report what it wrote
+                g_screen = Screen::Updates;
+                g_menuSel = (int)g_screen;
+                if (!selfTestPhaseAt)
+                {
+                    selfTestPhaseAt = SDL_GetTicks();
+                    update::ExportCleanPortable("selftest", (fs::path(g_store.launcherDir) / "export_test").string());
+                }
+                else if (SDL_GetTicks() - selfTestPhaseAt > 1500 && !update::Busy())
+                {
+                    const update::Status st = update::Get();
+                    for (const std::string &l : st.lines)
+                        Log("selftest: export: %s", l.c_str());
+                    Log("selftest: export finished after %u s: %s", (unsigned)((SDL_GetTicks() - selfTestPhaseAt) / 1000),
+                        st.message.c_str());
+                    g_running = false;
+                }
+            }
             else if (g_selfTestLevel == 6)
             {
                 // online hosting without a server: open the router port, find our address, show the room code,

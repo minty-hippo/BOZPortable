@@ -1347,7 +1347,7 @@ void DoPackageLogs()
 {
     Progress("Collecting latest log files...", 0.15f, "Collecting logs...");
     std::error_code ec;
-    const fs::path desktop = DesktopDir();
+    const fs::path desktop = destParent.empty() ? fs::path(DesktopDir()) : fs::path(destParent);
     fs::create_directories(desktop, ec);
     const std::string stamp = Timestamp();
     const fs::path stage = fs::temp_directory_path(ec) / ("bozportable_logs_" + stamp);
@@ -1415,7 +1415,7 @@ void DoPackageLogs()
     SetState(State::Idle, "Packaged " + std::to_string(count) + " log file(s) to " + zipPath.string(), 1.0f, "Complete");
 }
 
-void DoExportCleanPortable(std::string version)
+void DoExportCleanPortable(std::string version, std::string destParent)
 {
     Progress("Scanning files for clean portable export...", 0.05f, "Scanning files...");
     std::error_code ec;
@@ -1437,7 +1437,7 @@ void DoExportCleanPortable(std::string version)
     if (ver.empty())
         ver = "dev";
 
-    const fs::path desktop = DesktopDir();
+    const fs::path desktop = destParent.empty() ? fs::path(DesktopDir()) : fs::path(destParent);
     fs::create_directories(desktop, ec);
     fs::path dstRoot = desktop / ("BOZPortable-" + ver);
     if (fs::exists(dstRoot, ec))
@@ -1459,9 +1459,12 @@ void DoExportCleanPortable(std::string version)
             const std::string lower = LowerStr(name.string());
             if (e.is_directory(ec))
             {
-                if (curSrc == srcRoot && (lower == "launcher" || lower == "players" || lower == "source" || lower == "obj"))
+                // this PC's own folders: profiles, the shader/pipeline caches (made for this GPU and driver), the
+                // second test client's home, and the scripts dumped for debugging
+                if (curSrc == srcRoot && (lower == "launcher" || lower == "players" || lower == "source" || lower == "obj" ||
+                                          lower == "cache" || lower == "client2"))
                     continue;
-                if (isMainDir && (lower == "screenshots" || lower == "launcher" || lower == "players"))
+                if (isMainDir && (lower == "screenshots" || lower == "launcher" || lower == "players" || lower == "bo1_raw"))
                     continue;
                 self(self, e.path(), curDst / name, curSrc == srcRoot && lower == "main");
             }
@@ -1573,16 +1576,17 @@ void CleanBuildCache()
     Launch(DoCleanBuildCache);
 }
 
-void ExportCleanPortable(const std::string &version)
+void ExportCleanPortable(const std::string &version, const std::string &destParent)
 {
-    static std::string s_ver;
+    static std::string s_ver, s_dest;
     {
         std::lock_guard<std::mutex> lk(g_mx);
         if (g_status.state == State::Checking || g_status.state == State::Working)
             return;
         s_ver = version;
+        s_dest = destParent;
     }
-    Launch([] { DoExportCleanPortable(s_ver); });
+    Launch([] { DoExportCleanPortable(s_ver, s_dest); });
 }
 
 void PackageLatestLogs()
