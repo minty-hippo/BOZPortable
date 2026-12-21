@@ -842,6 +842,7 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
 {
     // frame stats: the CPU time draws take here (the outermost call: fixed function draws call in again)
     const bool outer = m_drawDepth++ == 0;
+    NoteDrawCrumb();
     const auto t0 = outer ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     const HRESULT hr = DrawImpl(type, startVertex, primCount, indexed, baseVertex, startIndex, upStride, upVerts,
                                 upVertCount, upIndices, upIndexFormat);

@@ -116,6 +116,7 @@ extern std::atomic<bool> g_deviceLost;
 // the last pipelines built (logged when the device is lost: a new shader on the GPU is the usual cause)
 void NotePipelineBuilt(uint64_t vs, uint64_t ps);
 void LogRecentPipelines();
+void NoteDrawCrumb(); // the renderer's current material for the device-lost report (BO1Vk_SetDrawTag)
 #define DEVLOCK std::lock_guard<std::recursive_mutex> devLock_(::bo1vk::g_devMx)
 bool EnsureContext();
 

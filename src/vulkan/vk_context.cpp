@@ -48,8 +48,10 @@ void NotePipelineBuilt(uint64_t vs, uint64_t ps)
     ++s_recentNext;
 }
 
+void LogUnfinishedDraws();
 void LogRecentPipelines()
 {
+    LogUnfinishedDraws();
     std::lock_guard<std::mutex> lk(s_recentMx);
     const unsigned n = s_recentNext < 16 ? s_recentNext : 16;
     for (unsigned k = 0; k < n; ++k)
@@ -60,6 +62,56 @@ void LogRecentPipelines()
     }
 }
 std::atomic<uint64_t> g_recording{ 1 }, g_completed{ 0 };
+
+// breadcrumbs for a device lost: the materials the draws came from (the renderer names its material, R_SetMaterial),
+// with the submission that recorded them. After a device lost, the ones of the submissions the GPU never finished say
+// what it was drawing when it stopped.
+static const char *volatile s_drawTag;
+struct DrawCrumb
+{
+    uint64_t submission;
+    const char *tag;
+};
+static DrawCrumb s_crumbs[1024];
+static unsigned s_crumbNext;
+static const char *s_lastCrumb;
+static uint64_t s_lastCrumbSub;
+
+void SetDrawTag(const char *tag)
+{
+    s_drawTag = tag;
+}
+
+void NoteDrawCrumb()
+{
+    const char *tag = s_drawTag;
+    const uint64_t sub = g_recording.load();
+    if (!tag || (tag == s_lastCrumb && sub == s_lastCrumbSub))
+        return;
+    s_lastCrumb = tag;
+    s_lastCrumbSub = sub;
+    s_crumbs[s_crumbNext++ % 1024] = { sub, tag };
+}
+
+void LogUnfinishedDraws()
+{
+    const uint64_t done = g_completed.load();
+    const unsigned n = s_crumbNext < 1024 ? s_crumbNext : 1024;
+    unsigned shown = 0;
+    Log("completed submission %llu, recording %llu; the draws of the unfinished submissions (oldest first):",
+        (unsigned long long)done, (unsigned long long)g_recording.load());
+    for (unsigned k = 0; k < n && shown < 120; ++k)
+    {
+        const DrawCrumb &c = s_crumbs[(s_crumbNext - n + k) % 1024];
+        if (c.submission > done && c.tag)
+        {
+            Log("  submission %llu: %s", (unsigned long long)c.submission, c.tag);
+            ++shown;
+        }
+    }
+    if (!shown)
+        Log("  (none recorded)");
+}
 std::atomic<uint64_t> g_statWaitNs{ 0 }, g_statWaits{ 0 }, g_statAllocs{ 0 }, g_statBuffers{ 0 }, g_statImages{ 0 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -926,3 +978,9 @@ bool EnsureContext()
     return true;
 }
 } // namespace bo1vk
+
+// the renderer's current material name (R_SetMaterial), for the native renderer's device-lost report
+void BO1Vk_SetDrawTag(const char *name)
+{
+    bo1vk::SetDrawTag(name);
+}

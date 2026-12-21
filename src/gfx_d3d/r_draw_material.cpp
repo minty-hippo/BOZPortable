@@ -402,6 +402,13 @@ int __cdecl R_SetMaterial(GfxCmdBufContext context, GfxDrawSurf drawSurf, unsign
         context.state->technique = technique;
         if ( !technique )
             return 0;
+#ifdef BO1Z_HAS_NATIVE_VK
+        {
+            // BOZportable: the native Vulkan renderer's device-lost report names the materials of the last draws
+            extern void BO1Vk_SetDrawTag(const char *name);
+            BO1Vk_SetDrawTag(material->info.name);
+        }
+#endif
         penetrationMode = r_showPenetration->current.integer;
         if ( !penetrationMode )
             break;
