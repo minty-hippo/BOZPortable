@@ -1539,6 +1539,13 @@ HRESULT STDMETHODCALLTYPE Device::StretchRect(IDirect3DSurface9 *srcS, const REC
         vkCmdBlitImage(cb, si.image, VK_IMAGE_LAYOUT_GENERAL, di.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b,
                        filter == D3DTEXF_POINT || sameSize ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
     }
+    else
+    {
+        static int s_logged;
+        if (s_logged++ < 6)
+            Log("StretchRect not done: %ux%u fmt %d x%u -> %ux%u fmt %d x%u", si.w, si.h, (int)si.format, si.samples, di.w,
+                di.h, (int)di.format, di.samples);
+    }
     MarkUsed(&si);
     MarkUsed(&di);
     Barrier();
