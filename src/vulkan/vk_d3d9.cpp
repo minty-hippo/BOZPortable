@@ -205,6 +205,13 @@ bool BO1Vk_Active()
     return s_active;
 }
 
+void BO1Vk_LeaveExclusive()
+{
+    DEVLOCK;
+    if (g_device)
+        g_device->LeaveExclusive();
+}
+
 void *BO1Vk_Proc(const char *name)
 {
     if (!s_active || !name)

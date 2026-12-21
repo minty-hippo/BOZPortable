@@ -7,6 +7,9 @@ struct IDirect3D9;
 
 IDirect3D9 *BO1Vk_Create9(); // null: no suitable Vulkan device
 bool BO1Vk_Active();         // the native renderer is the one running
+// leaving exclusive full screen: the desktop's display mode back now, before the window is placed for borderless /
+// windowed (its monitor's size and the other monitors' positions are the desktop's again)
+void BO1Vk_LeaveExclusive();
 // the BO1Dxvk_* functions the engine asks the DXVK build for (r_asyncShaders, the compile progress), answered by the
 // native renderer; null for others
 void *BO1Vk_Proc(const char *name);

@@ -905,6 +905,12 @@ void __cdecl R_ResizeWindow()
     Dvar_MakeLatchedValueCurrent((dvar_s*)r_fullscreen);
     Dvar_MakeLatchedValueCurrent((dvar_s*)r_displayRefresh);
     Dvar_MakeLatchedValueCurrent((dvar_s*)r_borderless); // borderless
+#ifdef BO1Z_HAS_NATIVE_VK
+    // the native renderer's exclusive full screen: the desktop mode back before the borderless / windowed window is
+    // sized and placed from the monitors (a smaller game mode shifts the other monitors, and the window went to one)
+    if ( BO1Vk_Active() && !Dvar_GetBool("r_fullscreen") )
+        BO1Vk_LeaveExclusive();
+#endif
     R_SetWndParms(&wndParms);
     R_StoreWindowSettings(&wndParms);
     hwnd = dx.windows[0].hwnd;

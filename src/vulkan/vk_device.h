@@ -278,6 +278,9 @@ class Device final : public IDirect3DDevice9
     // Alt+Tab / Reset to windowed / the device's end
     void ApplyDisplayMode();
     void RestoreDisplayMode();
+  public:
+    void LeaveExclusive() { RestoreDisplayMode(); }
+  private:
     void FullscreenFocusCheck();
     uint64_t m_presentId = 0;
     bool m_waitPresents = false; // vsync off in a window, with VK_KHR_present_wait: see Present
