@@ -278,6 +278,9 @@ class Device final : public IDirect3DDevice9
                      UINT startIndex, UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices,
                      D3DFORMAT upIndexFormat);
     int m_drawDepth = 0;
+    double m_acquireMs = 0.0, m_presentMs = 0.0;
+    uint64_t m_submitNs = 0;
+    unsigned m_slowPresents = 0;
     uint64_t m_drawNs = 0, m_presentWaitNs = 0; // frame stats: CPU time in draws, waiting for the GPU at Present
     Layout *GetLayout(Shader &vs, bool up, UINT upStride);
     std::shared_ptr<ShaderModule> VsModule(Shader &vs, const VertexVariant &v, bool points);

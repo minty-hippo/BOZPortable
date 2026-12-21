@@ -1247,7 +1247,9 @@ void Device::Submit(VkSemaphore wait, VkSemaphore signal)
     si.signalSemaphoreInfoCount = signal ? 2 : 1;
     si.pSignalSemaphoreInfos = sig;
     ++m_submits;
+    const auto s0 = std::chrono::steady_clock::now();
     const VkResult r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+    m_submitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - s0).count();
     static int failures = 0;
     if (r != VK_SUCCESS && failures++ < 3)
         Log("submit failed (%d)%s", (int)r, r == VK_ERROR_DEVICE_LOST ? ": device lost" : "");
@@ -2006,7 +2008,10 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     VkSemaphore acquire = m_acquire[m_acquireIdx];
     m_acquireIdx = (m_acquireIdx + 1) % 4;
     uint32_t idx = 0;
+    const auto a0 = std::chrono::steady_clock::now();
     VkResult r = vkAcquireNextImageKHR(g_vk.dev, m_swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
+    const double acqMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
+    m_acquireMs += acqMs;
     if (r == VK_ERROR_OUT_OF_DATE_KHR)
     {
         m_scDirty = true;
@@ -2079,7 +2084,12 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     pi.swapchainCount = 1;
     pi.pSwapchains = &m_swapchain;
     pi.pImageIndices = &idx;
+    const auto p0 = std::chrono::steady_clock::now();
     r = vkQueuePresentKHR(g_vk.queue, &pi);
+    const double presMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count();
+    m_presentMs += presMs;
+    if (acqMs + presMs > 30.0 && m_slowPresents++ < 20)
+        Log("frame %llu: acquire %.1f ms, present %.1f ms", (unsigned long long)m_frame, acqMs, presMs);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
         m_scDirty = true;
     // at most two frames queued on the GPU (input latency, and the CPU can't run away)
@@ -2123,6 +2133,10 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             (unsigned long long)m_frame, (unsigned long long)g_statWaits.exchange(0), g_statWaitNs.exchange(0) / 300.0 / 1e6,
             (unsigned long long)g_statAllocs.exchange(0), (unsigned long long)g_statBuffers.exchange(0),
             (unsigned long long)g_statImages.exchange(0));
+        Log("frame %llu: per frame: acquire %.2f ms, present %.2f ms, submit %.2f ms", (unsigned long long)m_frame,
+            m_acquireMs / 300.0, m_presentMs / 300.0, m_submitNs / 300.0 / 1e6);
+        m_acquireMs = m_presentMs = 0.0;
+        m_submitNs = 0;
         m_drawNs = m_presentWaitNs = 0;
         m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
         Log("frame %llu: %llu draws; dropped: %llu compiling, %llu failed, %llu no shader info, %llu no target, %llu no "
