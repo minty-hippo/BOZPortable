@@ -440,7 +440,7 @@ bo1_yt_init()
 	// test hook: +set bo1_yt_autoplay <link> plays it on the screen shortly after the match starts (no power needed)
 	autoplay = GetDvar( #"bo1_yt_autoplay" );
 	if ( autoplay == "" && GetDvarInt( #"bo1_yt_boothtest" ) != 1 && GetDvarInt( #"bo1_yt_prompttest" ) != 1
-		&& GetDvarInt( #"bo1_yt_doorscan" ) <= 0 )
+		&& GetDvarInt( #"bo1_yt_doorscan" ) <= 0 && GetDvarInt( #"bo1_yt_exittest" ) <= 0 )
 	{
 		flag_wait( "power_on" );
 		flag_wait( "curtains_done" );
@@ -462,6 +462,8 @@ bo1_yt_init()
 	// test hook: +set bo1_yt_doorscan <spot> looks around the projection rooms from a teleport spot (finding the doors)
 	if ( GetDvarInt( #"bo1_yt_doorscan" ) > 0 )
 		level thread bo1_yt_doorscan( GetDvarInt( #"bo1_yt_doorscan" ) - 1 );
+	if ( GetDvarInt( #"bo1_yt_exittest" ) > 0 )
+		level thread maps\zombie_theater_teleporter::bo1_yt_exittest( GetDvarInt( #"bo1_yt_exittest" ) );
 	// test hook: +set bo1_yt_prompttest 1 opens the purchase prompt for the first player (as buying it does)
 	if ( GetDvarInt( #"bo1_yt_prompttest" ) == 1 )
 		level thread bo1_yt_prompttest();
@@ -863,14 +865,10 @@ bo1_yt_projroom_wait( players_in_proj_room )
 	}
 	// the projection rooms' two doors (Pack-a-Punch side and the blackboard side, measured with bo1_yt_doorscan):
 	// hold the use key at either to leave early
-	exitLeft = Spawn( "trigger_radius_use", ( -160, -412, 328 ), 0, 64, 96 );
-	exitLeft SetCursorHint( "HINT_NOICON" );
-	exitLeft SetHintString( "Hold ^3[{+activate}]^7 to Leave the Projection Room" );
+	// (small, in the doorways: the arrival spots at x -139 and 136 stay outside them)
+	exitLeft = bo1_yt_exit_trigger( -170 );
 	exitLeft thread bo1_yt_early_exit_watch( players_in_proj_room );
-
-	exitRight = Spawn( "trigger_radius_use", ( 158, -412, 328 ), 0, 64, 96 );
-	exitRight SetCursorHint( "HINT_NOICON" );
-	exitRight SetHintString( "Hold ^3[{+activate}]^7 to Leave the Projection Room" );
+	exitRight = bo1_yt_exit_trigger( 168 );
 	exitRight thread bo1_yt_early_exit_watch( players_in_proj_room );
 
 	level.bo1_yt_booth_active = players_in_proj_room.size;
@@ -886,6 +884,40 @@ bo1_yt_projroom_wait( players_in_proj_room )
 	exitRight notify( "bo1_yt_booth_done" );
 	exitRight Delete();
 	return [];
+}
+
+bo1_yt_exit_trigger( x )
+{
+	t = Spawn( "trigger_radius_use", ( x, -412, 328 ), 0, 30, 96 );
+	t SetCursorHint( "HINT_NOICON" );
+	t SetHintString( "Hold ^3[{+activate}]^7 to Leave the Projection Room" );
+	return t;
+}
+
+// test hook (+set bo1_yt_exittest 1 or 2): the door triggers, the first player in the left (1) or right (2) doorway
+bo1_yt_exittest( which )
+{
+	wait 10;
+	l = bo1_yt_exit_trigger( -170 );
+	r = bo1_yt_exit_trigger( 168 );
+	players = get_players();
+	p = players[0];
+	p.ignoreme = true;
+	p EnableInvulnerability();
+	x = -150;
+	yaw = 180;
+	if ( which == 2 )
+	{
+		x = 148;
+		yaw = 0;
+	}
+	p SetOrigin( ( x, -412, 328 ) );
+	p SetPlayerAngles( ( 10, yaw, 0 ) );
+	wait 4;
+	spots = maps\zombie_theater_teleporter::get_array_spots( "projroom_teleport_player", spots );
+	for ( i = 0; i < spots.size; i++ )
+		logprint( "bo1_yt_exittest: spot " + i + " " + spots[i].origin + " left " + Distance2D( spots[i].origin, l.origin ) + " right " + Distance2D( spots[i].origin, r.origin ) + "\n" );
+	logprint( "bo1_yt_exittest: player " + p.origin + " left " + Distance2D( p.origin, l.origin ) + " right " + Distance2D( p.origin, r.origin ) + "\n" );
 }
 
 bo1_yt_early_exit_watch( players_in_proj_room )
