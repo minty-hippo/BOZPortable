@@ -588,9 +588,38 @@ std::string SelfTest(const fs::path &iwd, const fs::path &outDir)
             noise += d * d;
         }
         const double snr = noise > 0 ? 10.0 * std::log10(sig / noise) : 99.0;
-        snprintf(line, sizeof(line), "  %s: %s ch %d/%d frames %u/%u, %.0f KB -> %.0f KB, SNR %.1f dB, decode %.1f / %.1f ms\n",
+        // the best alignment (a pre-skip error shows as a lag)
+        int bestLag = 0;
+        double bestNoise = noise;
+        double base = 0;
+        for (size_t k = 0; k + 2400 * (size_t)std::max(1, ca) < n && k < 48000 * (size_t)std::max(1, ca); ++k)
+        {
+            const double d = (double)pa[k] - pb[k];
+            base += d * d;
+        }
+        for (int lag = -1200; lag <= 1200; lag += 1)
+        {
+            if (!lag)
+                continue;
+            double nz = 0;
+            const int chs = std::max(1, ca);
+            for (size_t k = 0; k + 2400 * chs < n && k < 48000 * (size_t)chs; ++k)
+            {
+                const int64_t kb = (int64_t)k + (int64_t)lag * chs;
+                if (kb < 0 || kb >= (int64_t)pb.size())
+                    continue;
+                const double d = (double)pa[k] - pb[(size_t)kb];
+                nz += d * d;
+            }
+            if (nz < base * 0.5 && nz < bestNoise)
+            {
+                bestNoise = nz;
+                bestLag = lag;
+            }
+        }
+        snprintf(line, sizeof(line), "  %s: %s ch %d/%d frames %u/%u, %.0f KB -> %.0f KB, SNR %.1f dB (lag %d), decode %.1f / %.1f ms\n",
                  ea[i].name.c_str(), okA && okB ? "ok" : "DECODE FAILED", ca, cb, fa, fb, da.size() / 1024.0,
-                 db.size() / 1024.0, snr, std::chrono::duration<double, std::milli>(d1 - d0).count(),
+                 db.size() / 1024.0, snr, bestLag, std::chrono::duration<double, std::milli>(d1 - d0).count(),
                  std::chrono::duration<double, std::milli>(d2 - d1).count());
         rep += line;
         ++shown;
