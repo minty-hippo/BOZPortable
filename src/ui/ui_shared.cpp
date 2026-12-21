@@ -11226,6 +11226,30 @@ static void BO1_TestCycleFrame(int localClientNum)
     Cbuf_AddText(0, kSteps[i / 2]);
 }
 
+// bo1_testfs <seconds>: exclusive full screen and borderless in turn (vid_restart), the window logged after each
+static void BO1_TestFullscreenFrame(int localClientNum)
+{
+    static int s_next, s_step;
+    const dvar_s *d = Dvar_FindVar("bo1_testfs");
+    if ( localClientNum != 0 || !d || atoi(Dvar_DisplayableValue(d)) <= 0 || s_step > 8 )
+        return;
+    if ( CL_GetLocalClientConnectionState(0) != CA_ACTIVE )
+        return;
+    const int now = (int)Sys_Milliseconds();
+    if ( !s_next )
+        s_next = now + 10000;
+    if ( now < s_next )
+        return;
+    s_next = now + atoi(Dvar_DisplayableValue(d)) * 1000;
+    const int i = s_step++;
+    extern void R_LogGameWindow(const char *when);
+    char when[64];
+    Com_sprintf(when, sizeof(when), "testfs step %d", i);
+    R_LogGameWindow(when);
+    if ( i < 8 )
+        Cbuf_AddText(0, (i & 1) ? "set r_fullscreen 0\nvid_restart\n" : "set r_fullscreen 1\nvid_restart\n");
+}
+
 static void BO1_TestSettingsFrame(int localClientNum)
 {
     static int s_activeSince, s_step;
@@ -11325,6 +11349,7 @@ void BO1_NativePortableOptionsFrame(int localClientNum)
 {
     BO1_TestSettingsFrame(localClientNum);
     BO1_TestCycleFrame(localClientNum);
+    BO1_TestFullscreenFrame(localClientNum);
     BO1_TestSequenceFrame(localClientNum);
     if ( localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS && s_videoConfirmActive(localClientNum) )
     {

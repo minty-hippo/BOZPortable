@@ -803,6 +803,26 @@ static void R_BorderlessSetWndParms(GfxWindowParms *wndParms)
 
 // borderless: one line of evidence - the window's style, its client rect on screen against its monitor's rect, the back
 // buffer, whether it is minimized, and the DPI awareness. Only for the borderless window.
+// the game window: where it is, on which monitor, and the mode dvars (tests of full screen / borderless switches)
+void R_LogGameWindow(const char *when)
+{
+    HWND hwnd = dx.windows[0].hwnd;
+    if ( !hwnd )
+        return;
+    RECT wr;
+    GetWindowRect(hwnd, &wr);
+    MONITORINFOEXA mi;
+    mi.cbSize = sizeof(mi);
+    GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+    Com_Printf(8, "window (%s): rect %ld,%ld - %ld,%ld on %s (monitor %ld,%ld - %ld,%ld), r_fullscreen %d r_borderless %d "
+                  "vid_xpos %d vid_ypos %d, style %08lx%s%s\n",
+               when, wr.left, wr.top, wr.right, wr.bottom, mi.szDevice, mi.rcMonitor.left, mi.rcMonitor.top,
+               mi.rcMonitor.right, mi.rcMonitor.bottom, Dvar_GetBool("r_fullscreen") ? 1 : 0,
+               r_borderless && r_borderless->current.enabled ? 1 : 0, Dvar_GetInt("vid_xpos"), Dvar_GetInt("vid_ypos"),
+               (unsigned long)GetWindowLongA(hwnd, GWL_STYLE), IsIconic(hwnd) ? " minimised" : "",
+               (GetWindowLongA(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) ? " topmost" : "");
+}
+
 void __cdecl R_BorderlessLogWindow(const char *when)
 {
     HWND hwnd;
