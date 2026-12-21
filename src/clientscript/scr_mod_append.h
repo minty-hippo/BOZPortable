@@ -750,7 +750,7 @@ bo1_yt_init()
 	// trigger stands on the booth floor just before that, so the prompt shows when facing the projector
 	pos = bo1_yt_buy_pos();
 	println( "bo1_yt_init: spawning projection booth trigger_radius_use at " + pos );
-	trig = Spawn( "trigger_radius_use", pos, 0, 72, 128 );
+	trig = Spawn( "trigger_radius_use", pos, 0, 72, 96 );
 	level.bo1_yt_trig = trig;
 	if ( GetDvarInt( #"bo1_yt_buytest" ) == 1 )
 		level thread bo1_yt_buytest( trig );
@@ -801,10 +801,10 @@ bo1_yt_buy_pos()
 	hit = tr["position"];
 	dir = VectorNormalize( target - start );
 	stand = hit - vector_scale( dir, 24 );
-	// the cylinder from just under the booth floor (where the players stand, not the projector stand's top) to above
-	// head height: its middle is at eye level in front of the projector
+	// the prompt shows when a player inside looks toward the trigger's origin: just under eye level in front of the
+	// projector (a standing or crouching player's body still reaches into the cylinder above it)
 	logprint( "bo1_yt_buy_pos: booth " + c + " lens " + beam.origin + " hit " + hit + "\n" );
-	return ( stand[0], stand[1], c[2] - 16 );
+	return ( stand[0], stand[1], c[2] + 30 );
 }
 
 // test hook: +set bo1_yt_buytest 1 puts the first player in the booth facing the projector and reports whether the
