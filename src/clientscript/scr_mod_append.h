@@ -74,6 +74,8 @@ bo1_pu_init()
 	bo1_rp_init();
 	if ( GetDvarInt( #"bo1_boxtest" ) > 0 )
 		level thread bo1_boxtest( GetDvarInt( #"bo1_boxtest" ) );
+	if ( GetDvarInt( #"bo1_boxmodels" ) > 0 )
+		level thread bo1_boxmodels();
 	level thread bo1_nametest();
 }
 
@@ -93,6 +95,45 @@ bo1_nametest()
 		SetDvar( "bo1_testrestart", "2" );
 		map_restart( false );
 	}
+}
+
+// test hook: +set bo1_boxmodels 1 shows every box weapon's model (and its Pack-a-Punch model) in front of the first
+// player one at a time, as the box's weapon spin does, logging each name first (a crash's last line names the model)
+bo1_boxmodels()
+{
+	flag_wait( "all_players_connected" );
+	wait 12;
+	players = get_players();
+	if ( players.size == 0 || !IsDefined( level.zombie_weapons ) )
+		return;
+	p = players[0];
+	p.ignoreme = true;
+	p EnableInvulnerability();
+	eye = p.origin + ( 0, 0, 60 );
+	fwd = AnglesToForward( p GetPlayerAngles() );
+	spot = eye + vector_scale( fwd, 40 );
+	names = GetArrayKeys( level.zombie_weapons );
+	m = Spawn( "script_model", spot );
+	n = 0;
+	for ( i = 0; i < names.size; i++ )
+	{
+		list = [];
+		list[0] = names[i];
+		if ( IsDefined( level.zombie_weapons[ names[i] ].upgrade_name ) )
+			list[1] = level.zombie_weapons[ names[i] ].upgrade_name;
+		for ( j = 0; j < list.size; j++ )
+		{
+			model = GetWeaponModel( list[j] );
+			if ( !IsDefined( model ) || model == "" )
+				continue;
+			logprint( "bo1_boxmodels: " + n + " " + list[j] + " model " + model + "\n" );
+			m SetModel( model );
+			m.angles = ( 0, p GetPlayerAngles()[1] + 90, 0 );
+			n++;
+			wait 0.6;
+		}
+	}
+	logprint( "bo1_boxmodels: done, " + n + " models\n" );
 }
 
 // test hook: +set bo1_boxtest N opens the mystery box N times with the first player standing at it (the crash hunt)
