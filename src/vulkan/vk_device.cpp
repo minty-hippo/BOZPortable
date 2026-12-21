@@ -1469,6 +1469,15 @@ HRESULT STDMETHODCALLTYPE Device::StretchRect(IDirect3DSurface9 *srcS, const REC
     const bool sameSize = s.right - s.left == d.right - d.left && s.bottom - s.top == d.bottom - d.top;
     if (si.samples > 1 && di.samples == 1 && !si.depth)
     {
+        static int s_logged;
+        if (s_logged < 6)
+        {
+            ++s_logged;
+            Log("StretchRect resolve: %ux%u fmt %d x%u (D3D %u) -> %ux%u fmt %d (D3D %u) usage %x, src %ld,%ld,%ld,%ld dst %ld,%ld,%ld,%ld",
+                si.w, si.h, (int)si.format, si.samples, (unsigned)src->m_format, di.w, di.h, (int)di.format,
+                (unsigned)dst->m_format, (unsigned)di.usage, (long)s.left, (long)s.top, (long)s.right, (long)s.bottom,
+                (long)d.left, (long)d.top, (long)d.right, (long)d.bottom);
+        }
         if (sameSize && si.format == di.format)
         {
             VkImageResolve rv = {};
