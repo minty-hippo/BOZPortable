@@ -242,7 +242,10 @@ bo1_yt_boothtest()
 	wait 35;
 	players = get_players();
 	for ( i = 0; i < players.size; i++ )
+	{
+		players[i].ignoreme = true; // zombies leave them be: a player downed now was put out of the playable area
 		maps\zombie_theater_teleporter::bo1_yt_booth_return( players[i] );
+	}
 	for ( t = 0; t < 4; t++ )
 	{
 		wait 5;
@@ -650,7 +653,8 @@ bo1_yt_booth_return( p )
 	p EnableOffhandWeapons();
 	p FreezeControls( false );
 	setClientSysState( "levelNotify", "t2bfx", p );
-	p teleport_aftereffects();
+	if ( IsDefined( level.teleport_ae_funcs ) && level.teleport_ae_funcs.size > 0 )
+		p teleport_aftereffects();
 	p.inteleportation = false;
 }
 )BOZGSC";
