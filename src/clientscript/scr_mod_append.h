@@ -76,7 +76,28 @@ bo1_pu_init()
 		level thread bo1_boxtest( GetDvarInt( #"bo1_boxtest" ) );
 	if ( GetDvarInt( #"bo1_boxmodels" ) > 0 )
 		level thread bo1_boxmodels();
+	if ( GetDvarInt( #"bo1_perftest" ) > 0 )
+		level thread bo1_perftest( GetDvarInt( #"bo1_perftest" ) );
 	level thread bo1_nametest();
+}
+
+// test hook: +set bo1_perftest N: the first player stays at the spawn, facing the spawn view and then the opposite way
+// in turn (N seconds each, 6 turns), for the renderer's frame statistics of each view
+bo1_perftest( secs )
+{
+	wait 15;
+	p = get_players()[0];
+	p EnableInvulnerability();
+	p.ignoreme = true;
+	base = p GetPlayerAngles();
+	for ( i = 0; i < 6; i++ )
+	{
+		yaw = base[1] + ( i % 2 ) * 180;
+		p SetPlayerAngles( ( 0, yaw, 0 ) );
+		println( "bo1_perftest: view " + ( i % 2 ) + " yaw " + yaw + " at " + p.origin );
+		wait secs;
+	}
+	println( "bo1_perftest: done" );
 }
 
 // test hook: +set bo1_testrestart 1 logs the players' names, restarts once (as the pause menu's Restart does) and
