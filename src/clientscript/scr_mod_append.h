@@ -128,7 +128,8 @@ bo1_boxmodels()
 				continue;
 			logprint( "bo1_boxmodels: " + n + " " + list[j] + " model " + model + "\n" );
 			m SetModel( model );
-			m.angles = ( 0, p GetPlayerAngles()[1] + 90, 0 );
+			ang = p GetPlayerAngles();
+			m.angles = ( 0, ang[1] + 90, 0 );
 			n++;
 			wait 0.6;
 		}
