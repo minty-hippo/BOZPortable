@@ -160,6 +160,12 @@ bo1_rp_init()
 
 bo1_rp_fx( key, names )
 {
+	// tuning: +set <key> "<fx>" picks another effect, "none" none (bo1_rp_portal, bo1_rp_numbers, bo1_rp_corona,
+	// bo1_rp_flash)
+	if ( GetDvar( key ) == "none" )
+		return;
+	if ( GetDvar( key ) != "" )
+		names = GetDvar( key );
 	name = bo1_firstasset( "fx", names );
 	if ( bo1_assetexists( "fx", name ) )
 		level._effect[ key ] = loadfx( name );
