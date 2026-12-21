@@ -194,6 +194,8 @@ bo1_yt_init()
 	level.bo1_yt_votes = [];
 	if ( autoplay != "" )
 		level thread bo1_yt_autoplay( autoplay );
+	if ( GetDvarInt( #"bo1_yt_boothtest" ) == 1 )
+		level thread bo1_yt_boothtest();
 	proj = GetEnt( "trigger_change_projector_reels", "targetname" );
 	if ( IsDefined( proj ) )
 	{
@@ -231,6 +233,22 @@ bo1_yt_init()
 		bo1_yt_player_session( player );
 		trig SetHintString( "Hold ^3[{+activate}]^7 to Play/Queue YouTube Video [Cost: 5000]" );
 		level.bo1_yt_busy = false;
+	}
+}
+
+// test hook: +set bo1_yt_boothtest 1 sends every player through the booth return, then reports where they are
+bo1_yt_boothtest()
+{
+	wait 35;
+	players = get_players();
+	for ( i = 0; i < players.size; i++ )
+		maps\zombie_theater_teleporter::bo1_yt_booth_return( players[i] );
+	for ( t = 0; t < 4; t++ )
+	{
+		wait 5;
+		players = get_players();
+		for ( i = 0; i < players.size; i++ )
+			logprint( "bo1_yt_boothtest: " + players[i].playername + " at " + players[i].origin + " state " + players[i].sessionstate + " laststand " + players[i] maps\_laststand::player_is_in_laststand() + "\n" );
 	}
 }
 
