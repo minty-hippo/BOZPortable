@@ -3041,10 +3041,7 @@ void __cdecl CG_Init(int localClientNum, int serverMessageNum, int serverCommand
     cgMedia.whiteMaterial = Material_RegisterHandle("white", 7);
     cgMedia.smallDevFont = CL_RegisterFont("fonts/smallDevFont", 1);
     cgMedia.bigDevFont = CL_RegisterFont("fonts/bigDevFont", 1);
-    // BOZportable: an MP material the zombie zones don't have, and nothing keeps the handle: a joining client (its zones
-    // still loading) waited 16 s here for it ("Waited 16026 msec for missing asset net_disconnect")
-    if ( !Com_IsSPLevel() )
-        Material_RegisterHandle("net_disconnect", 7);
+    Material_RegisterHandle("net_disconnect", 7);
     cgMedia.hudDpadLeftHighlight = Material_RegisterHandle("nightvision_overlay_goggles", 7);
     cgMedia.ammoCounterBullet = Material_RegisterHandle("hud_icon_nvg", 7);
     cgMedia.ammoCounterBeltBullet = Material_RegisterHandle("hud_dpad_arrow", 7);
