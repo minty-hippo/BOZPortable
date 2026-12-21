@@ -1194,8 +1194,8 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
     // the last-stand pistol: Mustang & Sally (the upgraded M1911) only in a solo game, or for a player who has it.
     // In co-op (more players now, or never solo) a player without a better pistol gets the plain M1911.
     { "maps/_zombiemode.gsc", "co-op last stand pistol",
-      "self GiveWeapon( self.laststandpistol ); ammoclip = WeaponClipSize( self.laststandpistol );",
-      "ammoclip=self maps\\_zombiemode_powerups::bo1_ls_pistol();", true },
+      "ammoclip = WeaponClipSize( self.laststandpistol );",
+      "ammoclip=self maps\\_zombiemode_powerups::bo1lp();", true },
     { "maps/_zombiemode_powerups.gsc", "power-up drop score",
       "score_to_drop = ( players.size * level.zombie_vars[\"zombie_score_start_\"+players.size+\"p\"] ) + level.zombie_vars[\"zombie_powerup_drop_increment\"];",
       "score_to_drop=(players.size*bo1_startpoints())+level.zombie_vars[\"zombie_powerup_drop_increment\"];", true },
@@ -1283,15 +1283,6 @@ static void Scr_ModPatchSource(scriptInstance_t inst, const char *extFilename, c
         if (end < 0 || replacementLen + newlines > end - start)
         {
             Com_Printf(23, "bo1_mod_scriptperf: %s: %s not found, left as is\n", file, patch.name);
-            if (!strcmp(patch.name, "co-op last stand pistol"))
-            {
-                const char *hit = strstr(src, "GiveWeapon( self.laststandpistol )");
-                char ctx[160] = {};
-                if (hit)
-                    for (int k = 0; k < 150 && hit[k]; ++k)
-                        ctx[k] = hit[k] == '\r' || hit[k] == '\n' || hit[k] == '\t' ? ' ' : hit[k];
-                Com_Printf(23, "bo1_mod_scriptperf:   text there: [%s]\n", hit ? ctx : "(none)");
-            }
             if (end >= 0)
                 Com_Printf(23, "bo1_mod_scriptperf:   (found, but the replacement is %d chars for %d)\n", replacementLen + newlines,
                            end - start);
