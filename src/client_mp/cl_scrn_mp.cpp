@@ -51,6 +51,46 @@ void CL_Splitscreen_UpdateViewports();
 #include <universal/com_files.h>
 #include "cl_cgame_mp.h"
 
+
+// BOZportable: the loading bar and the status line under it (both loading-screen paths: the client's own and the
+// render thread's while a +map host loads its level). The connect menu's bar when it was found (UI_SetLoadingScreenMaterial
+// caches it), else a plain one in the same place on the screen. The status says what loads (bo1_matchload.cpp).
+static void BO1_DrawLoadBarAndStatus(int localClientNum)
+{
+    rectDef_s r = {};
+    const bool menuBar = g_bo1ConnectLoadBar.valid;
+    if ( menuBar )
+    {
+        r = g_bo1ConnectLoadBar.rect;
+        UI_DrawLoadBar(&scrPlaceFull, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign, g_bo1ConnectLoadBar.color,
+                       g_bo1ConnectLoadBar.material);
+    }
+    else
+    {
+        r.x = 170.0f;
+        r.y = 428.0f;
+        r.w = 300.0f;
+        r.h = 6.0f;
+        static const float kTrack[4] = { 0.0f, 0.0f, 0.0f, 0.6f };
+        static const float kFill[4] = { 0.85f, 0.85f, 0.85f, 0.9f };
+        UI_FillRect(&scrPlaceFull, r.x - 1.0f, r.y - 1.0f, r.w + 2.0f, r.h + 2.0f, 0, 0, kTrack);
+        const float done = (float)UI_LoadBarProgress_FastFile();
+        if ( done > 0.0f )
+            UI_FillRect(&scrPlaceFull, r.x, r.y, r.w * (done > 1.0f ? 1.0f : done), r.h, 0, 0, kFill);
+    }
+    const char *status = BO1_MatchLoad_Status(localClientNum);
+    if ( status && status[0] )
+    {
+        Font_s *font = UI_GetFontHandle(&scrPlaceFull, 0, 0.3f);
+        const float width = (float)UI_TextWidth(status, 0, font, 0.3f);
+        UI_DrawText(&scrPlaceFull, (char *)status, 0x7FFFFFFF, font, (640.0f - width) * 0.5f, r.y + r.h + 16.0f, 0, 0, 0.3f,
+                    colorWhite, 3);
+    }
+    static int s_logged;
+    if ( !s_logged++ )
+        Com_Printf(16, "matchload: loading bar from %s\n", menuBar ? "the connect menu" : "the fallback");
+}
+
 const char *demo_tags_enum_string_27[8] =
 {
   "MENU_SEGMENT_TAG_KILL",
@@ -823,20 +863,7 @@ static void SCR_DrawMatchLoadScreen(int localClientNum)
         image = nullptr;
     if ( image )
         UI_DrawHandlePic(&scrPlaceFull, 0.0f, 0.0f, 640.0f, 480.0f, 4, 4, colorWhite, image);
-    if ( g_bo1ConnectLoadBar.valid )
-    {
-        const rectDef_s &r = g_bo1ConnectLoadBar.rect;
-        UI_DrawLoadBar(&scrPlaceFull, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign, g_bo1ConnectLoadBar.color,
-                       g_bo1ConnectLoadBar.material);
-    }
-    const char *status = BO1_MatchLoad_Status(localClientNum);
-    if ( status && status[0] )
-    {
-        Font_s *font = UI_GetFontHandle(&scrPlaceFull, 0, 0.35f);
-        const float width = (float)UI_TextWidth(status, 0, font, 0.35f);
-        const float y = g_bo1ConnectLoadBar.valid ? g_bo1ConnectLoadBar.rect.y + g_bo1ConnectLoadBar.rect.h + 18.0f : 440.0f;
-        UI_DrawText(&scrPlaceFull, (char *)status, 0x7FFFFFFF, font, (640.0f - width) * 0.5f, y, 0, 0, 0.35f, colorWhite, 3);
-    }
+    BO1_DrawLoadBarAndStatus(localClientNum);
     static int s_logged;
     if ( !s_logged++ )
         Com_Printf(16, "matchload: screen image %s, loading bar %s\n", image ? "loaded" : "missing",
@@ -931,22 +958,9 @@ LABEL_31:
                         {
                             UI_DrawHandlePic(&scrPlaceFull, 0.0f, 0.0f, 640.0f, 480.0f, 4, 4, colorWhite, sharedUiInfo.loadingScreen);
                             // and the connect menu's loading bar over it (UI_SetLoadingScreenMaterial cached it)
-                            if ( g_bo1ConnectLoadBar.valid
-                                && ((zombiemode && zombiemode->current.enabled)
-                                    || (bo1_zombies && bo1_zombies->current.enabled)) )
-                            {
-                                const rectDef_s &r = g_bo1ConnectLoadBar.rect;
-                                UI_DrawLoadBar(&scrPlaceFull, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign,
-                                               g_bo1ConnectLoadBar.color, g_bo1ConnectLoadBar.material);
-                                if ( const char *status = BO1_MatchLoad_Status(localClientNum); status && status[0] )
-                                {
-                                    Font_s *font = UI_GetFontHandle(&scrPlaceFull, 0, 0.35f);
-                                    const float width = (float)UI_TextWidth(status, 0, font, 0.35f);
-                                    const float y = r.y + r.h + 18.0f;
-                                    UI_DrawText(&scrPlaceFull, (char *)status, 0x7FFFFFFF, font,
-                                                (640.0f - width) * 0.5f, y, 0, 0, 0.35f, colorWhite, 3);
-                                }
-                            }
+                            if ( (zombiemode && zombiemode->current.enabled)
+                                || (bo1_zombies && bo1_zombies->current.enabled) )
+                                BO1_DrawLoadBarAndStatus(localClientNum);
                             static int s_loadFrames;
                             const bool shotOn = BO1_DvarOn("bo1_loadshot");
                             if ( shotOn && (++s_loadFrames == 20 || s_loadFrames == 200) )
