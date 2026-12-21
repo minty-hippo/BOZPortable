@@ -212,8 +212,72 @@ HRESULT STDMETHODCALLTYPE Device::QueryInterface(REFIID riid, void **ppv)
         AddRef();
         return S_OK;
     }
+    if (riid == __uuidof(ID3D9VkInteropDevice))
+    {
+        m_interop.d = this;
+        *ppv = static_cast<ID3D9VkInteropDevice *>(&m_interop);
+        AddRef();
+        return S_OK;
+    }
     *ppv = nullptr;
     return E_NOINTERFACE;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// DXVK's interop interface (the upscalers)
+HRESULT STDMETHODCALLTYPE InteropDevice::QueryInterface(REFIID riid, void **pp)
+{
+    return d->QueryInterface(riid, pp);
+}
+ULONG STDMETHODCALLTYPE InteropDevice::AddRef()
+{
+    return d->AddRef();
+}
+ULONG STDMETHODCALLTYPE InteropDevice::Release()
+{
+    return d->Release();
+}
+void STDMETHODCALLTYPE InteropDevice::GetVulkanHandles(VkInstance *inst, VkPhysicalDevice *phys, VkDevice *dev)
+{
+    if (inst)
+        *inst = g_vk.instance;
+    if (phys)
+        *phys = g_vk.phys;
+    if (dev)
+        *dev = g_vk.dev;
+}
+void STDMETHODCALLTYPE InteropDevice::GetSubmissionQueue(VkQueue *queue, uint32_t *index, uint32_t *family)
+{
+    if (queue)
+        *queue = g_vk.queue;
+    if (index)
+        *index = 0;
+    if (family)
+        *family = g_vk.queueFamily;
+}
+void STDMETHODCALLTYPE InteropDevice::FlushRenderingCommands()
+{
+    d->Flush(false); // what is recorded goes on the queue before the caller's own submission
+}
+bool STDMETHODCALLTYPE InteropDevice::WaitForResource(IDirect3DResource9 *, DWORD)
+{
+    d->Flush(true);
+    return true;
+}
+HRESULT STDMETHODCALLTYPE InteropDevice::CreateImage(const D3D9VkExtImageDesc *desc, IDirect3DResource9 **out)
+{
+    DEVLOCK;
+    if (!desc || !out || desc->Type != D3DRTYPE_TEXTURE)
+        return D3DERR_INVALIDCALL;
+    Texture *t = new Texture(desc->Width, desc->Height, std::max(1u, desc->MipLevels), desc->Usage, desc->Format,
+                             D3DPOOL_DEFAULT, desc->ImageUsage);
+    if (!t->m_img)
+    {
+        t->Release();
+        return D3DERR_OUTOFVIDEOMEMORY;
+    }
+    *out = t;
+    return D3D_OK;
 }
 ULONG STDMETHODCALLTYPE Device::AddRef()
 {

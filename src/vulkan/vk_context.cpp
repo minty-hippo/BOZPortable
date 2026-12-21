@@ -690,8 +690,17 @@ bool EnsureContext()
     // Direct3D 9 reads outside a buffer (relative constant indexing, vertices past a stream's end) give zeros, not a
     // GPU fault: robust access, as DXVK enables
     VkPhysicalDeviceVulkan13Features s13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+    VkPhysicalDeviceVulkan12Features s12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+    VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT sMutable = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT };
+    uint32_t nDevExt = 0;
+    vkEnumerateDeviceExtensionProperties(g_vk.phys, nullptr, &nDevExt, nullptr);
+    std::vector<VkExtensionProperties> devExtAll(nDevExt);
+    vkEnumerateDeviceExtensionProperties(g_vk.phys, nullptr, &nDevExt, devExtAll.data());
+    const bool haveMutable = HasExt(devExtAll, VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
     VkPhysicalDeviceFeatures2 sf2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
-    sf2.pNext = &s13;
+    sf2.pNext = &s12;
+    s12.pNext = &s13;
+    s13.pNext = haveMutable ? &sMutable : nullptr;
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &sf2);
     f13.robustImageAccess = s13.robustImageAccess;
     static bool noRobust = false;
@@ -716,6 +725,14 @@ bool EnsureContext()
     VkPhysicalDeviceVulkan12Features f12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     f12.timelineSemaphore = VK_TRUE;
     f12.pNext = &f13;
+    // what Intel XeSS needs of the device (the upscaler runs on this one), where the GPU has it
+    f12.shaderInt8 = s12.shaderInt8;
+    f12.scalarBlockLayout = s12.scalarBlockLayout;
+    f13.shaderIntegerDotProduct = s13.shaderIntegerDotProduct;
+    VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT fMutable = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT };
+    fMutable.mutableDescriptorType = sMutable.mutableDescriptorType;
+    if (haveMutable && sMutable.mutableDescriptorType)
+        f13.pNext = &fMutable;
     VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     f2.pNext = &f12;
     f2.features.samplerAnisotropy = supported.samplerAnisotropy;
@@ -726,18 +743,27 @@ bool EnsureContext()
     f2.features.largePoints = supported.largePoints;
     f2.features.alphaToOne = VK_FALSE;
     f2.features.robustBufferAccess = noRobust ? VK_FALSE : supported.robustBufferAccess;
+    f2.features.shaderStorageImageWriteWithoutFormat = supported.shaderStorageImageWriteWithoutFormat;
+    f2.features.shaderStorageImageReadWithoutFormat = supported.shaderStorageImageReadWithoutFormat;
+    f2.features.shaderStorageImageExtendedFormats = supported.shaderStorageImageExtendedFormats;
     const float prio = 1.0f;
     VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     qci.queueFamilyIndex = g_vk.queueFamily;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
-    const char *devExts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
+    const char *devExts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
+                              VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME };
+    const bool mutableOn = haveMutable && sMutable.mutableDescriptorType;
     VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     dci.pNext = &f2;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = 2;
+    dci.enabledExtensionCount = mutableOn ? 3 : 2;
     dci.ppEnabledExtensionNames = devExts;
+    // the upscaler reads this to know whether XeSS's temporal pass can run on the device (as with bo1z_vklayer)
+    const bool xessComplete = supported.shaderStorageImageWriteWithoutFormat && s12.shaderInt8 && s12.scalarBlockLayout &&
+                              s13.shaderIntegerDotProduct && mutableOn;
+    SetEnvironmentVariableA("BO1Z_VKLAYER_XESS", xessComplete ? "1" : "partial");
     if (vkCreateDevice(g_vk.phys, &dci, nullptr, &g_vk.dev) != VK_SUCCESS)
     {
         Log("could not create the Vulkan device on %s", g_vk.deviceName);

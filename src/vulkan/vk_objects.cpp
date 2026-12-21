@@ -95,7 +95,8 @@ VkImageView Image::AttachView(uint32_t level, uint32_t layer, bool srgb)
 }
 
 std::shared_ptr<Image> CreateImage(D3DFORMAT fmt, VkImageViewType type, uint32_t w, uint32_t h, uint32_t d,
-                                   uint32_t levels, uint32_t samples, bool renderTarget, bool depthStencil)
+                                   uint32_t levels, uint32_t samples, bool renderTarget, bool depthStencil,
+                                   VkImageUsageFlags extraUsage)
 {
     const FormatInfo &fi = GetFormat(fmt);
     if (fi.vk == VK_FORMAT_UNDEFINED)
@@ -130,6 +131,8 @@ std::shared_ptr<Image> CreateImage(D3DFORMAT fmt, VkImageViewType type, uint32_t
         ci.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     else if (renderTarget)
         ci.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.usage |= extraUsage;
+    img->usage = ci.usage;
     if (type == VK_IMAGE_VIEW_TYPE_CUBE)
         ci.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     if (fi.srgb)
@@ -263,7 +266,7 @@ static bool OnGpuPool(D3DPOOL pool)
     return pool != D3DPOOL_SYSTEMMEM && pool != D3DPOOL_SCRATCH;
 }
 
-Texture::Texture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool)
+Texture::Texture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, VkImageUsageFlags extraUsage)
 {
     m_format = fmt;
     m_usage = usage;
@@ -271,7 +274,7 @@ Texture::Texture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOO
     m_levels = (usage & D3DUSAGE_AUTOGENMIPMAP) ? 1 : LevelCount(levels, w, h);
     if (OnGpuPool(pool))
         m_img = CreateImage(fmt, VK_IMAGE_VIEW_TYPE_2D, w, h, 1, m_levels, 1, (usage & D3DUSAGE_RENDERTARGET) != 0,
-                            (usage & D3DUSAGE_DEPTHSTENCIL) != 0);
+                            (usage & D3DUSAGE_DEPTHSTENCIL) != 0, extraUsage);
     for (UINT l = 0; l < m_levels; ++l)
         m_surfaces.push_back(new Surface(this, m_img, l, 0, fmt, pool, usage, std::max(1u, w >> l), std::max(1u, h >> l),
                                          D3DMULTISAMPLE_NONE));

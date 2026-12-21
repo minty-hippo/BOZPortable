@@ -30,6 +30,29 @@ struct Layout
     uint64_t hash = 0;
 };
 
+class Device;
+// DXVK's ID3D9VkInteropDevice, so the upscalers (r_dxvk_upscale.cpp) run on this renderer as they do on DXVK: they get
+// the Vulkan handles, make images with extra usage, and submit their own work on the queue between this renderer's
+class InteropDevice final : public ID3D9VkInteropDevice
+{
+  public:
+    Device *d = nullptr;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **pp) override;
+    ULONG STDMETHODCALLTYPE AddRef() override;
+    ULONG STDMETHODCALLTYPE Release() override;
+    void STDMETHODCALLTYPE GetVulkanHandles(VkInstance *inst, VkPhysicalDevice *phys, VkDevice *dev) override;
+    void STDMETHODCALLTYPE GetSubmissionQueue(VkQueue *queue, uint32_t *index, uint32_t *family) override;
+    void STDMETHODCALLTYPE TransitionTextureLayout(ID3D9VkInteropTexture *, const VkImageSubresourceRange *, VkImageLayout,
+                                                   VkImageLayout) override {} // all images stay in GENERAL
+    void STDMETHODCALLTYPE FlushRenderingCommands() override;
+    void STDMETHODCALLTYPE LockSubmissionQueue() override { g_devMx.lock(); }
+    void STDMETHODCALLTYPE ReleaseSubmissionQueue() override { g_devMx.unlock(); }
+    void STDMETHODCALLTYPE LockDevice() override { g_devMx.lock(); }
+    void STDMETHODCALLTYPE UnlockDevice() override { g_devMx.unlock(); }
+    bool STDMETHODCALLTYPE WaitForResource(IDirect3DResource9 *, DWORD) override;
+    HRESULT STDMETHODCALLTYPE CreateImage(const D3D9VkExtImageDesc *desc, IDirect3DResource9 **out) override;
+};
+
 class Device final : public IDirect3DDevice9
 {
   public:
@@ -254,6 +277,7 @@ class Device final : public IDirect3DDevice9
     double m_frameMsSum = 0.0, m_frameMsMax = 0.0;
     unsigned m_hitches = 0;
     unsigned m_savedJobs = 0; // m_jobsDone when the pipeline cache was last saved
+    InteropDevice m_interop;
     VkPipeline m_boundPipe = VK_NULL_HANDLE;
 
     std::atomic<ULONG> m_refs{ 1 };

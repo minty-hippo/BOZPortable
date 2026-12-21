@@ -2,6 +2,7 @@
 #pragma once
 
 #include "vk_internal.h"
+#include "../gfx_d3d/d3d9_vk_interop.h"
 
 namespace bo1vk
 {
@@ -22,6 +23,7 @@ struct Image
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     uint64_t lastUse = 0; // the last submission that read or wrote it
     uint32_t uploads = 0, renders = 0; // debug: how often it was filled from the CPU / drawn into
+    VkImageUsageFlags usage = 0;
     // sampling (the D3D9 swizzle), its sRGB twin, and attachment views by level / layer / sRGB
     VkImageView SampleView(bool srgb);
     VkImageView AttachView(uint32_t level, uint32_t layer, bool srgb);
@@ -35,7 +37,8 @@ struct Image
 };
 // a 2D / cube / 3D image (samples > 1: a multisampled render target); the first-use layout transition is recorded
 std::shared_ptr<Image> CreateImage(D3DFORMAT fmt, VkImageViewType type, uint32_t w, uint32_t h, uint32_t d,
-                                   uint32_t levels, uint32_t samples, bool renderTarget, bool depthStencil);
+                                   uint32_t levels, uint32_t samples, bool renderTarget, bool depthStencil,
+                                   VkImageUsageFlags extraUsage = 0);
 
 template <class Iface, D3DRESOURCETYPE kType> class Resource : public Unknown<Iface>
 {
@@ -96,6 +99,48 @@ class Surface : public Resource<IDirect3DSurface9, D3DRTYPE_SURFACE>
 template <class Iface, D3DRESOURCETYPE kType> class BaseTexture : public Resource<Iface, kType>
 {
   public:
+    // DXVK's ID3D9VkInteropTexture (the upscalers use it): the texture's Vulkan image
+    struct InteropTexture final : public ID3D9VkInteropTexture
+    {
+        BaseTexture *t = nullptr;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **pp) override { return t->QueryInterface(riid, pp); }
+        ULONG STDMETHODCALLTYPE AddRef() override { return t->AddRef(); }
+        ULONG STDMETHODCALLTYPE Release() override { return t->Release(); }
+        HRESULT STDMETHODCALLTYPE GetVulkanImageInfo(VkImage *handle, VkImageLayout *layout, VkImageCreateInfo *info) override
+        {
+            const Image *img = t->m_img.get();
+            if (!img)
+                return D3DERR_INVALIDCALL;
+            if (handle)
+                *handle = img->image;
+            if (layout)
+                *layout = VK_IMAGE_LAYOUT_GENERAL; // every image of this renderer stays in GENERAL
+            if (info)
+            {
+                info->imageType = img->viewType == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+                info->format = img->format;
+                info->extent = { img->w, img->h, img->d };
+                info->mipLevels = img->levels;
+                info->arrayLayers = img->layers;
+                info->samples = (VkSampleCountFlagBits)img->samples;
+                info->tiling = VK_IMAGE_TILING_OPTIMAL;
+                info->usage = img->usage;
+                info->initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            }
+            return D3D_OK;
+        }
+    } m_interop;
+    BaseTexture() { m_interop.t = this; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **pp) override
+    {
+        if (pp && riid == __uuidof(ID3D9VkInteropTexture))
+        {
+            *pp = static_cast<ID3D9VkInteropTexture *>(&m_interop);
+            this->AddRef();
+            return S_OK;
+        }
+        return Resource<Iface, kType>::QueryInterface(riid, pp);
+    }
     DWORD STDMETHODCALLTYPE SetLOD(DWORD lod) override
     {
         const DWORD o = m_lod;
@@ -118,7 +163,7 @@ template <class Iface, D3DRESOURCETYPE kType> class BaseTexture : public Resourc
 class Texture : public BaseTexture<IDirect3DTexture9, D3DRTYPE_TEXTURE>
 {
   public:
-    Texture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool);
+    Texture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, VkImageUsageFlags extraUsage = 0);
     ~Texture();
     HRESULT STDMETHODCALLTYPE GetLevelDesc(UINT level, D3DSURFACE_DESC *d) override;
     HRESULT STDMETHODCALLTYPE GetSurfaceLevel(UINT level, IDirect3DSurface9 **pp) override;

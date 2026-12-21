@@ -183,9 +183,9 @@ const std::vector<Setting> &Settings()
 #if defined(_WIN32)
         combo("r_backend", "Renderer", "Graphics", G, { "3", "2", "1", "0" },
               { "Vulkan (Native)", "Vulkan (DXVK)", "D3D9 + Vulkan Upscalers", "Direct3D 9" }, "3", nullptr,
-              "Vulkan (Native): the game's own Vulkan renderer, no translation layer, the fastest; shaders build in the "
-              "background so gameplay doesn't stall. With an Upscaler (XeSS / FSR) selected it runs through Vulkan "
-              "(DXVK), which has them. Vulkan (DXVK): Direct3D 9 translated to Vulkan. Direct3D 9: Windows' own.");
+              "Vulkan (Native): the game's own Vulkan renderer, no translation layer, the fastest, with XeSS / FSR; "
+              "shaders build in the background so gameplay doesn't stall. Vulkan (DXVK): Direct3D 9 translated to Vulkan. "
+              "Direct3D 9: Windows' own.");
         combo("r_gpuDevice", "Graphics Device", "Graphics", G, {}, {}, "auto", nullptr,
               "Choose which GPU to use on systems with both integrated (iGPU) and dedicated (dGPU) graphics.");
 #endif

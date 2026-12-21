@@ -1340,11 +1340,7 @@ char __cdecl R_PreCreateWindow()
 #if defined(_WIN32) && !defined(BO1Z_METAL)
 #ifdef BO1Z_HAS_NATIVE_VK
             // r_backend native: the game's own Vulkan renderer (src/vulkan); without a Vulkan 1.3 GPU, DXVK
-            // XeSS / FSR run on DXVK's Vulkan device: with one selected, native hands over to DXVK
-            const bool upscalerWanted = r_vk_upscale && r_vk_upscale->latched.integer != 0;
-            if ( r_backend && r_backend->current.integer == 3 && upscalerWanted )
-                Com_Printf(8, "Renderer: an upscaler is selected (r_vk_upscale), so Vulkan (DXVK) instead of native\n");
-            if ( r_backend && r_backend->current.integer == 3 && !upscalerWanted )
+            if ( r_backend && r_backend->current.integer == 3 )
             {
                 if ( r_gpuDevice )
                     Dvar_MakeLatchedValueCurrent((dvar_s*)r_gpuDevice);
@@ -1434,6 +1430,11 @@ static bool s_dxvkInUse; // the device runs on DXVK (r_backend dxvk, or native h
 
 bool R_DxvkActive()
 {
+#ifdef BO1Z_HAS_NATIVE_VK
+    // the native renderer answers DXVK's interop interfaces too: the upscalers and the 3D-only render scale run on it
+    if ( BO1Vk_Active() )
+        return true;
+#endif
     return s_dxvkInUse;
 }
 
