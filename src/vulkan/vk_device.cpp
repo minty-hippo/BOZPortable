@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cstring>
 
+void Sys_Error(char *error, ...); // win_main.cpp: the game's fatal error box
+
 namespace bo1vk
 {
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2140,8 +2142,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             s_reported = true;
             Log("the GPU stopped (device lost) at frame %llu", (unsigned long long)m_frame);
             LogRecentPipelines();
-            extern void Sys_Error(char *error, ...);
-            Sys_Error((char *)"The graphics driver stopped responding (Vulkan device lost) while drawing frame %llu with "
+            ::Sys_Error((char *)"The graphics driver stopped responding (Vulkan device lost) while drawing frame %llu with "
                               "the native Vulkan renderer.\n\nmain\\console_mp.log has the details. Choosing "
                               "Vulkan (DXVK) in the launcher's Graphics settings avoids the native renderer.",
                       (unsigned long long)m_frame);
