@@ -5294,6 +5294,46 @@ void RB_SwapBuffers()
 
     PROF_SCOPED("RB_SwapBuffers"); // ADD
 
+    {
+        // BOZportable: frame pacing on any renderer (a main\\framestats file next to the game): average and worst
+        // frame time and the frames over 50 ms, every 300 frames, in the console log
+        static int enabled = -1;
+        if ( enabled < 0 )
+        {
+            FILE *f = fopen("main/framestats", "rb");
+            enabled = f ? 1 : 0;
+            if ( f )
+                fclose(f);
+        }
+        if ( enabled )
+        {
+            static LARGE_INTEGER freq, last;
+            static double sum, worst;
+            static int frames, hitches;
+            LARGE_INTEGER now;
+            if ( !freq.QuadPart )
+                QueryPerformanceFrequency(&freq);
+            QueryPerformanceCounter(&now);
+            if ( last.QuadPart )
+            {
+                const double ms = (double)(now.QuadPart - last.QuadPart) * 1000.0 / (double)freq.QuadPart;
+                sum += ms;
+                if ( ms > worst )
+                    worst = ms;
+                if ( ms > 50.0 )
+                    ++hitches;
+                if ( ++frames == 300 )
+                {
+                    Com_Printf(8, "framestats: %.2f ms avg (%.0f fps), worst %.1f ms, %d over 50 ms\n", sum / frames,
+                               frames * 1000.0 / sum, worst, hitches);
+                    sum = worst = 0.0;
+                    frames = hitches = 0;
+                }
+            }
+            last = now;
+        }
+    }
+
     iassert(dx.targetWindowIndex >= 0 && dx.targetWindowIndex < dx.windowCount);
 
     {
