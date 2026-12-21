@@ -4114,9 +4114,12 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                     update::Check();
                 }
                 const update::Status st = update::Get();
-                if (SDL_GetTicks() - selfTestPhaseAt > 1500 && !update::Busy())
+                if (SDL_GetTicks() - selfTestPhaseAt > 1500 && !update::Busy() && !update::ScanningBuildTools())
                 {
                     Log("selftest: updater says: %s", st.message.c_str());
+                    for (const update::ToolInfo &t : update::BuildTools())
+                        Log("selftest: build tools: %s: %.2f GB%s%s (%s)", t.name.c_str(), (double)t.bytes / (1ull << 30),
+                            t.ours ? "" : ", installed separately", t.cache ? ", cache" : "", t.path.c_str());
                     SaveScreenshot("updates_checked");
                     g_running = false;
                 }
