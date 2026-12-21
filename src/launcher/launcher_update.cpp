@@ -1347,7 +1347,7 @@ void DoPackageLogs()
 {
     Progress("Collecting latest log files...", 0.15f, "Collecting logs...");
     std::error_code ec;
-    const fs::path desktop = destParent.empty() ? fs::path(DesktopDir()) : fs::path(destParent);
+    const fs::path desktop = DesktopDir();
     fs::create_directories(desktop, ec);
     const std::string stamp = Timestamp();
     const fs::path stage = fs::temp_directory_path(ec) / ("bozportable_logs_" + stamp);
