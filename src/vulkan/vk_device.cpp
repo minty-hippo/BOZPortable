@@ -2035,7 +2035,9 @@ bool Device::CreateSwapchain()
     }
     m_presentId = 0; // present ids count per swap chain
     m_waitPresents = g_vk.waitForPresent && mode == VK_PRESENT_MODE_IMMEDIATE_KHR && m_pp.Windowed && !s_tuneNoPace;
-    ci.minImageCount = std::max(caps.minImageCount, s_tuneImages > 0 ? (uint32_t)s_tuneImages : 3u);
+    // two more than the driver's minimum: the two frames the presenter may hold plus the one acquired next stay within
+    // what may be acquired without presenting (validation: "already previously acquired 2 images")
+    ci.minImageCount = std::max(caps.minImageCount, s_tuneImages > 0 ? (uint32_t)s_tuneImages : std::max(3u, caps.minImageCount + 2));
     if (caps.maxImageCount)
         ci.minImageCount = std::min(ci.minImageCount, caps.maxImageCount);
     ci.imageFormat = fmt.format;
@@ -2061,6 +2063,7 @@ bool Device::CreateSwapchain()
     m_swapchain = sc;
     uint32_t ni = 0;
     vkGetSwapchainImagesKHR(g_vk.dev, sc, &ni, nullptr);
+    m_scMaxAcquired = ni > caps.minImageCount ? ni - caps.minImageCount + 1 : 1;
     m_scImages.resize(ni);
     vkGetSwapchainImagesKHR(g_vk.dev, sc, &ni, m_scImages.data());
     // the images as draw targets (Present copies the frame in with a draw, as DXVK does)
@@ -2165,7 +2168,17 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     m_acquireIdx = (m_acquireIdx + 1) % 4;
     uint32_t idx = 0;
     const auto a0 = std::chrono::steady_clock::now();
-    VkResult r = vkAcquireNextImageKHR(g_vk.dev, m_swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
+    {
+        // never more images acquired than the swap chain allows without presenting (the presenter holds the queued
+        // ones): an acquire past that waits for ever
+        std::unique_lock<std::mutex> lk(m_pmx);
+        m_pdone.wait(lk, [this] { return (uint32_t)m_presentsQueued < m_scMaxAcquired || m_pquit; });
+    }
+    VkResult r;
+    {
+        std::lock_guard<std::mutex> sc(m_scMx);
+        r = vkAcquireNextImageKHR(g_vk.dev, m_swapchain, UINT64_MAX, acquire, VK_NULL_HANDLE, &idx);
+    }
     const double acqMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
     m_acquireMs += acqMs;
     if (r == VK_ERROR_OUT_OF_DATE_KHR)
@@ -2423,16 +2436,20 @@ void Device::PresenterLoop()
         }
         const auto p0 = std::chrono::steady_clock::now();
         VkResult r;
-        if (g_vk.presentQueue != g_vk.queue)
-            r = vkQueuePresentKHR(g_vk.presentQueue, &pi); // its own queue: only this thread uses it
-        else
         {
-            std::lock_guard<std::mutex> q(g_queueMx);
-            r = vkQueuePresentKHR(g_vk.queue, &pi);
+            std::lock_guard<std::mutex> sc(m_scMx); // not while the render thread acquires from the same swap chain
+            if (g_vk.presentQueue != g_vk.queue)
+                r = vkQueuePresentKHR(g_vk.presentQueue, &pi); // its own queue: only this thread uses it
+            else
+            {
+                std::lock_guard<std::mutex> q(g_queueMx);
+                r = vkQueuePresentKHR(g_vk.queue, &pi);
+            }
         }
         if (m_waitPresents && j.id > 1 && r >= 0)
         {
             // at most one frame waiting for the screen (a timeout so a hidden window never hangs the game)
+            std::lock_guard<std::mutex> sc(m_scMx);
             if (g_vk.waitForPresent(g_vk.dev, j.sc, j.id - 1, 100000000ull) == VK_ERROR_OUT_OF_DATE_KHR)
                 r = VK_ERROR_OUT_OF_DATE_KHR;
         }

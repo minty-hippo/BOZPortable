@@ -302,6 +302,9 @@ class Device final : public IDirect3DDevice9
         uint64_t id = 0;
     };
     int m_presentsQueued = 0;
+    // the swap chain is used by the render thread (acquire) and the presenter (present): Vulkan wants one at a time
+    std::mutex m_scMx;
+    uint32_t m_scMaxAcquired = 1; // images the game may hold acquired and not yet presented (count - min + 1)
     std::thread m_presenter;
     std::mutex m_pmx;
     std::condition_variable m_pcv, m_pdone;
