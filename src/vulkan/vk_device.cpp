@@ -1646,8 +1646,13 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     s_frames[s_fi] = frameValue;
     s_fi = (s_fi + 1) % 3;
     WaitCompleted(s_frames[s_fi]);
-    if (m_frame % 600 == 0)
-        SavePipelineCache();
+    // the pipeline cache goes to disk (on a worker, off the frame) only after new pipelines were built
+    const unsigned done = m_jobsDone.load();
+    if (m_frame % 600 == 0 && done != m_savedJobs && done == m_jobsTotal.load())
+    {
+        Enqueue([] { SavePipelineCache(); });
+        m_savedJobs = m_jobsTotal.load(); // counting the save itself
+    }
     {
         // frame pacing: average and worst frame time over the last 300 frames (the worst one is the stutter)
         static auto last = std::chrono::steady_clock::now();

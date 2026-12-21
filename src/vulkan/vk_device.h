@@ -253,6 +253,7 @@ class Device final : public IDirect3DDevice9
     uint64_t m_frame = 0;
     double m_frameMsSum = 0.0, m_frameMsMax = 0.0;
     unsigned m_hitches = 0;
+    unsigned m_savedJobs = 0; // m_jobsDone when the pipeline cache was last saved
     VkPipeline m_boundPipe = VK_NULL_HANDLE;
 
     std::atomic<ULONG> m_refs{ 1 };
