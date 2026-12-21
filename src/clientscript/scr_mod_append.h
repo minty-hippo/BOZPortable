@@ -750,7 +750,7 @@ bo1_yt_init()
 	// trigger stands on the booth floor just before that, so the prompt shows when facing the projector
 	pos = bo1_yt_buy_pos();
 	println( "bo1_yt_init: spawning projection booth trigger_radius_use at " + pos );
-	trig = Spawn( "trigger_radius_use", pos, 0, 72, 96 );
+	trig = Spawn( "trigger_radius_use", pos, 0, 72, 128 );
 	level.bo1_yt_trig = trig;
 	if ( GetDvarInt( #"bo1_yt_buytest" ) == 1 )
 		level thread bo1_yt_buytest( trig );
@@ -801,11 +801,10 @@ bo1_yt_buy_pos()
 	hit = tr["position"];
 	dir = VectorNormalize( target - start );
 	stand = hit - vector_scale( dir, 24 );
-	// down to the booth floor
-	down = BulletTrace( stand, stand - ( 0, 0, 200 ), false, undefined );
-	floor = down["position"];
-	logprint( "bo1_yt_buy_pos: booth " + c + " lens " + beam.origin + " hit " + hit + " floor " + floor + "\n" );
-	return ( floor[0], floor[1], floor[2] );
+	// the cylinder from just under the booth floor (where the players stand, not the projector stand's top) to above
+	// head height: its middle is at eye level in front of the projector
+	logprint( "bo1_yt_buy_pos: booth " + c + " lens " + beam.origin + " hit " + hit + "\n" );
+	return ( stand[0], stand[1], c[2] - 16 );
 }
 
 // test hook: +set bo1_yt_buytest 1 puts the first player in the booth facing the projector and reports whether the
@@ -821,7 +820,8 @@ bo1_yt_buytest( trig )
 	dir = VectorNormalize( flat );
 	p SetOrigin( trig.origin - vector_scale( dir, 50 ) + ( 0, 0, 4 ) );
 	p SetPlayerAngles( VectorToAngles( dir ) );
-	for ( i = 0; i < 6; i++ )
+	p FreezeControls( true );
+	for ( i = 0; i < 20; i++ )
 	{
 		wait 2;
 		logprint( "bo1_yt_buytest: player " + p.origin + " trigger " + trig.origin + " touching " + p IsTouching( trig ) + "\n" );
