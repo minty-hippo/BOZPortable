@@ -47,8 +47,16 @@ class InteropDevice final : public ID3D9VkInteropDevice
     void STDMETHODCALLTYPE TransitionTextureLayout(ID3D9VkInteropTexture *, const VkImageSubresourceRange *, VkImageLayout,
                                                    VkImageLayout) override {} // all images stay in GENERAL
     void STDMETHODCALLTYPE FlushRenderingCommands() override;
-    void STDMETHODCALLTYPE LockSubmissionQueue() override { g_devMx.lock(); }
-    void STDMETHODCALLTYPE ReleaseSubmissionQueue() override { g_devMx.unlock(); }
+    void STDMETHODCALLTYPE LockSubmissionQueue() override
+    {
+        g_devMx.lock();
+        g_queueMx.lock();
+    }
+    void STDMETHODCALLTYPE ReleaseSubmissionQueue() override
+    {
+        g_queueMx.unlock();
+        g_devMx.unlock();
+    }
     void STDMETHODCALLTYPE LockDevice() override { g_devMx.lock(); }
     void STDMETHODCALLTYPE UnlockDevice() override { g_devMx.unlock(); }
     bool STDMETHODCALLTYPE WaitForResource(IDirect3DResource9 *, DWORD) override;
@@ -277,6 +285,25 @@ class Device final : public IDirect3DDevice9
     void FullscreenFocusCheck();
     uint64_t m_presentId = 0;
     bool m_waitPresents = false; // vsync off in a window, with VK_KHR_present_wait: see Present
+    // presents run on their own thread (as DXVK's do): a present that blocks for the compositor no longer stops the
+    // game from recording the next frame
+    struct PresentJob
+    {
+        VkSwapchainKHR sc;
+        uint32_t idx;
+        VkSemaphore wait;
+        uint64_t id;
+    };
+    std::thread m_presenter;
+    std::mutex m_pmx;
+    std::condition_variable m_pcv, m_pdone;
+    std::deque<PresentJob> m_pjobs;
+    int m_ppending = 0;
+    bool m_pquit = false;
+    std::atomic<bool> m_presentOutOfDate{ false };
+    std::atomic<uint64_t> m_presentNsAcc{ 0 };
+    void PresenterLoop();
+    void PresentDrain();
     wchar_t m_fsDisplay[32] = {};
     bool m_fsActive = false, m_fsSuspended = false;
     std::shared_ptr<Image> m_presentResolve; // a multisampled back buffer's single-sample copy (kept between frames)

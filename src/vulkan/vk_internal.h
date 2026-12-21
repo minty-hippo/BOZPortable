@@ -108,6 +108,8 @@ extern Context g_vk;
 // Direct3D 9 calls can come from more than one thread (the loading screen and video playback update textures while
 // the render thread draws): everything that records GPU work or changes shared state takes this lock
 extern std::recursive_mutex g_devMx;
+// the queue: submissions (render thread, the upscaler through the interop lock) and presents (the presenter thread)
+extern std::mutex g_queueMx;
 #define DEVLOCK std::lock_guard<std::recursive_mutex> devLock_(::bo1vk::g_devMx)
 bool EnsureContext();
 

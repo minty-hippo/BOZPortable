@@ -48,6 +48,7 @@ Device::Device(IDirect3D9 *d3d, HWND window, DWORD behavior, const D3DPRESENT_PA
     g_device = this;
     m_d3d->AddRef();
     m_swapChain = new SwapChain(this);
+    m_presenter = std::thread([this] { PresenterLoop(); });
     for (auto &x : m_xf)
         x._11 = x._22 = x._33 = x._44 = 1.0f;
     for (DWORD st = 0; st < 8; ++st)
@@ -141,7 +142,17 @@ Device::~Device()
             kv.second->Release();
     m_ffDecls.clear();
     Flush(true);
-    vkDeviceWaitIdle(g_vk.dev);
+    {
+        std::lock_guard<std::mutex> lk(m_pmx);
+        m_pquit = true;
+    }
+    m_pcv.notify_all();
+    if (m_presenter.joinable())
+        m_presenter.join();
+    {
+        std::lock_guard<std::mutex> q(g_queueMx);
+        vkDeviceWaitIdle(g_vk.dev);
+    }
     if (m_qpool)
         vkDestroyQueryPool(g_vk.dev, m_qpool, nullptr);
     m_qpool = VK_NULL_HANDLE;
@@ -1255,7 +1266,11 @@ void Device::Submit(VkSemaphore wait, VkSemaphore signal)
     si.pSignalSemaphoreInfos = sig;
     ++m_submits;
     const auto s0 = std::chrono::steady_clock::now();
-    const VkResult r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+    VkResult r;
+    {
+        std::lock_guard<std::mutex> q(g_queueMx);
+        r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+    }
     m_submitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - s0).count();
     static int failures = 0;
     if (r != VK_SUCCESS && failures++ < 3)
@@ -1946,7 +1961,11 @@ bool Device::CreateSwapchain()
         if (!ok)
             Log("the graphics queue cannot present to the game window");
     }
-    vkQueueWaitIdle(g_vk.queue);
+    PresentDrain();
+    {
+        std::lock_guard<std::mutex> q(g_queueMx);
+        vkQueueWaitIdle(g_vk.queue);
+    }
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, m_surface, &caps);
     VkExtent2D ext = caps.currentExtent;
@@ -2089,7 +2108,11 @@ void Device::DestroySwapchain()
 {
     if (!m_swapchain)
         return;
-    vkQueueWaitIdle(g_vk.queue);
+    PresentDrain();
+    {
+        std::lock_guard<std::mutex> q(g_queueMx);
+        vkQueueWaitIdle(g_vk.queue);
+    }
     for (auto s : m_scDone)
         vkDestroySemaphore(g_vk.dev, s, nullptr);
     for (auto &s : m_acquire)
@@ -2120,6 +2143,8 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     ++m_frame;
     if ((m_frame & 15) == 0)
         FullscreenFocusCheck();
+    if (m_presentOutOfDate.exchange(false))
+        m_scDirty = true;
     if (m_scDirty || !m_swapchain)
         CreateSwapchain();
     EndPass();
@@ -2214,32 +2239,19 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     pi.swapchainCount = 1;
     pi.pSwapchains = &m_swapchain;
     pi.pImageIndices = &idx;
-    // vsync off in a window: frames numbered, and the one before this waited for below
-    VkPresentIdKHR pid = { VK_STRUCTURE_TYPE_PRESENT_ID_KHR };
-    const uint64_t presentId = ++m_presentId;
-    if (m_waitPresents)
-    {
-        pid.swapchainCount = 1;
-        pid.pPresentIds = &presentId;
-        pi.pNext = &pid;
-    }
+    // to the presenter thread; at most two presents waiting there (the game records the next frame meanwhile)
     const auto p0 = std::chrono::steady_clock::now();
-    r = vkQueuePresentKHR(g_vk.queue, &pi);
-    if (m_waitPresents && presentId > 1 && r >= 0)
     {
-        // at most one frame waiting for the screen: an immediate swap chain in a window otherwise runs ahead, fills the
-        // compositor's queue and then blocks in present for several frames at once (20-30 ms stutters); waiting here
-        // each frame spreads that out (a timeout so a hidden window never hangs the game)
-        const VkResult wr = g_vk.waitForPresent(g_vk.dev, m_swapchain, presentId - 1, 100000000ull);
-        if (wr == VK_ERROR_OUT_OF_DATE_KHR)
-            m_scDirty = true;
+        std::unique_lock<std::mutex> lk(m_pmx);
+        m_pjobs.push_back({ m_swapchain, idx, m_scDone[idx], ++m_presentId });
+        ++m_ppending;
+        m_pcv.notify_one();
+        m_pdone.wait(lk, [this] { return m_ppending <= 2 || m_pquit; });
     }
     const double presMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count();
     m_presentMs += presMs;
     if (acqMs + presMs > 30.0 && m_slowPresents++ < 20)
-        Log("frame %llu: acquire %.1f ms, present %.1f ms", (unsigned long long)m_frame, acqMs, presMs);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
-        m_scDirty = true;
+        Log("frame %llu: acquire %.1f ms, waiting for the presenter %.1f ms", (unsigned long long)m_frame, acqMs, presMs);
     // at most two frames queued on the GPU (input latency, and the CPU can't run away)
     static uint64_t s_frames[3];
     static int s_fi;
@@ -2281,9 +2293,10 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             (unsigned long long)m_frame, (unsigned long long)g_statWaits.exchange(0), g_statWaitNs.exchange(0) / 300.0 / 1e6,
             (unsigned long long)g_statAllocs.exchange(0), (unsigned long long)g_statBuffers.exchange(0),
             (unsigned long long)g_statImages.exchange(0));
-        Log("frame %llu: per frame: acquire %.2f ms, present %.2f ms, submit %.2f ms; %.1f rendering scopes (%.1f ended "
-            "for new targets, %.1f for an sRGB switch), %.1f barriers",
-            (unsigned long long)m_frame, m_acquireMs / 300.0, m_presentMs / 300.0, m_submitNs / 300.0 / 1e6,
+        Log("frame %llu: per frame: acquire %.2f ms, waiting for the presenter %.2f ms (presents themselves %.2f ms), "
+            "submit %.2f ms; %.1f rendering scopes (%.1f ended for new targets, %.1f for an sRGB switch), %.1f barriers",
+            (unsigned long long)m_frame, m_acquireMs / 300.0, m_presentMs / 300.0, m_presentNsAcc.exchange(0) / 300.0 / 1e6,
+            m_submitNs / 300.0 / 1e6,
             m_passes / 300.0, m_passBreaksTarget / 300.0, m_passBreaksSrgb / 300.0, m_barriers / 300.0);
         m_passes = m_passBreaksTarget = m_passBreaksSrgb = m_barriers = 0;
         m_acquireMs = m_presentMs = 0.0;
@@ -2317,6 +2330,62 @@ HRESULT STDMETHODCALLTYPE Device::Reset(D3DPRESENT_PARAMETERS *pp)
     ApplyDisplayMode();
     m_scDirty = true;
     return D3D_OK;
+}
+
+void Device::PresenterLoop()
+{
+    for (;;)
+    {
+        PresentJob j;
+        {
+            std::unique_lock<std::mutex> lk(m_pmx);
+            m_pcv.wait(lk, [this] { return m_pquit || !m_pjobs.empty(); });
+            if (m_pjobs.empty())
+                return; // quitting, nothing left
+            j = m_pjobs.front();
+            m_pjobs.pop_front();
+        }
+        VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+        pi.waitSemaphoreCount = 1;
+        pi.pWaitSemaphores = &j.wait;
+        pi.swapchainCount = 1;
+        pi.pSwapchains = &j.sc;
+        pi.pImageIndices = &j.idx;
+        VkPresentIdKHR pid = { VK_STRUCTURE_TYPE_PRESENT_ID_KHR };
+        if (m_waitPresents)
+        {
+            pid.swapchainCount = 1;
+            pid.pPresentIds = &j.id;
+            pi.pNext = &pid;
+        }
+        const auto p0 = std::chrono::steady_clock::now();
+        VkResult r;
+        {
+            std::lock_guard<std::mutex> q(g_queueMx);
+            r = vkQueuePresentKHR(g_vk.queue, &pi);
+        }
+        if (m_waitPresents && j.id > 1 && r >= 0)
+        {
+            // at most one frame waiting for the screen (a timeout so a hidden window never hangs the game)
+            if (g_vk.waitForPresent(g_vk.dev, j.sc, j.id - 1, 100000000ull) == VK_ERROR_OUT_OF_DATE_KHR)
+                r = VK_ERROR_OUT_OF_DATE_KHR;
+        }
+        m_presentNsAcc += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - p0).count();
+        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
+            m_presentOutOfDate = true;
+        {
+            std::lock_guard<std::mutex> lk(m_pmx);
+            --m_ppending;
+        }
+        m_pdone.notify_all();
+    }
+}
+
+// every present handed to the presenter has been made (before the swap chain changes, or the queue waits idle)
+void Device::PresentDrain()
+{
+    std::unique_lock<std::mutex> lk(m_pmx);
+    m_pdone.wait(lk, [this] { return m_ppending == 0 || m_pquit; });
 }
 
 void Device::ApplyDisplayMode()

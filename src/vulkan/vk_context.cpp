@@ -33,6 +33,7 @@ uint64_t HashBytes(const void *data, size_t n, uint64_t h)
 
 Context g_vk;
 std::recursive_mutex g_devMx;
+std::mutex g_queueMx;
 std::atomic<uint64_t> g_recording{ 1 }, g_completed{ 0 };
 std::atomic<uint64_t> g_statWaitNs{ 0 }, g_statWaits{ 0 }, g_statAllocs{ 0 }, g_statBuffers{ 0 }, g_statImages{ 0 };
 
