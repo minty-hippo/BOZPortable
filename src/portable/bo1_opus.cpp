@@ -183,7 +183,7 @@ struct Encoder
         ctx->sample_rate = 48000;
         av_channel_layout_default(&ctx->ch_layout, ch);
         // libopus: transparent for game audio at these rates; FFmpeg's own encoder needs more for the same quality
-        int64_t br = voice ? 40000 : ch == 1 ? 64000 : 128000;
+        int64_t br = voice ? 48000 : ch == 1 ? 64000 : 128000;
         if (!libopus)
             br = br * 3 / 2;
         ctx->bit_rate = br;
@@ -207,7 +207,7 @@ struct Encoder
         ctx->strict_std_compliance = FF_COMPLIANCE_EXPERIMENTAL;
         if (libopus)
         {
-            av_opt_set(ctx->priv_data, "application", voice ? "voip" : "audio", 0);
+            av_opt_set(ctx->priv_data, "application", "audio", 0); // "voip" filters speech: duller lines
             av_opt_set(ctx->priv_data, "frame_duration", "20", 0);
             av_opt_set_int(ctx->priv_data, "vbr", 1, 0);
         }
