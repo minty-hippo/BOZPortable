@@ -141,6 +141,13 @@ static bool HoldingInternal(int localClientNum)
     return ExpectsPlayers() && now - s_client.activeMs < 3000;
 }
 
+// the last zone batch was a zombie level's (not the menus' before it)
+static bool LevelBatchDone()
+{
+    const char *zone = nullptr;
+    return DB_BO1_BatchFraction(&zone, nullptr, nullptr) >= 1.0f && zone && I_stristr(zone, "zombie");
+}
+
 // the zone batch's progress when one is loading (all of a level's zone files, BOZportable DB_BO1_BatchFraction),
 // else the caller's; a new batch (a new level) lets the bar start again
 static float ZoneProgress(float zoneFraction)
@@ -187,7 +194,7 @@ float BO1_MatchLoad_Progress(int localClientNum, float zoneFraction)
     case CA_CONNECTING:
     case CA_CHALLENGING:
         // a host whose zones are in: its server compiles the scripts and spawns the level before its client connects
-        p = batchNow >= 1.0f && com_sv_running && com_sv_running->current.enabled ? 0.77f : 0.02f;
+        p = LevelBatchDone() && com_sv_running && com_sv_running->current.enabled ? 0.77f : 0.02f;
         break;
     case CA_CONNECTED:
     case CA_SENDINGSTATS:
@@ -258,7 +265,7 @@ static const char *ZoneLabel(const char *zone)
     if ( dlc && dlc[0] && I_stristr(dlc, name) )
     {
         const char *what = !I_stricmp(name, "zombie_moon") ? "perks" : !I_stricmp(name, "zombie_pentagon") ? "teleporters" : "assets";
-        return va("DLC assets: %s (%s%s)", label, what, localized ? ", text and sounds" : patch ? ", update" : "");
+        return va("DLC assets from %s: %s%s", label, what, localized ? " (text and sounds)" : patch ? " (update)" : "");
     }
     if ( localized )
         return va("%s (text and sounds)", label);
@@ -295,7 +302,7 @@ const char *BO1_MatchLoad_Status(int localClientNum)
     case CA_CONNECTING:
     case CA_CHALLENGING:
         if ( com_sv_running && com_sv_running->current.enabled )
-            return DB_BO1_BatchFraction(nullptr, nullptr, nullptr) >= 1.0f
+            return LevelBatchDone()
                        ? va("Starting the level: scripts and entities - %d%%", percent)
                        : va("Joining your game - %d%%", percent);
         return "Connecting to the host...";
