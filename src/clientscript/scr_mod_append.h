@@ -318,6 +318,9 @@ bo1_yt_autoplay( url )
 			// it plays, the value on screen
 			if ( GetDvarInt( #"bo1_yt_viewdepth" ) == 1 )
 				players[0] thread bo1_yt_depthsteps();
+			// +set bo1_yt_screenscan 1: the screen's edges, from traces that hit the movie_screen entity
+			if ( GetDvarInt( #"bo1_yt_screenscan" ) == 1 )
+				level thread bo1_yt_screenscan( s, pos + ( 0, 0, 60 ), ms );
 			if ( IsDefined( ms ) )
 				logprint( "bo1_yt_viewtest: movie_screen " + ms.origin + " angles " + ms.angles + "\n" );
 		}
@@ -352,6 +355,43 @@ bo1_yt_doorscan( spot )
 		logprint( "doorscan: spot " + spot + " yaw " + yaw + " from " + eye + " hit " + tr["position"] + "\n" );
 		wait 5;
 	}
+}
+
+bo1_yt_screenscan( s, eye, ms )
+{
+	wait 3;
+	fwd = AnglesToForward( s.angles );
+	right = AnglesToRight( s.angles );
+	minR = 99999;
+	maxR = -99999;
+	minU = 99999;
+	maxU = -99999;
+	hits = 0;
+	depth = 0;
+	for ( u = -250; u <= 350; u += 6 )
+	{
+		for ( r = -400; r <= 400; r += 6 )
+		{
+			target = s.origin + vector_scale( right, r ) + ( 0, 0, u ) - vector_scale( fwd, 60 );
+			tr = BulletTrace( eye, target, false, undefined );
+			if ( IsDefined( tr["entity"] ) && IsDefined( ms ) && tr["entity"] == ms )
+			{
+				d = tr["position"] - s.origin;
+				hr = VectorDot( d, right );
+				hu = d[2];
+				if ( hr < minR ) minR = hr;
+				if ( hr > maxR ) maxR = hr;
+				if ( hu < minU ) minU = hu;
+				if ( hu > maxU ) maxU = hu;
+				depth += VectorDot( d, fwd );
+				hits++;
+			}
+		}
+		wait 0.05;
+	}
+	if ( hits > 0 )
+		depth = depth / hits;
+	logprint( "bo1_yt_screenscan: " + hits + " hits; right " + minR + " .. " + maxR + ", up " + minU + " .. " + maxU + ", forward " + depth + "\n" );
 }
 
 bo1_yt_depthsteps()
