@@ -331,6 +331,7 @@ std::string ResolveStreamUrl(const std::string &url)
     const fs::path outPath = fs::temp_directory_path(ec) / ("boz_theater_video_" + std::to_string(procId) + ".mp4");
     fs::remove(outPath, ec);
     SetStatusText("Downloading YouTube video...");
+    Com_Printf(14, "TheaterYT: downloading with %s\n", ytdlp.c_str());
     const std::string args = " --no-update --no-warnings --no-playlist --force-overwrites -f \"18/b[vcodec!=none][acodec!=none][height<=480]/b[vcodec!=none][acodec!=none]/b\" -o \"" +
                              outPath.string() + "\" -- \"" + url + "\"";
     int rc = 1;
@@ -356,6 +357,7 @@ std::string ResolveStreamUrl(const std::string &url)
         std::lock_guard<std::mutex> lk(g_mx);
         g_tempFile = outPath.string();
     }
+    Com_Printf(14, "TheaterYT: downloaded (%llu KB)\n", (unsigned long long)(fs::file_size(outPath, ec) / 1024));
     return outPath.string();
 }
 
@@ -458,6 +460,7 @@ void DecodeWorker(std::string url)
     const int64_t totalDurUs = (fmt->duration > 0 && fmt->duration != AV_NOPTS_VALUE) ? fmt->duration : 0;
 
     SetStatusText("Waiting for other players...");
+    Com_Printf(14, "TheaterYT: ready, waiting for the host's go\n");
     g_videoReadySignaled = true;
     while (!g_stop && !g_goSignal.load())
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -673,6 +676,7 @@ void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char 
     g_videoReadySignaled = false;
     g_goSignal = false;
     g_stop = false;
+    Com_Printf(14, "TheaterYT: playing %s\n", url);
     g_worker = std::thread(DecodeWorker, std::string(url));
 }
 
@@ -868,6 +872,7 @@ bool TheaterYT_ConsumeVideoReady()
 
 void TheaterYT_Go()
 {
+    Com_Printf(14, "TheaterYT: go\n");
     g_goSignal = true;
 }
 

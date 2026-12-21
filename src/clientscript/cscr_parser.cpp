@@ -1174,17 +1174,18 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
       "players=get_players();for(i=0;i<players.size;i++){n=structs.size;s=structs[i%n];o=s.origin;"
       "if(i>=n)o=(o+structs[(i+1)%n].origin)*0.5;players[i] setorigin(o);players[i] setplayerangles(s.angles);"
       "players[i].spectator_respawn=s;", true },
-    // starting points (host option bo1_startpoints, default 500; also fixes 5-8p fallback from 3000). The zombie var is
-    // still set: the power-up drops (watch_for_drop) count from it, and without it no power-up ever dropped by score
+    // starting points (host option bo1_startpoints, default 500; also fixes 5-8p fallback from 3000). The zombie var it
+    // no longer sets is read by the power-up drop counter (watch_for_drop), patched below to use bo1_startpoints() too.
+    // A replacement may not be longer than the text it replaces (patched in place)
     { "maps/_zombiemode.gsc", "start points",
       "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 3000, false, column );",
-      "points=bo1_startpoints();level.zombie_vars[\"zombie_score_start_\"+players.size+\"p\"]=points;", true },
+      "points=bo1_startpoints();", true },
     { "maps/_zombiemode.gsc", "start points",
       "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 3000, false, column );",
-      "points=bo1_startpoints();level.zombie_vars[\"zombie_score_start_\"+players.size+\"p\"]=points;", true },
+      "points=bo1_startpoints();", true },
     { "maps/_zombiemode.gsc", "start points",
       "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 3000, false, column );",
-      "points=bo1_startpoints();level.zombie_vars[\"zombie_score_start_\"+players.size+\"p\"]=points;", true },
+      "points=bo1_startpoints();", true },
     { "maps/_zombiemode_powerups.gsc", "power-up drop score",
       "score_to_drop = ( players.size * level.zombie_vars[\"zombie_score_start_\"+players.size+\"p\"] ) + level.zombie_vars[\"zombie_powerup_drop_increment\"];",
       "score_to_drop=(players.size*bo1_startpoints())+level.zombie_vars[\"zombie_powerup_drop_increment\"];", true },
