@@ -1970,12 +1970,20 @@ bool Device::CreateSwapchain()
     VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
     if (m_pp.PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE)
     {
-        for (auto m : modes)
-            if (m == VK_PRESENT_MODE_IMMEDIATE_KHR)
-                mode = m;
+        // vsync off: mailbox (no tearing, newest frame) where there is one. Immediate only in exclusive full screen:
+        // in a window (borderless included) the desktop compositor shows a frame per refresh anyway, and an immediate
+        // swap chain there runs ahead and then blocks in present for 20-30 ms every few frames (Intel: 90 fps with
+        // stutters where it could hold the refresh rate) - FIFO, as DXVK ends up with, paces it instead
+        bool mailbox = false;
         for (auto m : modes)
             if (m == VK_PRESENT_MODE_MAILBOX_KHR)
-                mode = m;
+                mailbox = true;
+        if (mailbox)
+            mode = VK_PRESENT_MODE_MAILBOX_KHR;
+        else if (!m_pp.Windowed)
+            for (auto m : modes)
+                if (m == VK_PRESENT_MODE_IMMEDIATE_KHR)
+                    mode = m;
     }
     VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
     ci.surface = m_surface;
