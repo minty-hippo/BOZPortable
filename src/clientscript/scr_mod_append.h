@@ -177,7 +177,7 @@ bo1_yt_init()
 		return;
 	// test hook: +set bo1_yt_autoplay <link> plays it on the screen shortly after the match starts (no power needed)
 	autoplay = GetDvar( #"bo1_yt_autoplay" );
-	if ( autoplay == "" )
+	if ( autoplay == "" && GetDvarInt( #"bo1_yt_boothtest" ) != 1 )
 	{
 		flag_wait( "power_on" );
 		flag_wait( "curtains_done" );
