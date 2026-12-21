@@ -291,11 +291,12 @@ bo1_rp_viewtest( pos, normal )
 		return;
 	p = players[0];
 	p.ignoreme = true;
-	eye = pos + vector_scale( normal, 150 ) + vector_scale( ( 0 - normal[1], normal[0], 0 ), GetDvarFloat( #"bo1_rp_viewside" ) );
+	p EnableInvulnerability();
+	eye = pos + vector_scale( normal, 120 ) + vector_scale( ( 0 - normal[1], normal[0], 0 ), GetDvarFloat( #"bo1_rp_viewside" ) );
 	p SetOrigin( eye );
 	p SetPlayerAngles( VectorToAngles( ( pos + ( 0, 0, 40 ) ) - ( eye + ( 0, 0, 60 ) ) ) );
 	p maps\_zombiemode_score::add_to_player_score( 10000 );
-	wait 6;
+	wait 20;
 	for ( k = 0; k < 2; k++ )
 	{
 		perks = [];
