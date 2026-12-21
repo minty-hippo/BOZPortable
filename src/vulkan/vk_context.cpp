@@ -324,6 +324,18 @@ void WaitCompleted(uint64_t value)
 {
     if (value == 0 || PollCompleted() >= value)
         return;
+    // a value that was never submitted would never signal: wait for the last submission instead
+    const uint64_t submitted = g_recording.load() - 1;
+    if (value > submitted)
+    {
+        static int s_logged;
+        if (s_logged++ < 3)
+            Log("wait for submission %llu, which isn't submitted yet (last %llu)", (unsigned long long)value,
+                (unsigned long long)submitted);
+        value = submitted;
+        if (value == 0 || PollCompleted() >= value)
+            return;
+    }
     VkSemaphoreWaitInfo wi = { VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO };
     wi.semaphoreCount = 1;
     wi.pSemaphores = &g_vk.timeline;

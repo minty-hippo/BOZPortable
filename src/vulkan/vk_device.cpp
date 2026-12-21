@@ -1073,11 +1073,13 @@ void Device::Submit(VkSemaphore wait, VkSemaphore signal)
 void Device::Flush(bool wait)
 {
     DEVLOCK;
+    // g_recording is the submission being recorded: with nothing recorded, the last one is value - 1
     const uint64_t value = g_recording.load();
-    if (m_cur)
+    const bool recorded = m_cur != nullptr;
+    if (recorded)
         Submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
     if (wait)
-        WaitCompleted(m_cur ? value : value);
+        WaitCompleted(recorded ? value : value - 1);
 }
 
 void Device::InitImageLayout(VkImage img, VkImageAspectFlags aspect, uint32_t levels, uint32_t layers)
