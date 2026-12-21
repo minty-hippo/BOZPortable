@@ -660,7 +660,10 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL ValidationMessage(VkDebugUtilsMessageSever
         return VK_FALSE;
     std::lock_guard<std::mutex> lk(mx);
     int &n = seen[d->messageIdNumber];
-    if (++n > 3 || total >= 600)
+    ++n;
+    if (n == 10 || n == 100 || n == 1000 || n == 10000)
+        Log("validation [%s]: seen %d times", d->pMessageIdName ? d->pMessageIdName : "?", n);
+    if (n > 3 || total >= 600)
         return VK_FALSE;
     ++total;
     Log("validation%s [%s x%d]: %.1200s", (sev & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) ? "" : " (warning)",
