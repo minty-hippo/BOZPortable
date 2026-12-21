@@ -193,8 +193,6 @@ const std::vector<Setting> &Settings()
               "0", "seta r_picmip_manual \"1\"\nseta r_picmip_bump \"$v\"\nseta r_picmip_spec \"$v\"\n");
         combo("r_texFilterAnisoMax", "Anisotropic Filtering", "Graphics", G, { "1", "2", "4", "8", "16" },
               { "Off", "2x", "4x", "8x", "16x" }, "16");
-        combo("r_aaSamples", "Anti-Aliasing (MSAA)", "Graphics", G, { "1", "2", "4", "8" }, { "Off", "2x", "4x", "8x" },
-              "1");
         toggle("sm_enable", "Dynamic Shadows", "Graphics", G, "1");
         toggle("r_glow_allowed", "Bloom / Glow", "Graphics", G, "1");
         toggle("r_dof_enable", "Depth of Field", "Graphics", G, "1");
@@ -231,9 +229,12 @@ const std::vector<Setting> &Settings()
         slider("r_gamma", "Brightness", "Display", G, 0.5f, 2.0f, 0.05f, "%.2f", "1");
 #if defined(_WIN32)
         // upscaling: the quality modes set the render resolution; the slider fine-tunes it (Custom)
-        combo("r_vk_upscale", "Upscaler", "Display", G, { "off", "xess_on", "fsr_on" }, { "Off", "Intel XeSS", "AMD FSR" },
-              "off", nullptr,
-              "Vulkan renderer: scales the frame drawn at Render Resolution up to the window. Off: a plain stretch.");
+        // MSAA is one of the upscaler choices (r_aaSamples, full render resolution, no upscaler): WriteLaunchCfg
+        // writes "msaaN" as r_vk_upscale off + r_aaSamples N; every other choice writes r_aaSamples 1
+        combo("r_vk_upscale", "Upscaler", "Display", G, { "off", "xess_on", "fsr_on", "msaa2", "msaa4", "msaa8" },
+              { "Off", "Intel XeSS", "AMD FSR", "MSAA 2x", "MSAA 4x", "MSAA 8x" }, "off", nullptr,
+              "Vulkan renderer: XeSS and FSR scale the frame drawn at Render Resolution up to the window (Off: a plain "
+              "stretch). MSAA smooths edges at full resolution instead, at a cost in frame rate.");
         combo("_upscalequality", "Upscaler Quality", "Display", G, { "1", "0.77", "0.67", "0.59", "0.5", "custom" },
               { "Native AA (100%)", "Ultra Quality (77%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)",
                 "Custom" },
@@ -249,6 +250,11 @@ const std::vector<Setting> &Settings()
         slider("r_renderScale", "Render Resolution", "Display", G, 0.5f, 1.0f, 0.01f, "pct", "1",
                "The 3D scene at this share of the resolution, with the HUD and menus sharp at full size. Metal: "
                "upscaled by Apple's MetalFX. Vulkan: a plain stretch.");
+#endif
+#if !defined(_WIN32)
+        // with the render resolution, not the graphics presets (on Windows it is one of the Upscaler choices)
+        combo("r_aaSamples", "Anti-Aliasing (MSAA)", "Display", G, { "1", "2", "4", "8" }, { "Off", "2x", "4x", "8x" },
+              "1");
 #endif
         toggle("bo1_crosshair", "Crosshair", "Display", P, "1",
                "Shows the weapon crosshair in game (saved per profile).");
@@ -357,6 +363,18 @@ void Store::Load(const std::string &dir)
         p.name = "Player";
         profiles.push_back(p);
     }
+#if defined(_WIN32)
+    // once: MSAA moved from the graphics settings (and presets) to the Upscaler choices. An MSAA level chosen before
+    // carries over when no upscaler was on; with an upscaler on it is dropped (the two do not go together)
+    if (GetGlobal("_msaaMoved", "") != "1")
+    {
+        const int aa = atoi(GetGlobal("r_aaSamples", "1").c_str());
+        if (aa > 1 && GetGlobal("r_vk_upscale", "off") == "off")
+            SetGlobal("r_vk_upscale", "msaa" + std::to_string(aa == 2 || aa == 4 ? aa : 8));
+        SetGlobal("r_aaSamples", "");
+        SetGlobal("_msaaMoved", "1");
+    }
+#endif
 #if defined(_WIN32)
     // once: the native Vulkan renderer becomes the default for whoever was on the previous one (DXVK); an explicit
     // Direct3D 9 choice stays
@@ -487,9 +505,25 @@ bool Store::RenameProfile(int idx, const std::string &name)
 bool Store::WriteLaunchCfg(std::string *error) const
 {
     std::string t = "// written by the BOZportable launcher before each match\n";
+#if defined(_WIN32)
+    const std::string upscale = GetGlobal("r_vk_upscale", "off");
+    const bool msaa = upscale.rfind("msaa", 0) == 0;
+#endif
     auto emit = [&](const Setting &s, const std::string &v) {
         if (s.key[0] == '_')
             return;
+#if defined(_WIN32)
+        if (!strcmp(s.key, "r_vk_upscale"))
+        {
+            t += "seta r_vk_upscale " + QuoteCfg(msaa ? "off" : v) + "\n";
+            return;
+        }
+        if (!strcmp(s.key, "r_renderScale") && msaa)
+        {
+            t += "seta r_renderScale \"1\"\n";
+            return;
+        }
+#endif
         t += "seta " + std::string(s.key) + " " + QuoteCfg(v) + "\n";
         if (s.after)
         {
@@ -517,6 +551,10 @@ bool Store::WriteLaunchCfg(std::string *error) const
         else if (s.def && (!strcmp(s.key, "r_shaderWarming") || !strcmp(s.key, "r_asyncShaders")))
             emit(s, s.def); // the default too: the game's own saved value (a precompile run sets warming) must not stick
     }
+#if defined(_WIN32)
+    // MSAA only as an Upscaler choice: every other choice turns it off
+    t += "seta r_aaSamples \"" + std::string(msaa ? upscale.substr(4) : "1") + "\"\n";
+#endif
     {
         // Refresh Rate: a chosen rate (Match Display is passed on the command line: bo1_refreshAuto)
         const std::string hz = GetGlobal("_refresh", "auto");
@@ -550,6 +588,7 @@ void Store::ReadBackGameConfig()
     std::vector<std::string> binds;
     std::string line, key, value;
     bool fullscreen = false, borderless = false, sawMode = false;
+    int aaSamples = 0; // r_aaSamples as the game left it: MSAA is an Upscaler choice on Windows
     while (std::getline(f, line))
     {
         if (!line.empty() && line.back() == '\r')
@@ -568,6 +607,8 @@ void Store::ReadBackGameConfig()
             fullscreen = value == "1", sawMode = true;
         else if (Lower(key) == "r_borderless")
             borderless = value == "1", sawMode = true;
+        else if (Lower(key) == "r_aasamples")
+            aaSamples = atoi(value.c_str());
         const Setting *s = FindSetting(key.c_str());
         if (!s || s->key[0] == '_')
             continue;
@@ -580,5 +621,10 @@ void Store::ReadBackGameConfig()
         prof.binds = binds;
     if (sawMode)
         SetGlobal("_displaymode", fullscreen ? "fullscreen" : (borderless ? "borderless" : "windowed"));
+#if defined(_WIN32)
+    // the game keeps MSAA as r_vk_upscale off + r_aaSamples N; the launcher shows it as the Upscaler "MSAA Nx"
+    if (aaSamples > 1 && GetGlobal("r_vk_upscale", "off") == "off")
+        SetGlobal("r_vk_upscale", "msaa" + std::to_string(aaSamples == 2 || aaSamples == 4 ? aaSamples : 8));
+#endif
 }
 } // namespace bo1l

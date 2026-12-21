@@ -846,7 +846,8 @@ void DrawLobbyWindow() {
                         "AMD FSR Ultra Quality (77%)",
                         "AMD FSR Quality (67%)",
                         "AMD FSR Balanced (59%)",
-                        "AMD FSR Performance (50%)"
+                        "AMD FSR Performance (50%)",
+                        "MSAA 2x (100%)", "MSAA 4x (100%)", "MSAA 8x (100%)"
                     };
                     static const char* kUpscaleNames[] = {
                         "off",
@@ -858,12 +859,22 @@ void DrawLobbyWindow() {
                         -1.0f, 1.00f, 0.77f, 0.67f, 0.59f, 0.50f,
                         -1.0f, 1.00f, 0.77f, 0.67f, 0.59f, 0.50f
                     };
+                    // MSAA is one of these choices (13..15: no upscaler, full resolution, Apply Video); every
+                    // other choice turns it off
                     int upMode = snap.vkUpscale;
+                    if (upMode == 0 && snap.aaSamples > 1)
+                        upMode = snap.aaSamples >= 8 ? 15 : snap.aaSamples >= 4 ? 14 : 13;
                     ImGui::SetNextItemWidth(S(240.0f));
-                    if (ImGui::Combo("Upscaling / AA (Vulkan)", &upMode, kUpscaleLabels, 13)) {
-                        std::snprintf(cmd, sizeof(cmd), "set r_vk_upscale %s\n", kUpscaleNames[upMode]);
+                    if (ImGui::Combo("Upscaling / AA (Vulkan)", &upMode, kUpscaleLabels, 16)) {
+                        if (upMode >= 13) {
+                            std::snprintf(cmd, sizeof(cmd), "set r_vk_upscale off\nset r_aaSamples %d\nset r_vk_renderScale 1\n",
+                                          upMode == 13 ? 2 : upMode == 14 ? 4 : 8);
+                            Lin_QueueCommand(cmd);
+                        } else {
+                        std::snprintf(cmd, sizeof(cmd), "set r_vk_upscale %s\nset r_aaSamples 1\n", kUpscaleNames[upMode]);
                         Lin_QueueCommand(cmd);
-                        if (kTierScales[upMode] > 0.0f) {
+                        }
+                        if (upMode < 13 && kTierScales[upMode] > 0.0f) {
                             std::snprintf(cmd, sizeof(cmd), "set r_vk_renderScale %.2f\n", kTierScales[upMode]);
                             Lin_QueueCommand(cmd);
                         }
@@ -912,7 +923,6 @@ void DrawLobbyWindow() {
                             { "r_picmip_bump",            { "3", "2", "1", "0" } },
                             { "r_picmip_spec",            { "3", "2", "1", "0" } },
                             { "r_texFilterAnisoMax",      { "2", "4", "8", "16" } },
-                            { "r_aaSamples",              { "1", "1", "2", "4" } },
                             { "sm_enable",                { "0", "1", "1", "1" } },
                             { "r_glow_allowed",           { "0", "1", "1", "1" } },
                             { "r_dof_enable",             { "0", "0", "1", "1" } },
@@ -977,16 +987,6 @@ void DrawLobbyWindow() {
                         bool spec = snap.specular;
                         if (ImGui::Checkbox("Specular Lighting (r_specular)", &spec)) {
                             std::snprintf(cmd, sizeof(cmd), "set r_specular %d\n", spec ? 1 : 0);
-                            Lin_QueueCommand(cmd);
-                            s_presetIdx = 0;
-                        }
-                        static const char* kAaLabels[] = { "Off (1x)", "2x MSAA", "4x MSAA", "8x MSAA" };
-                        static const int kAaVals[] = { 1, 2, 4, 8 };
-                        int aaIdx = 0;
-                        for (int ai = 0; ai < 4; ++ai) { if (snap.aaSamples == kAaVals[ai]) { aaIdx = ai; break; } }
-                        ImGui::SetNextItemWidth(S(160.0f));
-                        if (ImGui::Combo("Anti-Aliasing (Apply Video)", &aaIdx, kAaLabels, 4)) {
-                            std::snprintf(cmd, sizeof(cmd), "set r_aaSamples %d\n", kAaVals[aaIdx]);
                             Lin_QueueCommand(cmd);
                             s_presetIdx = 0;
                         }

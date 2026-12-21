@@ -11433,7 +11433,6 @@ static void BO1_ApplyQualityPreset(int localClientNum, int presetIdx)
         { "r_picmip_bump",            { "3", "2", "1", "0" } },
         { "r_picmip_spec",            { "3", "2", "1", "0" } },
         { "r_texFilterAnisoMax",      { "2", "4", "8", "16" } },
-        { "r_aaSamples",              { "1", "1", "2", "4" } },
         { "sm_enable",                { "0", "1", "1", "1" } },
         { "r_glow_allowed",           { "0", "1", "1", "1" } },
         { "r_dof_enable",             { "0", "0", "1", "1" } },
@@ -11450,6 +11449,18 @@ static void BO1_ApplyQualityPreset(int localClientNum, int presetIdx)
     Cbuf_AddText(localClientNum, cmd.c_str());
 }
 
+// the Upscaler row's choice: 0 Off, 1 XeSS, 2 FSR, 3..5 MSAA 2x/4x/8x (r_aaSamples as it will be after Apply Video)
+static int BO1_UpscalerFamily()
+{
+    const int cur = Dvar_GetInt("r_vk_upscale");
+    if ( cur >= 7 )
+        return 2;
+    if ( cur >= 1 )
+        return 1;
+    const int aa = BO1_LatchedInt("r_aaSamples");
+    return aa >= 8 ? 5 : aa >= 4 ? 4 : aa >= 2 ? 3 : 0;
+}
+
 static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
 {
     switch ( row )
@@ -11461,13 +11472,15 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
             Cbuf_AddText(localClientNum, va("set r_backend %s\n", kBackends[(cur + dir + 4) % 4]));
             break;
         }
-        case 1: // Upscaler: Off / XeSS / FSR (live; the quality follows the render resolution)
-        {
-            const int cur = Dvar_GetInt("r_vk_upscale");
-            int family = cur >= 7 ? 2 : cur >= 1 ? 1 : 0;
-            family = (family + dir + 3) % 3;
-            static const char *const kFamilies[] = { "off", "xess_on", "fsr_on" };
-            Cbuf_AddText(localClientNum, va("set r_vk_upscale %s\n", kFamilies[family]));
+        case 1: // Upscaler: Off / XeSS / FSR (live; the quality follows the render resolution) / MSAA 2x, 4x, 8x
+        {       // (MSAA: no upscaler, full render resolution, Apply Video; every other choice turns MSAA off)
+            const int family = (BO1_UpscalerFamily() + dir + 6) % 6;
+            static const char *const kFamilies[] = { "off", "xess_on", "fsr_on", "off", "off", "off" };
+            static const int kAa[] = { 1, 1, 1, 2, 4, 8 };
+            std::string cmd = va("set r_vk_upscale %s\nset r_aaSamples %d\n", kFamilies[family], kAa[family]);
+            if ( kAa[family] > 1 )
+                cmd += "set r_renderScale 1\n";
+            Cbuf_AddText(localClientNum, cmd.c_str());
             break;
         }
         case 2: // Upscaler Quality: a render resolution (Apply Video)
@@ -11810,7 +11823,7 @@ const std::vector<PortTab> &PortTabs(int localClientNum)
     std::vector<int> gfxRows = { 26, 25 };
     if ( s_advGraphicsOpen[lc] )
     {
-        for ( int id : { 100, 101, 102, 8, 9, 10, 103, 104, 105, 106, 107, 109 } )
+        for ( int id : { 100, 101, 8, 9, 10, 103, 104, 105, 106, 107, 109 } )
             gfxRows.push_back(id);
     }
 #if defined(_WIN32)
@@ -11828,11 +11841,16 @@ const std::vector<PortTab> &PortTabs(int localClientNum)
     tabs.push_back({ "Audio", { 130, 131, 132, 133, 134, 15 } });
     tabs.push_back({ "Controls", { 140, 141, 142, 143, 11, 12, 13, 14, 144, 145, 23 } });
     tabs.push_back({ "Game", { 17, 16, 18, 24 } });
-    // the upscaler's quality (2) and sharpness (5) only with an upscaler on (r_vk_upscale "off" hides them)
+    // the upscaler's quality (2) and sharpness (5) only with an upscaler on (r_vk_upscale "off" hides them);
+    // MSAA (an Upscaler choice) draws at full resolution, so the render resolution (125) goes too
     if ( Dvar_GetInt("r_vk_upscale") == 0 )
+    {
+        const bool msaa = BO1_UpscalerFamily() >= 3;
         for ( PortTab &t : tabs )
-            t.rows.erase(std::remove_if(t.rows.begin(), t.rows.end(), [](int id) { return id == 2 || id == 5; }),
+            t.rows.erase(std::remove_if(t.rows.begin(), t.rows.end(),
+                                        [msaa](int id) { return id == 2 || id == 5 || (msaa && id == 125); }),
                          t.rows.end());
+    }
     return tabs;
 }
 int s_portTab[MAX_LOCAL_CLIENTS];
@@ -12139,7 +12157,6 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     static const char *const kAimLabels[] = { "Off", "Slowdown", "Console Default" };
     static const char *const kGyroLabels[] = { "Off", "Always On", "ADS Only" };
 
-    const int upIdx = std::clamp(Dvar_GetInt("r_vk_upscale"), 0, 12);
     const int aimIdx = std::clamp(Dvar_GetInt("gpad_aimassist"), 0, 2);
     const int gyroIdx = std::clamp(Dvar_GetInt("gpad_gyro"), 0, 2);
 
@@ -12158,7 +12175,11 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
                     BO1_VideoSettingPending("r_backend") ? " *" : "");
     }
     rows[1].label = "Upscaler";
-    Com_sprintf(rows[1].val, 48, "%s", upIdx >= 7 ? "AMD FSR" : upIdx >= 1 ? "Intel XeSS" : "Off");
+    {
+        static const char *const kUpNames[] = { "Off", "Intel XeSS", "AMD FSR", "MSAA 2x", "MSAA 4x", "MSAA 8x" };
+        Com_sprintf(rows[1].val, 48, "%s%s", kUpNames[BO1_UpscalerFamily()],
+                    BO1_VideoSettingPending("r_aaSamples") ? " *" : "");
+    }
     rows[2].label = "Upscaler Quality";
     {
         static const float kModes[] = { 1.00f, 0.77f, 0.67f, 0.59f, 0.50f };

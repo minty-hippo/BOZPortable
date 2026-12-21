@@ -554,7 +554,7 @@ void ApplyPreset(const std::string &p)
     };
     static const V kVals[] = {
         { "r_picmip", "3", "2", "1", "0" },          { "r_texFilterAnisoMax", "2", "4", "8", "16" },
-        { "r_aaSamples", "1", "1", "2", "4" },       { "sm_enable", "0", "1", "1", "1" },
+        { "sm_enable", "0", "1", "1", "1" },
         { "r_glow_allowed", "0", "1", "1", "1" },    { "r_dof_enable", "0", "0", "1", "1" },
         { "r_specular", "0", "1", "1", "1" },        { "r_distortion", "0", "1", "1", "1" },
         { "r_zfeather", "0", "0", "1", "1" },        { "r_drawWater", "1", "1", "1", "1" },
@@ -572,6 +572,11 @@ void ChangeSetting(const Setting &s, const std::string &v)
 {
     g_store.Set(s.key, v);
     // the upscaler quality modes are render resolutions; a resolution no mode has is Custom
+    if (!strcmp(s.key, "r_vk_upscale") && v.rfind("msaa", 0) == 0)
+    {
+        g_store.Set("r_renderScale", "1");
+        g_store.Set("_upscalequality", "1");
+    }
     if (!strcmp(s.key, "_upscalequality") && v != "custom")
         g_store.Set("r_renderScale", v);
     else if (!strcmp(s.key, "r_renderScale"))
@@ -2448,8 +2453,15 @@ void DrawProfiles()
 // rows that only matter with another setting on: the upscaler's quality and sharpness with an upscaler chosen
 bool SettingHidden(const Setting &s)
 {
+#if defined(_WIN32)
+    // MSAA (an Upscaler choice) draws at full resolution: no upscaler quality, sharpness or render resolution
+    const std::string up = g_store.Get("r_vk_upscale");
+    const bool msaa = up.rfind("msaa", 0) == 0;
     if (!strcmp(s.key, "_upscalequality") || !strcmp(s.key, "r_vk_sharpness"))
-        return g_store.Get("r_vk_upscale") == "off" || g_store.Get("r_vk_upscale").empty();
+        return up == "off" || up.empty() || msaa;
+    if (!strcmp(s.key, "r_renderScale"))
+        return msaa;
+#endif
     return false;
 }
 
@@ -2576,7 +2588,7 @@ void DrawSettings()
     {
         static bool s_advGraphicsOpen = false;
         auto isPresetControlled = [](const char *k) {
-            for (const char *pk : { "r_picmip", "r_texFilterAnisoMax", "r_aaSamples", "sm_enable", "r_glow_allowed",
+            for (const char *pk : { "r_picmip", "r_texFilterAnisoMax", "sm_enable", "r_glow_allowed",
                                     "r_dof_enable", "r_specular", "r_distortion", "r_zfeather", "r_drawWater",
                                     "r_gfxopt_dynamic_foliage", "cg_brass" })
                 if (!strcmp(k, pk))
