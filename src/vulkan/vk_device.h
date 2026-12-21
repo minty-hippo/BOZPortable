@@ -244,6 +244,7 @@ class Device final : public IDirect3DDevice9
     VkFormat m_scFormat = VK_FORMAT_B8G8R8A8_UNORM;
     VkPresentModeKHR m_scMode = VK_PRESENT_MODE_FIFO_KHR;
     bool m_scDirty = true;
+    std::shared_ptr<Image> m_presentResolve; // a multisampled back buffer's single-sample copy (kept between frames)
     bool CreateSwapchain();
     void DestroySwapchain();
 

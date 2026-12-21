@@ -1750,9 +1750,14 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     VkImage srcImage = bb.image;
     if (bb.samples > 1)
     {
-        resolved = CreateImage(m_backBuffer->m_format, VK_IMAGE_VIEW_TYPE_2D, bb.w, bb.h, 1, 1, 1, true, false);
+        // one copy, made again only when the size or format changes (a 4K image a frame was a lot of allocations)
+        if (!m_presentResolve || m_presentResolve->w != bb.w || m_presentResolve->h != bb.h ||
+            m_presentResolve->d3dFormat != m_backBuffer->m_format)
+            m_presentResolve = CreateImage(m_backBuffer->m_format, VK_IMAGE_VIEW_TYPE_2D, bb.w, bb.h, 1, 1, 1, true, false);
+        resolved = m_presentResolve;
         if (resolved)
         {
+            Barrier(); // the last frame's blit from it is done before the resolve writes it
             VkImageResolve rv = {};
             rv.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
             rv.dstSubresource = rv.srcSubresource;
