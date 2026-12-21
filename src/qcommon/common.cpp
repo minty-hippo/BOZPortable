@@ -2949,7 +2949,7 @@ void __cdecl Com_LoadLevelFastFiles(char *mapName)
 {
     int ControllerIndex; // eax
     const char *basename; // [esp+44h] [ebp-C4h]
-    XZoneInfo zoneInfo[5 + BO1_MOD_ZONES_MAX]; // [esp+48h] [ebp-C0h] BYREF (zombies: +1 for SP's patch_ui; mod: + bo1_mod_zones)
+    XZoneInfo zoneInfo[5 + BO1_MOD_ZONES_MAX + 2]; // [esp+48h] [ebp-C0h] BYREF (zombies: +1 for SP's patch_ui; mod: + bo1_mod_zones; + the 2 DLC asset zones)
     char specOpsZoneName[68]; // [esp+78h] [ebp-90h] BYREF
     const char *levelSharedFastFile; // [esp+BCh] [ebp-4Ch]
     char levelPatchZoneName[64]; // [esp+C0h] [ebp-48h] BYREF
@@ -3071,6 +3071,33 @@ void __cdecl Com_LoadLevelFastFiles(char *mapName)
             zoneInfo[zoneCount++].freeFlags = 0;
         }
         DB_SetModExtraZones(bo1_mod_zones->current.string);
+    }
+    // BOZportable: the DLC asset zones on every zombie level (not the front end, Dead Ops or the zone's own map):
+    // Moon has the four DLC perks' icons, bottles and machines; Five has its teleporter portals (the number streams)
+    // and their sounds. Loaded after the level like the bo1_mod_zones zones (only what the level lacks; no world;
+    // their sound banks searched last) and freed with it. +set bo1_dlcassets 0 on the command line turns this off.
+    static char dlcZoneList[128];
+    dlcZoneList[0] = 0;
+    DB_SetDlcExtraZones("");
+    if ( DB_DlcAssetsEnabled() && !spFrontEnd && !Com_IsMenuLevel(mapName) && zombiemode->current.enabled
+        && !zombietron->current.enabled )
+    {
+        static const char *const kDlcZones[] = { "zombie_moon", "zombie_pentagon" };
+        for ( const char *zone : kDlcZones )
+        {
+            bool listed = !I_stricmp(zone, mapName);
+            for ( int z = 0; z < zoneCount; ++z )
+                listed = listed || (zoneInfo[z].name && !I_stricmp(zoneInfo[z].name, zone));
+            if ( listed || zoneCount >= (int)ARRAY_COUNT(zoneInfo) || !DB_FileExists(zone, FFD_DEFAULT) )
+                continue;
+            Com_Printf(16, "DLC assets: zone '%s' after '%s'\n", zone, mapName);
+            zoneInfo[zoneCount].name = zone;
+            zoneInfo[zoneCount].allocFlags = 0x4000;
+            zoneInfo[zoneCount++].freeFlags = 0;
+            I_strncat(dlcZoneList, sizeof(dlcZoneList), zone);
+            I_strncat(dlcZoneList, sizeof(dlcZoneList), " ");
+        }
+        DB_SetDlcExtraZones(dlcZoneList);
     }
     R_BeginRemoteScreenUpdate();
     DB_LoadXAssets(zoneInfo, zoneCount, 0);

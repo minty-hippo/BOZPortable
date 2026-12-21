@@ -448,8 +448,11 @@ static void G_f_bo1_yt_state()
     SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("bo1_yt_state %d %d %d", playing, votes, needed));
 }
 
-// bo1_assetexists(type, name): "xmodel", "material" - loaded by this map's zones (not a default); "weapon" - registered.
+// bo1_assetexists(type, name): "xmodel", "material", "fx" - loaded by this map's zones (not a default); "weapon" -
+// registered; "weaponfile" - a weapon in a loaded zone (precached or not); "sound" - an alias in a loaded sound bank.
 // For the appended power-up script (cscr_parser.cpp), which must not precache what the map lacks.
+struct snd_alias_list_t;
+snd_alias_list_t *__cdecl SND_FindAlias(const char *name);
 static bool G_BO1AssetExists(const char *type, const char *name)
 {
     if ( !type || !name || !*name )
@@ -465,7 +468,14 @@ static bool G_BO1AssetExists(const char *type, const char *name)
         }
         return false;
     }
-    const XAssetType t = !I_stricmp(type, "material") ? ASSET_TYPE_MATERIAL : ASSET_TYPE_XMODEL;
+    if ( !I_stricmp(type, "sound") ) // an alias in a loaded sound bank
+    {
+        return SND_FindAlias(name) != nullptr;
+    }
+    const XAssetType t = !I_stricmp(type, "material")    ? ASSET_TYPE_MATERIAL
+                         : !I_stricmp(type, "fx")          ? ASSET_TYPE_FX
+                         : !I_stricmp(type, "weaponfile")  ? ASSET_TYPE_WEAPON // in a zone, precached or not
+                                                           : ASSET_TYPE_XMODEL;
     const XAssetEntryPoolEntry *e = DB_FindXAssetEntry(t, name);
     return e && e->entry.zoneIndex != 0;
 }

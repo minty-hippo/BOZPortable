@@ -72,6 +72,28 @@ void __cdecl SND_AddBank(SndBank *bank)
     Sys_LeaveCriticalSection(CRITSECT_SOUND_BANK);
 }
 
+// BOZportable: a bank searched after every other (SND_BankAliasLookup searches from the last one added)
+void SND_AddBankLowPriority(SndBank *bank)
+{
+    Sys_EnterCriticalSection(CRITSECT_SOUND_BANK);
+    bool known = false;
+    for ( unsigned int i = 0; i < g_snd_bankCount; ++i )
+        known = known || g_snd_banks[i] == bank;
+    if ( bank && !known && g_snd_bankCount < SND_MAX_BANKS )
+    {
+        if ( !g_snd_bankCount )
+            memset((unsigned __int8 *)g_snd_banks, 0, sizeof(g_snd_banks));
+        for ( unsigned int i = g_snd_bankCount; i > 0; --i )
+            g_snd_banks[i] = g_snd_banks[i - 1];
+        g_snd_banks[0] = bank;
+        ++g_snd_bankCount;
+        for ( unsigned int i = 0; i < 8; ++i )
+            if ( g_snd_patches[i] )
+                SND_PatchApply(g_snd_patches[i]);
+    }
+    Sys_LeaveCriticalSection(CRITSECT_SOUND_BANK);
+}
+
 void __cdecl SND_AssertBankIndexValid(const SndBank *bank)
 {
     snd_alias_list_t *value; // [esp+0h] [ebp-Ch] BYREF

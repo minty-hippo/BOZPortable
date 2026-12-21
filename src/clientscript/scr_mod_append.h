@@ -123,20 +123,46 @@ bo1_rp_init()
 	level.bo1_rp_perks = bo1_pu_perk_pool();
 	if ( level.bo1_rp_perks.size == 0 )
 		return;
+	// each perk's bottle (its drinking animation) where a loaded zone has it (the DLC asset zones bring the DLC ones)
 	level.bo1_rp_bottles = [];
 	for ( i = 0; i < level.bo1_rp_perks.size; i++ )
 	{
 		w = bo1_rp_bottle( level.bo1_rp_perks[i] );
-		if ( w != "" && bo1_assetexists( "weapon", w ) )
+		if ( w != "" && ( bo1_assetexists( "weapon", w ) || bo1_assetexists( "weaponfile", w ) ) )
 		{
 			PrecacheItem( w );
 			level.bo1_rp_bottles[ level.bo1_rp_perks[i] ] = w;
 		}
 	}
-	level.bo1_rp_model = bo1_firstasset( "xmodel", "zombie_vending_sleight_on zombie_vending_jugg_on zombie_vending_doubletap_on zombie_vending_revive_on zombie_vending_sleight zombie_vending_jugg zombie_pickup_perk_bottle" );
+	// the machine: the glass copy of Speed Cola's (made by the engine, db_registry.cpp), else the plain one
+	level.bo1_rp_model = bo1_firstasset( "xmodel", "bo1_randomperk_vending zombie_vending_sleight_on zombie_vending_jugg_on zombie_vending_sleight zombie_pickup_perk_bottle" );
 	if ( level.bo1_rp_model != "" )
 		PrecacheModel( level.bo1_rp_model );
+	level.bo1_rp_bottle_model = bo1_firstasset( "xmodel", "zombie_pickup_perk_bottle zombie_x2_icon" );
+	if ( bo1_assetexists( "xmodel", level.bo1_rp_bottle_model ) )
+		PrecacheModel( level.bo1_rp_bottle_model );
+	PrecacheModel( "tag_origin" );
+	// its effects: Five's number portal inside (the DLC asset zones bring it to every map), the numbers and coronas
+	// streaming out, the perk machines' coloured lights cycling round it (its rainbow), a teleporter flash on a buy
+	bo1_rp_fx( "bo1_rp_portal", "maps/zombie/fx_zombie_portal_nix_num maps/zombie/fx_zombie_portal_nix_num_pp" );
+	bo1_rp_fx( "bo1_rp_numbers", "maps/zombie/fx_zombie_portal_nix_num_pp maps/zombie/fx_zombie_portal_nix_num_pp_fd" );
+	bo1_rp_fx( "bo1_rp_corona", "maps/zombie/fx_zombie_portal_corona_sm maps/zombie/fx_zombie_portal_corona_lg" );
+	bo1_rp_fx( "bo1_rp_flash", "maps/zombie/fx_transporter_start maps/zombie/fx_transporter_beam" );
+	level.bo1_rp_rainbow = [];
+	colors = strtok( "misc/fx_zombie_cola_jugg_on maps/zombie/fx_zmb_cola_staminup_on misc/fx_zombie_cola_on misc/fx_zombie_cola_revive_on misc/fx_zombie_cola_arsenal_on misc/fx_zombie_cola_dtap_on", " " );
+	for ( i = 0; i < colors.size; i++ )
+		if ( bo1_assetexists( "fx", colors[i] ) )
+			level.bo1_rp_rainbow[ level.bo1_rp_rainbow.size ] = loadfx( colors[i] );
+	// a futuristic sound when it beams the perk in (Moon's teleporter beam, else Five's teleporter)
+	level.bo1_rp_sound = bo1_firstasset( "sound", "evt_teleporter_beam_sfx evt_teleporter_go zmb_gersh_teleporter_out zmb_cha_ching" );
 	level thread bo1_rp_spawn( key );
+}
+
+bo1_rp_fx( key, names )
+{
+	name = bo1_firstasset( "fx", names );
+	if ( bo1_assetexists( "fx", name ) )
+		level._effect[ key ] = loadfx( name );
 }
 
 bo1_rp_bottle( perk )
@@ -149,6 +175,8 @@ bo1_rp_bottle( perk )
 	case "specialty_rof":			return "zombie_perk_bottle_doubletap";
 	case "specialty_longersprint":	return "zombie_perk_bottle_marathon";
 	case "specialty_flakjacket":	return "zombie_perk_bottle_nuke";
+	case "specialty_deadshot":		return "zombie_perk_bottle_deadshot";
+	case "specialty_additionalprimaryweapon":	return "zombie_perk_bottle_additionalprimaryweapon";
 	}
 	return "";
 }
@@ -224,6 +252,7 @@ bo1_rp_spawn( key )
 			m thread bo1_rp_spin();
 		}
 		level.bo1_rp_machine = m;
+		m thread bo1_rp_effects( pos, normal );
 	}
 	use = Spawn( "trigger_radius_use", pos + ( 0, 0, 8 ), 0, 64, 96 );
 	use SetCursorHint( "HINT_NOICON" );
@@ -240,11 +269,8 @@ bo1_rp_spawn( key )
 			continue;
 		if ( !IsDefined( player.num_perks ) )
 			player.num_perks = 0;
-		perks = [];
-		for ( i = 0; i < level.bo1_rp_perks.size; i++ )
-			if ( !player HasPerk( level.bo1_rp_perks[i] ) )
-				perks[ perks.size ] = level.bo1_rp_perks[i];
-		if ( perks.size == 0 || player.num_perks >= bo1_perklimit() || player.score < 3000 )
+		perks = bo1_perk_choices( player, level.bo1_rp_perks );
+		if ( perks.size == 0 || player.num_perks >= bo1_perklimit() || player.score < 3000 || IsDefined( player.bo1_rp_busy ) )
 		{
 			player PlaySound( "zmb_no_cha_ching" );
 			wait 0.5;
@@ -253,9 +279,105 @@ bo1_rp_spawn( key )
 		player maps\_zombiemode_score::minus_to_player_score( 3000 );
 		player PlaySound( "zmb_cha_ching" );
 		perks = array_randomize( perks );
-		player thread bo1_rp_give( perks[0] );
+		player thread bo1_rp_buy( perks[0], pos, normal );
 		wait 0.5;
 	}
+}
+
+// the perks a player can be given: those they lack (Quick Revive in a solo game only where its machine is: solo
+// Quick Revive hides that machine while the extra life lasts)
+bo1_perk_choices( player, pool )
+{
+	perks = [];
+	soloRevive = bo1_solo() && !IsDefined( GetEnt( "specialty_quickrevive", "script_noteworthy" ) );
+	for ( i = 0; i < pool.size; i++ )
+	{
+		if ( player HasPerk( pool[i] ) || ( soloRevive && pool[i] == "specialty_quickrevive" ) )
+			continue;
+		perks[ perks.size ] = pool[i];
+	}
+	return perks;
+}
+
+// the glass machine's effects: the portal inside, numbers and coronas streaming out, and a slow rainbow of the perk
+// machines' lights round it
+bo1_rp_effects( pos, normal )
+{
+	self endon( "death" );
+	centre = pos + ( 0, 0, 44 ) + vector_scale( normal, 2 );
+	if ( IsDefined( level._effect["bo1_rp_portal"] ) )
+	{
+		portal = Spawn( "script_model", centre );
+		portal.angles = VectorToAngles( normal );
+		portal SetModel( "tag_origin" );
+		wait 0.5;
+		PlayFXOnTag( level._effect["bo1_rp_portal"], portal, "tag_origin" );
+	}
+	if ( IsDefined( level._effect["bo1_rp_numbers"] ) && level._effect["bo1_rp_numbers"] != level._effect["bo1_rp_portal"] )
+	{
+		numbers = Spawn( "script_model", pos + ( 0, 0, 76 ) );
+		numbers.angles = ( -90, 0, 0 ); // streaming up out of the top
+		numbers SetModel( "tag_origin" );
+		wait 0.5;
+		PlayFXOnTag( level._effect["bo1_rp_numbers"], numbers, "tag_origin" );
+	}
+	level thread bo1_rp_coronas( self, centre, normal );
+	if ( level.bo1_rp_rainbow.size == 0 )
+		return;
+	prev = undefined;
+	for ( c = 0;; c = ( c + 1 ) % level.bo1_rp_rainbow.size )
+	{
+		glow = Spawn( "script_model", pos + ( 0, 0, 82 ) + vector_scale( normal, 4 ) );
+		glow.angles = VectorToAngles( normal );
+		glow SetModel( "tag_origin" );
+		wait 0.05;
+		PlayFXOnTag( level.bo1_rp_rainbow[c], glow, "tag_origin" );
+		wait 0.6; // overlapping the last colour for a blend
+		if ( IsDefined( prev ) )
+			prev Delete();
+		prev = glow;
+		wait 0.9;
+	}
+}
+
+bo1_rp_coronas( machine, centre, normal )
+{
+	machine endon( "death" );
+	if ( !IsDefined( level._effect["bo1_rp_corona"] ) )
+		return;
+	for (;;)
+	{
+		PlayFX( level._effect["bo1_rp_corona"], centre + ( RandomFloatRange( -10, 10 ), RandomFloatRange( -10, 10 ), RandomFloatRange( -24, 24 ) ), normal );
+		wait RandomFloatRange( 1.5, 3.0 );
+	}
+}
+
+// a buy: the machine beams the bottle in (its flash and sound, the bottle rising in the glass), then the drink
+bo1_rp_buy( perk, pos, normal )
+{
+	self endon( "disconnect" );
+	self.bo1_rp_busy = true;
+	centre = pos + ( 0, 0, 30 ) + vector_scale( normal, 2 );
+	if ( IsDefined( level.bo1_rp_sound ) && level.bo1_rp_sound != "" )
+		PlaySoundAtPosition( level.bo1_rp_sound, centre );
+	if ( IsDefined( level._effect["bo1_rp_flash"] ) )
+		PlayFX( level._effect["bo1_rp_flash"], pos + vector_scale( normal, 2 ) );
+	if ( bo1_assetexists( "xmodel", level.bo1_rp_bottle_model ) )
+	{
+		bottle = Spawn( "script_model", centre );
+		bottle SetModel( level.bo1_rp_bottle_model );
+		bottle.angles = VectorToAngles( normal );
+		bottle MoveTo( centre + ( 0, 0, 24 ), 1.2, 0.2, 0.4 );
+		bottle RotateYaw( 540, 1.2 );
+		wait 1.3;
+		bottle Delete();
+	}
+	else
+	{
+		wait 1.0;
+	}
+	self.bo1_rp_busy = undefined;
+	self bo1_rp_give( perk );
 }
 
 bo1_rp_spin()
@@ -301,22 +423,29 @@ bo1_rp_viewtest( pos, normal )
 	p SetPlayerAngles( VectorToAngles( ( pos + ( 0, 0, 40 ) ) - ( eye + ( 0, 0, 60 ) ) ) );
 	p maps\_zombiemode_score::add_to_player_score( 10000 );
 	wait 20;
-	for ( k = 0; k < 2; k++ )
+	buys = GetDvarInt( #"bo1_rp_testbuys" );
+	if ( buys <= 0 )
+		buys = 2;
+	for ( k = 0; k < buys; k++ )
 	{
-		perks = [];
-		for ( i = 0; i < level.bo1_rp_perks.size; i++ )
-			if ( !p HasPerk( level.bo1_rp_perks[i] ) )
-				perks[ perks.size ] = level.bo1_rp_perks[i];
+		perks = bo1_perk_choices( p, level.bo1_rp_perks );
+		if ( GetDvar( #"bo1_rp_testperk" ) != "" )
+			perks = strtok( GetDvar( #"bo1_rp_testperk" ), " " );
 		if ( perks.size == 0 )
 			break;
 		p maps\_zombiemode_score::minus_to_player_score( 3000 );
-		p bo1_rp_give( perks[ RandomInt( perks.size ) ] );
+		pick = perks[ RandomInt( perks.size ) ];
+		if ( GetDvar( #"bo1_rp_testperk" ) != "" && k < perks.size )
+			pick = perks[k];
+		p bo1_rp_buy( pick, pos, normal );
 		wait 3;
 	}
 	logprint( "bo1_rp_test: score " + p.score + " perks " + p.num_perks + "\n" );
 }
 
-// perks the bottle can give: the perk scripts' own six (where the map has the icon) and any machine on the map
+// perks the bottle and the random perk machine can give: the eight perk scripts know (the DLC ones too: the DLC asset
+// zones bring their icons and bottles to every map; db_registry.cpp), wherever a loaded zone has the icon, and any
+// other machine on the map. Quick Revive's solo rules are kept by bo1_perk_choices.
 bo1_pu_perk_pool()
 {
 	names = [];
@@ -327,6 +456,8 @@ bo1_pu_perk_pool()
 	names[3] = "specialty_rof";				icons[3] = "specialty_doubletap_zombies";
 	names[4] = "specialty_longersprint";	icons[4] = "specialty_marathon_zombies";
 	names[5] = "specialty_flakjacket";		icons[5] = "specialty_divetonuke_zombies";
+	names[6] = "specialty_deadshot";		icons[6] = "specialty_ads_zombies";
+	names[7] = "specialty_additionalprimaryweapon";	icons[7] = "specialty_extraprimaryweapon_zombies";
 	machines = GetEntArray( "zombie_vending", "targetname" );
 	pool = [];
 	for ( i = 0; i < names.size; i++ )
@@ -335,9 +466,6 @@ bo1_pu_perk_pool()
 		for ( j = 0; j < machines.size; j++ )
 			if ( IsDefined( machines[j].script_noteworthy ) && machines[j].script_noteworthy == names[i] )
 				onMap = true;
-		// solo Quick Revive moves its machine: only where there is one
-		if ( names[i] == "specialty_quickrevive" && !onMap )
-			continue;
 		if ( !onMap && !bo1_assetexists( "material", icons[i] ) )
 			continue;
 		PrecacheShader( icons[i] );
@@ -352,10 +480,34 @@ bo1_pu_perk_pool()
 		for ( i = 0; i < pool.size; i++ )
 			if ( pool[i] == perk )
 				known = true;
-		if ( !known && perk != "specialty_quickrevive" && perk != "specialty_quickrevive_upgrade" )
+		if ( !known && perk != "specialty_quickrevive_upgrade" )
 			pool[ pool.size ] = perk;
 	}
+	bo1_perk_abilities( pool );
 	return pool;
+}
+
+// what a perk needs from the level where the map has no machine for it: PHD Flopper's dive explosion (its function,
+// effect and damage; _zombiemode.gsc calls it on a dive) - the map's own setup when it has the perk
+bo1_perk_abilities( pool )
+{
+	if ( IsDefined( level.bo1_perk_abilities ) )
+		return;
+	level.bo1_perk_abilities = true;
+	for ( i = 0; i < pool.size; i++ )
+	{
+		if ( pool[i] != "specialty_flakjacket" || IsDefined( level.zombiemode_divetonuke_perk_func ) )
+			continue;
+		level.zombiemode_divetonuke_perk_func = maps\_zombiemode_perks::divetonuke_explode;
+		if ( bo1_assetexists( "fx", "maps/zombie/fx_zmb_phdflopper_exp" ) )
+			level._effect["divetonuke_groundhit"] = loadfx( "maps/zombie/fx_zmb_phdflopper_exp" );
+		if ( IsDefined( level.zombie_vars ) )
+		{
+			level.zombie_vars["zombie_perk_divetonuke_radius"] = 300;
+			level.zombie_vars["zombie_perk_divetonuke_min_damage"] = 1000;
+			level.zombie_vars["zombie_perk_divetonuke_max_damage"] = 5000;
+		}
+	}
 }
 
 bo1_pu( item, player )
@@ -383,10 +535,7 @@ bo1_pu_free_perk()
 	{
 		if ( players[i] maps\_laststand::player_is_in_laststand() || players[i].sessionstate == "spectator" )
 			continue;
-		perks = [];
-		for ( j = 0; j < level.bo1_pu_perks.size; j++ )
-			if ( !players[i] HasPerk( level.bo1_pu_perks[j] ) )
-				perks[ perks.size ] = level.bo1_pu_perks[j];
+		perks = bo1_perk_choices( players[i], level.bo1_pu_perks );
 		if ( perks.size > 0 )
 		{
 			perks = array_randomize( perks );

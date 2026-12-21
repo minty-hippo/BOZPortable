@@ -309,6 +309,9 @@ const char *DB_GetZoneNameByType(int zoneType);
 void __cdecl DB_LoadXAssets(XZoneInfo *zoneInfo, unsigned int zoneCount, int sync);
 void DB_SetModExtraZones(const char *names); // mod: bo1_mod_zones (Com_LoadLevelFastFiles)
 const char *DB_GetModExtraZones();
+void DB_SetDlcExtraZones(const char *names); // BOZportable: DLC asset zones (Com_LoadLevelFastFiles)
+const char *DB_GetDlcExtraZones();
+bool DB_DlcAssetsEnabled(); // false with +set bo1_dlcassets 0 on the command line
 bool DB_GetModExtraZoneName(int index, char *out, int outSize); // mod: bo1_mod_zones entry <index>
 #define BO1_MOD_ZONES_MAX 6 // mod: bo1_mod_zones entries used (L61: 6, was 4: Kino nightmare = temple coast moon pentagon [cosmodrome])
 void DB_Init();

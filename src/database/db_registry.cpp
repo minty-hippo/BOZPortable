@@ -607,8 +607,12 @@ void __cdecl Mark_XModelAsset(XModel *model)
     DB_GetXAsset(ASSET_TYPE_XMODEL, (XAssetHeader)model);
 }
 
+static const char *const kGlassVendingModel = "bo1_randomperk_vending"; // DB_BuildGlassVendingModel
 void __cdecl DB_RemoveXModel(XAssetHeader header)
 {
+    // BOZportable: the glass vending machine shares its surfaces (and their buffers) with the model it copies
+    if ( header.model && header.model->name && !I_stricmp(header.model->name, kGlassVendingModel) )
+        return;
     XModelReleaseResources(header.model);
 }
 
@@ -651,10 +655,16 @@ void __cdecl DB_RemoveImage(XAssetHeader header)
     Image_Release(header.image);
 }
 
+static bool DB_IsModExtraZone(unsigned int zoneIndex);
 void __cdecl Load_SndBankAsset(XAssetHeader *sound)
 {
     sound->xmodelPieces = DB_AddXAsset(ASSET_TYPE_SOUND, (XAssetHeader)sound->xmodelPieces).xmodelPieces;
-    SND_AddBank(sound->sound);
+    // BOZportable: an extra zone's bank (bo1_mod_zones, DLC asset zones) adds aliases the level lacks; the level's own
+    // aliases of the same name (its music, ambience) keep winning
+    if ( DB_IsModExtraZone(g_zoneIndex) )
+        SND_AddBankLowPriority(sound->sound);
+    else
+        SND_AddBank(sound->sound);
 }
 
 void __cdecl Mark_SndBankAsset(SndBank *sound)
@@ -1956,6 +1966,69 @@ static void DB_ModDropDeferred(unsigned int zoneIndex)
     Sys_LeaveCriticalSection(CRITSECT_DBHASH);
 }
 
+// BOZportable: "bo1_randomperk_vending", the random perk machine (scr_mod_append.h bo1_rp_*): the Speed Cola machine
+// with every surface in a glass material, made when it is first looked up (on every machine of an online game, as
+// each looks up the model the server's script set). It belongs to the zone of whichever of the two goes away with
+// the level, so it never outlives what it points at, and DB_RemoveXModel leaves the shared surfaces alone.
+// bo1_rp_glass picks the materials tried (first found wins). Caller holds CRITSECT_DBHASH.
+static XAssetEntryPoolEntry *DB_BuildGlassVendingModel()
+{
+    static bool s_building;
+    static Ptr32<Material> s_mats[256];
+    if ( s_building )
+        return 0;
+    s_building = true;
+    XAssetEntryPoolEntry *result = 0;
+    XAssetEntryPoolEntry *src = 0;
+    for ( const char *name : { "zombie_vending_sleight", "zombie_vending_sleight_on" } )
+    {
+        XAssetEntryPoolEntry *e = DB_FindXAssetEntry(ASSET_TYPE_XMODEL, name);
+        if ( e && e->entry.zoneIndex && e->entry.asset.header.model )
+        {
+            src = e;
+            break;
+        }
+    }
+    char list[256];
+    const dvar_s *glassDvar = Dvar_FindVar("bo1_rp_glass");
+    I_strncpyz(list, glassDvar && glassDvar->current.string && glassDvar->current.string[0] ? glassDvar->current.string
+                         : "mc/mtl_p_rus_lab_glass_out mc/mtl_lightning_chamber_glass mc/mtl_zombie_vending_sleight_glass",
+               sizeof(list));
+    XAssetEntryPoolEntry *mat = 0;
+    for ( char *tok = strtok(list, " "); tok && !mat; tok = strtok(0, " ") )
+    {
+        XAssetEntryPoolEntry *e = DB_FindXAssetEntry(ASSET_TYPE_MATERIAL, tok);
+        if ( e && e->entry.zoneIndex && e->entry.asset.header.material )
+            mat = e;
+    }
+    if ( src && mat && src->entry.asset.header.model->numsurfs <= ARRAY_COUNT(s_mats) )
+    {
+        XModel copy = *src->entry.asset.header.model;
+        copy.name = kGlassVendingModel;
+        for ( int i = 0; i < copy.numsurfs; ++i )
+            s_mats[i] = mat->entry.asset.header.material;
+        copy.materialHandles = s_mats;
+        XAssetEntry entry = src->entry;
+        entry.asset.header.model = &copy;
+        const unsigned int srcZone = src->entry.zoneIndex, matZone = mat->entry.zoneIndex;
+        const bool srcStays = I_stristr(g_zoneNames[srcZone].name, "common") != 0;
+        const unsigned int zoneIndex = g_zoneIndex;
+        g_zoneIndex = srcStays ? matZone : srcZone;
+        entry.zoneIndex = g_zoneIndex;
+        result = DB_LinkXAssetEntry(&entry, 0);
+        g_zoneIndex = zoneIndex;
+        Com_Printf(16, "random perk machine: '%s' from '%s' in '%s' (zone %s)\n", kGlassVendingModel,
+                   DB_GetXAssetName(&src->entry.asset), DB_GetXAssetName(&mat->entry.asset),
+                   g_zoneNames[srcStays ? matZone : srcZone].name);
+    }
+    else
+    {
+        Com_Printf(16, "random perk machine: no %s\n", src ? "glass material" : "Speed Cola model");
+    }
+    s_building = false;
+    return result;
+}
+
 XAssetEntryPoolEntry *__cdecl DB_FindXAssetEntry(XAssetType type, const char *name)
 {
     const char *XAssetName; // eax
@@ -1975,7 +2048,12 @@ XAssetEntryPoolEntry *__cdecl DB_FindXAssetEntry(XAssetType type, const char *na
         }
     }
     if ( g_modDeferredCount ) // mod (L62): a deferred mod-zone asset looked up by name is linked now
-        return DB_ModLinkDeferredByName(type, name);
+    {
+        if ( XAssetEntryPoolEntry *linked = DB_ModLinkDeferredByName(type, name) )
+            return linked;
+    }
+    if ( type == ASSET_TYPE_XMODEL && name && !I_stricmp(name, kGlassVendingModel) )
+        return DB_BuildGlassVendingModel();
     return 0;
 }
 
@@ -2521,12 +2599,66 @@ const char *DB_GetModExtraZones()
     return g_modExtraZones;
 }
 
+// BOZportable: the DLC asset zones (Com_LoadLevelFastFiles): Moon and Five loaded after every zombie level so the DLC
+// perks (icons, bottles, machines), the teleporter portals and their sounds exist on every map. They link as the
+// bo1_mod_zones zones do (only what the level lacks; no world), but run no mod scripts.
+static char g_dlcExtraZones[256];
+void DB_SetDlcExtraZones(const char *names)
+{
+    I_strncpyz(g_dlcExtraZones, names ? names : "", sizeof(g_dlcExtraZones));
+}
+
+const char *DB_GetDlcExtraZones()
+{
+    return g_dlcExtraZones;
+}
+
+// on unless the command line turns it off (+set bo1_dlcassets 0); read before the dvars exist (pools, memory)
+bool DB_DlcAssetsEnabled()
+{
+    static int s_enabled = -1;
+    if ( s_enabled < 0 )
+    {
+        s_enabled = 1;
+        const char *p = I_stristr(GetCommandLineA(), "bo1_dlcassets");
+        if ( p )
+        {
+            p += strlen("bo1_dlcassets");
+            while ( *p == ' ' || *p == '\t' || *p == '"' )
+                ++p;
+            if ( *p == '0' )
+                s_enabled = 0;
+        }
+    }
+    return s_enabled != 0;
+}
+
+static bool DB_ZoneInList(const char *list, unsigned int zoneIndex)
+{
+    char token[64];
+    int n;
+    for ( const char *p = list; *p; )
+    {
+        while ( *p == ' ' )
+            ++p;
+        for ( n = 0; *p && *p != ' ' && n < 63; ++n )
+            token[n] = *p++;
+        token[n] = 0;
+        if ( n && I_stristr(g_zoneNames[zoneIndex].name, token) ) // '<zone>_patch' and '<lang>_<zone>' too
+            return true;
+    }
+    return false;
+}
+
 static bool DB_IsModExtraZone(unsigned int zoneIndex)
 {
     char token[64];
     const char *p;
     int n;
 
+    if ( g_dlcExtraZones[0] && zoneIndex && zoneIndex < 0x21 && g_zoneNames[zoneIndex].name[0]
+        && DB_ZoneInList(g_dlcExtraZones, zoneIndex) )
+        return true;
     if ( !g_modExtraZones[0] || !zoneIndex || zoneIndex >= 0x21 || !g_zoneNames[zoneIndex].name[0] )
         return false;
     for ( p = g_modExtraZones; *p; )
@@ -3728,7 +3860,7 @@ void DB_Init()
     // mod: the *_MOD pool capacities are used only when bo1_mod_zones is on the command line (as the +256 MB in
     // physicalmemory.cpp; the pools are set up before the dvars exist). Without it every pool keeps its retail size and
     // free-list order, so the vanilla game is unchanged.
-    if ( I_stristr(GetCommandLineA(), "bo1_mod_zones") )
+    if ( I_stristr(GetCommandLineA(), "bo1_mod_zones") || DB_DlcAssetsEnabled() )
     {
         g_poolSize[ASSET_TYPE_PHYSPRESET] = POOLSIZE_PHYSPRESET_MOD;
         g_poolSize[ASSET_TYPE_PHYSCONSTRAINTS] = POOLSIZE_PHYSCONSTRAINTS_MOD;
@@ -3754,7 +3886,7 @@ void DB_Init()
     // mod: three or four bo1_mod_zones (mods/nightmare: temple + coast + moon, L60 f3) overflow the retail 32768 entries
     // ("increase XASSET_ENTRY_POOL_SIZE"); with bo1_mod_zones on the command line the free list runs to 0xFFFF, the
     // largest index the 16-bit nextHash / nextOverride / db_hashTable links hold. Without it the list is retail's.
-    unsigned int lastEntry = I_stristr(GetCommandLineA(), "bo1_mod_zones") ? 0xFFFF : 0x7FFF;
+    unsigned int lastEntry = I_stristr(GetCommandLineA(), "bo1_mod_zones") || DB_DlcAssetsEnabled() ? 0xFFFF : 0x7FFF;
     for (i = 1; i < lastEntry; ++i)
     {
         g_assetEntryPool[i].next = &g_assetEntryPool[i + 1];

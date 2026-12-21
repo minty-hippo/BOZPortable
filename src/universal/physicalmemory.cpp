@@ -45,6 +45,10 @@ void __cdecl PMem_Init()
             }
             size += zoneWords > 2 ? (unsigned int)zoneWords * 0x8000000u : 0x10000000u;
         }
+        // BOZportable: the DLC asset zones (zombie_moon + zombie_pentagon, ~220 MB inflated) on every zombie level
+        extern bool DB_DlcAssetsEnabled();
+        if ( DB_DlcAssetsEnabled() )
+            size += 0x10000000u;
         memory = (unsigned __int8 *)VirtualAlloc(0, size, 0x1000u, 4u);
         PMem_InitPhysicalMemory(&g_mem, "main", memory, size);
     }
