@@ -2957,6 +2957,7 @@ void __cdecl Com_LoadLevelFastFiles(char *mapName)
 
     zoneCount = 0;
     DB_ResetZoneSize(0);
+    DB_BO1_BatchEnd(); // BOZportable: the loading bar follows this level's batch from its start (bo1_matchload.cpp)
     UI_SetLoadingScreenMaterial(mapName);
     Com_sprintf(levelPatchZoneName, 0x40u, "%s_patch", mapName);
     ControllerIndex = Com_LocalClient_GetControllerIndex(0);

@@ -2453,7 +2453,7 @@ char __cdecl SV_ValidateName(client_t *newcl, const char *name)
     char nameLower[32]; // [esp+18h] [ebp-44h] BYREF
     char tempLower[32]; // [esp+38h] [ebp-24h] BYREF
 
-    if ( strlen(name) < 4 )
+    if ( !*name ) // BOZportable: retail < 4 (see SV_SanitizeName)
         return 0;
     SV_StringToLower(name, nameLower, 32);
     String = Dvar_GetString("sv_noname");
@@ -2493,7 +2493,12 @@ bool __cdecl SV_SanitizeName(const char *name, char *sanitizedName, int size)
         c = *name;
         if ( !*name )
             break;
-        if ( (I_isalnum(c) || validCharCount) && (I_isalnum(c) || c == 32) )
+        // BOZportable: retail kept letters, digits and spaces only. The game reads the name before this runs (ClientConnect
+        // in SV_DirectConnect) and again after any userinfo update (a restart), so "minty-hippo" became "mintyhippo"
+        // mid-session. Printable characters are kept now; only those that break userinfo strings or commands are dropped.
+        const bool keep = I_isalnum(c) || c == 32
+                          || (c > 32 && c < 127 && c != '\\' && c != '"' && c != ';' && c != '%');
+        if ( (I_isalnum(c) || validCharCount) && keep )
         {
             if ( I_isalnum(c) )
                 ++validCharCount;
@@ -2504,7 +2509,7 @@ bool __cdecl SV_SanitizeName(const char *name, char *sanitizedName, int size)
         ++name;
     }
     sanitizedName[sanitizedLength] = 0;
-    return validCharCount >= 4;
+    return validCharCount >= 1; // BOZportable: retail 4 (short names became "Unknown Soldier N" on a userinfo update)
 }
 
 void __cdecl SV_UserinfoChanged(client_t *cl)

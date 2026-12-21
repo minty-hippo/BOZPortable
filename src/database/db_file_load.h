@@ -54,6 +54,12 @@ struct XFile // sizeof=0x24
 };
 
 double __cdecl DB_GetLoadedFraction();
+// BOZportable: the whole queued batch of zones (DB_LoadXAssets): its progress 0..1 (-1 with none), the zone loading
+// now and which of how many files it is
+void DB_BO1_BatchBegin(long long totalBytes, int files);
+float DB_BO1_BatchFraction(const char **zone, int *fileIndex, int *files);
+void DB_BO1_BatchEnd();
+int DB_BO1_BatchSerial();
 bool __cdecl DB_FinishedLoadingAssets();
 void __cdecl DB_ResetZoneSize(int trackLoadProgress);
 bool __cdecl DB_IsMinimumFastFileLoaded();

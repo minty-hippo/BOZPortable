@@ -6,6 +6,8 @@
 #include <client/client.h>
 #include <server/sv_game.h>
 #include <universal/q_shared.h>
+#include <database/db_file_load.h>
+#include <database/db_registry.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -136,8 +138,24 @@ static bool HoldingInternal(int localClientNum)
     return ExpectsPlayers() && now - s_client.activeMs < 3000;
 }
 
+// the zone batch's progress when one is loading (all of a level's zone files, BOZportable DB_BO1_BatchFraction),
+// else the caller's; a new batch (a new level) lets the bar start again
+static float ZoneProgress(float zoneFraction)
+{
+    static int s_serial = -1;
+    const int serial = DB_BO1_BatchSerial();
+    if ( serial != s_serial )
+    {
+        s_serial = serial;
+        s_client.peakProgress = 0.0f;
+    }
+    const float batch = DB_BO1_BatchFraction(nullptr, nullptr, nullptr);
+    return batch >= 0.0f ? batch : zoneFraction;
+}
+
 float BO1_MatchLoad_Progress(int localClientNum, float zoneFraction)
 {
+    zoneFraction = ZoneProgress(zoneFraction);
     if ( !CoopZombies() )
         return zoneFraction;
     if ( zoneFraction < 0.0f )
@@ -152,6 +170,8 @@ float BO1_MatchLoad_Progress(int localClientNum, float zoneFraction)
     {
     case CA_DISCONNECTED: // a +map host: the server loads the level before its own client connects
         p = 0.05f + 0.70f * zoneFraction;
+        if ( zoneFraction >= 1.0f ) // the zones are in; the server compiles the scripts and spawns the level
+            p = 0.77f;
         break;
     case CA_CONNECTING:
     case CA_CHALLENGING:
@@ -189,25 +209,86 @@ float BO1_MatchLoad_Progress(int localClientNum, float zoneFraction)
     return s_client.peakProgress;
 }
 
+// a zone file as the status line names it: "Kino der Toten", "Kino der Toten (update)", "DLC assets: Moon (perks)"...
+static const char *ZoneLabel(const char *zone)
+{
+    static const struct { const char *zone, *label; } kMaps[] = {
+        { "zombie_theater", "Kino der Toten" },        { "zombie_pentagon", "\"Five\"" },
+        { "zombie_cosmodrome", "Ascension" },           { "zombie_coast", "Call of the Dead" },
+        { "zombie_temple", "Shangri-La" },              { "zombie_moon", "Moon" },
+        { "zombie_cod5_prototype", "Nacht der Untoten" }, { "zombie_cod5_asylum", "Verruckt" },
+        { "zombie_cod5_sumpf", "Shi No Numa" },         { "zombie_cod5_factory", "Der Riese" },
+        { "zombietron", "Dead Ops Arcade" },            { "common_zombie", "shared zombies assets" },
+    };
+    if ( !zone || !zone[0] )
+        return "";
+    char base[64];
+    I_strncpyz(base, zone, sizeof(base));
+    const char *name = base;
+    bool localized = false, patch = false;
+    if ( strlen(name) > 3 && name[2] == '_' && strncmp(name, "zo", 2) && strncmp(name, "co", 2) ) // "en_zombie_moon"
+    {
+        name += 3;
+        localized = true;
+    }
+    const size_t len = strlen(name);
+    if ( len > 6 && !strcmp(name + len - 6, "_patch") )
+    {
+        base[(name - base) + len - 6] = 0;
+        patch = true;
+    }
+    const char *label = name;
+    for ( const auto &m : kMaps )
+        if ( !I_stricmp(name, m.zone) )
+            label = m.label;
+    // a DLC asset zone (db_registry.cpp): say what it brings
+    const char *dlc = DB_GetDlcExtraZones();
+    if ( dlc && dlc[0] && I_stristr(dlc, name) )
+    {
+        const char *what = !I_stricmp(name, "zombie_moon") ? "perks" : !I_stricmp(name, "zombie_pentagon") ? "teleporters" : "assets";
+        return va("DLC assets: %s (%s%s)", label, what, localized ? ", text and sounds" : patch ? ", update" : "");
+    }
+    if ( localized )
+        return va("%s (text and sounds)", label);
+    if ( patch )
+        return va("%s (update)", label);
+    return label;
+}
+
 const char *BO1_MatchLoad_Status(int localClientNum)
 {
     if ( !CoopZombies() )
         return "";
-    switch ( CL_GetLocalClientConnectionState(localClientNum) )
+    const connstate_t cs = CL_GetLocalClientConnectionState(localClientNum);
+    const int percent = static_cast<int>(BO1_MatchLoad_Progress(localClientNum, 0.0f) * 100.0f + 0.5f);
+    // the zones: which file of how many, for the host (before its client connects) and a joiner (loading)
+    if ( cs == CA_DISCONNECTED || cs == CA_LOADING )
+    {
+        const char *zone = nullptr;
+        int index = 0, files = 0;
+        const float batch = DB_BO1_BatchFraction(&zone, &index, &files);
+        if ( batch >= 0.0f && batch < 1.0f && zone && zone[0] )
+            return va("Loading %s (%d of %d) - %d%%", ZoneLabel(zone), index, files, percent);
+        if ( cs == CA_DISCONNECTED && batch >= 1.0f )
+            return va("Starting the level: compiling scripts, spawning - %d%%", percent);
+        if ( cs == CA_LOADING )
+            return va("Loading the level - %d%%", percent);
+        return "";
+    }
+    switch ( cs )
     {
     case CA_CONNECTING:
     case CA_CHALLENGING:
-        return "Connecting to the host...";
+        return com_sv_running && com_sv_running->current.enabled ? va("Joining your game - %d%%", percent)
+                                                                 : "Connecting to the host...";
     case CA_CONNECTED:
     case CA_SENDINGSTATS:
-        return "Joining the match...";
-    case CA_LOADING:
-        return "Loading the level...";
+        return va("Receiving the game state - %d%%", percent);
     case CA_PRIMED:
-        return "Entering the match...";
+        return va("Receiving the first snapshot - %d%%", percent);
     case CA_ACTIVE:
         if ( s_client.waiting && s_client.expected > 1 )
-            return va("Waiting for players: %d of %d ready", s_client.ready, s_client.expected);
+            return va("Waiting for players: %d of %d loaded in - %d%%", s_client.ready, s_client.expected, percent);
         return "Starting the match...";
     default:
         return "";

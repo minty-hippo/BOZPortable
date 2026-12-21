@@ -28,6 +28,76 @@ XAssetList g_varXAssetList;
 
 DB_LoadData g_load;
 
+// BOZportable: the progress of the whole queued batch of zones (a level's patch, level, localized and DLC asset zones),
+// for the loading bar and its status line (bo1_matchload.cpp). Retail's fraction restarts at every big zone file.
+namespace
+{
+volatile long long s_batchTotalBytes;   // sizes of the batch's zone files
+volatile long long s_batchDoneBytes;    // files finished
+volatile long long s_batchCurBytes;     // the file loading now
+volatile unsigned int s_batchCurStart;  // g_loadedSize when it started (256 KB reads)
+volatile int s_batchFiles, s_batchFileIndex;
+volatile int s_batchActive;
+volatile int s_batchSerial; // counts batches (a new level's bar starts again)
+char s_batchCurZone[64];
+} // namespace
+
+int DB_BO1_BatchSerial()
+{
+    return s_batchSerial;
+}
+
+void DB_BO1_BatchBegin(long long totalBytes, int files)
+{
+    s_batchTotalBytes = totalBytes > 0 ? totalBytes : 1;
+    s_batchDoneBytes = 0;
+    s_batchCurBytes = 0;
+    s_batchFiles = files;
+    s_batchFileIndex = 0;
+    s_batchCurZone[0] = 0;
+    s_batchActive = 1;
+    ++s_batchSerial;
+}
+
+static void DB_BO1_BatchFileStart(const char *zone, long long bytes)
+{
+    if ( !s_batchActive )
+        return;
+    s_batchDoneBytes += s_batchCurBytes;
+    s_batchCurBytes = bytes;
+    s_batchCurStart = g_loadedSize;
+    I_strncpyz(s_batchCurZone, zone ? zone : "", sizeof(s_batchCurZone));
+    ++s_batchFileIndex;
+}
+
+// -1 with no batch; else 0..1, the zone loading now, and which of how many files it is
+float DB_BO1_BatchFraction(const char **zone, int *fileIndex, int *files)
+{
+    if ( zone )
+        *zone = s_batchCurZone;
+    if ( fileIndex )
+        *fileIndex = s_batchFileIndex;
+    if ( files )
+        *files = s_batchFiles;
+    if ( !s_batchActive )
+        return -1.0f;
+    if ( !g_loadingAssets )
+        return 1.0f;
+    const unsigned int loaded = g_loadedSize, start = s_batchCurStart;
+    long long cur = loaded >= start ? (long long)(loaded - start) * 0x40000 : 0;
+    if ( cur > s_batchCurBytes )
+        cur = s_batchCurBytes;
+    if ( cur < 0 )
+        cur = 0;
+    double f = (double)(s_batchDoneBytes + cur) / (double)s_batchTotalBytes;
+    return f > 1.0 ? 1.0f : (float)f;
+}
+
+void DB_BO1_BatchEnd()
+{
+    s_batchActive = 0;
+}
+
 double __cdecl DB_GetLoadedFraction()
 {
     double loadedBytesInternal; // [esp+Ch] [ebp-30h]
@@ -469,6 +539,7 @@ void __cdecl DB_LoadXFileInternal()
             g_loadedExternalBytes = 0;
         }
     }
+    DB_BO1_BatchFileStart(g_load.filename, (long long)GetFileSize(g_load.f, 0)); // after retail's reset of g_loadedSize
     Com_Printf(16, "Loading fastfile '%s'\n", +(g_load.filename));
     tlPrintf("TLPrint: Loading fastfile '%s'\n", +(g_load.filename));
     DB_AllocXBlocks(file.blockSize, g_load.filename, g_load.blocks, g_load.allocType, g_load.flags);

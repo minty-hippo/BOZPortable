@@ -4118,6 +4118,22 @@ void __cdecl DB_LoadXZone(XZoneInfo *zoneInfo, unsigned int zoneCount)
     }
     if ( zoneInfoCount )
     {
+        // BOZportable: the batch's total size, so the loading bar covers all of it (DB_BO1_BatchFraction)
+        long long batchBytes = 0;
+        for ( unsigned int z = 0; z < zoneInfoCount; ++z )
+        {
+            char path[256];
+            WIN32_FILE_ATTRIBUTE_DATA attr;
+            DB_BuildOSPath_Unlocalized(g_zoneInfo[z].name, ".ff", sizeof(path), path);
+            if ( !GetFileAttributesExA(path, GetFileExInfoStandard, &attr) )
+            {
+                DB_BuildOSPath(g_zoneInfo[z].name, ".ff", sizeof(path), path);
+                if ( !GetFileAttributesExA(path, GetFileExInfoStandard, &attr) )
+                    continue;
+            }
+            batchBytes += ((long long)attr.nFileSizeHigh << 32) | attr.nFileSizeLow;
+        }
+        DB_BO1_BatchBegin(batchBytes, (int)zoneInfoCount);
         g_loadingAssets = zoneInfoCount;
         Sys_WakeDatabase2();
         Sys_WakeDatabase();
