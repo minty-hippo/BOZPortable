@@ -334,5 +334,17 @@ void BO1_MatchLoad_Draw(int localClientNum)
     }
     static int s_logged;
     if ( !s_logged++ )
-        Com_Printf(16, "matchload: loading bar from %s\n", menuBar ? "the connect menu" : "the fallback");
+        Com_Printf(16, "matchload: loading bar from %s (%.0f %.0f %.0f %.0f)\n", menuBar ? "the connect menu" : "the fallback",
+                   r.x, r.y, r.w, r.h);
+    static int s_lastLog;
+    if ( NowMs() - s_lastLog > 2000 )
+    {
+        s_lastLog = NowMs();
+        const char *zone = nullptr;
+        int index = 0, files = 0;
+        const float batch = DB_BO1_BatchFraction(&zone, &index, &files);
+        Com_Printf(16, "matchload: state %d zombies %d batch %.3f (%s %d of %d) bar %.3f status '%s'\n",
+                   (int)CL_GetLocalClientConnectionState(localClientNum), (int)CoopZombies(), batch, zone ? zone : "",
+                   index, files, (float)UI_LoadBarProgress_FastFile(), status ? status : "");
+    }
 }
