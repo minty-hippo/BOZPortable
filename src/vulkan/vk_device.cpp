@@ -3,6 +3,9 @@
 #include "vk_device.h"
 
 #include <chrono>
+#ifdef _WIN32
+#include <dwmapi.h>
+#endif
 
 #include <algorithm>
 #include <cstring>
@@ -1994,14 +1997,25 @@ bool Device::CreateSwapchain()
         m_paceHz = 0;
         if (mode == VK_PRESENT_MODE_IMMEDIATE_KHR && m_pp.Windowed && m_window)
         {
-            // the refresh rate of the window's monitor
+            // the desktop compositor's rate (what a window is shown at), else the refresh rate of the window's monitor
+            typedef HRESULT(WINAPI * TimingFn)(HWND, DWM_TIMING_INFO *);
+            static TimingFn s_timing = [] {
+                HMODULE dwm = LoadLibraryA("dwmapi.dll");
+                return dwm ? (TimingFn)(void *)GetProcAddress(dwm, "DwmGetCompositionTimingInfo") : (TimingFn) nullptr;
+            }();
+            DWM_TIMING_INFO ti = {};
+            ti.cbSize = sizeof(ti);
+            if (s_timing && SUCCEEDED(s_timing(nullptr, &ti)) && ti.rateRefresh.uiDenominator &&
+                ti.rateRefresh.uiNumerator / ti.rateRefresh.uiDenominator > 1)
+                m_paceHz = (ti.rateRefresh.uiNumerator + ti.rateRefresh.uiDenominator / 2) / ti.rateRefresh.uiDenominator;
             MONITORINFOEXW mi = {};
             mi.cbSize = sizeof(mi);
             DEVMODEW dm = {};
             dm.dmSize = sizeof(dm);
-            if (GetMonitorInfoW(MonitorFromWindow(m_window, MONITOR_DEFAULTTOPRIMARY), &mi) &&
+            if (!m_paceHz && GetMonitorInfoW(MonitorFromWindow(m_window, MONITOR_DEFAULTTOPRIMARY), &mi) &&
                 EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
                 m_paceHz = dm.dmDisplayFrequency;
+            Log("vsync off in a window: presents paced to %u Hz", m_paceHz);
         }
         static bool s_listed;
         if (!s_listed)
