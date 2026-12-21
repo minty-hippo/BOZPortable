@@ -2246,7 +2246,10 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     }
     b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
+    // the stage the present's semaphore is signalled at (Submit: ALL_COMMANDS): with NONE nothing ordered the layout
+    // transition before that signal, and the present could read the image mid-transition (validation:
+    // SYNC-HAZARD-PRESENT-AFTER-WRITE)
+    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.dstAccessMask = 0;
     b.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
     b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
