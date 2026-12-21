@@ -1403,6 +1403,13 @@ void Device::ResolveDepthTo(Texture *dst)
     if (!m_depth || !m_depth->m_img || !dst || !dst->m_img)
         return;
     Image &src = *m_depth->m_img, &di = *dst->m_img;
+    static int s_logged;
+    if (s_logged < 3)
+    {
+        ++s_logged;
+        Log("RESZ: depth %ux%u fmt %d x%u -> INTZ %ux%u fmt %d", src.w, src.h, (int)src.format, src.samples, di.w, di.h,
+            (int)di.format);
+    }
     if (!src.depth || !di.depth || src.format != di.format || src.w != di.w || src.h != di.h)
         return;
     EndPass();
