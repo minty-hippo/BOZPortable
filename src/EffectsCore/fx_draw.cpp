@@ -1550,6 +1550,13 @@ void __cdecl FX_DrawElement(FxSystem *system, const FxElemDef *elemDef, FxElem *
     {
         __debugbreak();
     }
+    // Kino's YouTube screen: the map's own reel picture (an effect on the screen) is not drawn over a video
+    {
+        extern bool TheaterYT_IsPlaying();
+        if ( TheaterYT_IsPlaying() && draw->effect && draw->effect->def && draw->effect->def->name
+             && !strncmp(draw->effect->def->name, "maps/zombie/fx_zombie_theater_screen_", 37) )
+            return;
+    }
     if ( elemDef->visualCount
         && elem->msecBegin <= draw->msecDraw
         && (!draw->reflect.enabled || (elemDef->flags & 0x40000000) != 0) )
