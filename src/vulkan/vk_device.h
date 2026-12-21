@@ -4,6 +4,7 @@
 #include "vk_objects.h"
 
 #include <array>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <thread>
@@ -273,6 +274,9 @@ class Device final : public IDirect3DDevice9
     void ApplyDisplayMode();
     void RestoreDisplayMode();
     void FullscreenFocusCheck();
+    void PaceWindowed();
+    unsigned m_paceHz = 0; // vsync off in a window: presents held to this refresh rate (0: not paced)
+    std::chrono::steady_clock::time_point m_paceNext;
     wchar_t m_fsDisplay[32] = {};
     bool m_fsActive = false, m_fsSuspended = false;
     std::shared_ptr<Image> m_presentResolve; // a multisampled back buffer's single-sample copy (kept between frames)
