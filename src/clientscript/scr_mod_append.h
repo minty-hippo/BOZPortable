@@ -71,6 +71,244 @@ bo1_pu_init()
 		level.zombie_special_drop_array = drops;
 	}
 	println( "bo1 powerups: perk bottle " + IsDefined( level.bo1_pu_perk ) + ", pack-a-punch " + IsDefined( level.bo1_pu_pap ) );
+	bo1_rp_init();
+	if ( GetDvarInt( #"bo1_boxtest" ) > 0 )
+		level thread bo1_boxtest( GetDvarInt( #"bo1_boxtest" ) );
+}
+
+// test hook: +set bo1_boxtest N opens the mystery box N times with the first player standing at it (the crash hunt)
+bo1_boxtest( n )
+{
+	flag_wait( "all_players_connected" );
+	wait 12;
+	players = get_players();
+	if ( players.size == 0 || !IsDefined( level.chests ) )
+		return;
+	p = players[0];
+	p.ignoreme = true;
+	for ( k = 0; k < n; k++ )
+	{
+		chest = level.chests[ level.chest_index ];
+		fwd = AnglesToRight( chest.angles );
+		eye = chest.origin + vector_scale( fwd, 70 );
+		p SetOrigin( eye );
+		p SetPlayerAngles( VectorToAngles( chest.origin - eye ) );
+		p maps\_zombiemode_score::add_to_player_score( 1000 );
+		wait 1;
+		logprint( "bo1_boxtest: open " + k + " chest " + level.chest_index + " at " + chest.origin + "\n" );
+		chest notify( "trigger", p );
+		wait 6;
+		chest notify( "trigger", p );
+		wait 4;
+	}
+	logprint( "bo1_boxtest: done\n" );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Random perk machine (Kino der Toten and Nacht der Untoten): 3000 points for a random perk the player does not have,
+// from the perks the map can show (bo1_pu_perk_pool). It stands beside a wall buy (Nacht: the sawed-off on the top
+// floor). bo1_randomperk 0 turns it off.
+bo1_rp_init()
+{
+	map = GetDvar( #"mapname" );
+	key = "";
+	if ( map == "zombie_cod5_prototype" )
+		key = "sawed";
+	else if ( map == "zombie_theater" )
+		key = "m14";
+	if ( GetDvar( #"bo1_rp_weapon" ) != "" )
+		key = GetDvar( #"bo1_rp_weapon" );
+	if ( key == "" || GetDvar( #"bo1_randomperk" ) == "0" )
+		return;
+	level.bo1_rp_perks = bo1_pu_perk_pool();
+	if ( level.bo1_rp_perks.size == 0 )
+		return;
+	level.bo1_rp_bottles = [];
+	for ( i = 0; i < level.bo1_rp_perks.size; i++ )
+	{
+		w = bo1_rp_bottle( level.bo1_rp_perks[i] );
+		if ( w != "" && bo1_assetexists( "weapon", w ) )
+		{
+			PrecacheItem( w );
+			level.bo1_rp_bottles[ level.bo1_rp_perks[i] ] = w;
+		}
+	}
+	level.bo1_rp_model = bo1_firstasset( "xmodel", "zombie_vending_sleight_on zombie_vending_jugg_on zombie_vending_doubletap_on zombie_vending_revive_on zombie_vending_sleight zombie_vending_jugg zombie_pickup_perk_bottle" );
+	if ( level.bo1_rp_model != "" )
+		PrecacheModel( level.bo1_rp_model );
+	level thread bo1_rp_spawn( key );
+}
+
+bo1_rp_bottle( perk )
+{
+	switch ( perk )
+	{
+	case "specialty_armorvest":		return "zombie_perk_bottle_jugg";
+	case "specialty_quickrevive":	return "zombie_perk_bottle_revive";
+	case "specialty_fastreload":	return "zombie_perk_bottle_sleight";
+	case "specialty_rof":			return "zombie_perk_bottle_doubletap";
+	case "specialty_longersprint":	return "zombie_perk_bottle_marathon";
+	case "specialty_flakjacket":	return "zombie_perk_bottle_nuke";
+	}
+	return "";
+}
+
+// the wall buy whose weapon name contains key, and the machine's spot beside it on the floor
+bo1_rp_spawn( key )
+{
+	flag_wait( "all_players_connected" );
+	wait 1;
+	buys = GetEntArray( "weapon_upgrade", "targetname" );
+	trig = undefined;
+	for ( i = 0; i < buys.size; i++ )
+	{
+		if ( !IsDefined( buys[i].zombie_weapon_upgrade ) )
+			continue;
+		logprint( "bo1_rp: wall buy " + buys[i].zombie_weapon_upgrade + " at " + buys[i].origin + "\n" );
+		if ( !IsDefined( trig ) && IsSubStr( buys[i].zombie_weapon_upgrade, key ) )
+			trig = buys[i];
+	}
+	if ( !IsDefined( trig ) )
+	{
+		logprint( "bo1_rp: no wall buy with " + key + "\n" );
+		return;
+	}
+	// the wall: the nearest of eight horizontal traces from the wall buy
+	c = trig.origin;
+	best = 99999;
+	normal = ( 1, 0, 0 );
+	wallPos = c;
+	for ( a = 0; a < 360; a += 45 )
+	{
+		dir = AnglesToForward( ( 0, a, 0 ) );
+		tr = BulletTrace( c, c + vector_scale( dir, 160 ), false, undefined );
+		d = Distance( c, tr["position"] );
+		if ( tr["fraction"] < 1 && d < best )
+		{
+			best = d;
+			normal = tr["normal"];
+			wallPos = tr["position"];
+		}
+	}
+	normal = VectorNormalize( ( normal[0], normal[1], 0 ) );
+	along = ( 0 - normal[1], normal[0], 0 );
+	side = GetDvarFloat( #"bo1_rp_side" );
+	if ( side == 0 )
+	{
+		// the side with more room along the wall, 30 units out from it
+		base = wallPos + vector_scale( normal, 30 );
+		l = BulletTrace( base, base + vector_scale( along, 200 ), false, undefined );
+		r = BulletTrace( base, base - vector_scale( along, 200 ), false, undefined );
+		side = 80;
+		if ( r["fraction"] > l["fraction"] )
+			side = -80;
+	}
+	pos = wallPos + vector_scale( normal, 22 + GetDvarFloat( #"bo1_rp_out" ) ) + vector_scale( along, side );
+	ground = BulletTrace( pos + ( 0, 0, 10 ), pos - ( 0, 0, 200 ), false, undefined );
+	pos = ground["position"];
+	ang = VectorToAngles( normal );
+	yaw = ang[1] + GetDvarFloat( #"bo1_rp_yaw" );
+	logprint( "bo1_rp: machine for " + trig.zombie_weapon_upgrade + " at " + pos + " yaw " + yaw + " model " + level.bo1_rp_model + "\n" );
+	if ( level.bo1_rp_model != "" )
+	{
+		m = Spawn( "script_model", pos );
+		m.angles = ( 0, yaw, 0 );
+		m SetModel( level.bo1_rp_model );
+		if ( level.bo1_rp_model == "zombie_pickup_perk_bottle" )
+		{
+			m.origin = pos + ( 0, 0, 48 );
+			m thread bo1_rp_spin();
+		}
+		level.bo1_rp_machine = m;
+	}
+	use = Spawn( "trigger_radius_use", pos + ( 0, 0, 8 ), 0, 64, 96 );
+	use SetCursorHint( "HINT_NOICON" );
+	hint = "Hold ^3[{+activate}]^7 for a Random Perk [Cost: 3000]";
+	use SetHintString( hint );
+	if ( GetDvarInt( #"bo1_rp_test" ) == 1 )
+		level thread bo1_rp_viewtest( pos, normal );
+	for (;;)
+	{
+		use waittill( "trigger", player );
+		if ( !IsDefined( player ) || !IsPlayer( player ) || player.sessionstate == "spectator" )
+			continue;
+		if ( player maps\_laststand::player_is_in_laststand() || player is_drinking() )
+			continue;
+		if ( !IsDefined( player.num_perks ) )
+			player.num_perks = 0;
+		perks = [];
+		for ( i = 0; i < level.bo1_rp_perks.size; i++ )
+			if ( !player HasPerk( level.bo1_rp_perks[i] ) )
+				perks[ perks.size ] = level.bo1_rp_perks[i];
+		if ( perks.size == 0 || player.num_perks >= bo1_perklimit() || player.score < 3000 )
+		{
+			player PlaySound( "zmb_no_cha_ching" );
+			wait 0.5;
+			continue;
+		}
+		player maps\_zombiemode_score::minus_to_player_score( 3000 );
+		player PlaySound( "zmb_cha_ching" );
+		perks = array_randomize( perks );
+		player thread bo1_rp_give( perks[0] );
+		wait 0.5;
+	}
+}
+
+bo1_rp_spin()
+{
+	self endon( "death" );
+	for (;;)
+	{
+		self RotateYaw( 360, 4 );
+		wait 4;
+	}
+}
+
+// the perk with its bottle's drinking animation where the map has the bottle (as the machines give it)
+bo1_rp_give( perk )
+{
+	self endon( "disconnect" );
+	if ( IsDefined( level.bo1_rp_bottles[ perk ] ) && !self maps\_laststand::player_is_in_laststand() )
+	{
+		gun = self maps\_zombiemode_perks::perk_give_bottle_begin( perk );
+		self waittill_any( "fake_death", "death", "player_downed", "weapon_change_complete" );
+		self maps\_zombiemode_perks::perk_give_bottle_end( gun, perk );
+		if ( self maps\_laststand::player_is_in_laststand() || is_true( self.intermission ) )
+			return;
+	}
+	if ( self HasPerk( perk ) )
+		return;
+	self maps\_zombiemode_perks::give_perk( perk, true );
+	logprint( "bo1_rp: " + self.playername + " got " + perk + "\n" );
+}
+
+// test hook: +set bo1_rp_test 1 puts the first player in front of the machine, with points, and buys twice
+bo1_rp_viewtest( pos, normal )
+{
+	wait 8;
+	players = get_players();
+	if ( players.size == 0 )
+		return;
+	p = players[0];
+	p.ignoreme = true;
+	eye = pos + vector_scale( normal, 150 ) + vector_scale( ( 0 - normal[1], normal[0], 0 ), GetDvarFloat( #"bo1_rp_viewside" ) );
+	p SetOrigin( eye );
+	p SetPlayerAngles( VectorToAngles( ( pos + ( 0, 0, 40 ) ) - ( eye + ( 0, 0, 60 ) ) ) );
+	p maps\_zombiemode_score::add_to_player_score( 10000 );
+	wait 6;
+	for ( k = 0; k < 2; k++ )
+	{
+		perks = [];
+		for ( i = 0; i < level.bo1_rp_perks.size; i++ )
+			if ( !p HasPerk( level.bo1_rp_perks[i] ) )
+				perks[ perks.size ] = level.bo1_rp_perks[i];
+		if ( perks.size == 0 )
+			break;
+		p maps\_zombiemode_score::minus_to_player_score( 3000 );
+		p bo1_rp_give( perks[ RandomInt( perks.size ) ] );
+		wait 3;
+	}
+	logprint( "bo1_rp_test: score " + p.score + " perks " + p.num_perks + "\n" );
 }
 
 // perks the bottle can give: the perk scripts' own six (where the map has the icon) and any machine on the map
