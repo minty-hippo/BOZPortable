@@ -3613,7 +3613,11 @@ unsigned int Com_Frame_Try_Block_Function()
     }
     else
     {
-        // adapted from kcod4
+        // adapted from kcod4. The frame rate cap is the renderer's (R_SetEndTime / R_WaitEndTime); the game advances by
+        // the real time that passed. (This used to count at least 1000 / com_maxfps ms per frame however fast the frames
+        // came: whenever the game ran faster than its cap, e.g. vsync on a 120 / 144 Hz display with a 60 fps cap, the
+        // whole game ran fast with it.)
+        (void)minMsec;
         for (int i = 0; i < 50; ++i)
         {
             Com_EventLoop();
@@ -3621,18 +3625,16 @@ unsigned int Com_Frame_Try_Block_Function()
             if (com_frameTime - com_lastFrameTime[lastFrameIndex] < 0)
                 com_lastFrameTime[lastFrameIndex] = com_frameTime;
 
-            if (maxFPS > 0 || com_frameTime - com_lastFrameTime[lastFrameIndex] > 0)
+            if (com_frameTime - com_lastFrameTime[lastFrameIndex] > 0)
             {
                 break;
             }
             NET_Sleep(1u);
         }
 
-        int v4;
-        if (com_frameTime - com_lastFrameTime[lastFrameIndex] < minMsec)
-            v4 = minMsec;
-        else
-            v4 = com_frameTime - com_lastFrameTime[lastFrameIndex];
+        int v4 = com_frameTime - com_lastFrameTime[lastFrameIndex];
+        if (v4 < 1)
+            v4 = 1;
         com_lastFrameTime[lastFrameIndex] += v4;
         msec = lastFrameIndex + v4;
         if (!(lastFrameIndex + v4))
