@@ -866,9 +866,9 @@ bo1_yt_projroom_wait( players_in_proj_room )
 	// the projection rooms' two doors (Pack-a-Punch side and the blackboard side, measured with bo1_yt_doorscan):
 	// hold the use key at either to leave early
 	// (small, in the doorways: the arrival spots at x -139 and 136 stay outside them)
-	exitLeft = bo1_yt_exit_trigger( -170 );
+	exitLeft = bo1_yt_exit_trigger( -176 );
 	exitLeft thread bo1_yt_early_exit_watch( players_in_proj_room );
-	exitRight = bo1_yt_exit_trigger( 168 );
+	exitRight = bo1_yt_exit_trigger( 174 );
 	exitRight thread bo1_yt_early_exit_watch( players_in_proj_room );
 
 	level.bo1_yt_booth_active = players_in_proj_room.size;
@@ -888,7 +888,7 @@ bo1_yt_projroom_wait( players_in_proj_room )
 
 bo1_yt_exit_trigger( x )
 {
-	t = Spawn( "trigger_radius_use", ( x, -412, 328 ), 0, 30, 96 );
+	t = Spawn( "trigger_radius_use", ( x, -412, 328 ), 0, 22, 96 );
 	t SetCursorHint( "HINT_NOICON" );
 	t SetHintString( "Hold ^3[{+activate}]^7 to Leave the Projection Room" );
 	return t;
@@ -898,8 +898,8 @@ bo1_yt_exit_trigger( x )
 bo1_yt_exittest( which )
 {
 	wait 10;
-	l = bo1_yt_exit_trigger( -170 );
-	r = bo1_yt_exit_trigger( 168 );
+	l = bo1_yt_exit_trigger( -176 );
+	r = bo1_yt_exit_trigger( 174 );
 	players = get_players();
 	p = players[0];
 	p.ignoreme = true;
