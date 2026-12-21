@@ -631,8 +631,12 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
     }
     if (m_dirtyDriver)
     {
-        m_driver.halfPixel[0] = m_vp.Width ? -1.0f / (float)m_vp.Width : 0.0f; // Direct3D 9 pixel centres
-        m_driver.halfPixel[1] = m_vp.Height ? 1.0f / (float)m_vp.Height : 0.0f;
+        // Direct3D 9 pixel centres: geometry half a pixel right and down of Vulkan's (in clip space, where +y is up on
+        // screen through the flipped viewport), with DXVK's small bias. It was half a pixel up and left: a pixel off in
+        // full-size passes, and in the quarter / eighth-size bloom passes several screen pixels (misaligned bloom).
+        constexpr float cf = 2.0f * (0.5f - 1.0f / 128.0f);
+        m_driver.halfPixel[0] = m_vp.Width ? cf / (float)m_vp.Width : 0.0f;
+        m_driver.halfPixel[1] = m_vp.Height ? -cf / (float)m_vp.Height : 0.0f;
         m_driver.alphaRef = (m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
         m_driver.alphaFunc = m_rs[D3DRS_ALPHATESTENABLE] ? (int)m_rs[D3DRS_ALPHAFUNC] : 8;
         upload(2, &m_driver, sizeof(m_driver));
