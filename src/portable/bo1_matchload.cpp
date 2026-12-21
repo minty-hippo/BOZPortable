@@ -313,19 +313,13 @@ const char *BO1_MatchLoad_Status(int localClientNum)
     }
 }
 
-// BOZportable: the loading bar and the status line under it (every loading-screen path: the client's own, the
-// render thread's while a +map host loads its level, and the connect menu, whose bar the map's image covers). The connect menu's bar when it was found (UI_SetLoadingScreenMaterial
-// caches it), else a plain one in the same place on the screen. The status says what loads (bo1_matchload.cpp).
+// BOZportable: the loading bar and the status line under it, on every loading-screen path (the client's own, the
+// render thread's while a +map host loads its level, and the connect menu, whose own bar the map's image covers and
+// which is only 2 units tall). The status says what loads.
 void BO1_MatchLoad_Draw(int localClientNum)
 {
     rectDef_s r = {};
-    const bool menuBar = false; // the connect menu's bar is 2 units tall: always the clearer one below
-    {
-        r = g_bo1ConnectLoadBar.rect;
-        UI_DrawLoadBar(&scrPlaceFull, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign, g_bo1ConnectLoadBar.color,
-                       g_bo1ConnectLoadBar.material);
-    }
-    else
+    const bool menuBar = false;
     {
         r.x = 170.0f;
         r.y = 428.0f;
