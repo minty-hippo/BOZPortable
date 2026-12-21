@@ -28,6 +28,10 @@ bool TheaterYT_ConsumeVideoReady();
 void TheaterYT_Go();
 void TheaterYT_GetTimes(int &outElapsedSec, int &outRemainingSec);
 
+// true for a plain https YouTube link (youtube.com, its www / m / music hosts, youtu.be) made only of the characters a
+// link needs: the URL reaches every player in the match and is handed to yt-dlp, so nothing else is accepted
+bool TheaterYT_UrlAllowed(const char *url);
+
 // Probes video duration (seconds) and title via yt-dlp.
 void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle);
 

@@ -1611,6 +1611,41 @@ void __cdecl CG_SetClientDvarFromServer(cg_s *cgameGlob, const char *dvarname, c
 {
     unsigned int v3; // eax
 
+    // BOZportable: the host's scripts set dvars on our game (setClientDvar). A host is just another player, so it may not
+    // touch our settings or the engine's protected / system dvars: saved (archived) dvars other than the few the stock
+    // zombie scripts set, write-protected, read-only and latched dvars, and the file system, network, server, console
+    // and BOZportable dvars. New dvars (a mod's own) and the stock scripts' HUD / view dvars are still set.
+    {
+        static const char *kDenyPrefixes[] = { "fs_", "net_", "sv_", "rcon", "com_", "sys_", "bo1_", "cl_", "r_mode",
+                                               "r_fullscreen", "vid_", "snd_", "name", "dedicated", "developer",
+                                               "logfile", "g_log", "con_", "monkey", "party_", "onlinegame", "xblive",
+                                               "systemlink", "ui_netsource", "connect", "password", "steam", "dw" };
+        static const char *kAllow[] = { "cg_fov", "cg_drawfps", "compass", "cg_drawtalk", "sv_clientsidebullets",
+                                        "cl_scoredraw", "r_revivefx_enable", "r_znear", "r_enableplayershadow",
+                                        "player_sprinttime", "player_sprintunlimited", "cg_thirdperson",
+                                        "cg_everyonehearseveryone", "cg_deadchatwithdead", "ammocounterhide",
+                                        "ui_allow_loadoutchange", "cg_objectiveindicatorfarfadedist",
+                                        "cg_aggressivecullradius", "cg_forcesniperbobhack" };
+        bool allowed = false;
+        for ( const char *a : kAllow )
+            allowed |= !I_stricmp(dvarname, a);
+        if ( !allowed )
+        {
+            for ( const char *p : kDenyPrefixes )
+                if ( !I_strnicmp(dvarname, p, (int)strlen(p)) )
+                {
+                    Com_DPrintf(14, "setClientDvar from the server refused: %s\n", dvarname);
+                    return;
+                }
+            if ( const dvar_s *dv = Dvar_FindVar(dvarname) )
+                if ( (dv->flags & (0x1 | 0x10 | 0x20 | 0x40)) != 0 )
+                {
+                    Com_DPrintf(14, "setClientDvar from the server refused (protected): %s\n", dvarname);
+                    return;
+                }
+        }
+    }
+
     if ( cgameGlob != CG_GetLocalClientGlobals(0)
         && (!I_stricmp(dvarname, "ammoCounterHide")
             || !I_stricmp(dvarname, "hud_missionFailed")

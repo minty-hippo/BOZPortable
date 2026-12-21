@@ -329,8 +329,13 @@ void Play(int talker, Codec codec, const uint8_t *data, int len)
         }
         t.frame = av_frame_alloc();
     }
+    // the decoder may read past the packet (FFmpeg wants AV_INPUT_BUFFER_PADDING_SIZE zero bytes after it): a padded copy
+    if (len > 1500 || (codec != Codec::Opus))
+        return;
+    uint8_t padded[1500 + AV_INPUT_BUFFER_PADDING_SIZE] = {};
+    memcpy(padded, data, (size_t)len);
     AVPacket *pkt = av_packet_alloc();
-    pkt->data = (uint8_t *)data;
+    pkt->data = padded;
     pkt->size = len;
     if (avcodec_send_packet(t.dec, pkt) == 0)
     {

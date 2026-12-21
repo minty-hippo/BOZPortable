@@ -631,6 +631,8 @@ static std::string UniqueLobbyName(const std::string &wanted, int selfId)
     }
 }
 
+bool PrivateIp(uint32_t ipNet);
+
 void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t *d, int n)
 {
     const std::string text(reinterpret_cast<const char *>(d), (size_t)n);
@@ -646,6 +648,9 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
     switch (type)
     {
     case 'D':
+        // LAN discovery: only someone on our network gets an answer (it carries the room code)
+        if (!PrivateIp(from.sin_addr.s_addr) || viaRelay)
+            break;
         SendRawMsg(from, 'd', Clean(g_name) + "|" + g_map + "|" + std::to_string(TotalPlayers()) + "|4|" +
                                   (g_online ? g_code : "LAN"));
         break;

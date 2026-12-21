@@ -250,9 +250,12 @@ std::string ExtractHttpLine(const std::string &out)
 
 std::string ResolveStreamUrl(const std::string &url)
 {
-    // Local file paths can open directly without yt-dlp
-    if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0)
-        return url;
+    // the URL came from another player (through the host): only a YouTube link, never a local path or another protocol
+    if (!TheaterYT_UrlAllowed(url.c_str()))
+    {
+        Com_Printf(14, "TheaterYT: refused a URL that is not a plain YouTube link\n");
+        return {};
+    }
     std::string ytdlp = FindOrFetchYtDlp();
     if (ytdlp.empty())
         return {};
@@ -261,7 +264,7 @@ std::string ResolveStreamUrl(const std::string &url)
     fs::remove(outPath, ec);
     SetStatusText("Downloading YouTube video...");
     const std::string args = " --no-update --no-warnings --no-playlist --force-overwrites -f \"18/b[vcodec!=none][acodec!=none][height<=480]/b[vcodec!=none][acodec!=none]/b\" -o \"" +
-                             outPath.string() + "\" \"" + url + "\"";
+                             outPath.string() + "\" -- \"" + url + "\"";
     int rc = 1;
     std::string out = RunCapture("\"" + ytdlp + "\"" + args, &rc);
     if (rc != 0 || !fs::exists(outPath, ec))
@@ -543,10 +546,44 @@ void TheaterYT_Shutdown()
     g_promptOpen = false;
 }
 
+bool TheaterYT_UrlAllowed(const char *url)
+{
+    if (!url)
+        return false;
+    const size_t len = strlen(url);
+    if (len < 12 || len > 300 || strncmp(url, "https://", 8) != 0)
+        return false;
+    for (size_t i = 0; i < len; ++i)
+    {
+        const char c = url[i];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+                        c == '_' || c == '.' || c == '/' || c == '?' || c == '=' || c == '&' || c == ':' || c == '%' ||
+                        c == '#' || c == '~';
+        if (!ok)
+            return false;
+    }
+    // the host part, up to the first '/', '?' or '#', exactly one of the YouTube hosts (no user info, no other port)
+    const char *host = url + 8;
+    size_t hl = strcspn(host, "/?#");
+    std::string h(host, hl);
+    for (char &c : h)
+        c = (char)tolower((unsigned char)c);
+    static const char *kHosts[] = { "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be" };
+    for (const char *k : kHosts)
+        if (h == k)
+            return true;
+    return false;
+}
+
 void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char *url, const char *title)
 {
     if (!url || !*url)
         return;
+    if (!TheaterYT_UrlAllowed(url))
+    {
+        Com_Printf(14, "TheaterYT: the host sent a URL that is not a plain YouTube link; not playing it\n");
+        return;
+    }
     TheaterYT_Stop();
     {
         std::lock_guard<std::mutex> lk(g_mx);
@@ -769,13 +806,13 @@ void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle)
     if (!url || !*url)
         return;
     const std::string u(url);
-    if (u.find("youtube.com") != std::string::npos || u.find("youtu.be") != std::string::npos)
+    if (TheaterYT_UrlAllowed(url))
     {
         const std::string ytdlp = FindOrFetchYtDlp();
         if (!ytdlp.empty())
         {
             int rc = 1;
-            const std::string out = RunCapture("\"" + ytdlp + "\" --no-update --no-warnings --no-playlist --print duration --print title \"" + u + "\"", &rc);
+            const std::string out = RunCapture("\"" + ytdlp + "\" --no-update --no-warnings --no-playlist --print duration --print title -- \"" + u + "\"", &rc);
             if (rc == 0 && !out.empty())
             {
                 const size_t nl = out.find_first_of("\r\n");

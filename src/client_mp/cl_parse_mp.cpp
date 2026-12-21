@@ -1156,6 +1156,11 @@ void __cdecl CL_ParseDownload(int localClientNum, msg_t *msg)
             }
         }
         size = MSG_ReadShort(msg);
+        if ( size > (int)sizeof(parseDownloadData) )
+        {
+            Com_Error(ERR_DROP, "CL_ParseDownload: bad download block size %d", size); // overran the buffer before
+            return;
+        }
         if ( size > 0 )
             MSG_ReadData(msg, (unsigned __int8 *)parseDownloadData, size);
         if ( cls.downloadBlock == block )

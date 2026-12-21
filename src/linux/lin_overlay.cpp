@@ -1586,7 +1586,9 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
                 }
             }
             ImGui::SameLine();
-            if ((ImGui::Button("Play on Theater Screen") || enterPressed) && s_ytUrl[0] != '\0' && !s_probing.load()) {
+            static bool s_badUrl = false;
+            if ((ImGui::Button("Play on Theater Screen") || enterPressed) && s_ytUrl[0] != '\0' && !s_probing.load() &&
+                !(s_badUrl = !TheaterYT_UrlAllowed(s_ytUrl))) {
                 s_probing = true;
                 s_probeUrl = s_ytUrl;
                 std::string urlCopy = s_ytUrl;
@@ -1606,7 +1608,10 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
                 TheaterYT_SetPromptOpen(false);
                 Lin_OverlaySetOpen(false);
             }
-            if (s_probing.load()) {
+            if (s_badUrl) {
+                ImGui::Spacing();
+                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "That is not a YouTube link (https://www.youtube.com/... or https://youtu.be/...).");
+            } else if (s_probing.load()) {
                 ImGui::Spacing();
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "Checking video length...");
             } else if (const char* st = TheaterYT_StatusText(); st && *st) {
@@ -1679,4 +1684,4 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
         ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
         device->EndScene();
     }
-}
+}

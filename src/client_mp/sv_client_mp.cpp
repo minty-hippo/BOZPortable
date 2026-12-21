@@ -600,6 +600,9 @@ void __cdecl SV_SteamAuthClient(netadr_t from, msg_t *msg)
     authBlobLen = MSG_ReadShort(msg);
 
     iassert(authBlobLen < sizeof(authBlob));
+    // BOZportable: the length comes from the packet (any player can send this): a bad one overran the stack
+    if ( msg->overflowed || authBlobLen >= sizeof(authBlob) )
+        return;
 
     MSG_ReadData(msg, authBlob, authBlobLen);
     LiveSteam_Server_ClientSteamAuthentication(clientID, from, authBlob, authBlobLen);

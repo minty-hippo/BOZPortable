@@ -1267,6 +1267,17 @@ void __cdecl ClientCommand(int clientNum)
             SV_Cmd_ArgvBuffer(2, title, sizeof(title));
             SV_Cmd_ArgvBuffer(3, url, sizeof(url));
             const int durSec = atoi(durBuf);
+            // the URL and title go to every player (bo1_yt_play) and the URL to their yt-dlp: a plain YouTube link only,
+            // and a title without quotes or command separators
+            extern bool TheaterYT_UrlAllowed(const char *url);
+            if ( !TheaterYT_UrlAllowed(url) )
+            {
+                Com_Printf(15, "bo1_yt_url: refused a URL (not a plain YouTube link)\n");
+                return;
+            }
+            for ( char *t = title; *t; ++t )
+                if ( *t == '"' || *t == ';' || *t == '\\' || (unsigned char)*t < 0x20 )
+                    *t = ' ';
             Scr_AddString(url, SCRIPTINSTANCE_SERVER);
             Scr_AddString(title, SCRIPTINSTANCE_SERVER);
             Scr_AddInt(durSec > 0 ? durSec : 180, SCRIPTINSTANCE_SERVER);
