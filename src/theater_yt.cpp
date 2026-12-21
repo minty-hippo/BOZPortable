@@ -656,7 +656,10 @@ void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char 
         return;
     if (!TheaterYT_UrlAllowed(url))
     {
-        Com_Printf(14, "TheaterYT: the host sent a URL that is not a plain YouTube link; not playing it\n");
+        std::string shown;
+        for (const char *c = url; *c && shown.size() < 120; ++c)
+            shown += (*c >= 0x20 && *c < 0x7F) ? *c : '?';
+        Com_Printf(14, "TheaterYT: the host sent a URL that is not a plain YouTube link; not playing it: [%s]\n", shown.c_str());
         return;
     }
     TheaterYT_Stop();
