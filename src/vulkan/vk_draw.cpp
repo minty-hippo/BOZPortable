@@ -815,16 +815,6 @@ HRESULT Device::DrawFixedFunction(D3DPRIMITIVETYPE type, UINT startVertex, UINT 
                 c[i][k] = m.m[k][i];
     }
     c[4][0] = c[4][1] = c[4][2] = c[4][3] = 1.0f;
-    {
-        static uint64_t s_lastLog;
-        if (posKind == D3DFVF_XYZ && m_frame >= s_lastLog + 600)
-        {
-            s_lastLog = m_frame;
-            Log("fixed function: viewport %u,%u %ux%u, target %ux%u, proj %.4f %.4f %.4f %.4f", m_vp.X, m_vp.Y, m_vp.Width,
-                m_vp.Height, m_rt[0] ? m_rt[0]->m_w : 0, m_rt[0] ? m_rt[0]->m_h : 0, m_xf[2]._11, m_xf[2]._22, m_xf[2]._31,
-                m_xf[2]._32);
-        }
-    }
 
     IDirect3DVertexShader9 *const svs = m_vs;
     IDirect3DPixelShader9 *const sps = m_ps;
