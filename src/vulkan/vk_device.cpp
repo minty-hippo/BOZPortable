@@ -2016,7 +2016,30 @@ bool Device::CreateSwapchain()
     }
     VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
     ci.surface = m_surface;
-    ci.minImageCount = std::max(caps.minImageCount, 3u);
+    // testing: main\vk_tune with "images=N" (swap chain images) / "nopace" (no refresh pacing in a window)
+    static int s_tuneImages = -1;
+    static bool s_tuneNoPace = false;
+    if (s_tuneImages < 0)
+    {
+        s_tuneImages = 0;
+        char exe[MAX_PATH] = {};
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        std::string dir = exe;
+        dir = dir.substr(0, dir.find_last_of("\\/") + 1);
+        if (FILE *tf = fopen((dir + "main\\vk_tune").c_str(), "rb"))
+        {
+            char tb[128] = {};
+            fread(tb, 1, sizeof(tb) - 1, tf);
+            fclose(tf);
+            if (const char *im = strstr(tb, "images="))
+                s_tuneImages = atoi(im + 7);
+            s_tuneNoPace = strstr(tb, "nopace") != nullptr;
+            Log("vk_tune: images %d, pacing %s", s_tuneImages, s_tuneNoPace ? "off" : "on");
+        }
+    }
+    if (s_tuneNoPace)
+        m_paceHz = 0;
+    ci.minImageCount = std::max(caps.minImageCount, s_tuneImages > 0 ? (uint32_t)s_tuneImages : 3u);
     if (caps.maxImageCount)
         ci.minImageCount = std::min(ci.minImageCount, caps.maxImageCount);
     ci.imageFormat = fmt.format;
