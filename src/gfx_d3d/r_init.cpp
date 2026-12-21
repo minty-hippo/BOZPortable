@@ -704,14 +704,27 @@ static void R_BorderlessMakeDpiAware()
     setContext = user32 ? (SetProcessDpiAwarenessContextFn)GetProcAddress(user32, "SetProcessDpiAwarenessContext") : 0;
     setAware = user32 ? (SetProcessDPIAwareFn)GetProcAddress(user32, "SetProcessDPIAware") : 0;
     // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE = -3 (Windows 10 1607+)
+    DWORD err = 0;
     if ( setContext && setContext((HANDLE)-4) )
         how = "per-monitor v2";
-    else if ( setContext && setContext((HANDLE)-3) )
-        how = "per-monitor";
-    else if ( setAware && setAware() )
-        how = "system";
+    else
+    {
+        err = GetLastError();
+        // the process default was set already (ERROR_ACCESS_DENIED): the game window gets per-monitor v2 anyway, from
+        // its thread's awareness when it is created (a system-aware window is rescaled by Windows when exclusive full
+        // screen changes the monitor's scaling: 2560x1440 at 150% drew 1707x960)
+        typedef HANDLE(WINAPI * SetThreadCtxFn)(HANDLE value);
+        SetThreadCtxFn setThread = user32 ? (SetThreadCtxFn)GetProcAddress(user32, "SetThreadDpiAwarenessContext") : 0;
+        if ( setThread && setThread((HANDLE)-4) )
+            how = "per-monitor v2 (the game window's thread)";
+        else if ( setContext && setContext((HANDLE)-3) )
+            how = "per-monitor";
+        else if ( setAware && setAware() )
+            how = "system";
+    }
     s_borderlessDpiAware = IsProcessDPIAware() ? 1 : 0;
-    Com_Printf(8, "borderless: process DPI awareness set: %s (DPI aware %i)\n", how, s_borderlessDpiAware);
+    Com_Printf(8, "borderless: process DPI awareness set: %s (DPI aware %i, error %lu)\n", how, s_borderlessDpiAware,
+               (unsigned long)err);
 }
 
 // borderless: the DPI awareness of a window (0 unaware, 1 system, 2 per monitor; -1 unknown before Windows 10 1607)

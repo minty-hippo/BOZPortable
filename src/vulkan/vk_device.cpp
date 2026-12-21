@@ -2434,6 +2434,28 @@ void Device::PresentDrain()
     m_pdone.wait(lk, [this] { return m_ppending == 0 || m_pquit; });
 }
 
+// window calls from the render thread in the window's own DPI awareness (coordinates are not rescaled between them)
+struct WindowDpiScope
+{
+    typedef HANDLE(WINAPI *SetFn)(HANDLE);
+    typedef HANDLE(WINAPI *GetFn)(HWND);
+    HANDLE old = nullptr;
+    SetFn set = nullptr;
+    explicit WindowDpiScope(HWND w)
+    {
+        HMODULE u = GetModuleHandleA("user32.dll");
+        set = u ? (SetFn)(void *)GetProcAddress(u, "SetThreadDpiAwarenessContext") : nullptr;
+        GetFn get = u ? (GetFn)(void *)GetProcAddress(u, "GetWindowDpiAwarenessContext") : nullptr;
+        if (set && get && w)
+            old = set(get(w));
+    }
+    ~WindowDpiScope()
+    {
+        if (set && old)
+            set(old);
+    }
+};
+
 void Device::ApplyDisplayMode()
 {
     if (m_pp.Windowed || !m_window)
@@ -2441,6 +2463,7 @@ void Device::ApplyDisplayMode()
         RestoreDisplayMode();
         return;
     }
+    WindowDpiScope dpi(m_window);
     HMONITOR mon = MonitorFromWindow(m_window, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFOEXW mi = {};
     mi.cbSize = sizeof(mi);
@@ -2487,6 +2510,7 @@ void Device::RestoreDisplayMode()
 {
     if (!m_fsActive)
         return;
+    WindowDpiScope dpi(m_window);
     ChangeDisplaySettingsExW(m_fsDisplay, nullptr, nullptr, 0, nullptr);
     m_fsActive = false;
     if (m_window)
