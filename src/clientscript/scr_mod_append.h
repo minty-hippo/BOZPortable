@@ -327,7 +327,7 @@ bo1_yt_doorscan( spot )
 	p EnableInvulnerability();
 	p.ignoreme = true;
 	spots = [];
-	spots = maps\zombie_theater_teleporter::get_array_spots( "teleport_room_", spots );
+	spots = maps\zombie_theater_teleporter::get_array_spots( "projroom_teleport_player", spots );
 	proj = getstruct( "struct_theater_projector_beam", "targetname" );
 	logprint( "doorscan: " + spots.size + " spots; projector " + proj.origin + " " + proj.angles + "\n" );
 	for ( i = 0; i < spots.size; i++ )
