@@ -279,6 +279,16 @@ bo1_yt_boothtest()
 
 bo1_yt_autoplay( url )
 {
+	if ( GetDvarInt( #"bo1_yt_viewtest" ) != 0 )
+	{
+		// the power on, as the switch does, so the curtains open in front of the screen
+		trig = GetEnt( "use_elec_switch", "targetname" );
+		players = get_players();
+		if ( IsDefined( trig ) && players.size > 0 )
+			trig notify( "trigger", players[0] );
+		flag_wait( "power_on" );
+		flag_wait( "curtains_done" );
+	}
 	wait 20; // the other players' games are in by then
 	println( "bo1_yt_autoplay: " + url );
 	bo1_yt_enqueue( url, "Autoplay test", 60, undefined );
