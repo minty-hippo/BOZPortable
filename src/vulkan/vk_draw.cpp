@@ -1124,6 +1124,7 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
             }
             pipe->pipe = p;
             pipe->state = 1;
+            NotePipelineBuilt(vsHash, psHash);
         };
         // inside an occlusion query the draw can't wait for a later frame (the count would be 0): built now
         if (m_async && !m_query)

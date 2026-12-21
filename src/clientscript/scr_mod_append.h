@@ -215,6 +215,9 @@ bo1_yt_init()
 		level thread bo1_yt_autoplay( autoplay );
 	if ( GetDvarInt( #"bo1_yt_boothtest" ) == 1 )
 		level thread bo1_yt_boothtest();
+	// test hook: +set bo1_yt_doorscan <spot> looks around the projection rooms from a teleport spot (finding the doors)
+	if ( GetDvarInt( #"bo1_yt_doorscan" ) > 0 )
+		level thread bo1_yt_doorscan( GetDvarInt( #"bo1_yt_doorscan" ) - 1 );
 	// test hook: +set bo1_yt_prompttest 1 opens the purchase prompt for the first player (as buying it does)
 	if ( GetDvarInt( #"bo1_yt_prompttest" ) == 1 )
 		level thread bo1_yt_prompttest();
@@ -313,6 +316,36 @@ bo1_yt_autoplay( url )
 			if ( IsDefined( ms ) )
 				logprint( "bo1_yt_viewtest: movie_screen " + ms.origin + " angles " + ms.angles + "\n" );
 		}
+	}
+}
+
+bo1_yt_doorscan( spot )
+{
+	wait 12;
+	p = get_players()[0];
+	p EnableInvulnerability();
+	p.ignoreme = true;
+	spots = [];
+	spots = maps\zombie_theater_teleporter::get_array_spots( "teleport_room_", spots );
+	proj = getstruct( "struct_theater_projector_beam", "targetname" );
+	logprint( "doorscan: " + spots.size + " spots; projector " + proj.origin + " " + proj.angles + "\n" );
+	for ( i = 0; i < spots.size; i++ )
+		logprint( "doorscan: spot " + i + " " + spots[i].origin + " " + spots[i].angles + "\n" );
+	hud = NewClientHudElem( p );
+	hud.x = 320;
+	hud.y = 200;
+	hud.fontScale = 3;
+	hud.alpha = 1;
+	p SetOrigin( spots[ spot ].origin );
+	p FreezeControls( true );
+	for ( yaw = 0; yaw < 360; yaw += 45 )
+	{
+		p SetPlayerAngles( ( 0, yaw, 0 ) );
+		eye = p.origin + ( 0, 0, 60 );
+		tr = BulletTrace( eye, eye + vector_scale( AnglesToForward( ( 0, yaw, 0 ) ), 2000 ), false, p );
+		hud SetValue( yaw );
+		logprint( "doorscan: spot " + spot + " yaw " + yaw + " from " + eye + " hit " + tr["position"] + "\n" );
+		wait 5;
 	}
 }
 

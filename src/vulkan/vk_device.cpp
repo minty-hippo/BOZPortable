@@ -2130,6 +2130,24 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         DbgSeq("end");
     }
     ++m_frame;
+    if (g_deviceLost)
+    {
+        // the GPU stopped on something this renderer gave it: the log says what was new, and the game ends with a
+        // message instead of waiting for the GPU for ever
+        static bool s_reported;
+        if (!s_reported)
+        {
+            s_reported = true;
+            Log("the GPU stopped (device lost) at frame %llu", (unsigned long long)m_frame);
+            LogRecentPipelines();
+            extern void Sys_Error(char *error, ...);
+            Sys_Error((char *)"The graphics driver stopped responding (Vulkan device lost) while drawing frame %llu with "
+                              "the native Vulkan renderer.\n\nmain\\console_mp.log has the details. Choosing "
+                              "Vulkan (DXVK) in the launcher's Graphics settings avoids the native renderer.",
+                      (unsigned long long)m_frame);
+        }
+        return D3D_OK;
+    }
     if ((m_frame & 15) == 0)
         FullscreenFocusCheck();
     if (m_presentOutOfDate.exchange(false))
@@ -2380,6 +2398,8 @@ void Device::PresenterLoop()
             static int failures = 0;
             if (r != VK_SUCCESS && failures++ < 3)
                 Log("submit failed (%d)%s", (int)r, r == VK_ERROR_DEVICE_LOST ? ": device lost" : "");
+            if (r == VK_ERROR_DEVICE_LOST)
+                g_deviceLost = true;
             {
                 std::lock_guard<std::mutex> lk(m_pmx);
                 --m_ppending;
@@ -2418,6 +2438,8 @@ void Device::PresenterLoop()
         m_presentNsAcc += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - p0).count();
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
             m_presentOutOfDate = true;
+        if (r == VK_ERROR_DEVICE_LOST)
+            g_deviceLost = true;
         {
             std::lock_guard<std::mutex> lk(m_pmx);
             --m_ppending;

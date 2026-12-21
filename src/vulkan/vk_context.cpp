@@ -34,6 +34,31 @@ uint64_t HashBytes(const void *data, size_t n, uint64_t h)
 Context g_vk;
 std::recursive_mutex g_devMx;
 std::mutex g_queueMx;
+std::atomic<bool> g_deviceLost{ false };
+
+static std::mutex s_recentMx;
+static uint64_t s_recentPipes[16][2];
+static unsigned s_recentNext;
+
+void NotePipelineBuilt(uint64_t vs, uint64_t ps)
+{
+    std::lock_guard<std::mutex> lk(s_recentMx);
+    s_recentPipes[s_recentNext % 16][0] = vs;
+    s_recentPipes[s_recentNext % 16][1] = ps;
+    ++s_recentNext;
+}
+
+void LogRecentPipelines()
+{
+    std::lock_guard<std::mutex> lk(s_recentMx);
+    const unsigned n = s_recentNext < 16 ? s_recentNext : 16;
+    for (unsigned k = 0; k < n; ++k)
+    {
+        const unsigned i = (s_recentNext - n + k) % 16;
+        Log("recent pipeline %u: vs %016llx ps %016llx", k, (unsigned long long)s_recentPipes[i][0],
+            (unsigned long long)s_recentPipes[i][1]);
+    }
+}
 std::atomic<uint64_t> g_recording{ 1 }, g_completed{ 0 };
 std::atomic<uint64_t> g_statWaitNs{ 0 }, g_statWaits{ 0 }, g_statAllocs{ 0 }, g_statBuffers{ 0 }, g_statImages{ 0 };
 
@@ -327,7 +352,7 @@ uint64_t PollCompleted()
 
 void WaitCompleted(uint64_t value)
 {
-    if (value == 0 || PollCompleted() >= value)
+    if (value == 0 || g_deviceLost || PollCompleted() >= value)
         return;
     // a value that was never submitted would never signal: wait for the last submission instead
     const uint64_t submitted = g_recording.load() - 1;
@@ -346,7 +371,18 @@ void WaitCompleted(uint64_t value)
     wi.pSemaphores = &g_vk.timeline;
     wi.pValues = &value;
     const auto w0 = std::chrono::steady_clock::now();
-    vkWaitSemaphores(g_vk.dev, &wi, UINT64_MAX);
+    // waits in slices: a lost device never signals
+    for (;;)
+    {
+        const VkResult wr = vkWaitSemaphores(g_vk.dev, &wi, 500000000ull);
+        if (wr == VK_SUCCESS)
+            break;
+        if (wr == VK_ERROR_DEVICE_LOST || g_deviceLost)
+        {
+            g_deviceLost = true;
+            break;
+        }
+    }
     g_statWaitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
     ++g_statWaits;
     PollCompleted();

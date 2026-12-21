@@ -111,6 +111,11 @@ extern Context g_vk;
 extern std::recursive_mutex g_devMx;
 // the queue: submissions (render thread, the upscaler through the interop lock) and presents (the presenter thread)
 extern std::mutex g_queueMx;
+// the GPU stopped (VK_ERROR_DEVICE_LOST): nothing waits for it any more, and Present ends the game with a message
+extern std::atomic<bool> g_deviceLost;
+// the last pipelines built (logged when the device is lost: a new shader on the GPU is the usual cause)
+void NotePipelineBuilt(uint64_t vs, uint64_t ps);
+void LogRecentPipelines();
 #define DEVLOCK std::lock_guard<std::recursive_mutex> devLock_(::bo1vk::g_devMx)
 bool EnsureContext();
 

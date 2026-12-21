@@ -728,6 +728,8 @@ HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD flags)
     DEVLOCK;
     if (!m_issued)
         return S_OK;
+    if (g_deviceLost)
+        return D3DERR_DEVICELOST; // never comes: the engine's spin on it must end
     {
         if (PollCompleted() < m_submission)
         {
