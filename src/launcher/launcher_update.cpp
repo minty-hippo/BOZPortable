@@ -1208,7 +1208,7 @@ void ScanTools()
     const std::string src = FindSource();
 #if defined(_WIN32)
     const std::string vs = VsInstall(false);
-    add("Visual Studio Build Tools", vs, has("winget:Microsoft.VisualStudio.2022.BuildTools"), false);
+    add("Visual Studio (C++ build tools)", vs, has("winget:Microsoft.VisualStudio.2022.BuildTools"), false);
     {
         const std::string pf86 = EnvVar("ProgramFiles(x86)");
         add("Windows SDK", fs::path(pf86.empty() ? "C:\\Program Files (x86)" : pf86) / "Windows Kits" / "10",
