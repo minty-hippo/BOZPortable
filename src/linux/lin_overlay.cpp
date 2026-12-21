@@ -1624,9 +1624,10 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
         DrawLobbyWindow();
     }
     if (!TheaterYT_IsPromptOpen() && ytTicker) {
-        const float boxW = 340.0f;
-        const float topY = 24.0f;
-        ImGui::SetNextWindowPos(ImVec2(16.0f, topY), ImGuiCond_Always);
+        // sized with the UI scale (at 4K the fixed sizes were a sliver)
+        const float boxW = S(340.0f);
+        const float topY = S(24.0f);
+        ImGui::SetNextWindowPos(ImVec2(S(16.0f), topY), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(boxW, 0.0f), ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.76f);
         if (ImGui::Begin("##yt_ticker", nullptr,
@@ -1635,7 +1636,7 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
             if (hasYtStatus) {
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "%s", ytStatus);
                 const float frac = 0.5f + 0.5f * sinf(static_cast<float>(ImGui::GetTime()) * 3.0f);
-                ImGui::ProgressBar(frac, ImVec2(boxW - 16.0f, 5.0f), "");
+                ImGui::ProgressBar(frac, ImVec2(boxW - S(16.0f), S(5.0f)), "");
             } else if (TheaterYT_IsPlaying()) {
                 const char* title = TheaterYT_Title();
                 char line[600];
@@ -1649,9 +1650,9 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
                 if (ts.x <= avail) {
                     dl->AddText(cur, IM_COL32(255, 217, 71, 255), line);
                 } else {
-                    const float gap = 50.0f;
+                    const float gap = S(50.0f);
                     const float period = ts.x + gap;
-                    const float off = fmodf(static_cast<float>(ImGui::GetTime()) * 45.0f, period);
+                    const float off = fmodf(static_cast<float>(ImGui::GetTime()) * S(45.0f), period);
                     dl->AddText(ImVec2(cur.x - off, cur.y), IM_COL32(255, 217, 71, 255), line);
                     dl->AddText(ImVec2(cur.x - off + period, cur.y), IM_COL32(255, 217, 71, 255), line);
                 }
@@ -1667,7 +1668,7 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
         if (!hasYtStatus && TheaterYT_IsPlaying()) {
             int el = 0, rem = 0;
             TheaterYT_GetTimes(el, rem);
-            ImGui::SetNextWindowPos(ImVec2(16.0f + boxW + 8.0f, topY), ImGuiCond_Always);
+            ImGui::SetNextWindowPos(ImVec2(S(16.0f) + boxW + S(8.0f), topY), ImGuiCond_Always);
             ImGui::SetNextWindowBgAlpha(0.76f);
             if (ImGui::Begin("##yt_time", nullptr,
                              ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav |
