@@ -56,13 +56,13 @@ static bool LoadFile(const std::string &path, std::vector<uint32_t> &out)
 static VkShaderModule CompileModule(const std::string &glsl, bool pixel, const char *name, std::string *err)
 {
     static std::once_flag dirOnce;
-    const std::string dir = g_vk.cacheDir + "\\spirv";
+    const std::string dir = g_vk.cacheDir + "/spirv";
     std::call_once(dirOnce, [&] {
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
     });
     char file[64];
-    snprintf(file, sizeof(file), "\\%016llx.spv", (unsigned long long)HashBytes(glsl.data(), glsl.size()));
+    snprintf(file, sizeof(file), "/%016llx.spv", (unsigned long long)HashBytes(glsl.data(), glsl.size()));
     std::vector<uint32_t> spv;
     if (!LoadFile(dir + file, spv))
     {
@@ -83,7 +83,7 @@ static VkShaderModule CompileModule(const std::string &glsl, bool pixel, const c
         {
             fwrite(spv.data(), 4, spv.size(), f);
             fclose(f);
-            MoveFileExA(tmp.c_str(), (dir + file).c_str(), MOVEFILE_REPLACE_EXISTING);
+            BO1Vk_ReplaceFile(tmp, dir + file);
         }
     }
     VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
@@ -104,11 +104,11 @@ static void LogFailure(uint64_t hash, bool pixel, const std::string &glsl, const
         return;
     seen[hash] = true;
     Log("%s shader %016llx failed: %.300s", pixel ? "pixel" : "vertex", (unsigned long long)hash, err.c_str());
-    const std::string dir = g_vk.cacheDir + "\\failed";
+    const std::string dir = g_vk.cacheDir + "/failed";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     char name[64];
-    snprintf(name, sizeof(name), "\\%016llx.%s.glsl", (unsigned long long)hash, pixel ? "ps" : "vs");
+    snprintf(name, sizeof(name), "/%016llx.%s.glsl", (unsigned long long)hash, pixel ? "ps" : "vs");
     if (FILE *f = fopen((dir + name).c_str(), "wb"))
     {
         fprintf(f, "// %s\n", err.c_str());
@@ -144,13 +144,13 @@ static void BuildModule(ShaderModule &m, const std::vector<uint32_t> &code, uint
     {
         // main\vkcache\glsl\<shader>.<variant>.vs/ps.glsl (main\vk_validate containing "glsl")
         static std::once_flag once;
-        const std::string dir = g_vk.cacheDir + "\\glsl";
+        const std::string dir = g_vk.cacheDir + "/glsl";
         std::call_once(once, [&] {
             std::error_code ec;
             std::filesystem::create_directories(dir, ec);
         });
         char fn[80];
-        snprintf(fn, sizeof(fn), "\\%016llx.%08x.%s.glsl", (unsigned long long)hash,
+        snprintf(fn, sizeof(fn), "/%016llx.%08x.%s.glsl", (unsigned long long)hash,
                  (unsigned)HashBytes(glsl.data(), glsl.size()), pixel ? "ps" : "vs");
         if (FILE *f = fopen((dir + fn).c_str(), "wb"))
         {

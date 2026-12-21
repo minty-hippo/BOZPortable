@@ -1298,6 +1298,114 @@ void Device::InitImageLayout(VkImage img, VkImageAspectFlags aspect, uint32_t le
     vkCmdPipelineBarrier2(UploadCmd(), &di);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// BC (DXT) decoding for GPUs without BC textures (FormatInfo::decode): one 4x4 block to RGBA8 / R8 / RG8 texels
+namespace
+{
+void Rgb565(uint16_t c, uint8_t out[4])
+{
+    out[0] = (uint8_t)(((c >> 11) & 31) * 255 / 31);
+    out[1] = (uint8_t)(((c >> 5) & 63) * 255 / 63);
+    out[2] = (uint8_t)((c & 31) * 255 / 31);
+    out[3] = 255;
+}
+
+// the colour half of BC1/2/3; fourColour: BC2/3 always, BC1 when color0 > color1 (else 3 colours + transparent black)
+void DecodeColour(const uint8_t *b, bool bc1, uint8_t px[16][4])
+{
+    const uint16_t c0 = (uint16_t)(b[0] | b[1] << 8), c1 = (uint16_t)(b[2] | b[3] << 8);
+    uint8_t pal[4][4];
+    Rgb565(c0, pal[0]);
+    Rgb565(c1, pal[1]);
+    if (!bc1 || c0 > c1)
+        for (int k = 0; k < 4; ++k)
+        {
+            pal[2][k] = (uint8_t)((2 * pal[0][k] + pal[1][k] + 1) / 3);
+            pal[3][k] = (uint8_t)((pal[0][k] + 2 * pal[1][k] + 1) / 3);
+        }
+    else
+        for (int k = 0; k < 4; ++k)
+        {
+            pal[2][k] = (uint8_t)((pal[0][k] + pal[1][k]) / 2);
+            pal[3][k] = 0; // transparent black
+        }
+    const uint32_t idx = (uint32_t)b[4] | (uint32_t)b[5] << 8 | (uint32_t)b[6] << 16 | (uint32_t)b[7] << 24;
+    for (int i = 0; i < 16; ++i)
+        memcpy(px[i], pal[(idx >> (2 * i)) & 3], 4);
+}
+
+// a BC4-style channel (BC3 alpha, BC4, BC5's two channels): two endpoints, 3-bit indices
+void DecodeChannel(const uint8_t *b, uint8_t out[16])
+{
+    const uint8_t a0 = b[0], a1 = b[1];
+    uint8_t pal[8] = { a0, a1 };
+    if (a0 > a1)
+        for (int k = 1; k < 7; ++k)
+            pal[k + 1] = (uint8_t)(((7 - k) * a0 + k * a1 + 3) / 7);
+    else
+    {
+        for (int k = 1; k < 5; ++k)
+            pal[k + 1] = (uint8_t)(((5 - k) * a0 + k * a1 + 2) / 5);
+        pal[6] = 0;
+        pal[7] = 255;
+    }
+    uint64_t bits = 0;
+    for (int k = 0; k < 6; ++k)
+        bits |= (uint64_t)b[2 + k] << (8 * k);
+    for (int i = 0; i < 16; ++i)
+        out[i] = pal[(bits >> (3 * i)) & 7];
+}
+
+// one block of kind 1..5 (BC1..BC5) to 16 texels of outBpp bytes each (4, 1 or 2)
+void DecodeBlock(uint8_t kind, const uint8_t *b, uint8_t *texels)
+{
+    uint8_t px[16][4];
+    switch (kind)
+    {
+    case 1:
+        DecodeColour(b, true, px);
+        memcpy(texels, px, 64);
+        return;
+    case 2: // explicit 4-bit alpha, then the colour block
+        DecodeColour(b + 8, false, px);
+        for (int i = 0; i < 16; ++i)
+        {
+            const uint8_t a = (uint8_t)((b[i / 2] >> (4 * (i & 1))) & 15);
+            px[i][3] = (uint8_t)(a * 17);
+        }
+        memcpy(texels, px, 64);
+        return;
+    case 3:
+    {
+        uint8_t a[16];
+        DecodeChannel(b, a);
+        DecodeColour(b + 8, false, px);
+        for (int i = 0; i < 16; ++i)
+            px[i][3] = a[i];
+        memcpy(texels, px, 64);
+        return;
+    }
+    case 4:
+        DecodeChannel(b, texels);
+        return;
+    case 5:
+    {
+        uint8_t r[16], g[16];
+        DecodeChannel(b, r);
+        DecodeChannel(b + 8, g);
+        for (int i = 0; i < 16; ++i)
+        {
+            texels[2 * i] = r[i];
+            texels[2 * i + 1] = g[i];
+        }
+        return;
+    }
+    default:
+        memset(texels, 0, 64);
+    }
+}
+} // namespace
+
 void Device::UploadImage(Image &img, uint32_t level, uint32_t layer, const RECT &r, uint32_t z0, uint32_t depth,
                          const void *data, uint32_t rowPitch, uint32_t slicePitch)
 {
@@ -1314,6 +1422,49 @@ void Device::UploadImage(Image &img, uint32_t level, uint32_t layer, const RECT 
     const uint32_t rows = RowCount(img.d3dFormat, y1 - y0);
     const uint32_t copyPitch = RowPitch(img.d3dFormat, x1 - x0);
     const uint32_t slices = std::max(1u, depth);
+    if (fi.decode)
+    {
+        // stored decoded: each 4x4 block of the game's data becomes texels, clipped at the level's right / bottom edge
+        const uint32_t outBpp = fi.decode <= 3 ? 4u : fi.decode == 4 ? 1u : 2u;
+        const uint32_t bx = copyPitch / fi.bytesPerBlock;
+        const uint32_t cw = std::min(bx * 4, lw - x0), ch = std::min(rows * 4, lh - y0);
+        const uint32_t outPitch = cw * outBpp;
+        LinearSlice st;
+        if (!LinearAlloc((VkDeviceSize)outPitch * ch * slices, 16, st))
+            return;
+        uint8_t texels[64];
+        for (uint32_t z = 0; z < slices; ++z)
+            for (uint32_t row = 0; row < rows; ++row)
+            {
+                const uint8_t *src = (const uint8_t *)data + (size_t)z * slicePitch + (size_t)row * rowPitch;
+                for (uint32_t c = 0; c < bx; ++c)
+                {
+                    DecodeBlock(fi.decode, src + (size_t)c * fi.bytesPerBlock, texels);
+                    for (uint32_t ty = 0; ty < 4; ++ty)
+                    {
+                        const uint32_t y = row * 4 + ty;
+                        if (y >= ch)
+                            break;
+                        const uint32_t x = c * 4;
+                        const uint32_t n = std::min(4u, cw > x ? cw - x : 0u);
+                        if (!n)
+                            break;
+                        memcpy(st.ptr + ((size_t)z * ch + y) * outPitch + (size_t)x * outBpp, texels + ty * 4 * outBpp,
+                               (size_t)n * outBpp);
+                    }
+                }
+            }
+        VkBufferImageCopy c = {};
+        c.bufferOffset = st.offset;
+        c.bufferRowLength = cw;
+        c.bufferImageHeight = ch;
+        c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1 };
+        c.imageOffset = { (int32_t)x0, (int32_t)y0, (int32_t)z0 };
+        c.imageExtent = { cw, ch, slices };
+        vkCmdCopyBufferToImage(UploadCmd(), st.buf, img.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        ++img.uploads;
+        return;
+    }
     LinearSlice st;
     if (!LinearAlloc((VkDeviceSize)copyPitch * rows * slices, 16, st))
         return;
@@ -1364,6 +1515,8 @@ bool Device::ReadbackImage(Image &img, uint32_t level, uint32_t layer, const REC
         level = layer = 0;
     }
     const FormatInfo &fi = GetFormat(img.d3dFormat);
+    if (fi.decode)
+        return false; // stored decoded: not the compressed bytes the caller expects
     const uint32_t w = (uint32_t)(r.right - r.left), h = (uint32_t)(r.bottom - r.top);
     const uint32_t pitch = RowPitch(img.d3dFormat, w), rows = RowCount(img.d3dFormat, h);
     BufferAlloc rb;

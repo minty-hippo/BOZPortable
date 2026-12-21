@@ -32,6 +32,7 @@
 #endif
 
 #include <atomic>
+#include <cstdio>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -42,6 +43,16 @@
 #include <vector>
 
 #include "vk_shader.h"
+
+// a finished temporary file over the real one (the caches): atomic on both systems
+inline void BO1Vk_ReplaceFile(const std::string &from, const std::string &to)
+{
+#if defined(_WIN32)
+    MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING);
+#else
+    std::rename(from.c_str(), to.c_str());
+#endif
+}
 
 namespace bo1vk
 {
@@ -58,6 +69,10 @@ struct FormatInfo
     bool stencil = false;
     VkComponentMapping swizzle = {}; // the view's swizzle for sampling (L8, A8, X8 ...)
     VkFormat srgb = VK_FORMAT_UNDEFINED; // the sRGB twin (SRGBTEXTURE / SRGBWRITEENABLE views)
+    // block-compressed formats on a GPU without BC textures (most phone GPUs): the image is stored decoded (vk is then
+    // RGBA8 / R8 / RG8) while the game keeps writing the compressed layout (bytesPerBlock / blockDim stay the BC ones);
+    // UploadImage decodes. 0: no, 1..5: BC1..BC5
+    uint8_t decode = 0;
 };
 const FormatInfo &GetFormat(D3DFORMAT f);
 bool FormatSupported(D3DFORMAT f);
@@ -102,6 +117,7 @@ struct Context
     VkQueue presentQueue = VK_NULL_HANDLE; // a second queue of the family where there is one, else the same
     VkPhysicalDeviceProperties props = {};
     VkPhysicalDeviceMemoryProperties memProps = {};
+    bool decodeBC = false;   // no BC texture support (or main/vk_decode_bc): DXT / ATI1 / ATI2 decoded on upload
     bool d24s8 = false;      // VK_FORMAT_D24_UNORM_S8_UINT usable (not on AMD): else D32_SFLOAT_S8_UINT
     bool occlusionPrecise = false; // occlusion queries count samples (D3D9 does), not just "some"
     bool hostVisibleVram = false; // a big DEVICE_LOCAL | HOST_VISIBLE heap (resizable BAR): buffers live there

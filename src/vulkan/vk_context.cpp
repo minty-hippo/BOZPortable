@@ -160,13 +160,32 @@ const FormatInfo &GetFormat(D3DFORMAT f)
         add(D3DFMT_R32F, VK_FORMAT_R32_SFLOAT, 4, 1, Swz(I, ONE, ONE, ONE));
         add(D3DFMT_G32R32F, VK_FORMAT_R32G32_SFLOAT, 8, 1, Swz(I, I, ONE, ONE));
         add(D3DFMT_A32B32G32R32F, VK_FORMAT_R32G32B32A32_SFLOAT, 16, 1);
-        add(D3DFMT_DXT1, VK_FORMAT_BC1_RGBA_UNORM_BLOCK, 8, 4, {}, VK_FORMAT_BC1_RGBA_SRGB_BLOCK);
-        add(D3DFMT_DXT2, VK_FORMAT_BC2_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC2_SRGB_BLOCK);
-        add(D3DFMT_DXT3, VK_FORMAT_BC2_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC2_SRGB_BLOCK);
-        add(D3DFMT_DXT4, VK_FORMAT_BC3_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC3_SRGB_BLOCK);
-        add(D3DFMT_DXT5, VK_FORMAT_BC3_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC3_SRGB_BLOCK);
-        add((D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '1'), VK_FORMAT_BC4_UNORM_BLOCK, 8, 4, Swz(R, R, R, R));
-        add((D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '2'), VK_FORMAT_BC5_UNORM_BLOCK, 16, 4, Swz(I, I, ONE, ONE));
+        if (!g_vk.decodeBC)
+        {
+            add(D3DFMT_DXT1, VK_FORMAT_BC1_RGBA_UNORM_BLOCK, 8, 4, {}, VK_FORMAT_BC1_RGBA_SRGB_BLOCK);
+            add(D3DFMT_DXT2, VK_FORMAT_BC2_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC2_SRGB_BLOCK);
+            add(D3DFMT_DXT3, VK_FORMAT_BC2_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC2_SRGB_BLOCK);
+            add(D3DFMT_DXT4, VK_FORMAT_BC3_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC3_SRGB_BLOCK);
+            add(D3DFMT_DXT5, VK_FORMAT_BC3_UNORM_BLOCK, 16, 4, {}, VK_FORMAT_BC3_SRGB_BLOCK);
+            add((D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '1'), VK_FORMAT_BC4_UNORM_BLOCK, 8, 4, Swz(R, R, R, R));
+            add((D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '2'), VK_FORMAT_BC5_UNORM_BLOCK, 16, 4, Swz(I, I, ONE, ONE));
+        }
+        else
+        {
+            // no BC textures on this GPU: stored decoded (the game's view of the format is unchanged)
+            auto dec = [&](D3DFORMAT d, VkFormat v, uint32_t bpb, uint8_t kind, VkComponentMapping sw, VkFormat srgb) {
+                add(d, v, bpb, 4, sw, srgb);
+                table[(uint32_t)d].decode = kind;
+            };
+            dec(D3DFMT_DXT1, VK_FORMAT_R8G8B8A8_UNORM, 8, 1, {}, VK_FORMAT_R8G8B8A8_SRGB);
+            dec(D3DFMT_DXT2, VK_FORMAT_R8G8B8A8_UNORM, 16, 2, {}, VK_FORMAT_R8G8B8A8_SRGB);
+            dec(D3DFMT_DXT3, VK_FORMAT_R8G8B8A8_UNORM, 16, 2, {}, VK_FORMAT_R8G8B8A8_SRGB);
+            dec(D3DFMT_DXT4, VK_FORMAT_R8G8B8A8_UNORM, 16, 3, {}, VK_FORMAT_R8G8B8A8_SRGB);
+            dec(D3DFMT_DXT5, VK_FORMAT_R8G8B8A8_UNORM, 16, 3, {}, VK_FORMAT_R8G8B8A8_SRGB);
+            dec((D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '1'), VK_FORMAT_R8_UNORM, 8, 4, Swz(R, R, R, R), VK_FORMAT_UNDEFINED);
+            dec((D3DFORMAT)MAKEFOURCC('A', 'T', 'I', '2'), VK_FORMAT_R8G8_UNORM, 16, 5, Swz(I, I, ONE, ONE),
+                VK_FORMAT_UNDEFINED);
+        }
         // depth: D24S8 where the GPU has it (not AMD), else 32-bit float + stencil
         const VkFormat d24 = g_vk.d24s8 ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
         for (D3DFORMAT d : { D3DFMT_D24S8, D3DFMT_D24X8, D3DFMT_D24FS8, D3DFMT_D32, D3DFMT_D32F_LOCKABLE,
@@ -595,7 +614,7 @@ static std::string CacheDir()
 static void LoadPipelineCache()
 {
     std::vector<char> data;
-    if (FILE *f = fopen((g_vk.cacheDir + "\\pipelines.bin").c_str(), "rb"))
+    if (FILE *f = fopen((g_vk.cacheDir + "/pipelines.bin").c_str(), "rb"))
     {
         fseek(f, 0, SEEK_END);
         const long n = ftell(f);
@@ -630,12 +649,12 @@ void SavePipelineCache()
     std::vector<char> data(n);
     if (vkGetPipelineCacheData(g_vk.dev, g_vk.pipelineCache, &n, data.data()) != VK_SUCCESS)
         return;
-    const std::string tmp = g_vk.cacheDir + "\\pipelines.tmp";
+    const std::string tmp = g_vk.cacheDir + "/pipelines.tmp";
     if (FILE *f = fopen(tmp.c_str(), "wb"))
     {
         fwrite(data.data(), 1, n, f);
         fclose(f);
-        MoveFileExA(tmp.c_str(), (g_vk.cacheDir + "\\pipelines.bin").c_str(), MOVEFILE_REPLACE_EXISTING);
+        BO1Vk_ReplaceFile(tmp, g_vk.cacheDir + "/pipelines.bin");
     }
 }
 
@@ -680,7 +699,7 @@ static bool ValidationWanted()
     GetModuleFileNameA(nullptr, exe, MAX_PATH);
     std::string dir = exe;
     dir = dir.substr(0, dir.find_last_of("\\/") + 1);
-    const std::string path = dir + "main\\vk_validate";
+    const std::string path = dir + "main/vk_validate";
     FILE *f = fopen(path.c_str(), "rb");
     if (!f)
         return false;
@@ -871,7 +890,7 @@ bool EnsureContext()
         GetModuleFileNameA(nullptr, exe, MAX_PATH);
         std::string dir = exe;
         dir = dir.substr(0, dir.find_last_of("\\/") + 1);
-        if (FILE *f = fopen((dir + "main\\vk_validate").c_str(), "rb"))
+        if (FILE *f = fopen((dir + "main/vk_validate").c_str(), "rb"))
         {
             char b[64] = {};
             fread(b, 1, sizeof(b) - 1, f);
@@ -961,6 +980,19 @@ bool EnsureContext()
         g_vk.waitForPresent = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR");
     Log("present wait: %s", g_vk.waitForPresent ? "yes" : havePresentWait ? "extensions without the features" : "no");
 
+    // BC textures (DXT): every desktop GPU; most phone GPUs (Adreno, Mali, PowerVR) have none. main/vk_decode_bc tests
+    // the decoded path on a desktop
+    {
+        char exe[MAX_PATH] = {};
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        std::string dir = exe;
+        dir = dir.substr(0, dir.find_last_of("\\/") + 1);
+        std::error_code ec;
+        const bool forced = std::filesystem::exists(dir + "main/vk_decode_bc", ec);
+        g_vk.decodeBC = !supported.textureCompressionBC || forced;
+        if (g_vk.decodeBC)
+            Log("BC (DXT) textures: %s; decoded to RGBA on upload", forced ? "decoding forced (main/vk_decode_bc)" : "not supported");
+    }
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(g_vk.phys, VK_FORMAT_D24_UNORM_S8_UINT, &fp);
     g_vk.d24s8 = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) &&
