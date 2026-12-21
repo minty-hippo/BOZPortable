@@ -3468,7 +3468,13 @@ void __cdecl Com_Frame()
           // network, with its own home folder (log, config), so online features can be tried on one PC
             static bool s_spawned;
             static int s_since;
-            if ( !s_spawned && com_sv_running && com_sv_running->current.enabled && atoi(Dvar_GetString("bo1_spawnclient")) > 0 )
+            static int s_want = -1;
+            if ( s_want < 0 )
+            {
+                const dvar_s *d = Dvar_FindVar("bo1_spawnclient");
+                s_want = !d ? 0 : d->type == DVAR_TYPE_STRING ? atoi(d->current.string) : d->current.integer;
+            }
+            if ( !s_spawned && s_want > 0 && com_sv_running && com_sv_running->current.enabled )
             {
                 if ( !s_since )
                     s_since = Sys_Milliseconds();
