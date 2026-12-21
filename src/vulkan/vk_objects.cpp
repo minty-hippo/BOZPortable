@@ -98,6 +98,7 @@ std::shared_ptr<Image> CreateImage(D3DFORMAT fmt, VkImageViewType type, uint32_t
                                    uint32_t levels, uint32_t samples, bool renderTarget, bool depthStencil,
                                    VkImageUsageFlags extraUsage)
 {
+    ++g_statImages;
     const FormatInfo &fi = GetFormat(fmt);
     if (fi.vk == VK_FORMAT_UNDEFINED)
         return nullptr;

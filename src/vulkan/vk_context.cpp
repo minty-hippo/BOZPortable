@@ -1,4 +1,5 @@
 // BOZportable native Vulkan renderer: the Vulkan instance and device, formats, memory, submission tracking.
+#include <chrono>
 #include "vk_internal.h"
 
 #include <algorithm>
@@ -33,6 +34,7 @@ uint64_t HashBytes(const void *data, size_t n, uint64_t h)
 Context g_vk;
 std::recursive_mutex g_devMx;
 std::atomic<uint64_t> g_recording{ 1 }, g_completed{ 0 };
+std::atomic<uint64_t> g_statWaitNs{ 0 }, g_statWaits{ 0 }, g_statAllocs{ 0 }, g_statBuffers{ 0 }, g_statImages{ 0 };
 
 // ---------------------------------------------------------------------------------------------------------------------
 // formats
@@ -204,7 +206,7 @@ bool MemAlloc(const VkMemoryRequirements &req, VkMemoryPropertyFlags want, VkMem
         VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
         ai.allocationSize = blockSize;
         ai.memoryTypeIndex = (uint32_t)type;
-        if (vkAllocateMemory(g_vk.dev, &ai, nullptr, &b->mem) == VK_SUCCESS)
+        if ((++g_statAllocs, vkAllocateMemory(g_vk.dev, &ai, nullptr, &b->mem)) == VK_SUCCESS)
         {
             b->size = blockSize;
             b->type = (uint32_t)type;
@@ -221,6 +223,7 @@ bool MemAlloc(const VkMemoryRequirements &req, VkMemoryPropertyFlags want, VkMem
     VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = (uint32_t)type;
+    ++g_statAllocs;
     if (vkAllocateMemory(g_vk.dev, &ai, nullptr, &out.mem) != VK_SUCCESS)
         return false;
     out.offset = 0;
@@ -272,6 +275,7 @@ bool CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible,
     bi.size = std::max<VkDeviceSize>(size, 16);
     bi.usage = usage;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ++g_statBuffers;
     if (vkCreateBuffer(g_vk.dev, &bi, nullptr, &out.buf) != VK_SUCCESS)
         return false;
     VkMemoryRequirements req;
@@ -340,7 +344,10 @@ void WaitCompleted(uint64_t value)
     wi.semaphoreCount = 1;
     wi.pSemaphores = &g_vk.timeline;
     wi.pValues = &value;
+    const auto w0 = std::chrono::steady_clock::now();
     vkWaitSemaphores(g_vk.dev, &wi, UINT64_MAX);
+    g_statWaitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
+    ++g_statWaits;
     PollCompleted();
 }
 

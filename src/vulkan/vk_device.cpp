@@ -2119,6 +2119,10 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         Log("frame %llu: occlusion queries %u read, %u not ready, %u flushes; %u submissions; per frame: draws %.2f ms CPU, "
             "waiting for the GPU at Present %.2f ms", (unsigned long long)m_frame, m_qReads, m_qNotReady, m_qFlushes,
             m_submits, m_drawNs / 300.0 / 1e6, m_presentWaitNs / 300.0 / 1e6);
+        Log("frame %llu: GPU waits %llu (%.2f ms per frame); %llu memory allocations, %llu buffers, %llu images made",
+            (unsigned long long)m_frame, (unsigned long long)g_statWaits.exchange(0), g_statWaitNs.exchange(0) / 300.0 / 1e6,
+            (unsigned long long)g_statAllocs.exchange(0), (unsigned long long)g_statBuffers.exchange(0),
+            (unsigned long long)g_statImages.exchange(0));
         m_drawNs = m_presentWaitNs = 0;
         m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
         Log("frame %llu: %llu draws; dropped: %llu compiling, %llu failed, %llu no shader info, %llu no target, %llu no "

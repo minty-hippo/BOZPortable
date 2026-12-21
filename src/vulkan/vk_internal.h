@@ -112,6 +112,8 @@ bool EnsureContext();
 
 // submissions: the number being recorded (first submission is 1), and the last one the GPU has finished
 extern std::atomic<uint64_t> g_recording, g_completed;
+// frame stats (vk_device.cpp prints them every 300 frames): GPU waits anywhere, memory allocations, buffers / images made
+extern std::atomic<uint64_t> g_statWaitNs, g_statWaits, g_statAllocs, g_statBuffers, g_statImages;
 uint64_t PollCompleted();
 void WaitCompleted(uint64_t value);
 
