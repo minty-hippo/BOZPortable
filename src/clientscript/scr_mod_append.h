@@ -914,6 +914,7 @@ bo1_yt_exittest( which )
 	p SetOrigin( ( x, -412, 328 ) );
 	p SetPlayerAngles( ( 10, yaw, 0 ) );
 	wait 4;
+	spots = [];
 	spots = maps\zombie_theater_teleporter::get_array_spots( "projroom_teleport_player", spots );
 	for ( i = 0; i < spots.size; i++ )
 		logprint( "bo1_yt_exittest: spot " + i + " " + spots[i].origin + " left " + Distance2D( spots[i].origin, l.origin ) + " right " + Distance2D( spots[i].origin, r.origin ) + "\n" );
