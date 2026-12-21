@@ -11,6 +11,9 @@ static const char *const kScrAppendPowerups = R"BOZGSC(
 // bo1_pu_pap 1 - a Pack-a-Punch power-up (on maps with Pack-a-Punch): upgrades the grabber's gun.
 bo1_pu_init()
 {
+	// the campaign's "get to cover" hint (maps/_gameskill.gsc) checks level vars zombies never sets, a script error
+	// that ended the low-health overlay thread the first time a player was hurt: its own switch turns it off
+	level.enable_cover_warning = false;
 	if ( GetDvarInt( #"bo1_pu_perkbottle" ) == 1 )
 	{
 		level.bo1_pu_perks = bo1_pu_perk_pool();
