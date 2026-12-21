@@ -72,7 +72,20 @@ void __cdecl SND_AddBank(SndBank *bank)
     Sys_LeaveCriticalSection(CRITSECT_SOUND_BANK);
 }
 
-// BOZportable: a bank searched after every other (SND_BankAliasLookup searches from the last one added)
+// BOZportable: the banks of the extra zones (SND_AddBankLowPriority). They never answer for a character's voice
+// ("vox_..."): a level without one of its characters' lines played nothing in retail, and another map's bank would
+// answer with that map's characters (Moon's Takeo, Five's Nixon on Nacht)
+static const SndBank *g_snd_lowPriorityBanks[SND_MAX_BANKS];
+
+static bool SND_IsLowPriorityBank(const SndBank *bank)
+{
+    for ( const SndBank *b : g_snd_lowPriorityBanks )
+        if ( b && b == bank )
+            return true;
+    return false;
+}
+
+// a bank searched after every other (SND_BankAliasLookup searches from the last one added)
 void SND_AddBankLowPriority(SndBank *bank)
 {
     Sys_EnterCriticalSection(CRITSECT_SOUND_BANK);
@@ -87,6 +100,12 @@ void SND_AddBankLowPriority(SndBank *bank)
             g_snd_banks[i] = g_snd_banks[i - 1];
         g_snd_banks[0] = bank;
         ++g_snd_bankCount;
+        for ( const SndBank *&slot : g_snd_lowPriorityBanks )
+            if ( !slot )
+            {
+                slot = bank;
+                break;
+            }
         for ( unsigned int i = 0; i < 8; ++i )
             if ( g_snd_patches[i] )
                 SND_PatchApply(g_snd_patches[i]);
@@ -191,6 +210,9 @@ void __cdecl SND_RemoveBank(SndBank *bank)
     iassert(g_snd_bankCount);
     iassert(g_snd_bankCount <= SND_MAX_BANKS);
 
+    for ( const SndBank *&slot : g_snd_lowPriorityBanks )
+        if ( slot == bank )
+            slot = nullptr;
     found = 0;
     for ( i = 0; i < SND_MAX_BANKS; ++i )
     {
@@ -372,8 +394,21 @@ snd_alias_list_t *__cdecl SND_BankAliasLookup(unsigned int key)
 
     list = 0;
     Sys_EnterCriticalSection(CRITSECT_SOUND_BANK);
-    for ( i = 0; i < g_snd_bankCount && !SND_FindInIndex(key, g_snd_banks[g_snd_bankCount - i - 1], &list); ++i )
-        ;
+    for ( i = 0; i < g_snd_bankCount; ++i )
+    {
+        const SndBank *bank = g_snd_banks[g_snd_bankCount - i - 1];
+        if ( !SND_FindInIndex(key, bank, &list) )
+            continue;
+        const char *aliasName = list ? (const char *)list->name : nullptr;
+        if ( list && !aliasName && list->head )
+            aliasName = list->head->name;
+        if ( aliasName && !strncmp(aliasName, "vox_", 4) && SND_IsLowPriorityBank(bank) )
+        {
+            list = 0; // another map's voice (see g_snd_lowPriorityBanks)
+            continue;
+        }
+        break;
+    }
     Sys_LeaveCriticalSection(CRITSECT_SOUND_BANK);
     return list;
 }
