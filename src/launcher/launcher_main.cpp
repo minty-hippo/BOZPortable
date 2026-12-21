@@ -3577,7 +3577,7 @@ void DrawFrame()
     ImGui::TextColored(kGold, "BLACK OPS ZOMBIES");
     ImGui::PopFont();
     ImGui::SetCursorPosX(margin);
-    ImGui::TextColored(kDim, "PORTABLE   |   Profile: %s", g_store.Active().name.c_str());
+    ImGui::TextColored(kDim, "Profile: %s", g_store.Active().name.c_str());
 
     // left menu
     const float menuTop = margin * 0.7f + 96.0f * g_scale;
