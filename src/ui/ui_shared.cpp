@@ -11180,6 +11180,52 @@ static bool s_videoConfirmActive(int localClientNum);
 // screenshots of the Graphics and Display tabs (for checking the panel without someone at the controller)
 static void BO1_TestShowTab(int tab, int sel);
 
+// bo1_testcycle <seconds>: steps through graphics settings with a vid_restart and a screenshot each
+// (renderer bugs that only show in one combination: MSAA, the upscalers, the render scale)
+static void BO1_TestCycleFrame(int localClientNum)
+{
+    static int s_next, s_step;
+    static const char *const kSteps[] = {
+        "set sv_cheats 1\nnotarget\ngod\n",
+        "set r_aaSamples 1\nset r_vk_upscale off\nset r_renderScale 1\nvid_restart\n",
+        "set r_aaSamples 4\nset r_vk_upscale off\nset r_renderScale 1\nvid_restart\n",
+        "set r_aaSamples 1\nset r_vk_upscale xess_on\nset r_renderScale 0.67\nvid_restart\n",
+        "set r_aaSamples 4\nset r_vk_upscale xess_on\nset r_renderScale 0.67\nvid_restart\n",
+        "set r_aaSamples 1\nset r_vk_upscale fsr_on\nset r_renderScale 0.67\nvid_restart\n",
+        "set r_aaSamples 4\nset r_vk_upscale fsr_on\nset r_renderScale 0.67\nvid_restart\n",
+        "set r_aaSamples 4\nset r_vk_upscale xess_aa\nset r_renderScale 1\nvid_restart\n",
+        "set r_aaSamples 4\nset r_vk_upscale fsr_quality\nset r_renderScale 1\nvid_restart\n",
+    };
+    const dvar_s *d = Dvar_FindVar("bo1_testcycle");
+    if ( localClientNum != 0 || !d || atoi(Dvar_DisplayableValue(d)) <= 0 )
+        return;
+    const int n = (int)(sizeof(kSteps) / sizeof(kSteps[0]));
+    if ( s_step >= 2 * n + 1 )
+        return;
+    if ( CL_GetLocalClientConnectionState(0) != CA_ACTIVE )
+        return;
+    const int now = (int)Sys_Milliseconds();
+    if ( !s_next )
+        s_next = now + 15000;
+    if ( now < s_next )
+        return;
+    s_next = now + atoi(Dvar_DisplayableValue(d)) * 1000;
+    const int i = s_step++;
+    if ( i == 2 * n )
+    {
+        Com_Printf(14, "bo1_testcycle: done\n");
+        return;
+    }
+    if ( i & 1 )
+    {
+        Com_Printf(14, "bo1_testcycle: screenshot %d\n", i / 2);
+        Cbuf_AddText(0, "screenshot\n");
+        return;
+    }
+    Com_Printf(14, "bo1_testcycle: step %d: %s\n", i / 2, kSteps[i / 2]);
+    Cbuf_AddText(0, kSteps[i / 2]);
+}
+
 static void BO1_TestSettingsFrame(int localClientNum)
 {
     static int s_activeSince, s_step;
@@ -11278,6 +11324,7 @@ static void BO1_TestSequenceFrame(int localClientNum)
 void BO1_NativePortableOptionsFrame(int localClientNum)
 {
     BO1_TestSettingsFrame(localClientNum);
+    BO1_TestCycleFrame(localClientNum);
     BO1_TestSequenceFrame(localClientNum);
     if ( localClientNum >= 0 && localClientNum < MAX_LOCAL_CLIENTS && s_videoConfirmActive(localClientNum) )
     {
