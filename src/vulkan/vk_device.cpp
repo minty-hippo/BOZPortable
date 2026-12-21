@@ -48,6 +48,19 @@ Device::Device(IDirect3D9 *d3d, HWND window, DWORD behavior, const D3DPRESENT_PA
     g_device = this;
     m_d3d->AddRef();
     m_swapChain = new SwapChain(this);
+    for (auto &x : m_xf)
+        x._11 = x._22 = x._33 = x._44 = 1.0f;
+    for (DWORD st = 0; st < 8; ++st)
+    {
+        m_tss[st][D3DTSS_COLOROP] = st ? D3DTOP_DISABLE : D3DTOP_MODULATE;
+        m_tss[st][D3DTSS_COLORARG1] = D3DTA_TEXTURE;
+        m_tss[st][D3DTSS_COLORARG2] = D3DTA_CURRENT;
+        m_tss[st][D3DTSS_ALPHAOP] = st ? D3DTOP_DISABLE : D3DTOP_SELECTARG1;
+        m_tss[st][D3DTSS_ALPHAARG1] = D3DTA_TEXTURE;
+        m_tss[st][D3DTSS_ALPHAARG2] = D3DTA_CURRENT;
+        m_tss[st][D3DTSS_TEXCOORDINDEX] = st;
+    }
+    ApplyDisplayMode();
     m_rs.fill(0);
     m_rs[D3DRS_ZENABLE] = D3DZB_TRUE;
     m_rs[D3DRS_ZWRITEENABLE] = TRUE;
@@ -114,8 +127,24 @@ Device::~Device()
     m_jobCv.notify_all();
     for (auto &t : m_workers)
         t.join();
+    m_query = nullptr;
+    m_queryBegun = false;
+    RestoreDisplayMode();
+    for (auto *&v : m_ffVs)
+        if (v)
+            v->Release();
+    for (auto *&p : m_ffPs)
+        if (p)
+            p->Release();
+    for (auto &kv : m_ffDecls)
+        if (kv.second)
+            kv.second->Release();
+    m_ffDecls.clear();
     Flush(true);
     vkDeviceWaitIdle(g_vk.dev);
+    if (m_qpool)
+        vkDestroyQueryPool(g_vk.dev, m_qpool, nullptr);
+    m_qpool = VK_NULL_HANDLE;
     SavePipelineCache();
     SetRenderTargetInternal(0, nullptr);
     for (int i = 1; i < 4; ++i)
@@ -517,9 +546,146 @@ HRESULT STDMETHODCALLTYPE Device::CreateQuery(D3DQUERYTYPE type, IDirect3DQuery9
     *pp = new Query(type);
     return D3D_OK;
 }
-HRESULT STDMETHODCALLTYPE Device::CreateStateBlock(D3DSTATEBLOCKTYPE, IDirect3DStateBlock9 **)
+// state blocks (D3DSBT_ALL, what the overlay and the theater screen save and put back around their draws): a copy of
+// the device's state, put back through the setters
+class StateBlock : public Unknown<IDirect3DStateBlock9>
 {
-    return D3DERR_NOTAVAILABLE;
+  public:
+    explicit StateBlock(Device *d) : m_dev(d) {}
+    ~StateBlock() override { Drop(); }
+    HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9 **pp) override
+    {
+        if (!pp)
+            return D3DERR_INVALIDCALL;
+        *pp = m_dev;
+        m_dev->AddRef();
+        return D3D_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Capture() override
+    {
+        DEVLOCK;
+        Drop();
+        Device &d = *m_dev;
+        m_rs = d.m_rs;
+        m_ss = d.m_ss;
+        for (int i = 0; i < 20; ++i)
+            Hold(m_tex[i], d.m_tex[i]);
+        for (int i = 0; i < 16; ++i)
+        {
+            m_streams[i] = d.m_streams[i];
+            if (m_streams[i].vb)
+                m_streams[i].vb->AddRef();
+        }
+        Hold(m_ib, d.m_ib);
+        Hold(m_decl, d.m_decl);
+        Hold(m_vs, d.m_vs);
+        Hold(m_ps, d.m_ps);
+        m_fvf = d.m_fvf;
+        memcpy(m_vsF, d.m_vsF, sizeof(m_vsF));
+        memcpy(m_psF, d.m_psF, sizeof(m_psF));
+        memcpy(m_vsI, d.m_vsI, sizeof(m_vsI));
+        memcpy(m_psI, d.m_psI, sizeof(m_psI));
+        memcpy(m_vsB, d.m_vsB, sizeof(m_vsB));
+        memcpy(m_psB, d.m_psB, sizeof(m_psB));
+        m_vp = d.m_vp;
+        m_scissor = d.m_scissor;
+        memcpy(m_tss, d.m_tss, sizeof(m_tss));
+        memcpy(m_xf, d.m_xf, sizeof(m_xf));
+        m_captured = true;
+        return D3D_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Apply() override
+    {
+        DEVLOCK;
+        if (!m_captured)
+            return D3D_OK;
+        Device &d = *m_dev;
+        for (UINT s = 0; s < 256; ++s)
+            d.SetRenderState((D3DRENDERSTATETYPE)s, m_rs[s]);
+        for (int i = 0; i < 20; ++i)
+        {
+            const DWORD stage = i < 16 ? (DWORD)i : D3DVERTEXTEXTURESAMPLER0 + (DWORD)(i - 16);
+            for (UINT t = 1; t < 14; ++t)
+                d.SetSamplerState(stage, (D3DSAMPLERSTATETYPE)t, m_ss[i][t]);
+            d.SetTexture(stage, m_tex[i]);
+        }
+        for (UINT i = 0; i < 16; ++i)
+        {
+            d.SetStreamSource(i, m_streams[i].vb, m_streams[i].offset, m_streams[i].stride);
+            d.SetStreamSourceFreq(i, m_streams[i].freq);
+        }
+        d.SetIndices(m_ib);
+        d.SetVertexDeclaration(m_decl);
+        d.m_fvf = m_fvf;
+        d.SetVertexShader(m_vs);
+        d.SetPixelShader(m_ps);
+        d.SetVertexShaderConstantF(0, &m_vsF[0][0], 256);
+        d.SetPixelShaderConstantF(0, &m_psF[0][0], 224);
+        d.SetVertexShaderConstantI(0, &m_vsI[0][0], 16);
+        d.SetPixelShaderConstantI(0, &m_psI[0][0], 16);
+        d.SetVertexShaderConstantB(0, m_vsB, 16);
+        d.SetPixelShaderConstantB(0, m_psB, 16);
+        d.SetViewport(&m_vp);
+        d.SetScissorRect(&m_scissor);
+        memcpy(d.m_tss, m_tss, sizeof(m_tss));
+        memcpy(d.m_xf, m_xf, sizeof(m_xf));
+        return D3D_OK;
+    }
+
+  private:
+    template <class T> static void Hold(T *&slot, T *v)
+    {
+        slot = v;
+        if (v)
+            v->AddRef();
+    }
+    template <class T> static void Free(T *&slot)
+    {
+        if (slot)
+            slot->Release();
+        slot = nullptr;
+    }
+    void Drop()
+    {
+        for (auto &t : m_tex)
+            Free(t);
+        for (auto &s : m_streams)
+            Free(s.vb);
+        Free(m_ib);
+        Free(m_decl);
+        Free(m_vs);
+        Free(m_ps);
+        m_captured = false;
+    }
+    Device *m_dev;
+    bool m_captured = false;
+    std::array<DWORD, 256> m_rs = {};
+    std::array<std::array<DWORD, 14>, 20> m_ss = {};
+    IDirect3DBaseTexture9 *m_tex[20] = {};
+    Device::Stream m_streams[16] = {};
+    IDirect3DIndexBuffer9 *m_ib = nullptr;
+    IDirect3DVertexDeclaration9 *m_decl = nullptr;
+    IDirect3DVertexShader9 *m_vs = nullptr;
+    IDirect3DPixelShader9 *m_ps = nullptr;
+    DWORD m_fvf = 0;
+    float m_vsF[256][4] = {}, m_psF[224][4] = {};
+    int m_vsI[16][4] = {}, m_psI[16][4] = {};
+    BOOL m_vsB[16] = {}, m_psB[16] = {};
+    D3DVIEWPORT9 m_vp = {};
+    RECT m_scissor = {};
+    DWORD m_tss[8][33] = {};
+    D3DMATRIX m_xf[3] = {};
+};
+
+HRESULT STDMETHODCALLTYPE Device::CreateStateBlock(D3DSTATEBLOCKTYPE, IDirect3DStateBlock9 **pp)
+{
+    DEVLOCK;
+    if (!pp)
+        return D3DERR_INVALIDCALL;
+    StateBlock *sb = new StateBlock(this);
+    sb->Capture();
+    *pp = sb;
+    return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::BeginStateBlock()
 {
@@ -597,13 +763,31 @@ HRESULT STDMETHODCALLTYPE Device::EndScene()
     DEVLOCK;
     return D3D_OK;
 }
-HRESULT STDMETHODCALLTYPE Device::SetTransform(D3DTRANSFORMSTATETYPE, const D3DMATRIX *)
+static int TransformSlot(D3DTRANSFORMSTATETYPE t)
 {
+    switch ((DWORD)t)
+    {
+    case 256: return 0; // D3DTS_WORLD
+    case D3DTS_VIEW: return 1;
+    case D3DTS_PROJECTION: return 2;
+    default: return -1;
+    }
+}
+HRESULT STDMETHODCALLTYPE Device::SetTransform(D3DTRANSFORMSTATETYPE t, const D3DMATRIX *m)
+{
+    const int k = TransformSlot(t);
+    if (k >= 0 && m)
+        m_xf[k] = *m;
     return D3D_OK;
 }
-HRESULT STDMETHODCALLTYPE Device::GetTransform(D3DTRANSFORMSTATETYPE, D3DMATRIX *m)
+HRESULT STDMETHODCALLTYPE Device::GetTransform(D3DTRANSFORMSTATETYPE t, D3DMATRIX *m)
 {
-    if (m)
+    if (!m)
+        return D3DERR_INVALIDCALL;
+    const int k = TransformSlot(t);
+    if (k >= 0)
+        *m = m_xf[k];
+    else
         memset(m, 0, sizeof(*m));
     return D3D_OK;
 }
@@ -718,14 +902,17 @@ HRESULT STDMETHODCALLTYPE Device::SetTexture(DWORD stage, IDirect3DBaseTexture9 
     Swap(m_tex[s], t);
     return D3D_OK;
 }
-HRESULT STDMETHODCALLTYPE Device::GetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD *v)
+HRESULT STDMETHODCALLTYPE Device::GetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE t, DWORD *v)
 {
-    if (v)
-        *v = 0;
+    if (!v)
+        return D3DERR_INVALIDCALL;
+    *v = stage < 8 && (UINT)t < 33 ? m_tss[stage][t] : 0;
     return D3D_OK;
 }
-HRESULT STDMETHODCALLTYPE Device::SetTextureStageState(DWORD, D3DTEXTURESTAGESTATETYPE, DWORD)
+HRESULT STDMETHODCALLTYPE Device::SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE t, DWORD v)
 {
+    if (stage < 8 && (UINT)t < 33)
+        m_tss[stage][t] = v;
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::GetSamplerState(DWORD stage, D3DSAMPLERSTATETYPE t, DWORD *v)
@@ -1252,6 +1439,89 @@ bool Device::BeginPass()
     m_passSrgb = srgb;
     m_passExtent = { w, h };
     m_passSamples = std::max(1u, samples);
+    if (m_query && !m_queryBegun)
+        QueryStartInPass();
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// occlusion queries
+static constexpr uint32_t kQuerySlots = 8192;
+
+void Device::QueryStartInPass()
+{
+    if (!m_query || m_queryBegun || !m_inPass)
+        return;
+    if (!m_qpool)
+    {
+        VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+        qi.queryType = VK_QUERY_TYPE_OCCLUSION;
+        qi.queryCount = kQuerySlots;
+        if (vkCreateQueryPool(g_vk.dev, &qi, nullptr, &m_qpool) != VK_SUCCESS)
+        {
+            m_qpool = VK_NULL_HANDLE;
+            return;
+        }
+        m_qslotUse.assign(kQuerySlots, 0);
+    }
+    if (m_query->m_slots.size() >= 256)
+        return; // a query left open for ever: stop counting it
+    const uint32_t slot = m_qnext;
+    m_qnext = (m_qnext + 1) % kQuerySlots;
+    // the slot's last use (thousands of queries ago) has finished before it is reset
+    if (m_qslotUse[slot] && m_qslotUse[slot] < g_recording.load())
+        WaitCompleted(m_qslotUse[slot]);
+    vkCmdResetQueryPool(UploadCmd(), m_qpool, slot, 1); // runs before this submission's draws
+    vkCmdBeginQuery(m_cur->main, m_qpool, slot, g_vk.occlusionPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    m_qslotUse[slot] = g_recording.load();
+    m_query->m_slots.push_back(slot);
+    m_queryBegun = true;
+}
+
+void Device::QueryStopInPass()
+{
+    if (!m_queryBegun)
+        return;
+    m_queryBegun = false;
+    if (m_query && !m_query->m_slots.empty() && m_cur)
+        vkCmdEndQuery(m_cur->main, m_qpool, m_query->m_slots.back());
+}
+
+void Device::QueryBegin(Query *q)
+{
+    if (m_query)
+        QueryEnd(m_query); // D3D allows one at a time here as well
+    q->m_slots.clear();
+    m_query = q;
+    if (m_inPass)
+        QueryStartInPass();
+}
+
+void Device::QueryEnd(Query *q)
+{
+    if (m_query != q)
+        return;
+    QueryStopInPass();
+    m_query = nullptr;
+}
+
+void Device::QueryForget(Query *q)
+{
+    QueryEnd(q);
+}
+
+bool Device::QueryResult(const std::vector<uint32_t> &slots, uint64_t &out)
+{
+    out = 0;
+    for (uint32_t slot : slots)
+    {
+        uint64_t v = 0;
+        const VkResult r = vkGetQueryPoolResults(g_vk.dev, m_qpool, slot, 1, sizeof(v), &v, sizeof(v), VK_QUERY_RESULT_64_BIT);
+        if (r == VK_NOT_READY)
+            return false;
+        if (r == VK_SUCCESS)
+            out += v;
+    }
     return true;
 }
 
@@ -1259,6 +1529,7 @@ void Device::EndPass()
 {
     if (!m_inPass)
         return;
+    QueryStopInPass();
     vkCmdEndRendering(m_cur->main);
     m_inPass = false;
     // whatever was drawn is visible to what follows (sampling, copies, the next pass)
@@ -1721,6 +1992,8 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         DbgSeq("end");
     }
     ++m_frame;
+    if ((m_frame & 15) == 0)
+        FullscreenFocusCheck();
     if (m_scDirty || !m_swapchain)
         CreateSwapchain();
     EndPass();
@@ -1861,8 +2134,89 @@ HRESULT STDMETHODCALLTYPE Device::Reset(D3DPRESENT_PARAMETERS *pp)
     CreateBackBuffer();
     pp->BackBufferWidth = m_pp.BackBufferWidth;
     pp->BackBufferHeight = m_pp.BackBufferHeight;
+    m_fsSuspended = false;
+    ApplyDisplayMode();
     m_scDirty = true;
     return D3D_OK;
+}
+
+void Device::ApplyDisplayMode()
+{
+    if (m_pp.Windowed || !m_window)
+    {
+        RestoreDisplayMode();
+        return;
+    }
+    HMONITOR mon = MonitorFromWindow(m_window, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFOEXW mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi))
+        return;
+    DEVMODEW dm = {};
+    dm.dmSize = sizeof(dm);
+    dm.dmPelsWidth = m_pp.BackBufferWidth;
+    dm.dmPelsHeight = m_pp.BackBufferHeight;
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+    if (m_pp.FullScreen_RefreshRateInHz)
+    {
+        dm.dmDisplayFrequency = m_pp.FullScreen_RefreshRateInHz;
+        dm.dmFields |= DM_DISPLAYFREQUENCY;
+    }
+    LONG r = ChangeDisplaySettingsExW(mi.szDevice, &dm, nullptr, CDS_FULLSCREEN, nullptr);
+    if (r != DISP_CHANGE_SUCCESSFUL && (dm.dmFields & DM_DISPLAYFREQUENCY))
+    {
+        dm.dmFields &= ~DM_DISPLAYFREQUENCY; // the size without that refresh rate
+        r = ChangeDisplaySettingsExW(mi.szDevice, &dm, nullptr, CDS_FULLSCREEN, nullptr);
+    }
+    if (r != DISP_CHANGE_SUCCESSFUL)
+    {
+        Log("exclusive full screen: the display refused %ux%u (%ld); staying at the desktop's mode", m_pp.BackBufferWidth,
+            m_pp.BackBufferHeight, (long)r);
+    }
+    else
+    {
+        wcsncpy(m_fsDisplay, mi.szDevice, 31);
+        m_fsActive = true;
+    }
+    // the window over the whole (new) display, on top, as Direct3D 9 places it (asynchronous: the window belongs to the
+    // main thread, which may be waiting on this one)
+    GetMonitorInfoW(mon, &mi);
+    SetWindowPos(m_window, HWND_TOPMOST, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                 mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_SHOWWINDOW);
+    if (m_fsActive)
+        Log("exclusive full screen: %ux%u at %u Hz", m_pp.BackBufferWidth, m_pp.BackBufferHeight,
+            (unsigned)m_pp.FullScreen_RefreshRateInHz);
+    m_scDirty = true;
+}
+
+void Device::RestoreDisplayMode()
+{
+    if (!m_fsActive)
+        return;
+    ChangeDisplaySettingsExW(m_fsDisplay, nullptr, nullptr, 0, nullptr);
+    m_fsActive = false;
+    if (m_window)
+        SetWindowPos(m_window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    m_scDirty = true;
+}
+
+// Alt+Tab out of exclusive full screen: the desktop's mode back and the game minimised; back in: the game's mode again
+void Device::FullscreenFocusCheck()
+{
+    if (m_pp.Windowed || !m_window)
+        return;
+    const bool front = GetForegroundWindow() == m_window;
+    if ((m_fsActive || !m_fsSuspended) && !front && !IsIconic(m_window))
+    {
+        RestoreDisplayMode();
+        m_fsSuspended = true;
+        ShowWindowAsync(m_window, SW_MINIMIZE);
+    }
+    else if (m_fsSuspended && front && !IsIconic(m_window))
+    {
+        m_fsSuspended = false;
+        ApplyDisplayMode();
+    }
 }
 
 void Device::CompileStatus(unsigned int *done, unsigned int *total)

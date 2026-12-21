@@ -1254,6 +1254,7 @@ void __cdecl R_Init()
     RB_RegisterBackendAssets();
     R_InitWater();
     dx.sunSpriteSamples = RB_CalcSunSpriteSamples();
+    Com_Printf(8, "Sun sprite occlusion query: %u samples\n", dx.sunSpriteSamples);
     if ( !dx.sunSpriteSamples )
     {
         Com_Printf(8, "Sun sprite occlusion query calibration failed; reverting to low-quality sun visibility test");
@@ -1273,7 +1274,11 @@ void R_InitGraphicsApi()
     }
     else
     {
-        if ( R_BorderlessWanted() ) // borderless: DPI aware before the adapter / monitor choice and the window
+        // borderless: DPI aware before the adapter / monitor choice and the window. The native Vulkan renderer's
+        // exclusive full screen too: it sets the display mode itself, and a DPI-unaware window there would be a quarter
+        // of a 4K monitor at 200% scaling, stretched
+        if ( R_BorderlessWanted()
+             || ( r_backend && r_backend->current.integer == 3 && Dvar_GetBool("r_fullscreen") && !Sys_IsHeadlessClient() ) )
             R_BorderlessMakeDpiAware();
         R_PreCreateWindow();
         while ( 1 )

@@ -667,9 +667,16 @@ HRESULT STDMETHODCALLTYPE PixelShader::GetFunction(void *data, UINT *size)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// queries: event queries follow the submissions; occlusion queries report everything visible (for now)
+// queries: event queries follow the submissions; occlusion queries count samples in the device's query pool
 Query::Query(D3DQUERYTYPE t) : m_type(t) {}
-Query::~Query() {}
+Query::~Query()
+{
+    if (m_type == D3DQUERYTYPE_OCCLUSION && g_device)
+    {
+        DEVLOCK;
+        g_device->QueryForget(this);
+    }
+}
 
 HRESULT STDMETHODCALLTYPE Query::GetDevice(IDirect3DDevice9 **pp)
 {
@@ -684,8 +691,12 @@ DWORD STDMETHODCALLTYPE Query::GetDataSize()
 HRESULT STDMETHODCALLTYPE Query::Issue(DWORD flags)
 {
     DEVLOCK;
+    if (m_type == D3DQUERYTYPE_OCCLUSION && (flags & D3DISSUE_BEGIN))
+        g_device->QueryBegin(this);
     if (flags & D3DISSUE_END)
     {
+        if (m_type == D3DQUERYTYPE_OCCLUSION)
+            g_device->QueryEnd(this);
         m_submission = g_device->RecordingSubmission();
         m_issued = true;
     }
@@ -697,7 +708,6 @@ HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD flags)
     DEVLOCK;
     if (!m_issued)
         return S_OK;
-    if (m_type == D3DQUERYTYPE_EVENT)
     {
         if (PollCompleted() < m_submission)
         {
@@ -710,12 +720,18 @@ HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD flags)
             }
             return S_FALSE;
         }
+    }
+    if (m_type == D3DQUERYTYPE_EVENT)
+    {
         if (data && size >= sizeof(BOOL))
             *(BOOL *)data = TRUE;
         return S_OK;
     }
+    uint64_t samples = 0;
+    if (!g_device->QueryResult(m_slots, samples))
+        return S_FALSE;
     if (data && size >= sizeof(DWORD))
-        *(DWORD *)data = 0x7FFFFFFF;
+        *(DWORD *)data = (DWORD)std::min<uint64_t>(samples, 0xFFFFFFFFu);
     return S_OK;
 }
 } // namespace bo1vk

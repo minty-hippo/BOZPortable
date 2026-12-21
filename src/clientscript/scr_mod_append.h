@@ -196,7 +196,7 @@ bo1_yt_init()
 		return;
 	// test hook: +set bo1_yt_autoplay <link> plays it on the screen shortly after the match starts (no power needed)
 	autoplay = GetDvar( #"bo1_yt_autoplay" );
-	if ( autoplay == "" && GetDvarInt( #"bo1_yt_boothtest" ) != 1 )
+	if ( autoplay == "" && GetDvarInt( #"bo1_yt_boothtest" ) != 1 && GetDvarInt( #"bo1_yt_prompttest" ) != 1 )
 	{
 		flag_wait( "power_on" );
 		flag_wait( "curtains_done" );
@@ -215,6 +215,9 @@ bo1_yt_init()
 		level thread bo1_yt_autoplay( autoplay );
 	if ( GetDvarInt( #"bo1_yt_boothtest" ) == 1 )
 		level thread bo1_yt_boothtest();
+	// test hook: +set bo1_yt_prompttest 1 opens the purchase prompt for the first player (as buying it does)
+	if ( GetDvarInt( #"bo1_yt_prompttest" ) == 1 )
+		level thread bo1_yt_prompttest();
 	proj = GetEnt( "trigger_change_projector_reels", "targetname" );
 	if ( IsDefined( proj ) )
 	{
@@ -279,6 +282,14 @@ bo1_yt_autoplay( url )
 	wait 20; // the other players' games are in by then
 	println( "bo1_yt_autoplay: " + url );
 	bo1_yt_enqueue( url, "Autoplay test", 60, undefined );
+}
+
+bo1_yt_prompttest()
+{
+	wait 3;
+	players = get_players();
+	if ( players.size > 0 )
+		level thread bo1_yt_player_session( players[0] );
 }
 
 bo1_yt_player_session( player )

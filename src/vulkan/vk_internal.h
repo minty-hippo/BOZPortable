@@ -90,6 +90,7 @@ struct Context
     VkPhysicalDeviceProperties props = {};
     VkPhysicalDeviceMemoryProperties memProps = {};
     bool d24s8 = false;      // VK_FORMAT_D24_UNORM_S8_UINT usable (not on AMD): else D32_SFLOAT_S8_UINT
+    bool occlusionPrecise = false; // occlusion queries count samples (D3D9 does), not just "some"
     bool hostVisibleVram = false; // a big DEVICE_LOCAL | HOST_VISIBLE heap (resizable BAR): buffers live there
     VkSemaphore timeline = VK_NULL_HANDLE; // signalled with the submission number
     PFN_vkCmdPushDescriptorSetKHR pushDescriptorSet = nullptr;

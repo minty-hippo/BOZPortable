@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <deque>
 #include <thread>
+#include <unordered_map>
 
 namespace bo1vk
 {
@@ -194,6 +195,13 @@ class Device final : public IDirect3DDevice9
     uint64_t RecordingSubmission() { EnsureRecording(); return g_recording.load(); }
     bool InPassQueryable() const { return m_inPass; }
 
+    // occlusion queries: a D3D query counts what is drawn between its begin and end, which can span several rendering
+    // scopes; Vulkan's must begin and end inside one, so each scope gets a slot of its own and the counts are summed
+    void QueryBegin(Query *q);
+    void QueryEnd(Query *q);
+    void QueryForget(Query *q);
+    bool QueryResult(const std::vector<uint32_t> &slots, uint64_t &out);
+
     // r_asyncShaders and the warm-up progress (BO1Dxvk_* exports)
     void SetAsync(bool on) { m_async = on; }
     void CompileStatus(unsigned int *done, unsigned int *total);
@@ -201,6 +209,7 @@ class Device final : public IDirect3DDevice9
   private:
     friend class SwapChain;
     friend class Query;
+    friend class StateBlock;
     void CreateBackBuffer();
     void SetRenderTargetInternal(DWORD index, Surface *s);
 
@@ -228,6 +237,13 @@ class Device final : public IDirect3DDevice9
     uint32_t m_passSamples = 1;
     bool BeginPass();
     void EndPass();
+    void QueryStartInPass();
+    void QueryStopInPass();
+    VkQueryPool m_qpool = VK_NULL_HANDLE;
+    uint32_t m_qnext = 0;
+    std::vector<uint64_t> m_qslotUse; // the submission each slot was last used in
+    Query *m_query = nullptr;         // the occlusion query between its begin and end
+    bool m_queryBegun = false;        // ... with a slot begun in the current rendering scope
     void ResolveDepthTo(Texture *dst);
     bool DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, uint32_t dstLevel, uint32_t dstLayer,
                   const RECT &d, bool linear);
@@ -244,6 +260,13 @@ class Device final : public IDirect3DDevice9
     VkFormat m_scFormat = VK_FORMAT_B8G8R8A8_UNORM;
     VkPresentModeKHR m_scMode = VK_PRESENT_MODE_FIFO_KHR;
     bool m_scDirty = true;
+    // exclusive full screen (Windowed = FALSE): the display mode is changed as Direct3D 9 does, put back on
+    // Alt+Tab / Reset to windowed / the device's end
+    void ApplyDisplayMode();
+    void RestoreDisplayMode();
+    void FullscreenFocusCheck();
+    wchar_t m_fsDisplay[32] = {};
+    bool m_fsActive = false, m_fsSuspended = false;
     std::shared_ptr<Image> m_presentResolve; // a multisampled back buffer's single-sample copy (kept between frames)
     bool CreateSwapchain();
     void DestroySwapchain();
@@ -322,5 +345,16 @@ class Device final : public IDirect3DDevice9
     Image *m_lastTexImg[20] = {};
     uint32_t m_pushedPs = 0, m_pushedVs = 0; // the sampler slots the last push carried
     DriverUniforms m_driver = {};
+
+    // fixed function (SetFVF with no shaders: the ImGui overlay, the theater screen): what Direct3D 9 does for these
+    // draws, through built-in shaders
+    D3DMATRIX m_xf[3] = {}; // world, view, projection
+    DWORD m_tss[8][33] = {};
+    IDirect3DVertexShader9 *m_ffVs[2] = {};   // without / with a vertex colour
+    IDirect3DPixelShader9 *m_ffPs[3] = {};    // colour only, texture only, texture x colour
+    std::unordered_map<DWORD, IDirect3DVertexDeclaration9 *> m_ffDecls;
+    HRESULT DrawFixedFunction(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bool indexed, INT baseVertex,
+                              UINT startIndex, UINT upStride, const void *upVerts, UINT upVertCount,
+                              const void *upIndices, D3DFORMAT upIndexFormat);
 };
 } // namespace bo1vk

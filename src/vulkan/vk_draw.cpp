@@ -3,6 +3,7 @@
 // draw call. Shaders and pipelines the draw needs are built on worker threads; until they are ready the draw is
 // skipped, so the game never waits for a compile (r_asyncShaders).
 #include "vk_device.h"
+#include "vk_ffshaders.h"
 
 #include <shaderc/shaderc.hpp>
 
@@ -721,6 +722,118 @@ HRESULT STDMETHODCALLTYPE Device::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE t, UIN
     return Draw(t, 0, prims, true, 0, 0, stride, data, minIdx + count, idx, idxFmt);
 }
 
+// fixed function (the engine draws with shaders; the ImGui overlay and the theater's video screen do not): an FVF with a
+// position (XYZ, or XYZRHW already on screen), an optional vertex colour and texture coordinates, drawn with stage 0's
+// MODULATE / SELECTARG1 through the built-in shaders in vk_ffshaders.h. No lighting, fog or further stages.
+HRESULT Device::DrawFixedFunction(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bool indexed, INT baseVertex,
+                                  UINT startIndex, UINT upStride, const void *upVerts, UINT upVertCount,
+                                  const void *upIndices, D3DFORMAT upIndexFormat)
+{
+    const DWORD fvf = m_fvf;
+    const DWORD posKind = fvf & D3DFVF_POSITION_MASK;
+    if (posKind != D3DFVF_XYZ && posKind != D3DFVF_XYZRHW)
+        return D3D_OK;
+    const bool hasColor = (fvf & D3DFVF_DIFFUSE) != 0;
+    const int ntex = (int)((fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT);
+    IDirect3DVertexDeclaration9 *&decl = m_ffDecls[fvf];
+    if (!decl)
+    {
+        std::vector<D3DVERTEXELEMENT9> el;
+        WORD off = 0;
+        el.push_back({ 0, off, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 });
+        off += posKind == D3DFVF_XYZRHW ? 16 : 12;
+        if (fvf & D3DFVF_NORMAL)
+            off += 12;
+        if (fvf & D3DFVF_PSIZE)
+            off += 4;
+        if (hasColor)
+        {
+            el.push_back({ 0, off, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0 });
+            off += 4;
+        }
+        if (fvf & D3DFVF_SPECULAR)
+            off += 4;
+        if (ntex > 0)
+        {
+            // D3DFVF_TEXCOORDSIZE of set 0: 0 = 2 floats, 1 = 3, 2 = 4, 3 = 1
+            static const BYTE kTypes[4] = { D3DDECLTYPE_FLOAT2, D3DDECLTYPE_FLOAT3, D3DDECLTYPE_FLOAT4, D3DDECLTYPE_FLOAT1 };
+            el.push_back({ 0, off, kTypes[(fvf >> 16) & 3], D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 });
+        }
+        el.push_back(D3DDECL_END());
+        if (FAILED(CreateVertexDeclaration(el.data(), &decl)))
+            decl = nullptr;
+    }
+    if (!m_ffVs[0])
+    {
+        CreateVertexShader((const DWORD *)ff::kVsNoColor, &m_ffVs[0]);
+        CreateVertexShader((const DWORD *)ff::kVsColor, &m_ffVs[1]);
+        CreatePixelShader((const DWORD *)ff::kPsColor, &m_ffPs[0]);
+        CreatePixelShader((const DWORD *)ff::kPsTex, &m_ffPs[1]);
+        CreatePixelShader((const DWORD *)ff::kPsTexColor, &m_ffPs[2]);
+    }
+    if (!decl || !m_ffVs[0] || !m_ffVs[1] || !m_ffPs[0] || !m_ffPs[1] || !m_ffPs[2])
+        return D3D_OK;
+    // stage 0: the texture and / or the vertex colour
+    const DWORD op = m_tss[0][D3DTSS_COLOROP];
+    const DWORD arg1 = m_tss[0][D3DTSS_COLORARG1] & D3DTA_SELECTMASK;
+    const DWORD arg2 = m_tss[0][D3DTSS_COLORARG2] & D3DTA_SELECTMASK;
+    int psKind = 2;
+    if (ntex == 0 || !m_tex[0] || op == D3DTOP_DISABLE)
+        psKind = 0;
+    else if ((op == D3DTOP_SELECTARG1 && arg1 == D3DTA_TEXTURE) || (op == D3DTOP_SELECTARG2 && arg2 == D3DTA_TEXTURE))
+        psKind = 1;
+    else if ((op == D3DTOP_SELECTARG1 && arg1 != D3DTA_TEXTURE) || (op == D3DTOP_SELECTARG2 && arg2 != D3DTA_TEXTURE))
+        psKind = 0;
+    // c0..c3: the matrix's columns (o.x = dot(v, c0)); c4: the colour without a vertex colour
+    float c[5][4] = {};
+    if (posKind == D3DFVF_XYZRHW)
+    {
+        // screen positions back to Direct3D 9 clip space (the shader adds the half-pixel offset as for any draw)
+        const float w = m_vp.Width ? (float)m_vp.Width : 1.0f, h = m_vp.Height ? (float)m_vp.Height : 1.0f;
+        c[0][0] = 2.0f / w;
+        c[0][3] = -(float)m_vp.X * 2.0f / w - 1.0f;
+        c[1][1] = -2.0f / h;
+        c[1][3] = 1.0f + (float)m_vp.Y * 2.0f / h;
+        c[2][2] = 1.0f;
+        c[3][3] = 1.0f;
+    }
+    else
+    {
+        auto mul = [](const D3DMATRIX &a, const D3DMATRIX &b) {
+            D3DMATRIX r = {};
+            for (int i = 0; i < 4; ++i)
+                for (int j = 0; j < 4; ++j)
+                    for (int k = 0; k < 4; ++k)
+                        r.m[i][j] += a.m[i][k] * b.m[k][j];
+            return r;
+        };
+        const D3DMATRIX m = mul(mul(m_xf[0], m_xf[1]), m_xf[2]);
+        for (int i = 0; i < 4; ++i)
+            for (int k = 0; k < 4; ++k)
+                c[i][k] = m.m[k][i];
+    }
+    c[4][0] = c[4][1] = c[4][2] = c[4][3] = 1.0f;
+
+    IDirect3DVertexShader9 *const svs = m_vs;
+    IDirect3DPixelShader9 *const sps = m_ps;
+    IDirect3DVertexDeclaration9 *const sdecl = m_decl;
+    float saved[5][4];
+    memcpy(saved, m_vsF, sizeof(saved));
+    m_vs = m_ffVs[hasColor ? 1 : 0];
+    m_ps = m_ffPs[psKind];
+    m_decl = decl;
+    memcpy(m_vsF, c, sizeof(c));
+    m_dirtyVsF = true;
+    const HRESULT hr = Draw(type, startVertex, primCount, indexed, baseVertex, startIndex, upStride, upVerts, upVertCount,
+                            upIndices, upIndexFormat);
+    m_vs = svs;
+    m_ps = sps;
+    m_decl = sdecl;
+    memcpy(m_vsF, saved, sizeof(saved));
+    m_dirtyVsF = true;
+    return hr;
+}
+
 HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bool indexed, INT baseVertex,
                      UINT startIndex, UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices,
                      D3DFORMAT upIndexFormat)
@@ -763,8 +876,11 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             static_cast<Texture *>(static_cast<IDirect3DTexture9 *>(m_tex[0]))->m_format == (D3DFORMAT)MAKEFOURCC('I', 'N', 'T', 'Z'))
             return D3D_OK;
     }
+    if (primCount && !m_vs && !m_ps && m_fvf)
+        return DrawFixedFunction(type, startVertex, primCount, indexed, baseVertex, startIndex, upStride, upVerts,
+                                 upVertCount, upIndices, upIndexFormat);
     if (!primCount || !m_vs || !m_ps)
-        return D3D_OK; // fixed function: the engine draws everything with shaders
+        return D3D_OK;
     if (g_vk.dbgSkipAfterWorld && m_rt[0] && m_rt[0]->m_format != D3DFMT_R32F)
     {
         // debug: once the lit world has started this frame, draw only 44-byte-vertex geometry into colour targets

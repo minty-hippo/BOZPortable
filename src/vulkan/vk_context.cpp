@@ -753,6 +753,8 @@ bool EnsureContext()
     f2.features.depthBiasClamp = supported.depthBiasClamp;
     f2.features.textureCompressionBC = supported.textureCompressionBC;
     f2.features.largePoints = supported.largePoints;
+    f2.features.occlusionQueryPrecise = supported.occlusionQueryPrecise;
+    g_vk.occlusionPrecise = supported.occlusionQueryPrecise != VK_FALSE;
     f2.features.alphaToOne = VK_FALSE;
     f2.features.robustBufferAccess = noRobust ? VK_FALSE : supported.robustBufferAccess;
     f2.features.shaderStorageImageWriteWithoutFormat = supported.shaderStorageImageWriteWithoutFormat;
