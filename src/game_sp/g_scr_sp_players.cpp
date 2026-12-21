@@ -146,6 +146,21 @@ static bool SP_IsFrontendMap()
     return !I_strnicmp(map, "menu_", 5) || !I_stricmp(map, "frontend");
 }
 
+// bo1_solo(): a real solo game (the solo Quick Revive rules and the solo last-stand pistol): one player in the game
+// and no lobby waiting for more. A co-op match whose friends were still loading when the level checked used to start
+// as "solo" (one connected player then): its players went down with Mustang & Sally and a single death ended the game.
+static void G_f_bo1_solo()
+{
+    int count = 0;
+    for (int i = 0; i < sv_maxclients->current.integer; ++i)
+        if (svs.clients[i].header.state > CS_ZOMBIE)
+            ++count;
+    const dvar_s *lobby = Dvar_FindVar("bo1_lobbyplayers");
+    const dvar_s *bots = Dvar_FindVar("bo1_coop_bots");
+    const bool solo = count <= 1 && (!lobby || lobby->current.integer <= 1) && (!bots || bots->current.integer <= 0);
+    Scr_AddInt(solo ? 1 : 0, SCRIPTINSTANCE_SERVER);
+}
+
 // zombies: getnumexpectedplayers (SP 0x005e6b20).
 static void G_f_getnumexpectedplayers()
 {
@@ -634,6 +649,7 @@ const BuiltinFunctionDef g_sp_players_functions[] =
     { "getplayers", G_f_getplayers, 0 },
     { "getnumconnectedplayers", G_f_getnumconnectedplayers, 0 },
     { "getnumexpectedplayers", G_f_getnumexpectedplayers, 0 },
+    { "bo1_solo", G_f_bo1_solo, 0 },
     { "numremoteclients", G_f_numremoteclients, 0 },
     { "issaverecentlyloaded", G_f_issaverecentlyloaded, 0 },
     { "setsaveddvar", G_f_setsaveddvar, 0 },
