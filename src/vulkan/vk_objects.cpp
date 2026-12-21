@@ -386,15 +386,20 @@ HRESULT STDMETHODCALLTYPE Volume::LockBox(D3DLOCKED_BOX *lb, const D3DBOX *box, 
         return D3DERR_INVALIDCALL;
     const D3DFORMAT f = m_parent->m_format;
     const uint32_t pitch = RowPitch(f, m_w), slice = pitch * RowCount(f, m_h);
-    m_lockBuf.assign((size_t)slice * m_d, 0);
+    if (m_lockBuf.size() != (size_t)slice * m_d)
+        m_lockBuf.assign((size_t)slice * m_d, 0);
     const FormatInfo &fi = GetFormat(f);
-    size_t off = 0;
-    if (box)
-        off = (size_t)box->Front * slice + (size_t)(box->Top / fi.blockDim) * pitch + (size_t)(box->Left / fi.blockDim) * fi.bytesPerBlock;
+    m_lockBox = box ? *box : D3DBOX{ 0, 0, m_w, m_h, 0, m_d };
+    m_lockBox.Right = std::min(m_lockBox.Right, m_w);
+    m_lockBox.Bottom = std::min(m_lockBox.Bottom, m_h);
+    m_lockBox.Back = std::min(m_lockBox.Back, m_d);
+    const size_t off = (size_t)m_lockBox.Front * slice + (size_t)(m_lockBox.Top / fi.blockDim) * pitch +
+                       (size_t)(m_lockBox.Left / fi.blockDim) * fi.bytesPerBlock;
     lb->RowPitch = (INT)pitch;
     lb->SlicePitch = (INT)slice;
     lb->pBits = m_lockBuf.data() + off;
-    m_locked = !(flags & D3DLOCK_READONLY) || true;
+    m_locked = true;
+    m_lockReadOnly = (flags & D3DLOCK_READONLY) != 0;
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Volume::UnlockBox()
@@ -402,14 +407,18 @@ HRESULT STDMETHODCALLTYPE Volume::UnlockBox()
     if (!m_locked)
         return D3DERR_INVALIDCALL;
     m_locked = false;
-    if (m_parent->m_img)
+    if (m_parent->m_img && !m_lockReadOnly && m_lockBox.Back > m_lockBox.Front)
     {
+        // only the box that was locked goes up
         const D3DFORMAT f = m_parent->m_format;
-        const uint32_t pitch = RowPitch(f, m_w);
-        RECT r = { 0, 0, (LONG)m_w, (LONG)m_h };
-        g_device->UploadImage(*m_parent->m_img, m_level, 0, r, 0, m_d, m_lockBuf.data(), pitch, pitch * RowCount(f, m_h));
+        const FormatInfo &fi = GetFormat(f);
+        const uint32_t pitch = RowPitch(f, m_w), slice = pitch * RowCount(f, m_h);
+        const size_t off = (size_t)m_lockBox.Front * slice + (size_t)(m_lockBox.Top / fi.blockDim) * pitch +
+                           (size_t)(m_lockBox.Left / fi.blockDim) * fi.bytesPerBlock;
+        const RECT r = { (LONG)m_lockBox.Left, (LONG)m_lockBox.Top, (LONG)m_lockBox.Right, (LONG)m_lockBox.Bottom };
+        g_device->UploadImage(*m_parent->m_img, m_level, 0, r, m_lockBox.Front, m_lockBox.Back - m_lockBox.Front,
+                              m_lockBuf.data() + off, pitch, slice);
     }
-    std::vector<uint8_t>().swap(m_lockBuf);
     return D3D_OK;
 }
 

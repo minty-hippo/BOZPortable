@@ -159,8 +159,10 @@ class Volume : public Unknown<IDirect3DVolume9>
     HRESULT STDMETHODCALLTYPE UnlockBox() override;
     VolumeTexture *m_parent;
     UINT m_level, m_w, m_h, m_d;
+    // the level's contents on the CPU, kept between locks: a lock of part of the volume leaves the rest as it was
     std::vector<uint8_t> m_lockBuf;
-    bool m_locked = false;
+    D3DBOX m_lockBox = {};
+    bool m_locked = false, m_lockReadOnly = false;
 };
 
 class VolumeTexture : public BaseTexture<IDirect3DVolumeTexture9, D3DRTYPE_VOLUMETEXTURE>
