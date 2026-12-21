@@ -303,6 +303,11 @@ class Device final : public IDirect3DDevice9
     uint64_t m_frame = 0;
     double m_frameMsSum = 0.0, m_frameMsMax = 0.0;
     unsigned m_hitches = 0;
+  public:
+    // occlusion query counters (frame stats): results read, reads not ready yet (the engine spins on those), flushes
+    // they forced, submissions
+    unsigned m_qReads = 0, m_qNotReady = 0, m_qFlushes = 0, m_submits = 0;
+  private:
     unsigned m_savedJobs = 0; // m_jobsDone when the pipeline cache was last saved
     InteropDevice m_interop;
     VkPipeline m_boundPipe = VK_NULL_HANDLE;

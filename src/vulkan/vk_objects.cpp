@@ -726,8 +726,12 @@ HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD flags)
             if (g_recording.load() == m_submission && ((flags & D3DGETDATA_FLUSH) || ++m_unflushedPolls > 16))
             {
                 m_unflushedPolls = 0;
+                if (m_type == D3DQUERYTYPE_OCCLUSION)
+                    ++g_device->m_qFlushes;
                 g_device->Flush(false);
             }
+            if (m_type == D3DQUERYTYPE_OCCLUSION)
+                ++g_device->m_qNotReady;
             return S_FALSE;
         }
     }
@@ -739,7 +743,11 @@ HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD flags)
     }
     uint64_t samples = 0;
     if (!g_device->QueryResult(m_slots, samples))
+    {
+        ++g_device->m_qNotReady;
         return S_FALSE;
+    }
+    ++g_device->m_qReads;
     if (data && size >= sizeof(DWORD))
         *(DWORD *)data = (DWORD)std::min<uint64_t>(samples, 0xFFFFFFFFu);
     return S_OK;

@@ -1246,6 +1246,7 @@ void Device::Submit(VkSemaphore wait, VkSemaphore signal)
     si.pCommandBufferInfos = cbs;
     si.signalSemaphoreInfoCount = signal ? 2 : 1;
     si.pSignalSemaphoreInfos = sig;
+    ++m_submits;
     const VkResult r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
     static int failures = 0;
     if (r != VK_SUCCESS && failures++ < 3)
@@ -2111,6 +2112,9 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             m_frameMsSum / 300.0, 300000.0 / std::max(1.0, m_frameMsSum), m_frameMsMax, m_hitches);
         m_frameMsSum = m_frameMsMax = 0.0;
         m_hitches = 0;
+        Log("frame %llu: occlusion queries %u read, %u not ready, %u flushes; %u submissions", (unsigned long long)m_frame,
+            m_qReads, m_qNotReady, m_qFlushes, m_submits);
+        m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
         Log("frame %llu: %llu draws; dropped: %llu compiling, %llu failed, %llu no shader info, %llu no target, %llu no "
             "stream, %llu no pass; pipelines %u / %u built",
             (unsigned long long)m_frame, (unsigned long long)m_draws, (unsigned long long)m_dropCompiling,
