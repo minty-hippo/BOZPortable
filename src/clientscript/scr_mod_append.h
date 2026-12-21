@@ -9,6 +9,20 @@ static const char *const kScrAppendPowerups = R"BOZGSC(
 // Host options: bo1_pu_perkbottle 1 - the perk bottle (free_perk) joins the regular power-up drops and gives every
 // player a random perk they do not have, also perks without a machine on the map (those whose icon the map has);
 // bo1_pu_pap 1 - a Pack-a-Punch power-up (on maps with Pack-a-Punch): upgrades the grabber's gun.
+// the last-stand pistol (called by maps/_zombiemode.gsc's last stand, patched in cscr_parser.cpp): gives it and
+// returns its clip size. Mustang & Sally only when solo, or when the player has it.
+bo1_ls_pistol()
+{
+	if ( self.laststandpistol == "m1911_upgraded_zm" && !is_true( self.hadpistol )
+		&& ( !flag( "solo_game" ) || get_players().size > 1 ) )
+	{
+		self.laststandpistol = "m1911_zm";
+		self._special_solo_pistol_swap = 0;
+	}
+	self GiveWeapon( self.laststandpistol );
+	return WeaponClipSize( self.laststandpistol );
+}
+
 bo1_pu_init()
 {
 	// the campaign's "get to cover" hint (maps/_gameskill.gsc) checks level vars zombies never sets, a script error

@@ -396,6 +396,21 @@ static void G_f_bo1_startpoints()
     Scr_AddInt(d ? d->current.integer : 500, SCRIPTINSTANCE_SERVER);
 }
 
+// bo1_solo(): a real solo game (the solo Quick Revive rules and the solo last-stand pistol): one player in the game
+// and no lobby waiting for more. A co-op match whose friends were still loading when the level checked used to start
+// as "solo" (one connected player then): its players went down with Mustang & Sally and a single death ended the game.
+static void G_f_bo1_solo()
+{
+    int count = 0;
+    for (int i = 0; i < sv_maxclients->current.integer; ++i)
+        if (svs.clients[i].header.state > CS_ZOMBIE)
+            ++count;
+    const dvar_s *lobby = Dvar_FindVar("bo1_lobbyplayers");
+    const dvar_s *bots = Dvar_FindVar("bo1_coop_bots");
+    const bool solo = count <= 1 && (!lobby || lobby->current.integer <= 1) && (!bots || bots->current.integer <= 0);
+    Scr_AddInt(solo ? 1 : 0, SCRIPTINSTANCE_SERVER);
+}
+
 static void G_f_bo1_yt_prompt()
 {
     const gentity_s *e = Scr_GetEntity(0);
@@ -635,6 +650,7 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_yt_go_all", G_f_bo1_yt_go_all, 0 },
     { "bo1_yt_state", G_f_bo1_yt_state, 0 },
     { "bo1_startpoints", G_f_bo1_startpoints, 0 },
+    { "bo1_solo", G_f_bo1_solo, 0 },
     { "getaispeciesarray", G_f_getaispeciesarray, 0 },
     { "getaiarray", G_f_getaiarray, 0 },
     { "createthreatbiasgroup", G_f_createthreatbiasgroup, 0 },

@@ -1186,6 +1186,16 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
     { "maps/_zombiemode.gsc", "start points",
       "points = set_zombie_var( (\"zombie_score_start_\"+players.size+\"p\"), 3000, false, column );",
       "points=bo1_startpoints();", true },
+    // solo is a real solo game (bo1_solo: one player and no lobby waiting for more), not "one player connected when
+    // the level checked": friends still loading made co-op start with the solo Quick Revive / last-stand rules
+    { "maps/_zombiemode_perks.gsc", "solo game check",
+      "flag_wait( \"all_players_connected\" ); players = GetPlayers(); if ( players.size == 1 )",
+      "flag_wait(\"all_players_connected\");players=GetPlayers();if(bo1_solo())", true },
+    // the last-stand pistol: Mustang & Sally (the upgraded M1911) only in a solo game, or for a player who has it.
+    // In co-op (more players now, or never solo) a player without a better pistol gets the plain M1911.
+    { "maps/_zombiemode.gsc", "co-op last stand pistol",
+      "self GiveWeapon( self.laststandpistol ); ammoclip = WeaponClipSize( self.laststandpistol );",
+      "ammoclip=self maps\\_zombiemode_powerups::bo1_ls_pistol();", true },
     { "maps/_zombiemode_powerups.gsc", "power-up drop score",
       "score_to_drop = ( players.size * level.zombie_vars[\"zombie_score_start_\"+players.size+\"p\"] ) + level.zombie_vars[\"zombie_powerup_drop_increment\"];",
       "score_to_drop=(players.size*bo1_startpoints())+level.zombie_vars[\"zombie_powerup_drop_increment\"];", true },
