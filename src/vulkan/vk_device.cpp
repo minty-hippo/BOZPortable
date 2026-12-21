@@ -1974,16 +1974,34 @@ bool Device::CreateSwapchain()
         // in a window (borderless included) the desktop compositor shows a frame per refresh anyway, and an immediate
         // swap chain there runs ahead and then blocks in present for 20-30 ms every few frames (Intel: 90 fps with
         // stutters where it could hold the refresh rate) - FIFO, as DXVK ends up with, paces it instead
-        bool mailbox = false;
+        // (FIFO relaxed where there is no mailbox: a frame that misses a refresh goes out at once instead of waiting
+        // for the next one, which held 120 Hz at 60)
+        bool mailbox = false, relaxed = false;
         for (auto m : modes)
-            if (m == VK_PRESENT_MODE_MAILBOX_KHR)
-                mailbox = true;
+        {
+            mailbox |= m == VK_PRESENT_MODE_MAILBOX_KHR;
+            relaxed |= m == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+        }
         if (mailbox)
             mode = VK_PRESENT_MODE_MAILBOX_KHR;
         else if (!m_pp.Windowed)
+        {
             for (auto m : modes)
                 if (m == VK_PRESENT_MODE_IMMEDIATE_KHR)
                     mode = m;
+        }
+        else if (relaxed)
+            mode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+        static bool s_listed;
+        if (!s_listed)
+        {
+            s_listed = true;
+            std::string l;
+            for (auto m : modes)
+                l += m == VK_PRESENT_MODE_IMMEDIATE_KHR ? " immediate" : m == VK_PRESENT_MODE_MAILBOX_KHR ? " mailbox"
+                     : m == VK_PRESENT_MODE_FIFO_KHR ? " fifo" : m == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? " fifo-relaxed" : " other";
+            Log("present modes:%s", l.c_str());
+        }
     }
     VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
     ci.surface = m_surface;
@@ -2024,7 +2042,8 @@ bool Device::CreateSwapchain()
     m_scMode = mode;
     m_scDirty = false;
     Log("swap chain: %ux%u, %u images, %s", ext.width, ext.height, ni,
-        mode == VK_PRESENT_MODE_FIFO_KHR ? "vsync" : mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "immediate");
+        mode == VK_PRESENT_MODE_FIFO_KHR ? "vsync" : mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox"
+        : mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "fifo relaxed" : "immediate");
     return true;
 }
 
