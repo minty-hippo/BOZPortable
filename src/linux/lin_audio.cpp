@@ -1,6 +1,7 @@
 #include "lin_local.h"
 #include <sound/snd.h>
 #include <sound/snd_utils.h>
+#include <sound/snd_bank.h>
 
 #include <SDL3/SDL.h>
 #include <atomic>

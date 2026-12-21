@@ -22,7 +22,7 @@ bool Open(const std::string &launcherDir)
     if (!std::filesystem::exists(path, ec))
         return false;
     SDL_AudioSpec spec{};
-    if (!SDL_LoadWAV(path.u8string().c_str(), &spec, &g_wav, &g_wavLen))
+    if (!SDL_LoadWAV(reinterpret_cast<const char *>(path.u8string().c_str()), &spec, &g_wav, &g_wavLen))
         return false;
     if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO))
         return false;
