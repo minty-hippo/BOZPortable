@@ -717,7 +717,8 @@ bo1_yt_init()
 	// test hook: +set bo1_yt_autoplay <link> plays it on the screen shortly after the match starts (no power needed)
 	autoplay = GetDvar( #"bo1_yt_autoplay" );
 	if ( autoplay == "" && GetDvarInt( #"bo1_yt_boothtest" ) != 1 && GetDvarInt( #"bo1_yt_prompttest" ) != 1
-		&& GetDvarInt( #"bo1_yt_doorscan" ) <= 0 && GetDvarInt( #"bo1_yt_exittest" ) <= 0 )
+		&& GetDvarInt( #"bo1_yt_doorscan" ) <= 0 && GetDvarInt( #"bo1_yt_exittest" ) <= 0
+		&& GetDvarInt( #"bo1_yt_buytest" ) != 1 )
 	{
 		flag_wait( "power_on" );
 		flag_wait( "curtains_done" );
@@ -744,19 +745,15 @@ bo1_yt_init()
 	// test hook: +set bo1_yt_prompttest 1 opens the purchase prompt for the first player (as buying it does)
 	if ( GetDvarInt( #"bo1_yt_prompttest" ) == 1 )
 		level thread bo1_yt_prompttest();
-	// centred on the projector (its beam struct is at the lens; the trigger stands on the booth floor in front of it)
-	beam = getstruct( "struct_theater_projector_beam", "targetname" );
-	if ( IsDefined( beam ) )
-	{
-		pos = ( beam.origin[0], beam.origin[1] - 40, beam.origin[2] - 52 );
-	}
-	else
-	{
-		proj = GetEnt( "trigger_change_projector_reels", "targetname" );
-		pos = proj.origin;
-	}
+	// in front of the projector, where a player in the booth faces it: a trace at chest height from the middle of the
+	// booth (its four teleport spots) toward the projector's lens finds the projector (or the booth's front wall); the
+	// trigger stands on the booth floor just before that, so the prompt shows when facing the projector
+	pos = bo1_yt_buy_pos();
 	println( "bo1_yt_init: spawning projection booth trigger_radius_use at " + pos );
-	trig = Spawn( "trigger_radius_use", pos, 0, 80, 96 );
+	trig = Spawn( "trigger_radius_use", pos, 0, 72, 96 );
+	level.bo1_yt_trig = trig;
+	if ( GetDvarInt( #"bo1_yt_buytest" ) == 1 )
+		level thread bo1_yt_buytest( trig );
 	trig SetCursorHint( "HINT_NOICON" );
 	trig SetHintString( "Hold ^3[{+activate}]^7 to Play/Queue YouTube Video [Cost: 5000]" );
 	for (;;)
@@ -781,6 +778,53 @@ bo1_yt_init()
 		bo1_yt_player_session( player );
 		trig SetHintString( "Hold ^3[{+activate}]^7 to Play/Queue YouTube Video [Cost: 5000]" );
 		level.bo1_yt_busy = false;
+	}
+}
+
+bo1_yt_buy_pos()
+{
+	beam = getstruct( "struct_theater_projector_beam", "targetname" );
+	spots = [];
+	spots = maps\zombie_theater_teleporter::get_array_spots( "projroom_teleport_player", spots );
+	if ( !IsDefined( beam ) || spots.size == 0 )
+	{
+		proj = GetEnt( "trigger_change_projector_reels", "targetname" );
+		return proj.origin;
+	}
+	c = ( 0, 0, 0 );
+	for ( i = 0; i < spots.size; i++ )
+		c = c + spots[i].origin;
+	c = vector_scale( c, 1.0 / spots.size );
+	start = ( c[0], c[1], c[2] + 50 );
+	target = ( beam.origin[0], beam.origin[1], c[2] + 50 );
+	tr = BulletTrace( start, target, false, undefined );
+	hit = tr["position"];
+	dir = VectorNormalize( target - start );
+	stand = hit - vector_scale( dir, 24 );
+	// down to the booth floor
+	down = BulletTrace( stand, stand - ( 0, 0, 200 ), false, undefined );
+	floor = down["position"];
+	logprint( "bo1_yt_buy_pos: booth " + c + " lens " + beam.origin + " hit " + hit + " floor " + floor + "\n" );
+	return ( floor[0], floor[1], floor[2] );
+}
+
+// test hook: +set bo1_yt_buytest 1 puts the first player in the booth facing the projector and reports whether the
+// purchase prompt's trigger reaches them
+bo1_yt_buytest( trig )
+{
+	wait 12;
+	p = get_players()[0];
+	p EnableInvulnerability();
+	p.ignoreme = true;
+	beam = getstruct( "struct_theater_projector_beam", "targetname" );
+	flat = ( beam.origin[0] - trig.origin[0], beam.origin[1] - trig.origin[1], 0 );
+	dir = VectorNormalize( flat );
+	p SetOrigin( trig.origin - vector_scale( dir, 50 ) + ( 0, 0, 4 ) );
+	p SetPlayerAngles( VectorToAngles( dir ) );
+	for ( i = 0; i < 6; i++ )
+	{
+		wait 2;
+		logprint( "bo1_yt_buytest: player " + p.origin + " trigger " + trig.origin + " touching " + p IsTouching( trig ) + "\n" );
 	}
 }
 
