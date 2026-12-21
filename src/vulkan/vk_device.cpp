@@ -2523,6 +2523,27 @@ void Device::FullscreenFocusCheck()
 {
     if (m_pp.Windowed || !m_window)
         return;
+    if (m_fsActive && !IsIconic(m_window))
+    {
+        // Windows moves and rescales windows when the display mode changes (a DPI change with it: 2560x1440 at 150%
+        // left the window 1707x960): it goes back over the whole monitor
+        WindowDpiScope dpi(m_window);
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        RECT wr = {};
+        if (GetMonitorInfoW(MonitorFromWindow(m_window, MONITOR_DEFAULTTOPRIMARY), &mi) && GetWindowRect(m_window, &wr) &&
+            (wr.left != mi.rcMonitor.left || wr.top != mi.rcMonitor.top || wr.right != mi.rcMonitor.right ||
+             wr.bottom != mi.rcMonitor.bottom))
+        {
+            static int s_logged;
+            if (s_logged++ < 5)
+                Log("exclusive full screen: the window was %ld,%ld-%ld,%ld, back over the monitor %ld,%ld-%ld,%ld", wr.left,
+                    wr.top, wr.right, wr.bottom, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom);
+            SetWindowPos(m_window, HWND_TOPMOST, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                         mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            m_scDirty = true;
+        }
+    }
     const bool front = GetForegroundWindow() == m_window;
     if ((m_fsActive || !m_fsSuspended) && !front && !IsIconic(m_window))
     {
