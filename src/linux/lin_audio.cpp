@@ -867,11 +867,21 @@ int SD_StartAlias(SndStartAliasInfo* startAliasInfo, unsigned int voice) {
     {
         const char* aliasName = startAliasInfo->alias->name;
         const unsigned int ent = startAliasInfo->sndEnt.field.entIndex;
-        const char* ghosts = Dvar_GetString("bo1_8p_ghosts");
+        // by type: Dvar_GetString asserts on an int / bool dvar (it did, for every voice line played)
+        auto dvarOn = [](const char *name, bool def) {
+            const dvar_s *d = Dvar_FindVar(name);
+            if (!d)
+                return def;
+            if (d->type == DVAR_TYPE_STRING || d->type == DVAR_TYPE_ENUM)
+                return d->current.string && d->current.string[0] && d->current.string[0] != '0';
+            if (d->type == DVAR_TYPE_BOOL)
+                return d->current.enabled;
+            return d->current.integer != 0;
+        };
         extern int __cdecl CG_ZombiesPlayerSlot(int clientNum); // the player's place among the players (5-8: 4-7)
         if (!isLooping && aliasName && !std::strncmp(aliasName, "vox_plr_", 8) && ent >= 4 && ent < 32
             && CG_ZombiesPlayerSlot((int)ent) >= 4
-            && !std::strcmp(Dvar_GetString("zombiemode"), "1") && !(ghosts && ghosts[0] == '0') && ch > 0) {
+            && dvarOn("zombiemode", false) && dvarOn("bo1_8p_ghosts", true) && ch > 0) {
             for (uint32_t a = 0, b = frames ? frames - 1 : 0; a < b; ++a, --b)
                 for (int c = 0; c < ch; ++c)
                     std::swap(decoded[static_cast<size_t>(a) * ch + c], decoded[static_cast<size_t>(b) * ch + c]);
