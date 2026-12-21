@@ -274,6 +274,11 @@ class Device final : public IDirect3DDevice9
     // draws
     HRESULT Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bool indexed, INT baseVertex, UINT startIndex,
                  UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices, D3DFORMAT upIndexFormat);
+    HRESULT DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bool indexed, INT baseVertex,
+                     UINT startIndex, UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices,
+                     D3DFORMAT upIndexFormat);
+    int m_drawDepth = 0;
+    uint64_t m_drawNs = 0, m_presentWaitNs = 0; // frame stats: CPU time in draws, waiting for the GPU at Present
     Layout *GetLayout(Shader &vs, bool up, UINT upStride);
     std::shared_ptr<ShaderModule> VsModule(Shader &vs, const VertexVariant &v, bool points);
     std::shared_ptr<ShaderModule> PsModule(Shader &ps, const PixelVariant &v);

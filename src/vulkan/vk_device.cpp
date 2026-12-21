@@ -2087,7 +2087,11 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     static int s_fi;
     s_frames[s_fi] = frameValue;
     s_fi = (s_fi + 1) % 3;
-    WaitCompleted(s_frames[s_fi]);
+    {
+        const auto w0 = std::chrono::steady_clock::now();
+        WaitCompleted(s_frames[s_fi]);
+        m_presentWaitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
+    }
     // the pipeline cache goes to disk (on a worker, off the frame) only after new pipelines were built
     const unsigned done = m_jobsDone.load();
     if (m_frame % 600 == 0 && done != m_savedJobs && done == m_jobsTotal.load())
@@ -2112,8 +2116,10 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             m_frameMsSum / 300.0, 300000.0 / std::max(1.0, m_frameMsSum), m_frameMsMax, m_hitches);
         m_frameMsSum = m_frameMsMax = 0.0;
         m_hitches = 0;
-        Log("frame %llu: occlusion queries %u read, %u not ready, %u flushes; %u submissions", (unsigned long long)m_frame,
-            m_qReads, m_qNotReady, m_qFlushes, m_submits);
+        Log("frame %llu: occlusion queries %u read, %u not ready, %u flushes; %u submissions; per frame: draws %.2f ms CPU, "
+            "waiting for the GPU at Present %.2f ms", (unsigned long long)m_frame, m_qReads, m_qNotReady, m_qFlushes,
+            m_submits, m_drawNs / 300.0 / 1e6, m_presentWaitNs / 300.0 / 1e6);
+        m_drawNs = m_presentWaitNs = 0;
         m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
         Log("frame %llu: %llu draws; dropped: %llu compiling, %llu failed, %llu no shader info, %llu no target, %llu no "
             "stream, %llu no pass; pipelines %u / %u built",

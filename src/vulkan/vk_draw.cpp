@@ -840,6 +840,21 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                      UINT startIndex, UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices,
                      D3DFORMAT upIndexFormat)
 {
+    // frame stats: the CPU time draws take here (the outermost call: fixed function draws call in again)
+    const bool outer = m_drawDepth++ == 0;
+    const auto t0 = outer ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    const HRESULT hr = DrawImpl(type, startVertex, primCount, indexed, baseVertex, startIndex, upStride, upVerts,
+                                upVertCount, upIndices, upIndexFormat);
+    --m_drawDepth;
+    if (outer)
+        m_drawNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    return hr;
+}
+
+HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bool indexed, INT baseVertex,
+                         UINT startIndex, UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices,
+                         D3DFORMAT upIndexFormat)
+{
     DEVLOCK;
     if (g_vk.dumpGlsl && (m_frame == 1200 || m_frame == 1201))
     {
