@@ -23,6 +23,7 @@ struct Image
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     uint64_t lastUse = 0; // the last submission that read or wrote it
     uint32_t uploads = 0, renders = 0; // debug: how often it was filled from the CPU / drawn into
+    bool external = false; // a swap chain image: its views are ours, the image is not
     VkImageUsageFlags usage = 0;
     // sampling (the D3D9 swizzle), its sRGB twin, and attachment views by level / layer / sRGB
     VkImageView SampleView(bool srgb);

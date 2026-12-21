@@ -35,7 +35,7 @@ template class Resource<IDirect3DIndexBuffer9, D3DRTYPE_INDEXBUFFER>;
 Image::~Image()
 {
     // the GPU may still use it: destroyed once the last submission that did is finished
-    VkImage im = image;
+    VkImage im = external ? VK_NULL_HANDLE : image;
     Allocation m = mem;
     std::vector<VkImageView> views;
     if (view)

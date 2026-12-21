@@ -2034,7 +2034,9 @@ bool Device::CreateSwapchain()
     ci.imageColorSpace = fmt.colorSpace;
     ci.imageExtent = ext;
     ci.imageArrayLayers = 1;
-    ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    // colour attachment only: the frame goes in with a draw (Present). A transfer destination as well can put a
+    // driver on a slower copy path for presentation
+    ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = caps.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -2053,6 +2055,20 @@ bool Device::CreateSwapchain()
     vkGetSwapchainImagesKHR(g_vk.dev, sc, &ni, nullptr);
     m_scImages.resize(ni);
     vkGetSwapchainImagesKHR(g_vk.dev, sc, &ni, m_scImages.data());
+    // the images as draw targets (Present copies the frame in with a draw, as DXVK does)
+    m_scImageObjs.clear();
+    for (VkImage im : m_scImages)
+    {
+        auto o = std::make_shared<Image>();
+        o->image = im;
+        o->external = true;
+        o->format = fmt.format;
+        o->w = ext.width;
+        o->h = ext.height;
+        o->renderTarget = true;
+        o->usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        m_scImageObjs.push_back(o);
+    }
     VkSemaphoreCreateInfo sci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     m_scDone.resize(ni);
     for (auto &s : m_scDone)
@@ -2084,6 +2100,8 @@ void Device::DestroySwapchain()
     }
     m_scDone.clear();
     m_scImages.clear();
+    m_scImageObjs.clear();
+    RunDeferred(false); // their views go before the swap chain (the queue is idle: all of them are due)
     vkDestroySwapchainKHR(g_vk.dev, m_swapchain, nullptr);
     m_swapchain = VK_NULL_HANDLE;
 }
@@ -2152,12 +2170,13 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             MarkUsed(resolved.get());
         }
     }
+    // the frame into the swap chain image with a draw (GENERAL while drawn, then PRESENT_SRC)
     VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
     b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-    b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
     b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = m_scImages[idx];
     b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
@@ -2165,19 +2184,25 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     di.imageMemoryBarrierCount = 1;
     di.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cb, &di);
-    VkImageBlit blit = {};
-    blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-    blit.srcOffsets[1] = { (int32_t)bb.w, (int32_t)bb.h, 1 };
-    blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-    blit.dstOffsets[1] = { (int32_t)m_scExtent.width, (int32_t)m_scExtent.height, 1 };
-    const bool same = bb.w == m_scExtent.width && bb.h == m_scExtent.height;
-    vkCmdBlitImage(cb, srcImage, VK_IMAGE_LAYOUT_GENERAL, m_scImages[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
-                   same ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
-    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-    b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    {
+        Image &srcImg = resolved ? *resolved : bb;
+        const bool same = bb.w == m_scExtent.width && bb.h == m_scExtent.height;
+        const RECT sr = { 0, 0, (LONG)bb.w, (LONG)bb.h };
+        const RECT dr = { 0, 0, (LONG)m_scExtent.width, (LONG)m_scExtent.height };
+        static bool s_failLogged;
+        if (!DrawCopy(srcImg, 0, sr, *m_scImageObjs[idx], 0, 0, dr, !same) && !s_failLogged)
+        {
+            s_failLogged = true;
+            Log("Present: the copy into the swap chain image failed");
+        }
+        (void)srcImage;
+        cb = MainCmd();
+    }
+    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
     b.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
     b.dstAccessMask = 0;
-    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
     b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     vkCmdPipelineBarrier2(cb, &di);
     MarkUsed(&bb);

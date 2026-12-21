@@ -262,6 +262,7 @@ class Device final : public IDirect3DDevice9
     VkSurfaceKHR m_surface = VK_NULL_HANDLE;
     VkSwapchainKHR m_swapchain = VK_NULL_HANDLE;
     std::vector<VkImage> m_scImages;
+    std::vector<std::shared_ptr<Image>> m_scImageObjs; // the same, as draw targets
     std::vector<VkSemaphore> m_scDone; // per swapchain image
     VkSemaphore m_acquire[4] = {};
     uint32_t m_acquireIdx = 0;
