@@ -3,9 +3,6 @@
 #include "vk_device.h"
 
 #include <chrono>
-#ifdef _WIN32
-#include <dwmapi.h>
-#endif
 
 #include <algorithm>
 #include <cstring>
@@ -1991,32 +1988,9 @@ bool Device::CreateSwapchain()
         if (mailbox)
             mode = VK_PRESENT_MODE_MAILBOX_KHR;
         else if (immediate)
-            mode = VK_PRESENT_MODE_IMMEDIATE_KHR; // in a window, Present paces it to the refresh rate (PaceWindowed)
+            mode = VK_PRESENT_MODE_IMMEDIATE_KHR; // in a window, Present waits for the last frame (present wait)
         else if (relaxed)
             mode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
-        m_paceHz = 0;
-        if (mode == VK_PRESENT_MODE_IMMEDIATE_KHR && m_pp.Windowed && m_window)
-        {
-            // the desktop compositor's rate (what a window is shown at), else the refresh rate of the window's monitor
-            typedef HRESULT(WINAPI * TimingFn)(HWND, DWM_TIMING_INFO *);
-            static TimingFn s_timing = [] {
-                HMODULE dwm = LoadLibraryA("dwmapi.dll");
-                return dwm ? (TimingFn)(void *)GetProcAddress(dwm, "DwmGetCompositionTimingInfo") : (TimingFn) nullptr;
-            }();
-            DWM_TIMING_INFO ti = {};
-            ti.cbSize = sizeof(ti);
-            if (s_timing && SUCCEEDED(s_timing(nullptr, &ti)) && ti.rateRefresh.uiDenominator &&
-                ti.rateRefresh.uiNumerator / ti.rateRefresh.uiDenominator > 1)
-                m_paceHz = (ti.rateRefresh.uiNumerator + ti.rateRefresh.uiDenominator / 2) / ti.rateRefresh.uiDenominator;
-            MONITORINFOEXW mi = {};
-            mi.cbSize = sizeof(mi);
-            DEVMODEW dm = {};
-            dm.dmSize = sizeof(dm);
-            if (!m_paceHz && GetMonitorInfoW(MonitorFromWindow(m_window, MONITOR_DEFAULTTOPRIMARY), &mi) &&
-                EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
-                m_paceHz = dm.dmDisplayFrequency;
-            Log("vsync off in a window: presents paced to %u Hz", m_paceHz);
-        }
         static bool s_listed;
         if (!s_listed)
         {
@@ -2051,8 +2025,8 @@ bool Device::CreateSwapchain()
             Log("vk_tune: images %d, pacing %s", s_tuneImages, s_tuneNoPace ? "off" : "on");
         }
     }
-    if (s_tuneNoPace)
-        m_paceHz = 0;
+    m_presentId = 0; // present ids count per swap chain
+    m_waitPresents = g_vk.waitForPresent && mode == VK_PRESENT_MODE_IMMEDIATE_KHR && m_pp.Windowed && !s_tuneNoPace;
     ci.minImageCount = std::max(caps.minImageCount, s_tuneImages > 0 ? (uint32_t)s_tuneImages : 3u);
     if (caps.maxImageCount)
         ci.minImageCount = std::min(ci.minImageCount, caps.maxImageCount);
@@ -2215,9 +2189,26 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     pi.swapchainCount = 1;
     pi.pSwapchains = &m_swapchain;
     pi.pImageIndices = &idx;
-    PaceWindowed();
+    // vsync off in a window: frames numbered, and the one before this waited for below
+    VkPresentIdKHR pid = { VK_STRUCTURE_TYPE_PRESENT_ID_KHR };
+    const uint64_t presentId = ++m_presentId;
+    if (m_waitPresents)
+    {
+        pid.swapchainCount = 1;
+        pid.pPresentIds = &presentId;
+        pi.pNext = &pid;
+    }
     const auto p0 = std::chrono::steady_clock::now();
     r = vkQueuePresentKHR(g_vk.queue, &pi);
+    if (m_waitPresents && presentId > 1 && r >= 0)
+    {
+        // at most one frame waiting for the screen: an immediate swap chain in a window otherwise runs ahead, fills the
+        // compositor's queue and then blocks in present for several frames at once (20-30 ms stutters); waiting here
+        // each frame spreads that out (a timeout so a hidden window never hangs the game)
+        const VkResult wr = g_vk.waitForPresent(g_vk.dev, m_swapchain, presentId - 1, 100000000ull);
+        if (wr == VK_ERROR_OUT_OF_DATE_KHR)
+            m_scDirty = true;
+    }
     const double presMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count();
     m_presentMs += presMs;
     if (acqMs + presMs > 30.0 && m_slowPresents++ < 20)
@@ -2301,29 +2292,6 @@ HRESULT STDMETHODCALLTYPE Device::Reset(D3DPRESENT_PARAMETERS *pp)
     ApplyDisplayMode();
     m_scDirty = true;
     return D3D_OK;
-}
-
-// vsync off in a window: the desktop compositor takes one frame per refresh, and an immediate swap chain that runs
-// ahead fills its queue and then blocks in present for several frames at once (20-30 ms stutters). Presents are held to
-// the refresh rate here instead: smooth, at most a refresh behind, as DXVK's presenter does.
-void Device::PaceWindowed()
-{
-    if (!m_paceHz)
-        return;
-    using clock = std::chrono::steady_clock;
-    const auto interval = std::chrono::nanoseconds(1000000000ll / m_paceHz);
-    const auto now = clock::now();
-    if (m_paceNext.time_since_epoch().count() == 0 || now - m_paceNext > interval * 2)
-        m_paceNext = now; // the first frame, or far behind (a load, a hitch): start again from now
-    while (clock::now() < m_paceNext)
-    {
-        const auto left = m_paceNext - clock::now();
-        if (left > std::chrono::microseconds(1500))
-            Sleep(1);
-        else
-            std::this_thread::yield();
-    }
-    m_paceNext += interval;
 }
 
 void Device::ApplyDisplayMode()

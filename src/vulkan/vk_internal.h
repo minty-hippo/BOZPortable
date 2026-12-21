@@ -94,6 +94,7 @@ struct Context
     bool hostVisibleVram = false; // a big DEVICE_LOCAL | HOST_VISIBLE heap (resizable BAR): buffers live there
     VkSemaphore timeline = VK_NULL_HANDLE; // signalled with the submission number
     PFN_vkCmdPushDescriptorSetKHR pushDescriptorSet = nullptr;
+    PFN_vkWaitForPresentKHR waitForPresent = nullptr; // VK_KHR_present_wait (null without it)
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;

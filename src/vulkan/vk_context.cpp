@@ -716,8 +716,19 @@ bool EnsureContext()
     std::vector<VkExtensionProperties> devExtAll(nDevExt);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, nullptr, &nDevExt, devExtAll.data());
     const bool haveMutable = HasExt(devExtAll, VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
+    // present wait (vsync off in a window: wait until the last frame is on screen, see Device::Present)
+    const bool havePresentWait = HasExt(devExtAll, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+                                 HasExt(devExtAll, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+    VkPhysicalDevicePresentIdFeaturesKHR sPid = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR };
+    VkPhysicalDevicePresentWaitFeaturesKHR sPwait = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR };
     VkPhysicalDeviceFeatures2 sf2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     sf2.pNext = &s12;
+    if (havePresentWait)
+    {
+        sPid.pNext = &sPwait;
+        sPwait.pNext = &s12;
+        sf2.pNext = &sPid;
+    }
     s12.pNext = &s13;
     s13.pNext = haveMutable ? &sMutable : nullptr;
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &sf2);
@@ -754,6 +765,17 @@ bool EnsureContext()
         f13.pNext = &fMutable;
     VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     f2.pNext = &f12;
+    const bool presentWaitOn = havePresentWait && sPid.presentId && sPwait.presentWait;
+    VkPhysicalDevicePresentIdFeaturesKHR fPid = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR };
+    VkPhysicalDevicePresentWaitFeaturesKHR fPwait = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR };
+    if (presentWaitOn)
+    {
+        fPid.presentId = VK_TRUE;
+        fPwait.presentWait = VK_TRUE;
+        fPid.pNext = &fPwait;
+        fPwait.pNext = &f12;
+        f2.pNext = &fPid;
+    }
     f2.features.samplerAnisotropy = supported.samplerAnisotropy;
     f2.features.fillModeNonSolid = supported.fillModeNonSolid;
     f2.features.independentBlend = supported.independentBlend;
@@ -772,15 +794,21 @@ bool EnsureContext()
     qci.queueFamilyIndex = g_vk.queueFamily;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
-    const char *devExts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
-                              VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME };
     const bool mutableOn = haveMutable && sMutable.mutableDescriptorType;
+    std::vector<const char *> devExts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
+    if (mutableOn)
+        devExts.push_back(VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
+    if (presentWaitOn)
+    {
+        devExts.push_back(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+        devExts.push_back(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+    }
     VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     dci.pNext = &f2;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = mutableOn ? 3 : 2;
-    dci.ppEnabledExtensionNames = devExts;
+    dci.enabledExtensionCount = (uint32_t)devExts.size();
+    dci.ppEnabledExtensionNames = devExts.data();
     // the upscaler reads this to know whether XeSS's temporal pass can run on the device (as with bo1z_vklayer)
     const bool xessComplete = supported.shaderStorageImageWriteWithoutFormat && s12.shaderInt8 && s12.scalarBlockLayout &&
                               s13.shaderIntegerDotProduct && mutableOn;
@@ -792,6 +820,9 @@ bool EnsureContext()
     }
     vkGetDeviceQueue(g_vk.dev, g_vk.queueFamily, 0, &g_vk.queue);
     g_vk.pushDescriptorSet = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(g_vk.dev, "vkCmdPushDescriptorSetKHR");
+    if (presentWaitOn)
+        g_vk.waitForPresent = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR");
+    Log("present wait: %s", g_vk.waitForPresent ? "yes" : havePresentWait ? "extensions without the features" : "no");
 
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(g_vk.phys, VK_FORMAT_D24_UNORM_S8_UINT, &fp);
