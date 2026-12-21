@@ -201,6 +201,14 @@ class Device final : public IDirect3DDevice9
     void QueryEnd(Query *q);
     void QueryForget(Query *q);
     bool QueryResult(const std::vector<uint32_t> &slots, uint64_t &out);
+    // timestamp queries (bo1_frameperf's GPU phases): written into their own pool
+    bool TimestampsSupported();
+    uint32_t WriteTimestamp();
+    bool TimestampResult(uint32_t slot, uint64_t &ticks);
+    uint64_t TimestampFrequency();
+    VkQueryPool m_tspool = VK_NULL_HANDLE;
+    uint32_t m_tsnext = 0;
+    std::vector<uint64_t> m_tsUse;
 
     // r_asyncShaders and the warm-up progress (BO1Dxvk_* exports)
     void SetAsync(bool on) { m_async = on; }

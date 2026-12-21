@@ -696,7 +696,14 @@ HRESULT STDMETHODCALLTYPE Query::GetDevice(IDirect3DDevice9 **pp)
 
 DWORD STDMETHODCALLTYPE Query::GetDataSize()
 {
-    return m_type == D3DQUERYTYPE_EVENT ? sizeof(BOOL) : sizeof(DWORD);
+    switch (m_type)
+    {
+    case D3DQUERYTYPE_EVENT:
+    case D3DQUERYTYPE_TIMESTAMPDISJOINT: return sizeof(BOOL);
+    case D3DQUERYTYPE_TIMESTAMP:
+    case D3DQUERYTYPE_TIMESTAMPFREQ: return sizeof(UINT64);
+    default: return sizeof(DWORD);
+    }
 }
 
 HRESULT STDMETHODCALLTYPE Query::Issue(DWORD flags)
@@ -708,6 +715,8 @@ HRESULT STDMETHODCALLTYPE Query::Issue(DWORD flags)
     {
         if (m_type == D3DQUERYTYPE_OCCLUSION)
             g_device->QueryEnd(this);
+        if (m_type == D3DQUERYTYPE_TIMESTAMP)
+            m_slot = g_device->WriteTimestamp();
         m_submission = g_device->RecordingSubmission();
         m_issued = true;
     }
@@ -740,6 +749,27 @@ HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD flags)
     {
         if (data && size >= sizeof(BOOL))
             *(BOOL *)data = TRUE;
+        return S_OK;
+    }
+    if (m_type == D3DQUERYTYPE_TIMESTAMPDISJOINT)
+    {
+        if (data && size >= sizeof(BOOL))
+            *(BOOL *)data = FALSE;
+        return S_OK;
+    }
+    if (m_type == D3DQUERYTYPE_TIMESTAMPFREQ)
+    {
+        if (data && size >= sizeof(UINT64))
+            *(UINT64 *)data = g_device->TimestampFrequency();
+        return S_OK;
+    }
+    if (m_type == D3DQUERYTYPE_TIMESTAMP)
+    {
+        uint64_t ticks = 0;
+        if (!g_device->TimestampResult(m_slot, ticks))
+            return S_FALSE;
+        if (data && size >= sizeof(UINT64))
+            *(UINT64 *)data = ticks;
         return S_OK;
     }
     uint64_t samples = 0;

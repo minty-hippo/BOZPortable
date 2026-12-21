@@ -328,5 +328,6 @@ class Query : public Unknown<IDirect3DQuery9>
     bool m_issued = false;
     // occlusion: the device pool's slots it counted in (one per rendering scope)
     std::vector<uint32_t> m_slots;
+    uint32_t m_slot = UINT32_MAX; // timestamp: its slot in the device's timestamp pool
 };
 } // namespace bo1vk

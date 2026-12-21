@@ -145,6 +145,9 @@ Device::~Device()
     if (m_qpool)
         vkDestroyQueryPool(g_vk.dev, m_qpool, nullptr);
     m_qpool = VK_NULL_HANDLE;
+    if (m_tspool)
+        vkDestroyQueryPool(g_vk.dev, m_tspool, nullptr);
+    m_tspool = VK_NULL_HANDLE;
     SavePipelineCache();
     SetRenderTargetInternal(0, nullptr);
     for (int i = 1; i < 4; ++i)
@@ -539,7 +542,10 @@ HRESULT STDMETHODCALLTYPE Device::CreatePixelShader(const DWORD *code, IDirect3D
 HRESULT STDMETHODCALLTYPE Device::CreateQuery(D3DQUERYTYPE type, IDirect3DQuery9 **pp)
 {
     DEVLOCK;
-    if (type != D3DQUERYTYPE_EVENT && type != D3DQUERYTYPE_OCCLUSION)
+    if (type != D3DQUERYTYPE_EVENT && type != D3DQUERYTYPE_OCCLUSION && type != D3DQUERYTYPE_TIMESTAMP &&
+        type != D3DQUERYTYPE_TIMESTAMPDISJOINT && type != D3DQUERYTYPE_TIMESTAMPFREQ)
+        return D3DERR_NOTAVAILABLE;
+    if ((type == D3DQUERYTYPE_TIMESTAMP || type == D3DQUERYTYPE_TIMESTAMPFREQ) && !TimestampsSupported())
         return D3DERR_NOTAVAILABLE;
     if (!pp) // a support check
         return D3D_OK;
@@ -1515,6 +1521,52 @@ void Device::QueryEnd(Query *q)
 void Device::QueryForget(Query *q)
 {
     QueryEnd(q);
+}
+
+static constexpr uint32_t kTimestampSlots = 1024;
+
+bool Device::TimestampsSupported()
+{
+    return g_vk.props.limits.timestampComputeAndGraphics && g_vk.props.limits.timestampPeriod > 0.0f;
+}
+
+uint32_t Device::WriteTimestamp()
+{
+    if (!m_tspool)
+    {
+        VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qi.queryCount = kTimestampSlots;
+        if (vkCreateQueryPool(g_vk.dev, &qi, nullptr, &m_tspool) != VK_SUCCESS)
+        {
+            m_tspool = VK_NULL_HANDLE;
+            return UINT32_MAX;
+        }
+        m_tsUse.assign(kTimestampSlots, 0);
+    }
+    const uint32_t slot = m_tsnext;
+    m_tsnext = (m_tsnext + 1) % kTimestampSlots;
+    if (m_tsUse[slot] && m_tsUse[slot] < g_recording.load())
+        WaitCompleted(m_tsUse[slot]);
+    vkCmdResetQueryPool(UploadCmd(), m_tspool, slot, 1);
+    vkCmdWriteTimestamp2(MainCmd(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, m_tspool, slot);
+    m_tsUse[slot] = g_recording.load();
+    return slot;
+}
+
+bool Device::TimestampResult(uint32_t slot, uint64_t &ticks)
+{
+    ticks = 0;
+    if (!m_tspool || slot >= kTimestampSlots)
+        return true;
+    const VkResult r = vkGetQueryPoolResults(g_vk.dev, m_tspool, slot, 1, sizeof(ticks), &ticks, sizeof(ticks),
+                                             VK_QUERY_RESULT_64_BIT);
+    return r != VK_NOT_READY;
+}
+
+uint64_t Device::TimestampFrequency()
+{
+    return (uint64_t)(1e9 / (double)g_vk.props.limits.timestampPeriod);
 }
 
 bool Device::QueryResult(const std::vector<uint32_t> &slots, uint64_t &out)
