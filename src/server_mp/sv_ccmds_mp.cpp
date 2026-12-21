@@ -336,6 +336,17 @@ void __cdecl SV_Map_f()
 
     iassert(map);
 
+    // test runs: +set bo1_testmap <map> loads that map in place of the one the command names (once)
+    {
+        static bool s_testMapUsed;
+        const dvar_s *testMap = Dvar_FindVar("bo1_testmap");
+        if (!s_testMapUsed && testMap && testMap->current.string && testMap->current.string[0])
+        {
+            s_testMapUsed = true;
+            map = (char *)testMap->current.string;
+        }
+    }
+
     if (!map[0])
     {
         return;
