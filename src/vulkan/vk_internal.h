@@ -14,8 +14,12 @@
 #pragma once
 
 #if defined(_WIN32)
+#ifndef VK_USE_PLATFORM_WIN32_KHR
 #define VK_USE_PLATFORM_WIN32_KHR
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 // elsewhere (Linux, Android): the Direct3D 9 types from DXVK-Native's headers, the window an SDL_Window (the HWND the

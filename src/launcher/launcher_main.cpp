@@ -2774,15 +2774,29 @@ void DrawUpdates()
     {
         const std::string dir = g_store.gameDir;
         s_gameSize = std::async(std::launch::async, [dir] {
+            // folder by folder: a file or folder that cannot be read (in use, no permission) is skipped, not the end
+            // of the count (a recursive iterator stops at its first error: 3.6 GB instead of 8.3 GB)
             uint64_t total = 0;
-            std::error_code ec;
-            for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::follow_directory_symlink |
-                                                                      fs::directory_options::skip_permission_denied, ec);
-                 !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+            std::vector<fs::path> todo = { fs::path(dir) };
+            int guard = 0;
+            while (!todo.empty() && guard++ < 200000)
             {
-                std::error_code fe;
-                if (it->is_regular_file(fe))
-                    total += it->file_size(fe);
+                const fs::path d = todo.back();
+                todo.pop_back();
+                std::error_code ec;
+                for (fs::directory_iterator it(d, fs::directory_options::skip_permission_denied, ec), end;
+                     !ec && it != end; it.increment(ec))
+                {
+                    std::error_code fe;
+                    if (it->is_directory(fe))
+                        todo.push_back(it->path()); // the dev layout's main / zone links are followed too
+                    else if (it->is_regular_file(fe))
+                    {
+                        const uint64_t n = it->file_size(fe);
+                        if (!fe)
+                            total += n;
+                    }
+                }
             }
             return total;
         });
