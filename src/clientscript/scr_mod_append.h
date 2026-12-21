@@ -820,11 +820,14 @@ bo1_yt_buytest( trig )
 	dir = VectorNormalize( flat );
 	p SetOrigin( trig.origin - vector_scale( dir, 50 ) + ( 0, 0, 4 ) );
 	p SetPlayerAngles( VectorToAngles( dir ) );
-	p FreezeControls( true );
+	reels = GetEntArray( "trigger_change_projector_reels", "targetname" );
 	for ( i = 0; i < 20; i++ )
 	{
 		wait 2;
-		logprint( "bo1_yt_buytest: player " + p.origin + " trigger " + trig.origin + " touching " + p IsTouching( trig ) + "\n" );
+		r = "";
+		for ( k = 0; k < reels.size; k++ )
+			r = r + " reel" + k + " " + reels[k].origin + " touching " + p IsTouching( reels[k] );
+		logprint( "bo1_yt_buytest: player " + p.origin + " trigger " + trig.origin + " touching " + p IsTouching( trig ) + r + "\n" );
 	}
 }
 
