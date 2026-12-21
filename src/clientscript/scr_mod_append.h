@@ -282,6 +282,25 @@ bo1_yt_autoplay( url )
 	wait 20; // the other players' games are in by then
 	println( "bo1_yt_autoplay: " + url );
 	bo1_yt_enqueue( url, "Autoplay test", 60, undefined );
+	// +set bo1_yt_viewtest 1: the first player in front of the screen, looking at it (screenshots of the video)
+	d = GetDvarInt( #"bo1_yt_viewtest" );
+	if ( d != 0 )
+	{
+		players = get_players();
+		s = level.bo1_yt_screen;
+		if ( players.size > 0 && IsDefined( s.angles ) )
+		{
+			fwd = AnglesToForward( s.angles );
+			pos = s.origin + vector_scale( fwd, 450 * d );
+			pos = ( pos[0], pos[1], s.origin[2] - 120 );
+			players[0] EnableInvulnerability();
+			players[0].ignoreme = true;
+			players[0] SetOrigin( pos );
+			players[0] SetPlayerAngles( VectorToAngles( s.origin - pos ) );
+			players[0] FreezeControls( true );
+			println( "bo1_yt_viewtest: at " + pos + " screen " + s.origin + " angles " + s.angles );
+		}
+	}
 }
 
 bo1_yt_prompttest()
