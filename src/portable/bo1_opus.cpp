@@ -188,11 +188,20 @@ struct Encoder
             br = br * 3 / 2;
         ctx->bit_rate = br;
         ctx->sample_fmt = AV_SAMPLE_FMT_FLT;
-        if (const enum AVSampleFormat *f = codec->sample_fmts)
+        const enum AVSampleFormat *fmts = nullptr;
+        int nFmts = 0;
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(61, 13, 100)
+        avcodec_get_supported_config(ctx, codec, AV_CODEC_CONFIG_SAMPLE_FORMAT, 0, (const void **)&fmts, &nFmts);
+#else
+        fmts = codec->sample_fmts;
+        for (const enum AVSampleFormat *f = fmts; f && *f != AV_SAMPLE_FMT_NONE; ++f)
+            ++nFmts;
+#endif
+        if (fmts && nFmts > 0)
         {
-            ctx->sample_fmt = f[0];
-            for (; *f != AV_SAMPLE_FMT_NONE; ++f)
-                if (*f == AV_SAMPLE_FMT_FLT)
+            ctx->sample_fmt = fmts[0];
+            for (int k = 0; k < nFmts; ++k)
+                if (fmts[k] == AV_SAMPLE_FMT_FLT)
                     ctx->sample_fmt = AV_SAMPLE_FMT_FLT;
         }
         ctx->strict_std_compliance = FF_COMPLIANCE_EXPERIMENTAL;
