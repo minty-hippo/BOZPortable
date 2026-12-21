@@ -721,6 +721,10 @@ void TheaterYT_UpdateAudio(const float listenerPos[3], float masterVol, bool pau
     SDL_SetAudioStreamGain(g_audioStream, 2.2f * std::clamp(masterVol, 0.0f, 1.0f) * atten * userGain);
 }
 
+// the theater screen's picture area relative to struct_theater_screen (Kino), in map units
+static constexpr float kScreenHalfW = 248.0f, kScreenHalfH = 139.5f;
+static constexpr float kScreenOffF = 4.0f, kScreenOffR = 0.0f, kScreenOffU = 0.0f;
+
 void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const float projMatrix[16])
 {
     if (!dev || !viewMatrix || !projMatrix)
@@ -772,11 +776,29 @@ void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const
 
     float fwd[3], right[3], up[3];
     AnglesToAxes(angles, fwd, right, up);
-    const float halfW = 280.0f;
-    const float halfH = halfW * (static_cast<float>(h) / static_cast<float>(w));
-    const float cx = origin[0] + fwd[0] * 4.0f;
-    const float cy = origin[1] + fwd[1] * 4.0f;
-    const float cz = origin[2] + fwd[2] * 4.0f;
+    // the projected picture's box on the screen (measured against the map's own reel projection), the video fitted
+    // inside it with its own aspect; bo1_yt_box* dvars override for tuning (half width, half height, and the offsets
+    // along the screen's forward / right / up axes from its struct)
+    extern double __cdecl Dvar_GetFloat(const char *dvarName);
+    auto tune = [](const char *name, float def) {
+        const float v = static_cast<float>(Dvar_GetFloat(name));
+        return v != 0.0f ? v : def;
+    };
+    const float boxHalfW = tune("bo1_yt_boxw", kScreenHalfW);
+    const float boxHalfH = tune("bo1_yt_boxh", kScreenHalfH);
+    const float offF = tune("bo1_yt_boxf", kScreenOffF);
+    const float offR = tune("bo1_yt_boxr", kScreenOffR);
+    const float offU = tune("bo1_yt_boxu", kScreenOffU);
+    const float aspect = static_cast<float>(w) / static_cast<float>(h);
+    float halfW = boxHalfW, halfH = boxHalfW / aspect;
+    if (halfH > boxHalfH)
+    {
+        halfH = boxHalfH;
+        halfW = boxHalfH * aspect;
+    }
+    const float cx = origin[0] + fwd[0] * offF + right[0] * offR + up[0] * offU;
+    const float cy = origin[1] + fwd[1] * offF + right[1] * offR + up[1] * offU;
+    const float cz = origin[2] + fwd[2] * offF + right[2] * offR + up[2] * offU;
 
     const YtVert verts[4] = {
         { cx - right[0] * halfW + up[0] * halfH, cy - right[1] * halfW + up[1] * halfH, cz - right[2] * halfW + up[2] * halfH, 1.0f, 0.0f },

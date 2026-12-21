@@ -1431,6 +1431,11 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
   R_SetRenderTarget(gfxCmdBufContext, viewInfo->sceneComposition.mainSceneMSAA);
   R_BeginView(&gfxCmdBufSourceState, &viewInfo->sceneDef, &viewInfo->cullViewInfo.viewParms);
   R_SetViewportStruct(&gfxCmdBufSourceState, &viewInfo->cullViewInfo.sceneViewport);
+  // the Kino theater screen's video: on the screen with the world, before the emissive pass, so what is drawn in front
+  // of it afterwards (a sight's red dot, effects, the projector beam) stays in front
+  if ( !isMissileCam )
+    TheaterYT_Render3D(gfxCmdBufState.prim.device, &viewInfo->cullViewInfo.viewParms.viewMatrix.m[0][0],
+                       &viewInfo->cullViewInfo.viewParms.projectionMatrix.m[0][0]);
   RB_DrawSun(viewInfo->localClientNum);
   if ( RB_ShouldDrawCoronas() )
     RB_DrawCoronas(viewInfo->localClientNum);
@@ -1505,8 +1510,6 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
     const dvar_s *pausedDvar = Dvar_FindVar("cl_paused");
     TheaterYT_UpdateAudio(viewInfo->cullViewInfo.viewParms.origin, sndVol ? sndVol->current.value : 1.0f,
                           pausedDvar && pausedDvar->current.integer != 0);
-    TheaterYT_Render3D(gfxCmdBufState.prim.device, &viewInfo->cullViewInfo.viewParms.viewMatrix.m[0][0],
-                       &viewInfo->cullViewInfo.viewParms.projectionMatrix.m[0][0]);
     RB_EndSceneRendering(gfxCmdBufContext, &viewInfo->input, viewInfo);
   }
   if ( applyPostFX )

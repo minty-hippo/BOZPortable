@@ -228,8 +228,18 @@ HRESULT STDMETHODCALLTYPE Surface::LockRect(D3DLOCKED_RECT *lr, const RECT *rect
     const uint32_t rw = (uint32_t)(r.right - r.left), rh = (uint32_t)(r.bottom - r.top);
     const uint32_t pitch = RowPitch(m_format, rw);
     m_lockBuf.assign((size_t)pitch * RowCount(m_format, rh), 0);
-    if ((flags & D3DLOCK_READONLY) || ((m_usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) && !(flags & D3DLOCK_DISCARD)))
+    // what is there already comes back first where the lock keeps it: read-only locks, render targets, and a part of a
+    // texture locked without DISCARD (Direct3D 9 keeps the pixels around the written ones; the whole rectangle goes up
+    // on unlock, so without this a partial update - ImGui's font atlas growing - wiped its neighbours)
+    const bool partial = rect && (rw < m_w || rh < m_h);
+    if ((flags & D3DLOCK_READONLY) ||
+        (!(flags & D3DLOCK_DISCARD) && ((m_usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) || partial)))
+    {
+        static int s_partialReads;
+        if (partial && !(flags & D3DLOCK_READONLY) && s_partialReads++ < 5)
+            Log("partial lock %ux%u of %ux%u: keeping its pixels", rw, rh, m_w, m_h);
         g_device->ReadbackImage(*m_img, m_level, m_layer, r, m_lockBuf.data(), pitch);
+    }
     lr->Pitch = (INT)pitch;
     lr->pBits = m_lockBuf.data();
     m_lockRect = r;

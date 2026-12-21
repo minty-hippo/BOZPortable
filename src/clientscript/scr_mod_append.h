@@ -308,7 +308,10 @@ bo1_yt_autoplay( url )
 			players[0] SetOrigin( pos );
 			players[0] SetPlayerAngles( VectorToAngles( s.origin - pos ) );
 			players[0] FreezeControls( true );
-			println( "bo1_yt_viewtest: at " + pos + " screen " + s.origin + " angles " + s.angles );
+			ms = GetEnt( "movie_screen", "targetname" );
+			logprint( "bo1_yt_viewtest: at " + pos + " struct " + s.origin + " angles " + s.angles + "\n" );
+			if ( IsDefined( ms ) )
+				logprint( "bo1_yt_viewtest: movie_screen " + ms.origin + " angles " + ms.angles + "\n" );
 		}
 	}
 }
