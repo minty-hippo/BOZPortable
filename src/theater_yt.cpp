@@ -722,8 +722,8 @@ void TheaterYT_UpdateAudio(const float listenerPos[3], float masterVol, bool pau
 }
 
 // the theater screen's picture area relative to struct_theater_screen (Kino), in map units
-static constexpr float kScreenHalfW = 248.0f, kScreenHalfH = 139.5f;
-static constexpr float kScreenOffF = 4.0f, kScreenOffR = 0.0f, kScreenOffU = 0.0f;
+static constexpr float kScreenHalfW = 224.0f, kScreenHalfH = 132.0f;
+static constexpr float kScreenOffF = 4.0f, kScreenOffR = 33.0f, kScreenOffU = -4.0f;
 
 void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const float projMatrix[16])
 {
