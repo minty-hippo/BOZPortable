@@ -517,69 +517,124 @@ VkImageView Device::TextureView(int slot, int want, bool *depth, D3DFORMAT *fmt,
 // dynamic state (everything but shaders, layout, blend and formats)
 void Device::SetDynamicState(D3DPRIMITIVETYPE type)
 {
+    // every value first, then only the groups that differ from what this command buffer already has (m_dyn; cleared
+    // with m_dynValid when a new command buffer, rendering scope or another pipeline may have changed them): the full
+    // set of ~20 vkCmdSet* calls went into every one of 5,000+ draws a frame
     VkCommandBuffer cb = m_cur->main;
-    VkViewport vp;
-    vp.x = (float)m_vp.X;
-    vp.width = std::max(1.0f, (float)m_vp.Width);
+    DynState d;
+    memset(&d, 0, sizeof(d));
+    d.vp.x = (float)m_vp.X;
+    d.vp.width = std::max(1.0f, (float)m_vp.Width);
     // y up like Direct3D: the negative height flips Vulkan's
-    vp.y = (float)m_vp.Y + (float)m_vp.Height;
-    vp.height = -std::max(1.0f, (float)m_vp.Height);
-    vp.minDepth = m_vp.MinZ;
-    vp.maxDepth = m_vp.MaxZ;
-    vkCmdSetViewport(cb, 0, 1, &vp);
-    VkRect2D sc = { { 0, 0 }, m_passExtent };
+    d.vp.y = (float)m_vp.Y + (float)m_vp.Height;
+    d.vp.height = -std::max(1.0f, (float)m_vp.Height);
+    d.vp.minDepth = m_vp.MinZ;
+    d.vp.maxDepth = m_vp.MaxZ;
+    d.sc = { { 0, 0 }, m_passExtent };
     if (m_rs[D3DRS_SCISSORTESTENABLE] && !g_vk.dbgNoScissor)
     {
         const LONG x0 = std::clamp<LONG>(m_scissor.left, 0, (LONG)m_passExtent.width);
         const LONG y0 = std::clamp<LONG>(m_scissor.top, 0, (LONG)m_passExtent.height);
         const LONG x1 = std::clamp<LONG>(m_scissor.right, x0, (LONG)m_passExtent.width);
         const LONG y1 = std::clamp<LONG>(m_scissor.bottom, y0, (LONG)m_passExtent.height);
-        sc = { { x0, y0 }, { (uint32_t)(x1 - x0), (uint32_t)(y1 - y0) } };
+        d.sc = { { x0, y0 }, { (uint32_t)(x1 - x0), (uint32_t)(y1 - y0) } };
     }
-    vkCmdSetScissor(cb, 0, 1, &sc);
-    vkCmdSetPrimitiveTopology(cb, Topology(type));
+    d.topology = Topology(type);
     const DWORD cull = m_rs[D3DRS_CULLMODE];
-    vkCmdSetCullMode(cb, g_vk.dbgNoCull ? VK_CULL_MODE_NONE
-                         : cull == D3DCULL_CCW ? VK_CULL_MODE_BACK_BIT : cull == D3DCULL_CW ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE);
-    vkCmdSetFrontFace(cb, VK_FRONT_FACE_CLOCKWISE);
+    d.cull = g_vk.dbgNoCull ? VK_CULL_MODE_NONE
+             : cull == D3DCULL_CCW ? VK_CULL_MODE_BACK_BIT : cull == D3DCULL_CW ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
     const bool hasDepth = m_passDepth != VK_FORMAT_UNDEFINED;
     const bool depthTest = hasDepth && m_rs[D3DRS_ZENABLE] != D3DZB_FALSE;
-    vkCmdSetDepthTestEnable(cb, depthTest);
-    vkCmdSetDepthWriteEnable(cb, depthTest && m_rs[D3DRS_ZWRITEENABLE]);
+    d.depthTest = depthTest;
+    d.depthWrite = depthTest && m_rs[D3DRS_ZWRITEENABLE];
     const bool worldLit = g_vk.dbgWorldAlways && m_streams[0].stride == 44 && m_rt[0] &&
                           m_rt[0]->m_format != D3DFMT_R32F;
-    vkCmdSetDepthCompareOp(cb, g_vk.dbgNoDepth || worldLit ? VK_COMPARE_OP_ALWAYS : CompareOp(m_rs[D3DRS_ZFUNC]));
-    vkCmdSetDepthBoundsTestEnable(cb, VK_FALSE);
+    d.depthCompare = g_vk.dbgNoDepth || worldLit ? VK_COMPARE_OP_ALWAYS : CompareOp(m_rs[D3DRS_ZFUNC]);
     const bool stencil = hasDepth && m_depth && m_depth->m_img && m_depth->m_img->stencil && m_rs[D3DRS_STENCILENABLE];
-    vkCmdSetStencilTestEnable(cb, stencil);
+    d.stencil = stencil;
     if (stencil)
     {
         const bool twoSided = m_rs[D3DRS_TWOSIDEDSTENCILMODE] != 0;
-        vkCmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_BIT, StencilOp(m_rs[D3DRS_STENCILFAIL]), StencilOp(m_rs[D3DRS_STENCILPASS]),
-                          StencilOp(m_rs[D3DRS_STENCILZFAIL]), CompareOp(m_rs[D3DRS_STENCILFUNC]));
+        d.front[0] = StencilOp(m_rs[D3DRS_STENCILFAIL]);
+        d.front[1] = StencilOp(m_rs[D3DRS_STENCILPASS]);
+        d.front[2] = StencilOp(m_rs[D3DRS_STENCILZFAIL]);
+        d.front[3] = CompareOp(m_rs[D3DRS_STENCILFUNC]);
         if (twoSided)
-            vkCmdSetStencilOp(cb, VK_STENCIL_FACE_BACK_BIT, StencilOp(m_rs[D3DRS_CCW_STENCILFAIL]),
-                              StencilOp(m_rs[D3DRS_CCW_STENCILPASS]), StencilOp(m_rs[D3DRS_CCW_STENCILZFAIL]),
-                              CompareOp(m_rs[D3DRS_CCW_STENCILFUNC]));
+        {
+            d.back[0] = StencilOp(m_rs[D3DRS_CCW_STENCILFAIL]);
+            d.back[1] = StencilOp(m_rs[D3DRS_CCW_STENCILPASS]);
+            d.back[2] = StencilOp(m_rs[D3DRS_CCW_STENCILZFAIL]);
+            d.back[3] = CompareOp(m_rs[D3DRS_CCW_STENCILFUNC]);
+        }
         else
-            vkCmdSetStencilOp(cb, VK_STENCIL_FACE_BACK_BIT, StencilOp(m_rs[D3DRS_STENCILFAIL]), StencilOp(m_rs[D3DRS_STENCILPASS]),
-                              StencilOp(m_rs[D3DRS_STENCILZFAIL]), CompareOp(m_rs[D3DRS_STENCILFUNC]));
-        vkCmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, m_rs[D3DRS_STENCILMASK] & 0xFF);
-        vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, m_rs[D3DRS_STENCILWRITEMASK] & 0xFF);
-        vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, m_rs[D3DRS_STENCILREF] & 0xFF);
+            memcpy(d.back, d.front, sizeof(d.front));
+        d.stencilMasks[0] = m_rs[D3DRS_STENCILMASK] & 0xFF;
+        d.stencilMasks[1] = m_rs[D3DRS_STENCILWRITEMASK] & 0xFF;
+        d.stencilMasks[2] = m_rs[D3DRS_STENCILREF] & 0xFF;
     }
     const float bias = AsFloat(m_rs[D3DRS_DEPTHBIAS]), slope = AsFloat(m_rs[D3DRS_SLOPESCALEDEPTHBIAS]);
-    vkCmdSetDepthBiasEnable(cb, bias != 0.0f || slope != 0.0f);
-    if (bias != 0.0f || slope != 0.0f)
+    d.biasOn = bias != 0.0f || slope != 0.0f;
+    if (d.biasOn)
     {
         // Direct3D 9's bias is in depth units; Vulkan's in steps of the format
         const float scale = m_passDepth == VK_FORMAT_D16_UNORM ? 65535.0f : m_passDepth == VK_FORMAT_D24_UNORM_S8_UINT ? 16777215.0f : 8388608.0f;
-        vkCmdSetDepthBias(cb, bias * scale, 0.0f, slope);
+        d.bias[0] = bias * scale;
+        d.bias[1] = slope;
     }
-    vkCmdSetPrimitiveRestartEnable(cb, VK_FALSE);
     const DWORD bf = m_rs[D3DRS_BLENDFACTOR];
-    const float consts[4] = { ((bf >> 16) & 0xFF) / 255.0f, ((bf >> 8) & 0xFF) / 255.0f, (bf & 0xFF) / 255.0f, ((bf >> 24) & 0xFF) / 255.0f };
-    vkCmdSetBlendConstants(cb, consts);
+    d.blend[0] = ((bf >> 16) & 0xFF) / 255.0f;
+    d.blend[1] = ((bf >> 8) & 0xFF) / 255.0f;
+    d.blend[2] = (bf & 0xFF) / 255.0f;
+    d.blend[3] = ((bf >> 24) & 0xFF) / 255.0f;
+
+    const bool all = !m_dynValid;
+    const DynState &o = m_dyn;
+    auto diff = [&](const void *a, const void *b, size_t n) { return all || memcmp(a, b, n) != 0; };
+    if (diff(&d.vp, &o.vp, sizeof(d.vp)))
+        vkCmdSetViewport(cb, 0, 1, &d.vp);
+    if (diff(&d.sc, &o.sc, sizeof(d.sc)))
+        vkCmdSetScissor(cb, 0, 1, &d.sc);
+    if (all || d.topology != o.topology)
+        vkCmdSetPrimitiveTopology(cb, d.topology);
+    if (all || d.cull != o.cull)
+        vkCmdSetCullMode(cb, d.cull);
+    if (all)
+    {
+        vkCmdSetFrontFace(cb, VK_FRONT_FACE_CLOCKWISE);
+        vkCmdSetDepthBoundsTestEnable(cb, VK_FALSE);
+        vkCmdSetPrimitiveRestartEnable(cb, VK_FALSE);
+    }
+    if (all || d.depthTest != o.depthTest)
+        vkCmdSetDepthTestEnable(cb, d.depthTest);
+    if (all || d.depthWrite != o.depthWrite)
+        vkCmdSetDepthWriteEnable(cb, d.depthWrite);
+    if (all || d.depthCompare != o.depthCompare)
+        vkCmdSetDepthCompareOp(cb, d.depthCompare);
+    if (all || d.stencil != o.stencil)
+        vkCmdSetStencilTestEnable(cb, d.stencil);
+    if (d.stencil && (all || !o.stencil || memcmp(d.front, o.front, sizeof(d.front)) || memcmp(d.back, o.back, sizeof(d.back)) ||
+                      memcmp(d.stencilMasks, o.stencilMasks, sizeof(d.stencilMasks))))
+    {
+        vkCmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_BIT, (VkStencilOp)d.front[0], (VkStencilOp)d.front[1],
+                          (VkStencilOp)d.front[2], (VkCompareOp)d.front[3]);
+        vkCmdSetStencilOp(cb, VK_STENCIL_FACE_BACK_BIT, (VkStencilOp)d.back[0], (VkStencilOp)d.back[1],
+                          (VkStencilOp)d.back[2], (VkCompareOp)d.back[3]);
+        vkCmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencilMasks[0]);
+        vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencilMasks[1]);
+        vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencilMasks[2]);
+    }
+    if (all || d.biasOn != o.biasOn)
+        vkCmdSetDepthBiasEnable(cb, d.biasOn);
+    if (d.biasOn && (all || !o.biasOn || memcmp(d.bias, o.bias, sizeof(d.bias))))
+        vkCmdSetDepthBias(cb, d.bias[0], 0.0f, d.bias[1]);
+    if (diff(d.blend, o.blend, sizeof(d.blend)))
+        vkCmdSetBlendConstants(cb, d.blend);
+    if (!d.stencil && o.stencil)
+        memcpy(d.front, o.front, sizeof(d.front) * 2 + sizeof(d.stencilMasks)); // the last values set stay in force
+    if (!d.biasOn && o.biasOn)
+        memcpy(d.bias, o.bias, sizeof(d.bias));
+    memcpy(&m_dyn, &d, sizeof(d));
+    m_dynValid = true;
 }
 
 // constants (when they changed) and the textures the shaders read, as push descriptors
@@ -589,6 +644,14 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
     // pushed while nothing changed, and when anything did, the push carries every binding the current shaders read:
     // changed constants in new memory, unchanged ones from where they were last put.
     const uint32_t psUsed = pi.samplersUsed & 0xFFFF, vsUsed = vi.samplersUsed & 0xF;
+    // float constants: only the registers the shaders read are copied (the engine changes constants on nearly every
+    // draw, and the whole 4 KB + 3.5 KB arrays were copied each time). A shader reading more registers than the last
+    // copy holds makes a new copy even when nothing changed.
+    const uint32_t vsRows = (uint32_t)std::max(vi.maxConstF + 1, 0), psRows = (uint32_t)std::max(pi.maxConstF + 1, 0);
+    if (vsRows > m_uboRows[0])
+        m_dirtyVsF = true;
+    if (psRows > m_uboRows[1])
+        m_dirtyPsF = true;
     const bool anyDirty = m_dirtyVsF || m_dirtyPsF || m_dirtyVsIB || m_dirtyPsIB || m_dirtyDriver ||
                           (m_dirtyTex & (psUsed | vsUsed << 16));
     if (!anyDirty && (psUsed & ~m_pushedPs) == 0 && (vsUsed & ~m_pushedVs) == 0)
@@ -603,17 +666,24 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
     VkWriteDescriptorSet w[32];
     uint32_t nw = 0;
     const VkDeviceSize align = std::max<VkDeviceSize>(16, g_vk.props.limits.minUniformBufferOffsetAlignment);
-    auto upload = [&](int i, const void *data, size_t size) {
+    // size: the block the shaders declare (the descriptor's range); copied: the part they read
+    auto upload = [&](int i, const void *data, size_t size, size_t copied) {
         LinearSlice sl;
         if (!LinearAlloc(size, align, sl))
             return;
-        memcpy(sl.ptr, data, size);
+        memcpy(sl.ptr, data, std::min(copied, size));
         m_lastUbo[i] = { sl.buf, sl.offset, size };
     };
     if (m_dirtyVsF)
-        upload(0, m_vsF, sizeof(m_vsF));
+    {
+        upload(0, m_vsF, sizeof(m_vsF), (size_t)vsRows * 16);
+        m_uboRows[0] = vsRows;
+    }
     if (m_dirtyPsF)
-        upload(3, m_psF, sizeof(m_psF));
+    {
+        upload(3, m_psF, sizeof(m_psF), (size_t)psRows * 16);
+        m_uboRows[1] = psRows;
+    }
     if (m_dirtyVsIB || m_dirtyPsIB)
     {
         struct IB
@@ -628,9 +698,9 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
                 ib[s].b[k][0] = ib[s].b[k][1] = ib[s].b[k][2] = ib[s].b[k][3] = (s ? m_psB[k] : m_vsB[k]) ? 1 : 0;
         }
         if (m_dirtyVsIB)
-            upload(1, &ib[0], sizeof(IB));
+            upload(1, &ib[0], sizeof(IB), sizeof(IB));
         if (m_dirtyPsIB)
-            upload(4, &ib[1], sizeof(IB));
+            upload(4, &ib[1], sizeof(IB), sizeof(IB));
     }
     if (m_dirtyDriver)
     {
@@ -642,7 +712,7 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
         m_driver.halfPixel[1] = m_vp.Height ? -cf / (float)m_vp.Height : 0.0f;
         m_driver.alphaRef = (m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
         m_driver.alphaFunc = m_rs[D3DRS_ALPHATESTENABLE] ? (int)m_rs[D3DRS_ALPHAFUNC] : 8;
-        upload(2, &m_driver, sizeof(m_driver));
+        upload(2, &m_driver, sizeof(m_driver), sizeof(m_driver));
     }
     m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = false;
     static const uint32_t kUboBinding[5] = { kBindVsConstF, kBindVsConstIB, kBindDriver, kBindPsConstF, kBindPsConstIB };
@@ -918,13 +988,11 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
         return D3D_OK;
     }
     ++m_draws;
-    Layout *le = GetLayout(vs, upVerts != nullptr, upStride);
     const bool points = type == D3DPT_POINTLIST;
-    std::shared_ptr<ShaderModule> vm = VsModule(vs, le->variant, points);
 
-    // the pixel shader's variant: which varyings arrive, depth / shadow samplers, alpha test
+    // the pixel shader's variant: which varyings arrive (filled below, only when the pipeline is looked up), depth /
+    // shadow samplers, alpha test
     PixelVariant pv;
-    pv.provided = vs.m_info.varyings;
     for (uint32_t m = ps.m_info.samplersUsed; m; m &= m - 1)
     {
         const int k = __builtin_ctz(m);
@@ -938,7 +1006,6 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
         }
     }
     pv.alphaTest = m_rs[D3DRS_ALPHATESTENABLE] != 0 && m_rs[D3DRS_ALPHAFUNC] != D3DCMP_ALWAYS;
-    std::shared_ptr<ShaderModule> pm = PsModule(ps, pv);
 
     // the targets (their formats are part of the pipeline)
     const bool srgb = m_rs[D3DRS_SRGBWRITEENABLE] != 0;
@@ -985,6 +1052,60 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
     const bool wire = m_rs[D3DRS_FILLMODE] == D3DFILL_WIREFRAME;
     const int topoClass = points ? 0 : (type == D3DPT_LINELIST || type == D3DPT_LINESTRIP) ? 1 : 2;
 
+    const bool red = g_vk.dbgWorldRed && m_streams[0].stride == (g_vk.dbgWorldSimpleVs ? 44u : 32u) && m_rt[0] &&
+                     m_streams[0].vb && static_cast<VertexBuffer *>(m_streams[0].vb)->m_b.m_size != 1048576 &&
+                     m_rt[0]->m_format != D3DFMT_R32F && !upVerts;
+
+    // Most draws use the same shaders, layout and state as the one before: the raw inputs of the pipeline choice are
+    // compared with the last draw's, and when nothing changed its layout and pipeline are reused. The full lookup (the
+    // vertex layout, both shader variants with a copy of the varyings, two locks, the hashes and the pipeline map) cost
+    // about 2.7 microseconds a draw: 14 ms a frame at the 5,000+ draws of Kino's lobby, the render thread's whole
+    // budget while the GPU waited.
+    FastKey fk;
+    memset(&fk, 0, sizeof(fk));
+    fk.vs = &vs;
+    fk.ps = &ps;
+    fk.vsHash = vs.m_hash;
+    fk.psHash = ps.m_hash;
+    fk.decl = m_decl;
+    fk.declHash = m_decl ? static_cast<const VertexDecl *>(m_decl)->m_hash : 0;
+    fk.up = upVerts != nullptr;
+    fk.upStride = upVerts ? upStride : 0;
+    if (!upVerts)
+        for (int st = 0; st < 16; ++st)
+            fk.strides[st] = m_streams[st].stride;
+    fk.topo = (uint32_t)topoClass | (uint32_t)points << 4 | (uint32_t)pv.alphaTest << 5 | (uint32_t)blend << 6 |
+              (uint32_t)atoc << 7 | (uint32_t)wire << 8 | (uint32_t)depthStencil << 9 | (uint32_t)red << 10;
+    fk.depthSamplers = pv.depthSamplers;
+    fk.compareSamplers = pv.compareSamplers;
+    for (int i = 0; i < 4; ++i)
+    {
+        fk.colorFmt[i] = colorFmt[i];
+        fk.x8 |= (uint32_t)x8[i] << i;
+    }
+    fk.depthFmt = depthFmt;
+    fk.samples = samples;
+    fk.blendState[0] = blend ? srcB : 0;
+    fk.blendState[1] = blend ? dstB : 0;
+    fk.blendState[2] = blend ? srcA : 0;
+    fk.blendState[3] = blend ? dstA : 0;
+    fk.blendState[4] = blend ? opC : 0;
+    fk.blendState[5] = blend ? opA : 0;
+    fk.writeMask = wm[0] | wm[1] << 4 | wm[2] << 8 | wm[3] << 12;
+    Layout *le = nullptr;
+    Pipeline *pipePtr = nullptr;
+    if (m_fastValid && memcmp(&fk, &m_fastKey, sizeof(fk)) == 0)
+    {
+        le = m_fastLe;
+        pipePtr = m_fastPipe;
+        ++m_fastHits;
+    }
+    else
+    {
+    le = GetLayout(vs, upVerts != nullptr, upStride);
+    std::shared_ptr<ShaderModule> vm = VsModule(vs, le->variant, points);
+    pv.provided = vs.m_info.varyings;
+    std::shared_ptr<ShaderModule> pm = PsModule(ps, pv);
     uint64_t pk = Mix(Mix((uint64_t)(uintptr_t)vm.get(), (uint64_t)(uintptr_t)pm.get()), le->hash);
     for (int i = 0; i < 4; ++i)
         pk = Mix(pk, (uint64_t)colorFmt[i] << 8 | (uint64_t)x8[i]);
@@ -994,9 +1115,6 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
         pk = Mix(pk, (uint64_t)srcB | (uint64_t)dstB << 5 | (uint64_t)srcA << 10 | (uint64_t)dstA << 15 | (uint64_t)opC << 20 |
                          (uint64_t)opA << 24);
     pk = Mix(pk, wm[0] | wm[1] << 4 | wm[2] << 8 | wm[3] << 12);
-    const bool red = g_vk.dbgWorldRed && m_streams[0].stride == (g_vk.dbgWorldSimpleVs ? 44u : 32u) && m_rt[0] &&
-                     m_streams[0].vb && static_cast<VertexBuffer *>(m_streams[0].vb)->m_b.m_size != 1048576 &&
-                     m_rt[0]->m_format != D3DFMT_R32F && !upVerts;
     if (red)
         pk = Mix(pk, 0xBADC0DEull);
 
@@ -1137,6 +1255,12 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
             ++m_jobsDone;
         }
     }
+    pipePtr = pslot.get();
+    memcpy(&m_fastKey, &fk, sizeof(fk));
+    m_fastLe = le;
+    m_fastPipe = pipePtr;
+    m_fastValid = true;
+    }
     if (g_vk.dumpGlsl)
     {
         // debug: what each sampler of a new pixel shader reads (main\vk_validate containing glsl)
@@ -1161,7 +1285,7 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
             Log("%s", t.c_str());
         }
     }
-    Pipeline &pipe = *pslot;
+    Pipeline &pipe = *pipePtr;
     if (m_query && pipe.state.load() == 0)
     {
         // an occlusion query's draw whose pipeline a worker is still building: wait for it (a short wait, once)
@@ -1645,8 +1769,10 @@ bool Device::DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, 
     g_vk.pushDescriptorSet(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_copy.layout, 0, 1, &w);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
-    // the device's draws bind their own pipeline and push their whole descriptor set again
+    // the device's draws bind their own pipeline and push their whole descriptor set again (and set their dynamic state:
+    // the copy pipeline's static state replaced some)
     m_boundPipe = VK_NULL_HANDLE;
+    m_dynValid = false;
     m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
     m_dirtyTex = 0xFFFFFu;
     MarkUsed(&src);

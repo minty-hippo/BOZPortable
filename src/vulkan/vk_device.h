@@ -355,6 +355,38 @@ class Device final : public IDirect3DDevice9
     void Enqueue(std::function<void()> job);
     void WorkerLoop();
     std::unordered_map<uint64_t, std::shared_ptr<Pipeline>> m_pipes;
+    // the last draw's pipeline choice (DrawImpl's fast path): its raw inputs, layout and pipeline (both owned by the
+    // maps above, never freed while the device lives)
+    struct FastKey
+    {
+        const void *vs, *ps, *decl;
+        uint64_t vsHash, psHash, declHash;
+        uint32_t up, upStride, strides[16];
+        uint32_t topo, depthSamplers, compareSamplers, x8, samples, writeMask;
+        VkFormat colorFmt[4], depthFmt;
+        uint32_t blendState[6];
+    };
+    FastKey m_fastKey = {};
+    Layout *m_fastLe = nullptr;
+    Pipeline *m_fastPipe = nullptr;
+    bool m_fastValid = false;
+    uint32_t m_uboRows[2] = {}; // float constant registers in the last vertex / pixel constant copies
+    // the dynamic state this command buffer has (SetDynamicState records only what differs)
+    struct DynState
+    {
+        VkViewport vp;
+        VkRect2D sc;
+        VkPrimitiveTopology topology;
+        VkCullModeFlags cull;
+        VkCompareOp depthCompare;
+        uint32_t depthTest, depthWrite, stencil, biasOn;
+        uint32_t front[4], back[4], stencilMasks[3];
+        float bias[2];
+        float blend[4];
+    };
+    DynState m_dyn = {};
+    bool m_dynValid = false;
+    uint64_t m_fastHits = 0;
     std::unordered_map<uint64_t, std::unique_ptr<Layout>> m_layouts;
     std::unordered_map<uint64_t, VkSampler> m_samplers;
     std::shared_ptr<Image> m_dummy2D, m_dummyCube, m_dummy3D, m_dummyDepth;

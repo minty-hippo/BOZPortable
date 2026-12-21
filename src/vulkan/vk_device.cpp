@@ -1193,6 +1193,7 @@ void Device::EnsureRecording()
     m_cur->value = UINT64_MAX; // in use
     // a new command buffer has no state
     m_boundPipe = VK_NULL_HANDLE;
+    m_dynValid = false;
     m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
     m_dirtyTex = 0xFFFFFu;
 }
@@ -1602,6 +1603,7 @@ bool Device::BeginPass()
     ri.pDepthAttachment = m_passDepth ? &depth : nullptr;
     ri.pStencilAttachment = hasStencil ? &stencil : nullptr;
     vkCmdBeginRendering(MainCmd(), &ri);
+    m_dynValid = false; // the dynamic state is set again in the new scope
     m_inPass = true;
     m_passDirty = false;
     m_passSrgb = srgb;
@@ -1856,6 +1858,7 @@ void Device::ClearRect(Surface *s, const RECT *r, const float rgba[4])
         ri.colorAttachmentCount = 1;
         ri.pColorAttachments = &a;
         vkCmdBeginRendering(MainCmd(), &ri);
+    m_dynValid = false; // the dynamic state is set again in the new scope
         VkClearAttachment ca = {};
         ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         memcpy(ca.clearValue.color.float32, rgba, 16);
@@ -1927,6 +1930,7 @@ void Device::ResolveDepthTo(Texture *dst)
         ri.layerCount = 1;
         ri.pDepthAttachment = &depth;
         vkCmdBeginRendering(cb, &ri);
+        m_dynValid = false;
         vkCmdEndRendering(cb);
     }
     Barrier();
@@ -2496,6 +2500,8 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         m_submitNs = 0;
         m_drawNs = m_presentWaitNs = 0;
         m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
+        Log("frame %llu: pipeline choice reused for %llu draws", (unsigned long long)m_frame, (unsigned long long)m_fastHits);
+        m_fastHits = 0;
         Log("frame %llu: %llu draws; dropped: %llu compiling, %llu failed, %llu no shader info, %llu no target, %llu no "
             "stream, %llu no pass; pipelines %u / %u built",
             (unsigned long long)m_frame, (unsigned long long)m_draws, (unsigned long long)m_dropCompiling,
