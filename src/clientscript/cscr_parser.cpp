@@ -1200,6 +1200,10 @@ static const ScrModSourcePatch s_scrModSourcePatches[] =
     { "maps/_zombiemode_powerups.gsc", "perk bottle / pack-a-punch grab",
       "case \"free_perk\": level thread free_perk_powerup( self );",
       "case \"free_perk\":case \"bo1_pap\":bo1_pu(self,players[i]);", true },
+    // zombies never sets level.missionfailed: the low-health overlay thread died on its first check (script error)
+    { "maps/_gameskill.gsc", "cover warning missionfailed",
+      "if( IsDefined(level.enable_cover_warning) ) { return level.enable_cover_warning; }",
+      "level.missionfailed=IsDefined(level.missionfailed)&&level.missionfailed;", true },
     { "maps/_gameskill.gsc", "8p coop scaling",
       "if (numplayers <= 0) { numplayers = 1; } "
       "// value = ( level.difficultySettings[ msg ][ GetDvar( #\"currentDifficulty\" ) ][numplayers - 1]);",
