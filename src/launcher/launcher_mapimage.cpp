@@ -221,6 +221,56 @@ void Load(std::string gameDir)
 }
 } // namespace
 
+bool ReadGameImage(const std::string &gameDir, const std::string &name, int &w, int &h, std::vector<uint8_t> &rgba)
+{
+    std::vector<fs::path> iwds;
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(fs::path(gameDir) / "main", ec))
+    {
+        std::string ext = e.path().extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+        if (e.is_regular_file(ec) && ext == ".iwd")
+            iwds.push_back(e.path());
+    }
+    std::sort(iwds.begin(), iwds.end());
+    std::string want = "images/" + name + ".iwi";
+    std::transform(want.begin(), want.end(), want.begin(), ::tolower);
+    for (auto it = iwds.rbegin(); it != iwds.rend(); ++it) // newest archive first, as the game reads them
+    {
+        unzFile z = unzOpen(it->string().c_str());
+        if (!z)
+            continue;
+        for (int r = unzGoToFirstFile(z); r == UNZ_OK; r = unzGoToNextFile(z))
+        {
+            char entry[260];
+            unz_file_info info;
+            if (unzGetCurrentFileInfo(z, &info, entry, sizeof(entry), nullptr, 0, nullptr, 0) != UNZ_OK)
+                continue;
+            std::string n = entry;
+            std::transform(n.begin(), n.end(), n.begin(), ::tolower);
+            std::replace(n.begin(), n.end(), '\\', '/');
+            if (n != want || info.uncompressed_size > (64u << 20))
+                continue;
+            std::vector<uint8_t> file(info.uncompressed_size);
+            bool ok = unzOpenCurrentFile(z) == UNZ_OK;
+            ok = ok && unzReadCurrentFile(z, file.data(), (unsigned)file.size()) == (int)file.size();
+            unzCloseCurrentFile(z);
+            Picture pic;
+            if (ok && DecodeIwi(file, pic))
+            {
+                unzClose(z);
+                w = pic.w;
+                h = pic.h;
+                rgba = std::move(pic.rgba);
+                return true;
+            }
+            break;
+        }
+        unzClose(z);
+    }
+    return false;
+}
+
 void Start(const std::string &gameDir)
 {
     Shutdown();

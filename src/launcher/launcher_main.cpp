@@ -10,6 +10,8 @@
 #include "launcher_nat.h"
 #include "launcher_update.h"
 #include "launcher_mapimage.h"
+#include "launcher_shortcut.h"
+#include <future>
 #include <portable/bo1_import.h>
 #include <portable/bo1_opus.h>
 #include <mutex>
@@ -2453,6 +2455,84 @@ bool SettingHidden(const Setting &s)
 const char *const kSettingsTabs[] = { "Graphics", "Display", "Audio", "Controls" };
 constexpr int kSettingsTabCount = 4;
 
+// Settings > Display: a desktop shortcut with an icon made from one of the game's Zombies pictures
+// (launcher_shortcut.cpp); the chosen picture is previewed beside the rows (read in the background)
+void ShortcutRows(int &r)
+{
+    static int s_icon = 0;
+    static int s_previewIcon = -1;
+    static SDL_Texture *s_preview = nullptr;
+    struct Pic
+    {
+        int w = 0, h = 0;
+        std::vector<uint8_t> rgba;
+    };
+    static std::future<Pic> s_loading;
+    static int s_loadingIcon = -1;
+    const bool sel = g_inContent && g_rowSel == r;
+    if (sel && (g_act.left || g_act.right))
+        s_icon = (s_icon + (g_act.right ? 1 : -1) + shortcut::IconCount()) % shortcut::IconCount();
+    const ImVec2 rowsTop = ImGui::GetCursorScreenPos();
+    if (Row(r++, "Shortcut Icon", shortcut::IconLabel(s_icon), true,
+            "The picture from the game's files the desktop shortcut uses. Left / Right to change."))
+        s_icon = (s_icon + 1) % shortcut::IconCount();
+    if (Row(r++, "Create Desktop Shortcut", "", true,
+            "Puts a Black Ops Zombies Portable shortcut on the desktop with the chosen icon (made again if it is there)."))
+    {
+        std::string msg;
+        shortcut::CreateDesktopShortcut(g_store.gameDir, g_store.launcherDir, g_exePath, s_icon, msg);
+        Log("desktop shortcut: %s", msg.c_str());
+        shortcut::ApplyWindowIcon(SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr),
+                                  g_store.launcherDir);
+        g_status = msg;
+        g_statusUntil = SDL_GetTicks() + 8000;
+    }
+    // the preview: a finished read becomes the texture; a new choice starts the next read
+    if (s_loading.valid() && s_loading.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    {
+        Pic pic = s_loading.get();
+        if (s_preview)
+            SDL_DestroyTexture(s_preview);
+        s_preview = nullptr;
+        if (!pic.rgba.empty())
+        {
+            s_preview = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, pic.w, pic.h);
+            if (s_preview)
+            {
+                SDL_UpdateTexture(s_preview, nullptr, pic.rgba.data(), pic.w * 4);
+                SDL_SetTextureScaleMode(s_preview, SDL_SCALEMODE_LINEAR);
+            }
+        }
+        s_previewIcon = s_loadingIcon;
+    }
+    if (!s_loading.valid() && s_previewIcon != s_icon)
+    {
+        s_loadingIcon = s_icon;
+        const int pick = s_icon;
+        const std::string dir = g_store.gameDir;
+        s_loading = std::async(std::launch::async, [dir, pick] {
+            static const char *const kImages[] = { "zom_medals_skull_face", "specialty_instakill_zombies",
+                                                   "specialty_juggernaut_zombies", "zom_icon_bullets",
+                                                   "zom_icon_theater_reel" };
+            Pic pic;
+            if (pick >= 0 && pick < (int)(sizeof(kImages) / sizeof(kImages[0])))
+                mapimage::ReadGameImage(dir, kImages[pick], pic.w, pic.h, pic.rgba);
+            return pic;
+        });
+    }
+    if (s_preview && s_previewIcon == s_icon)
+    {
+        // to the left of the icon name on the first row, the height of both rows
+        const float rowH = 34.0f * g_scale, side = rowH * 2.0f - 6.0f * g_scale;
+        float tw = 0, th = 0;
+        SDL_GetTextureSize(s_preview, &tw, &th);
+        const float scale = side / std::max(tw, th);
+        const float x = rowsTop.x + ImGui::GetContentRegionAvail().x * 0.5f - side * 0.5f;
+        const ImVec2 a(x + (side - tw * scale) * 0.5f, rowsTop.y + 3.0f * g_scale + (side - th * scale) * 0.5f);
+        ImGui::GetWindowDrawList()->AddImage(ImTextureRef((ImTextureID)(intptr_t)s_preview), a, ImVec2(a.x + tw * scale, a.y + th * scale));
+    }
+}
+
 void DrawSettings()
 {
     // tab strip
@@ -2531,6 +2611,8 @@ void DrawSettings()
             if (!strcmp(s.tab, tab) && !SettingHidden(s))
                 SettingRow(r++, s);
     }
+    if (!strcmp(tab, "Display"))
+        ShortcutRows(r);
     if (!strcmp(tab, "Graphics"))
     {
         // build the shaders of one map or all of them (PrecompileBegin), any time
@@ -3943,6 +4025,9 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         Log("SDL_CreateWindow failed: %s", SDL_GetError());
         return 1;
     }
+    // the desktop shortcut's icon (Settings > Display), once it has been made
+    shortcut::ApplyWindowIcon(SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr),
+                              g_store.launcherDir);
     if (usable.w > 0 && usable.h > 0)
     {
         const int wx = usable.x + std::max(16, (usable.w - ww) / 2);
