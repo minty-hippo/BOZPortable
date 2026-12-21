@@ -699,6 +699,7 @@ bool EnsureContext()
         }
     if (g_vk.queueFamily == UINT32_MAX)
         return false;
+    const uint32_t familyQueues = qf[g_vk.queueFamily].queueCount;
 
     VkPhysicalDeviceFeatures supported = {};
     vkGetPhysicalDeviceFeatures(g_vk.phys, &supported);
@@ -790,11 +791,12 @@ bool EnsureContext()
     f2.features.shaderStorageImageWriteWithoutFormat = supported.shaderStorageImageWriteWithoutFormat;
     f2.features.shaderStorageImageReadWithoutFormat = supported.shaderStorageImageReadWithoutFormat;
     f2.features.shaderStorageImageExtendedFormats = supported.shaderStorageImageExtendedFormats;
-    const float prio = 1.0f;
+    // a second queue of the family for presents where there is one (the presenter thread then never holds up a submit)
+    const float prio[2] = { 1.0f, 1.0f };
     VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     qci.queueFamilyIndex = g_vk.queueFamily;
-    qci.queueCount = 1;
-    qci.pQueuePriorities = &prio;
+    qci.queueCount = familyQueues >= 2 ? 2 : 1;
+    qci.pQueuePriorities = prio;
     const bool mutableOn = haveMutable && sMutable.mutableDescriptorType;
     std::vector<const char *> devExts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
     if (mutableOn)
@@ -820,6 +822,10 @@ bool EnsureContext()
         return false;
     }
     vkGetDeviceQueue(g_vk.dev, g_vk.queueFamily, 0, &g_vk.queue);
+    g_vk.presentQueue = g_vk.queue;
+    if (familyQueues >= 2)
+        vkGetDeviceQueue(g_vk.dev, g_vk.queueFamily, 1, &g_vk.presentQueue);
+    Log("present queue: %s", g_vk.presentQueue != g_vk.queue ? "its own" : "shared with the draws");
     g_vk.pushDescriptorSet = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(g_vk.dev, "vkCmdPushDescriptorSetKHR");
     if (presentWaitOn)
         g_vk.waitForPresent = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR");

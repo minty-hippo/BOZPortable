@@ -87,6 +87,7 @@ struct Context
     VkDevice dev = VK_NULL_HANDLE;
     uint32_t queueFamily = 0;
     VkQueue queue = VK_NULL_HANDLE;
+    VkQueue presentQueue = VK_NULL_HANDLE; // a second queue of the family where there is one, else the same
     VkPhysicalDeviceProperties props = {};
     VkPhysicalDeviceMemoryProperties memProps = {};
     bool d24s8 = false;      // VK_FORMAT_D24_UNORM_S8_UINT usable (not on AMD): else D32_SFLOAT_S8_UINT

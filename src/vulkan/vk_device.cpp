@@ -1965,6 +1965,8 @@ bool Device::CreateSwapchain()
     {
         std::lock_guard<std::mutex> q(g_queueMx);
         vkQueueWaitIdle(g_vk.queue);
+        if (g_vk.presentQueue != g_vk.queue)
+            vkQueueWaitIdle(g_vk.presentQueue); // drained: the presenter isn't using it
     }
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, m_surface, &caps);
@@ -2112,6 +2114,8 @@ void Device::DestroySwapchain()
     {
         std::lock_guard<std::mutex> q(g_queueMx);
         vkQueueWaitIdle(g_vk.queue);
+        if (g_vk.presentQueue != g_vk.queue)
+            vkQueueWaitIdle(g_vk.presentQueue); // drained: the presenter isn't using it
     }
     for (auto s : m_scDone)
         vkDestroySemaphore(g_vk.dev, s, nullptr);
@@ -2360,6 +2364,9 @@ void Device::PresenterLoop()
         }
         const auto p0 = std::chrono::steady_clock::now();
         VkResult r;
+        if (g_vk.presentQueue != g_vk.queue)
+            r = vkQueuePresentKHR(g_vk.presentQueue, &pi); // its own queue: only this thread uses it
+        else
         {
             std::lock_guard<std::mutex> q(g_queueMx);
             r = vkQueuePresentKHR(g_vk.queue, &pi);
