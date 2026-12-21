@@ -1434,8 +1434,19 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
   // the Kino theater screen's video: on the screen with the world, before the emissive pass, so what is drawn in front
   // of it afterwards (a sight's red dot, effects, the projector beam) stays in front
   if ( !isMissileCam )
+  {
+    static int s_ytLog;
+    if ( (s_ytLog++ % 600) == 0 )
+      Com_Printf(8, "theater video view: source proj %.4f %.4f %.4f %.4f, cull proj %.4f %.4f %.4f %.4f, scene viewport %d %d %d %d\n",
+                 gfxCmdBufSourceState.viewParms.projectionMatrix.m[0][0], gfxCmdBufSourceState.viewParms.projectionMatrix.m[1][1],
+                 gfxCmdBufSourceState.viewParms.projectionMatrix.m[2][0], gfxCmdBufSourceState.viewParms.projectionMatrix.m[2][1],
+                 viewInfo->cullViewInfo.viewParms.projectionMatrix.m[0][0], viewInfo->cullViewInfo.viewParms.projectionMatrix.m[1][1],
+                 viewInfo->cullViewInfo.viewParms.projectionMatrix.m[2][0], viewInfo->cullViewInfo.viewParms.projectionMatrix.m[2][1],
+                 viewInfo->cullViewInfo.sceneViewport.x, viewInfo->cullViewInfo.sceneViewport.y,
+                 viewInfo->cullViewInfo.sceneViewport.width, viewInfo->cullViewInfo.sceneViewport.height);
     TheaterYT_Render3D(gfxCmdBufState.prim.device, &viewInfo->cullViewInfo.viewParms.viewMatrix.m[0][0],
                        &viewInfo->cullViewInfo.viewParms.projectionMatrix.m[0][0]);
+  }
   RB_DrawSun(viewInfo->localClientNum);
   if ( RB_ShouldDrawCoronas() )
     RB_DrawCoronas(viewInfo->localClientNum);
