@@ -1317,3 +1317,193 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
     return D3D_OK;
 }
 } // namespace bo1vk
+
+// ---------------------------------------------------------------------------------------------------------------------
+// StretchRect into a multisampled surface (a single-sampled source: an upscaler's output into a multisampled back
+// buffer). Vulkan copies and blits cannot write a multisampled image, so a full-screen triangle draws it: every sample
+// of each pixel gets the source's colour.
+namespace bo1vk
+{
+namespace
+{
+struct CopyPipes
+{
+    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+    VkSampler linear = VK_NULL_HANDLE, nearest = VK_NULL_HANDLE;
+    std::unordered_map<uint64_t, VkPipeline> pipes; // by format and sample count
+    bool failed = false;
+};
+CopyPipes g_copy;
+
+bool CopySetup()
+{
+    if (g_copy.layout)
+        return true;
+    if (g_copy.failed || !g_vk.pushDescriptorSet)
+        return false;
+    static const char *kVs = R"(#version 450
+layout(push_constant) uniform P { vec4 uv; } pc; // the source rectangle: u0 v0 u1 v1
+layout(location = 0) out vec2 v_uv;
+void main()
+{
+    vec2 t = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2); // 0,0  2,0  0,2: covers the viewport
+    v_uv = mix(pc.uv.xy, pc.uv.zw, t);
+    gl_Position = vec4(t * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+    static const char *kFs = R"(#version 450
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(location = 0) in vec2 v_uv;
+layout(location = 0) out vec4 o;
+void main() { o = texture(src, v_uv); }
+)";
+    std::string err;
+    g_copy.vs = CompileModule(kVs, false, "bo1vk_copy.vert", &err);
+    g_copy.fs = CompileModule(kFs, true, "bo1vk_copy.frag", &err);
+    if (!g_copy.vs || !g_copy.fs)
+    {
+        Log("multisample copy shaders: %s", err.c_str());
+        g_copy.failed = true;
+        return false;
+    }
+    VkDescriptorSetLayoutBinding b = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+    VkDescriptorSetLayoutCreateInfo sl = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    sl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    sl.bindingCount = 1;
+    sl.pBindings = &b;
+    VkPushConstantRange pr = { VK_SHADER_STAGE_VERTEX_BIT, 0, 16 };
+    VkPipelineLayoutCreateInfo pl = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &g_copy.setLayout;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &pr;
+    VkSamplerCreateInfo si = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    si.maxLod = 0.0f;
+    if (vkCreateDescriptorSetLayout(g_vk.dev, &sl, nullptr, &g_copy.setLayout) != VK_SUCCESS ||
+        vkCreatePipelineLayout(g_vk.dev, &pl, nullptr, &g_copy.layout) != VK_SUCCESS ||
+        vkCreateSampler(g_vk.dev, &si, nullptr, &g_copy.nearest) != VK_SUCCESS)
+    {
+        g_copy.failed = true;
+        return false;
+    }
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    if (vkCreateSampler(g_vk.dev, &si, nullptr, &g_copy.linear) != VK_SUCCESS)
+    {
+        g_copy.failed = true;
+        return false;
+    }
+    return true;
+}
+
+VkPipeline CopyPipe(VkFormat fmt, uint32_t samples)
+{
+    const uint64_t key = (uint64_t)fmt << 8 | samples;
+    auto it = g_copy.pipes.find(key);
+    if (it != g_copy.pipes.end())
+        return it->second;
+    VkPipelineShaderStageCreateInfo st[2] = {};
+    st[0] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, g_copy.vs, "main" };
+    st[1] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_copy.fs, "main" };
+    VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+    vp.viewportCount = vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+    ms.rasterizationSamples = (VkSampleCountFlagBits)samples;
+    VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+    VkPipelineColorBlendAttachmentState cb = {};
+    cb.colorWriteMask = 0xF;
+    VkPipelineColorBlendStateCreateInfo bs = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+    bs.attachmentCount = 1;
+    bs.pAttachments = &cb;
+    const VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    dy.dynamicStateCount = 2;
+    dy.pDynamicStates = dyn;
+    VkPipelineRenderingCreateInfo rci = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
+    rci.colorAttachmentCount = 1;
+    rci.pColorAttachmentFormats = &fmt;
+    VkGraphicsPipelineCreateInfo gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    gi.pNext = &rci;
+    gi.stageCount = 2;
+    gi.pStages = st;
+    gi.pVertexInputState = &vi;
+    gi.pInputAssemblyState = &ia;
+    gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs;
+    gi.pMultisampleState = &ms;
+    gi.pDepthStencilState = &ds;
+    gi.pColorBlendState = &bs;
+    gi.pDynamicState = &dy;
+    gi.layout = g_copy.layout;
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pipelineCache, 1, &gi, nullptr, &p) != VK_SUCCESS)
+        p = VK_NULL_HANDLE;
+    g_copy.pipes[key] = p;
+    return p;
+}
+} // namespace
+
+bool Device::DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, uint32_t dstLevel, uint32_t dstLayer,
+                      const RECT &d, bool linear)
+{
+    if (src.depth || dst.depth || src.samples != 1 || !CopySetup())
+        return false;
+    const VkFormat fmt = dst.AttachFormat(false);
+    const VkPipeline pipe = CopyPipe(fmt, dst.samples);
+    if (!pipe)
+        return false;
+    EndPass();
+    VkCommandBuffer cb = MainCmd();
+    VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    ca.imageView = dst.AttachView(dstLevel, dstLayer, false);
+    ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    const uint32_t dw = std::max(1u, dst.w >> dstLevel), dh = std::max(1u, dst.h >> dstLevel);
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+    ri.renderArea = { { 0, 0 }, { dw, dh } };
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(cb, &ri);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    VkViewport vp = { (float)d.left, (float)d.top, (float)(d.right - d.left), (float)(d.bottom - d.top), 0.0f, 1.0f };
+    const LONG x0 = std::max(0L, (long)d.left), y0 = std::max(0L, (long)d.top);
+    const LONG x1 = std::min((LONG)dw, d.right), y1 = std::min((LONG)dh, d.bottom);
+    if (x1 <= x0 || y1 <= y0)
+    {
+        vkCmdEndRendering(cb);
+        return true;
+    }
+    VkRect2D sc = { { (int32_t)x0, (int32_t)y0 }, { (uint32_t)(x1 - x0), (uint32_t)(y1 - y0) } };
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &sc);
+    const float sw = (float)std::max(1u, src.w >> srcLevel), sh = (float)std::max(1u, src.h >> srcLevel);
+    const float uv[4] = { s.left / sw, s.top / sh, s.right / sw, s.bottom / sh };
+    vkCmdPushConstants(cb, g_copy.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 16, uv);
+    VkDescriptorImageInfo ii = { linear ? g_copy.linear : g_copy.nearest, src.SampleView(false), VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    w.dstBinding = 0;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w.pImageInfo = &ii;
+    g_vk.pushDescriptorSet(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_copy.layout, 0, 1, &w);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdEndRendering(cb);
+    // the device's draws bind their own pipeline and push their whole descriptor set again
+    m_boundPipe = VK_NULL_HANDLE;
+    m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
+    m_dirtyTex = 0xFFFFFu;
+    MarkUsed(&src);
+    MarkUsed(&dst);
+    return true;
+}
+} // namespace bo1vk

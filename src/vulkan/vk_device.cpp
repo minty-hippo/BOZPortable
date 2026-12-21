@@ -1539,6 +1539,11 @@ HRESULT STDMETHODCALLTYPE Device::StretchRect(IDirect3DSurface9 *srcS, const REC
         vkCmdBlitImage(cb, si.image, VK_IMAGE_LAYOUT_GENERAL, di.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b,
                        filter == D3DTEXF_POINT || sameSize ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
     }
+    else if (si.samples == 1 && di.samples > 1 &&
+             DrawCopy(si, src->m_level, s, di, dst->m_level, dst->m_layer, d, filter != D3DTEXF_POINT && !sameSize))
+    {
+        // into a multisampled surface: drawn (Direct3D 9 forbids it, DXVK allows it, the upscalers use it)
+    }
     else
     {
         static int s_logged;

@@ -229,6 +229,8 @@ class Device final : public IDirect3DDevice9
     bool BeginPass();
     void EndPass();
     void ResolveDepthTo(Texture *dst);
+    bool DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, uint32_t dstLevel, uint32_t dstLayer,
+                  const RECT &d, bool linear);
     void ClearRect(Surface *s, const RECT *r, const float rgba[4]);
 
     // swap chain
