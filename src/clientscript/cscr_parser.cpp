@@ -1283,6 +1283,18 @@ static void Scr_ModPatchSource(scriptInstance_t inst, const char *extFilename, c
         if (end < 0 || replacementLen + newlines > end - start)
         {
             Com_Printf(23, "bo1_mod_scriptperf: %s: %s not found, left as is\n", file, patch.name);
+            if (!strcmp(patch.name, "co-op last stand pistol"))
+            {
+                const char *hit = strstr(src, "GiveWeapon( self.laststandpistol )");
+                char ctx[160] = {};
+                if (hit)
+                    for (int k = 0; k < 150 && hit[k]; ++k)
+                        ctx[k] = hit[k] == '\r' || hit[k] == '\n' || hit[k] == '\t' ? ' ' : hit[k];
+                Com_Printf(23, "bo1_mod_scriptperf:   text there: [%s]\n", hit ? ctx : "(none)");
+            }
+            if (end >= 0)
+                Com_Printf(23, "bo1_mod_scriptperf:   (found, but the replacement is %d chars for %d)\n", replacementLen + newlines,
+                           end - start);
             continue;
         }
         memcpy(src + start, patch.replacement, replacementLen);
