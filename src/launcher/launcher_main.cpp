@@ -2733,8 +2733,11 @@ void DrawUpdates()
             ImGui::TextColored(kDim, "No build tools found.");
         else
         {
-            if (ImGui::BeginTable("buildtools", 2, ImGuiTableFlags_SizingStretchProp))
+            if (ImGui::BeginTable("buildtools", 2, ImGuiTableFlags_None,
+                                  ImVec2(ImGui::GetContentRegionAvail().x - 12.0f * g_scale, 0.0f)))
             {
+                ImGui::TableSetupColumn("tool", ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("size", ImGuiTableColumnFlags_WidthFixed, 110.0f * g_scale);
                 for (const update::ToolInfo &t : tools)
                 {
                     ImGui::TableNextRow();
