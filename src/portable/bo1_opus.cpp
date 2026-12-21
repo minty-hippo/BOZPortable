@@ -538,6 +538,28 @@ bool CompressArchive(const fs::path &from, const fs::path &to, const std::functi
     }
     return true;
 }
+static void WriteWavF32(const fs::path &p, const std::vector<float> &pcm, int ch, uint32_t rate)
+{
+    std::ofstream o(p, std::ios::binary);
+    if (!o)
+        return;
+    std::string h = "RIFF";
+    const uint32_t bytes = (uint32_t)(pcm.size() * 4);
+    Put32(h, 36 + bytes);
+    h += "WAVEfmt ";
+    Put32(h, 16);
+    Put16(h, 3);
+    Put16(h, (uint32_t)ch);
+    Put32(h, rate);
+    Put32(h, rate * 4u * (uint32_t)ch);
+    Put16(h, 4u * (uint32_t)ch);
+    Put16(h, 32);
+    h += "data";
+    Put32(h, bytes);
+    o.write(h.data(), (std::streamsize)h.size());
+    o.write((const char *)pcm.data(), (std::streamsize)bytes);
+}
+
 std::string SelfTest(const fs::path &iwd, const fs::path &outDir)
 {
     std::error_code ec;
@@ -588,6 +610,19 @@ std::string SelfTest(const fs::path &iwd, const fs::path &outDir)
             noise += d * d;
         }
         const double snr = noise > 0 ? 10.0 * std::log10(sig / noise) : 99.0;
+        if (shown < 4)
+        {
+            // listening pairs: the original decode and the Opus one
+            fs::create_directories(outDir / "wav", ec);
+            std::string stem = ea[i].name;
+            for (char &c : stem)
+                if (c == '/' || c == '\\')
+                    c = '_';
+            stem = stem.substr(0, stem.size() - 4);
+            const uint32_t rate = U32(da.data() + 8);
+            WriteWavF32(outDir / "wav" / (stem + ".orig.wav"), pa, ca, rate);
+            WriteWavF32(outDir / "wav" / (stem + ".opus.wav"), pb, cb, rate);
+        }
         // the best alignment (a pre-skip error shows as a lag)
         int bestLag = 0;
         double bestNoise = noise;
