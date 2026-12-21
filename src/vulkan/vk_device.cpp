@@ -1396,6 +1396,48 @@ HRESULT STDMETHODCALLTYPE Device::ColorFill(IDirect3DSurface9 *surface, const RE
 
 // ---------------------------------------------------------------------------------------------------------------------
 // copies
+// RESZ: the bound depth buffer into an INTZ texture of the same size (a copy; a sample-0 resolve when multisampled)
+void Device::ResolveDepthTo(Texture *dst)
+{
+    DEVLOCK;
+    if (!m_depth || !m_depth->m_img || !dst || !dst->m_img)
+        return;
+    Image &src = *m_depth->m_img, &di = *dst->m_img;
+    if (!src.depth || !di.depth || src.format != di.format || src.w != di.w || src.h != di.h)
+        return;
+    EndPass();
+    VkCommandBuffer cb = MainCmd();
+    MarkUsed(&src);
+    MarkUsed(&di);
+    if (src.samples == 1)
+    {
+        VkImageCopy c = {};
+        c.srcSubresource = { src.aspect, 0, 0, 1 };
+        c.dstSubresource = { di.aspect, 0, 0, 1 };
+        c.extent = { src.w, src.h, 1 };
+        vkCmdCopyImage(cb, src.image, VK_IMAGE_LAYOUT_GENERAL, di.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    }
+    else
+    {
+        // a pass that only resolves: sample 0 of the multisampled depth into the texture
+        VkRenderingAttachmentInfo depth = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        depth.imageView = src.AttachView(0, 0, false);
+        depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        depth.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        depth.resolveImageView = di.AttachView(0, 0, false);
+        depth.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+        ri.renderArea = { { 0, 0 }, { src.w, src.h } };
+        ri.layerCount = 1;
+        ri.pDepthAttachment = &depth;
+        vkCmdBeginRendering(cb, &ri);
+        vkCmdEndRendering(cb);
+    }
+    Barrier();
+}
+
 HRESULT STDMETHODCALLTYPE Device::StretchRect(IDirect3DSurface9 *srcS, const RECT *sr, IDirect3DSurface9 *dstS, const RECT *dr,
                                               D3DTEXTUREFILTERTYPE filter)
 {

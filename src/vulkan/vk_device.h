@@ -228,6 +228,7 @@ class Device final : public IDirect3DDevice9
     uint32_t m_passSamples = 1;
     bool BeginPass();
     void EndPass();
+    void ResolveDepthTo(Texture *dst);
     void ClearRect(Surface *s, const RECT *r, const float rgba[4]);
 
     // swap chain

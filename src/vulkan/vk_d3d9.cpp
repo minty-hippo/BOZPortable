@@ -52,6 +52,8 @@ class D3D9 final : public Unknown<IDirect3D9>
     {
         if (adapter != 0)
             return D3DERR_INVALIDCALL;
+        if (fmt == (D3DFORMAT)MAKEFOURCC('R', 'E', 'S', 'Z'))
+            return (type == D3DRTYPE_SURFACE && (usage & D3DUSAGE_RENDERTARGET)) ? D3D_OK : D3DERR_NOTAVAILABLE; // the depth resolve trick
         if (fmt == (D3DFORMAT)MAKEFOURCC('N', 'U', 'L', 'L'))
             return (type == D3DRTYPE_SURFACE && (usage & D3DUSAGE_RENDERTARGET)) ? D3D_OK : D3DERR_NOTAVAILABLE;
         if (!FormatSupported(fmt))

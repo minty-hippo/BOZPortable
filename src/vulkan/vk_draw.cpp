@@ -744,6 +744,21 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                 Log("calls x%d: %s", kv.second, kv.first.c_str());
         }
     }
+    // the RESZ depth resolve (R_ResolveIntZ_PC): a point drawn with D3DRS_POINTSIZE = RESZ copies the depth buffer into
+    // the INTZ texture at sampler 0; the point drawn just before (size 0) only arms it
+    if (upVerts && type == D3DPT_POINTLIST && primCount == 1)
+    {
+        const DWORD ps = m_rs[D3DRS_POINTSIZE];
+        if (ps == 0x7FA05000u || ps == 0x7FA00000u)
+        {
+            if (m_tex[0] && m_tex[0]->GetType() == D3DRTYPE_TEXTURE)
+                ResolveDepthTo(static_cast<Texture *>(static_cast<IDirect3DTexture9 *>(m_tex[0])));
+            return D3D_OK;
+        }
+        if (ps == 0u && m_tex[0] && m_tex[0]->GetType() == D3DRTYPE_TEXTURE &&
+            static_cast<Texture *>(static_cast<IDirect3DTexture9 *>(m_tex[0]))->m_format == (D3DFORMAT)MAKEFOURCC('I', 'N', 'T', 'Z'))
+            return D3D_OK;
+    }
     if (!primCount || !m_vs || !m_ps)
         return D3D_OK; // fixed function: the engine draws everything with shaders
     if (g_vk.dbgSkipAfterWorld && m_rt[0] && m_rt[0]->m_format != D3DFMT_R32F)
