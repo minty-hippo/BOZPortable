@@ -3,6 +3,7 @@
 #include <gfx_d3d/r_screenshot.h>
 #include <portable/local_clients.h>
 #include "ui_main.h"
+#include <portable/bo1_matchload.h>
 #include <universal/assertive.h>
 #include <qcommon/com_clients.h>
 #include <universal/com_files.h>
@@ -3972,7 +3973,10 @@ void __cdecl UI_DrawMapLevelshot(int localClientNum)
             // (a checkerboard covered the screen) and whose strings are not localised. Draw the map's own loading
             // image over it, full screen, as the SP loading screen does.
             if ( sharedUiInfo.loadingScreen && !strncmp(g_mapname, "zombie_", 7) )
+            {
                 UI_DrawHandlePic(&scrPlaceFull, 0.0f, 0.0f, 640.0f, 480.0f, 4, 4, colorWhite, sharedUiInfo.loadingScreen);
+                BO1_MatchLoad_Draw(localClientNum); // the image covers the menu's bar and status: draw them over it
+            }
         }
         else if ( sharedUiInfo.loadingScreen )
         {
@@ -3986,6 +3990,8 @@ void __cdecl UI_DrawMapLevelshot(int localClientNum)
                 4,
                 colorWhite,
                 sharedUiInfo.loadingScreen);
+            if ( !strncmp(g_mapname, "zombie_", 7) )
+                BO1_MatchLoad_Draw(localClientNum);
         }
         else
         {

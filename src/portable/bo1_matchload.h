@@ -25,3 +25,6 @@ bool BO1_MatchLoad_Holding(int localClientNum);
 // client: 0..1 for the loading bar, and the status line under it ("" for the stock text)
 float BO1_MatchLoad_Progress(int localClientNum, float zoneFraction);
 const char *BO1_MatchLoad_Status(int localClientNum);
+
+// client: draw the loading bar (the connect menu's, else a plain one) and the status line under it
+void BO1_MatchLoad_Draw(int localClientNum);

@@ -8,6 +8,9 @@
 #include <universal/q_shared.h>
 #include <database/db_file_load.h>
 #include <database/db_registry.h>
+#include <client/screen_placement.h>
+#include <ui/ui_shared.h>
+#include <ui/ui_atoms.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -293,4 +296,43 @@ const char *BO1_MatchLoad_Status(int localClientNum)
     default:
         return "";
     }
+}
+
+// BOZportable: the loading bar and the status line under it (every loading-screen path: the client's own, the
+// render thread's while a +map host loads its level, and the connect menu, whose bar the map's image covers). The connect menu's bar when it was found (UI_SetLoadingScreenMaterial
+// caches it), else a plain one in the same place on the screen. The status says what loads (bo1_matchload.cpp).
+void BO1_MatchLoad_Draw(int localClientNum)
+{
+    rectDef_s r = {};
+    const bool menuBar = g_bo1ConnectLoadBar.valid;
+    if ( menuBar )
+    {
+        r = g_bo1ConnectLoadBar.rect;
+        UI_DrawLoadBar(&scrPlaceFull, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign, g_bo1ConnectLoadBar.color,
+                       g_bo1ConnectLoadBar.material);
+    }
+    else
+    {
+        r.x = 170.0f;
+        r.y = 428.0f;
+        r.w = 300.0f;
+        r.h = 6.0f;
+        static const float kTrack[4] = { 0.0f, 0.0f, 0.0f, 0.6f };
+        static const float kFill[4] = { 0.85f, 0.85f, 0.85f, 0.9f };
+        UI_FillRect(&scrPlaceFull, r.x - 1.0f, r.y - 1.0f, r.w + 2.0f, r.h + 2.0f, 0, 0, kTrack);
+        const float done = (float)UI_LoadBarProgress_FastFile();
+        if ( done > 0.0f )
+            UI_FillRect(&scrPlaceFull, r.x, r.y, r.w * (done > 1.0f ? 1.0f : done), r.h, 0, 0, kFill);
+    }
+    const char *status = BO1_MatchLoad_Status(localClientNum);
+    if ( status && status[0] )
+    {
+        Font_s *font = UI_GetFontHandle(&scrPlaceFull, 0, 0.3f);
+        const float width = (float)UI_TextWidth(status, 0, font, 0.3f);
+        UI_DrawText(&scrPlaceFull, (char *)status, 0x7FFFFFFF, font, (640.0f - width) * 0.5f, r.y + r.h + 16.0f, 0, 0, 0.3f,
+                    colorWhite, 3);
+    }
+    static int s_logged;
+    if ( !s_logged++ )
+        Com_Printf(16, "matchload: loading bar from %s\n", menuBar ? "the connect menu" : "the fallback");
 }
