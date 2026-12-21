@@ -11,6 +11,7 @@
 #include "launcher_update.h"
 #include "launcher_mapimage.h"
 #include "launcher_shortcut.h"
+#include "launcher_music.h"
 #include <future>
 #include <portable/bo1_import.h>
 #include <portable/bo1_opus.h>
@@ -2753,8 +2754,36 @@ void DrawUpdates()
     const std::string toolsText = update::ScanningBuildTools() && !toolsTotal ? "measuring..."
                                   : toolsTotal                                ? ToolBytes(toolsTotal)
                                                                               : "not installed";
-    ImGui::TextColored(kDim, "Installed build: %s      Build tools: %s",
-                       g_sourceCommit.empty() ? "unknown" : g_sourceCommit.substr(0, 7).c_str(), toolsText.c_str());
+    // the whole portable game folder (the game, its files, the launcher's data), measured once in the background
+    static std::future<uint64_t> s_gameSize;
+    static uint64_t s_gameBytes = 0;
+    static bool s_gameSized = false;
+    if (!s_gameSize.valid() && !s_gameSized)
+    {
+        const std::string dir = g_store.gameDir;
+        s_gameSize = std::async(std::launch::async, [dir] {
+            uint64_t total = 0;
+            std::error_code ec;
+            for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::follow_directory_symlink |
+                                                                      fs::directory_options::skip_permission_denied, ec);
+                 !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+            {
+                std::error_code fe;
+                if (it->is_regular_file(fe))
+                    total += it->file_size(fe);
+            }
+            return total;
+        });
+    }
+    if (s_gameSize.valid() && s_gameSize.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    {
+        s_gameBytes = s_gameSize.get();
+        s_gameSized = true;
+    }
+    const std::string gameText = s_gameSized ? ToolBytes(s_gameBytes) : "measuring...";
+    ImGui::TextColored(kDim, "Installed build: %s      Build tools: %s      Portable game: %s",
+                       g_sourceCommit.empty() ? "unknown" : g_sourceCommit.substr(0, 7).c_str(), toolsText.c_str(),
+                       gameText.c_str());
     ImGui::TextColored(kDim, "Source: %s%s", st.sourceDir.c_str(), st.haveSource ? "" : "  (not downloaded)");
     if (!st.message.empty())
     {
@@ -2877,6 +2906,7 @@ void DrawUpdates()
 bool g_haveCoreFiles = true;
 uint64_t g_archiveBytes = 0; // the game folder's .iwd archives
 bool g_needsCompress = false; // an archive still has the retail (MS-ADPCM) sounds
+bool g_isTrimmed = false;      // Trim Game Files has been done (bo1import::IsTrimmed)
 std::vector<std::string> g_installs;
 std::mutex g_pickMx;
 std::string g_pickedFolder;
@@ -2894,6 +2924,7 @@ void RescanFiles()
     g_haveCoreFiles = bo1import::HasCoreFiles(g_store.gameDir);
     g_archiveBytes = bo1import::ArchiveBytes(g_store.gameDir);
     g_needsCompress = g_haveCoreFiles && bo1import::NeedsCompress(g_store.gameDir);
+    g_isTrimmed = g_haveCoreFiles && bo1import::IsTrimmed(g_store.gameDir);
     mapimage::Start(g_store.gameDir); // the lobby's map pictures, from the (new) game files
     g_installs = bo1import::FindInstalls();
     ScanMaps(g_store.gameDir);
@@ -2990,11 +3021,29 @@ void DrawFiles()
         if (ButtonRow(r++, label.c_str()))
             StartImport(inst);
     }
+    // a one-time step that is done: its row greyed out with a check mark and "Done" on the right
+    auto doneRow = [&](const char *label, bool done) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float w = ImGui::GetContentRegionAvail().x, h = 34.0f * g_scale;
+        const bool hit = Row(r++, label, done ? "Done" : "", !done,
+                             done ? "Already done for this game folder." : nullptr);
+        if (done)
+        {
+            const float doneW = ImGui::CalcTextSize("Done").x;
+            const float cx = p.x + w - 14.0f * g_scale - doneW - 22.0f * g_scale, cy = p.y + h * 0.5f;
+            const float s = 6.0f * g_scale;
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            const ImU32 col = ImGui::GetColorU32(kGold);
+            dl->AddLine(ImVec2(cx - s, cy), ImVec2(cx - s * 0.3f, cy + s * 0.7f), col, 2.5f * g_scale);
+            dl->AddLine(ImVec2(cx - s * 0.3f, cy + s * 0.7f), ImVec2(cx + s, cy - s * 0.8f), col, 2.5f * g_scale);
+        }
+        return hit;
+    };
     if (g_haveCoreFiles && g_archiveBytes > 0)
     {
         char label[96];
         snprintf(label, sizeof(label), "Trim Game Files (archives: %.1f GB)", g_archiveBytes / 1073741824.0);
-        if (ButtonRow(r++, label))
+        if (doneRow(label, g_isTrimmed))
             OpenConfirm("Rewrite the game archives with only the images and sounds the Zombies maps use? Unused files "
                         "are removed from this folder (your Black Ops install is not changed; re-importing restores them).",
                         [] {
@@ -3002,7 +3051,8 @@ void DrawFiles()
                             bo1import::StartTrim(g_store.gameDir);
                         });
     }
-    if (g_needsCompress && ButtonRow(r++, "Compress Sounds (Opus, saves about 2.5 GB)"))
+    if (g_haveCoreFiles && doneRow(g_needsCompress ? "Compress Sounds (Opus, saves about 2.5 GB)" : "Compress Sounds (Opus)",
+                                   !g_needsCompress))
         OpenConfirm("Re-encode the game's sounds as Opus? The archives shrink by about 2.5 GB with no audible difference. "
                     "This takes a few minutes and uses most of the CPU (your Black Ops install is not changed; "
                     "re-importing restores the originals).",
@@ -3916,6 +3966,9 @@ void SyncNet()
         net::SetVoice(m == "off" ? voice::Mode::Off : m == "open" ? voice::Mode::OpenMic : voice::Mode::PushToTalk,
                       (float)atof(g_store.Get("_voicevolume").c_str()), (float)atof(g_store.Get("_micthreshold").c_str()));
     }
+    // Five's elevator muzak; silent (and its queue dropped) while the game runs
+    Music_Update(g_store.launcherDir, g_store.Get("_menumusic") != "0",
+                 (float)atof(g_store.Get("_menumusicvolume").c_str()), g_childRunning);
     const std::string broker = BrokerText();
     if (broker != s_broker)
     {
@@ -4414,6 +4467,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
 
     KillGame();
     discord::Shutdown();
+    Music_Shutdown();
     net::Shutdown();
     update::Shutdown();
     bo1import::Shutdown();

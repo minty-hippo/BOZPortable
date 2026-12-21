@@ -29,6 +29,7 @@ uint64_t ArchiveBytes(const std::string &dir); // the size of the folder's .iwd 
 // re-encodes the game folder's streamed sounds as Opus (bo1_opus.cpp), in place, in the background
 void StartCompress(const std::string &dest);
 bool NeedsCompress(const std::string &dir); // an archive still has the retail (MS-ADPCM) sounds
+bool IsTrimmed(const std::string &dir);     // Trim Game Files has been done (its mark, or a trimmed import's size)
 // the export: src's archives written into dst trimmed to what Zombies uses and with Opus sounds. report gets a label
 // and the bytes done / total.
 bool WriteCompactArchives(const std::string &srcGameDir, const std::string &dstGameDir,

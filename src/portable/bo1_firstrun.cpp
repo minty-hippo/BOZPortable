@@ -279,9 +279,14 @@ std::vector<fs::path> CandidateInstalls()
         for (const char *name : { "Call of Duty Black Ops", "Call of Duty: Black Ops", "Call of Duty - Black Ops" })
         {
             const fs::path dir = root / name;
+            // the same folder reached twice (Steam's own path and the default one, in other case or with other
+            // slashes) is listed once
             if (fs::is_directory(dir, ec) && HasCoreFiles(dir)
-                && std::find(found.begin(), found.end(), dir) == found.end())
-                found.push_back(dir);
+                && std::none_of(found.begin(), found.end(), [&](const fs::path &f) {
+                       std::error_code eq;
+                       return fs::equivalent(f, dir, eq);
+                   }))
+                found.push_back(dir.lexically_normal().make_preferred());
         }
     return found;
 }
@@ -383,6 +388,9 @@ bool TrimArchives(const std::vector<std::pair<fs::path, fs::path>> &iwds, const 
         report(w.second.filename().string(), done, total, ++files, totalFiles);
     }
     SDL_Log("import: game archives trimmed to %.2f GB", kept / 1073741824.0);
+    // the launcher's "done" mark for Trim Game Files (IsTrimmed)
+    if (!iwds.empty())
+        std::ofstream(iwds.front().second.parent_path() / "bo1_trimmed.txt") << "trimmed to " << kept << " bytes\n";
     return true;
 }
 
@@ -825,6 +833,17 @@ bool WriteCompactArchives(const std::string &srcGameDir, const std::string &dstG
             written.push_back(o);
     uint64_t in = 0, out = 0;
     return CompressAll(written, rep, err, in, out);
+}
+
+// Trim Game Files has been done here: the mark a trim leaves, or archives the size of a trimmed import (an untrimmed
+// Zombies import is about 7 GB, a trimmed one about 3, with Opus sounds under 1)
+bool IsTrimmed(const std::string &dir)
+{
+    std::error_code ec;
+    if (const fs::path main = Child(fs::path(dir), "main"); !main.empty() && fs::exists(main / "bo1_trimmed.txt", ec))
+        return true;
+    const uint64_t bytes = ArchiveBytes(dir);
+    return bytes > 0 && bytes < 4500ull * 1024 * 1024;
 }
 
 uint64_t ArchiveBytes(const std::string &dir)

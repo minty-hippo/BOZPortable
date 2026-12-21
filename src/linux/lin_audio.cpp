@@ -715,6 +715,8 @@ void SD_PreUpdate() {
     for (int i = 0; i < count; ++i) {
         SND_StopVoice(finishedVoices[i]);
     }
+    void BO1_ExportLauncherMusic();
+    BO1_ExportLauncherMusic();
 }
 
 void SD_UpdateVoice(unsigned int voiceIndex);
@@ -1114,4 +1116,82 @@ bool BO1Snd_DecodeStreamFile(const uint8_t* file, size_t len, std::vector<float>
     if (hdr.data_size && hdr.data_size < dataSize)
         dataSize = hdr.data_size;
     return DecodeSndRaw(&hdr, file + hdr.header_size, dataSize, pcm, channels, frames);
+}
+
+
+// BOZportable: the launcher's music (launcher_music.cpp): Five's elevator muzak ("mus_elevator_muzak", a sound inside
+// zombie_pentagon.ff, which the DLC asset zones load on every zombie map), written once as
+// <game>/launcher/launcher_music.wav from the player's own game files the first time a map has it loaded.
+void BO1_ExportLauncherMusic() {
+    static bool s_done;
+    static uint64_t s_lastTry;
+    if (s_done)
+        return;
+    const uint64_t now = SDL_GetTicks();
+    if (now - s_lastTry < 3000)
+        return;
+    s_lastTry = now;
+    std::error_code ec;
+    const std::filesystem::path out = GameMainDir().parent_path() / "launcher" / "launcher_music.wav";
+    if (std::filesystem::exists(out, ec)) {
+        s_done = true;
+        return;
+    }
+    snd_alias_list_t* list = SND_FindAlias("mus_elevator_muzak");
+    if (!list || !list->head || !list->head->soundFile)
+        return; // not loaded yet (or never: a map without the DLC asset zones)
+    s_done = true;
+    SoundFile* sf = list->head->soundFile;
+    std::vector<float> pcm;
+    int ch = 1;
+    uint32_t frames = 0;
+    unsigned int rate = 0;
+    if (sf->type == 2 && sf->u.streamSnd && sf->u.streamSnd->filename) {
+        const char* why = "?";
+        std::shared_ptr<const DecodedSound> st = LoadStreamedSound((const char*)sf->u.streamSnd->filename, &why);
+        if (st) {
+            pcm = st->pcm;
+            ch = st->channels;
+            frames = st->frames;
+            rate = st->rate;
+        }
+    } else if (sf->type == 1 && sf->u.loadSnd) {
+        const snd_asset* snd = &sf->u.loadSnd->sound;
+        if (DecodeSndAsset(snd, pcm, ch, frames))
+            rate = snd->frame_rate;
+    }
+    if (pcm.empty() || !frames || !rate || ch < 1 || ch > 8) {
+        Com_Printf(9, "[lin_audio] launcher music: could not decode mus_elevator_muzak\n");
+        return;
+    }
+    std::filesystem::create_directories(out.parent_path(), ec);
+    FILE* f = nullptr;
+#ifdef _WIN32
+    _wfopen_s(&f, out.wstring().c_str(), L"wb");
+#else
+    f = std::fopen(out.string().c_str(), "wb");
+#endif
+    if (!f)
+        return;
+    const uint32_t dataBytes = (uint32_t)(pcm.size() * 2);
+    auto put32 = [f](uint32_t v) { std::fwrite(&v, 4, 1, f); };
+    auto put16 = [f](uint16_t v) { std::fwrite(&v, 2, 1, f); };
+    std::fwrite("RIFF", 1, 4, f);
+    put32(36 + dataBytes);
+    std::fwrite("WAVEfmt ", 1, 8, f);
+    put32(16);
+    put16(1);
+    put16((uint16_t)ch);
+    put32(rate);
+    put32(rate * ch * 2);
+    put16((uint16_t)(ch * 2));
+    put16(16);
+    std::fwrite("data", 1, 4, f);
+    put32(dataBytes);
+    std::vector<int16_t> pcm16(pcm.size());
+    for (size_t i = 0; i < pcm.size(); ++i)
+        pcm16[i] = (int16_t)std::lround(std::clamp(pcm[i], -1.0f, 1.0f) * 32767.0f);
+    std::fwrite(pcm16.data(), 2, pcm16.size(), f);
+    std::fclose(f);
+    Com_Printf(9, "[lin_audio] launcher music: wrote %s (%u frames, %d ch, %u Hz)\n", out.string().c_str(), frames, ch, rate);
 }

@@ -276,6 +276,9 @@ const std::vector<Setting> &Settings()
               "ptt");
         slider("_voicevolume", "Voice Chat Volume", "Audio", G, 0, 1, 0.05f, "%.2f", "1");
         slider("_micthreshold", "Open Mic Sensitivity", "Audio", G, 0, 1, 0.05f, "%.2f", "0.3");
+        toggle("_menumusic", "Launcher Music", "Audio", G, "1",
+               "Five's elevator music in the launcher (taken from your game files after your first match). Stops while the game runs.");
+        slider("_menumusicvolume", "Launcher Music Volume", "Audio", G, 0, 1, 0.05f, "%.2f", "0.5");
 
         // ---- Controls (per profile)
         slider("sensitivity", "Mouse Sensitivity", "Controls", P, 0.5f, 30.0f, 0.5f, "%.1f", "5");
