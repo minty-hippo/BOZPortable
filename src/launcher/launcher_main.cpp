@@ -3967,7 +3967,7 @@ void SyncNet()
                       (float)atof(g_store.Get("_voicevolume").c_str()), (float)atof(g_store.Get("_micthreshold").c_str()));
     }
     // Five's elevator muzak; silent (and its queue dropped) while the game runs
-    Music_Update(g_store.launcherDir, g_store.Get("_menumusic") != "0",
+    Music_Update(g_store.gameDir, g_store.launcherDir, g_store.Get("_menumusic") != "0",
                  (float)atof(g_store.Get("_menumusicvolume").c_str()), g_childRunning);
     const std::string broker = BrokerText();
     if (broker != s_broker)
