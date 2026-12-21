@@ -1572,7 +1572,7 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
         }
         ImGuiIO& yio = ImGui::GetIO();
         ImGui::SetNextWindowPos(ImVec2(yio.DisplaySize.x * 0.5f, yio.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-        const float modalW = std::min(yio.DisplaySize.x * 0.88f, 680.0f);
+        const float modalW = std::min(yio.DisplaySize.x * 0.88f, 680.0f * std::max(1.0f, g_appliedScale)); // scaled with the UI (4K)
         ImGui::SetNextWindowSize(ImVec2(modalW, 0.0f), ImGuiCond_Always);
         if (ImGui::Begin("Theater Screen - Play YouTube Video", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::TextWrapped("You are temporarily safe from zombies while entering a YouTube link.");

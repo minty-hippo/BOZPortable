@@ -8,6 +8,8 @@
 #include <shaderc/shaderc.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -1108,7 +1110,8 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
             pipe->pipe = p;
             pipe->state = 1;
         };
-        if (m_async)
+        // inside an occlusion query the draw can't wait for a later frame (the count would be 0): built now
+        if (m_async && !m_query)
             Enqueue(job);
         else
         {
@@ -1142,6 +1145,13 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
         }
     }
     Pipeline &pipe = *pslot;
+    if (m_query && pipe.state.load() == 0)
+    {
+        // an occlusion query's draw whose pipeline a worker is still building: wait for it (a short wait, once)
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (pipe.state.load() == 0 && std::chrono::steady_clock::now() < until)
+            std::this_thread::yield();
+    }
     if (pipe.state.load() != 1)
     {
         ++m_drawsSkipped; // compiling (or failed): this draw waits for a later frame
