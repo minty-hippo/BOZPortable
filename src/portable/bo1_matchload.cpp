@@ -352,7 +352,7 @@ void BO1_MatchLoad_Draw(int localClientNum)
         Com_Printf(16, "matchload: loading bar from %s (%.0f %.0f %.0f %.0f)\n", menuBar ? "the connect menu" : "the fallback",
                    r.x, r.y, r.w, r.h);
     static int s_lastLog;
-    if ( NowMs() - s_lastLog > 2000 )
+    if ( BO1_DvarOn("bo1_loadshot") && NowMs() - s_lastLog > 2000 ) // diag: what the loading screen shows
     {
         s_lastLog = NowMs();
         const char *zone = nullptr;
