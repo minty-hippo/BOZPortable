@@ -2638,12 +2638,40 @@ static const char *kToolsNote = "Install anything the build still needs? Apple's
                                 "are installed as needed (their installers open; Homebrew asks for your Mac password).";
 #endif
 
+std::string ToolBytes(uint64_t b)
+{
+    char t[32];
+    if (b >= (1ull << 30))
+        snprintf(t, sizeof(t), "%.1f GB", (double)b / (1ull << 30));
+    else
+        snprintf(t, sizeof(t), "%.0f MB", (double)b / (1ull << 20));
+    return t;
+}
+
 void DrawUpdates()
 {
     int r = 0;
     const update::Status st = update::Get();
     SectionTitle("UPDATES");
-    ImGui::TextColored(kDim, "Installed build: %s", g_sourceCommit.empty() ? "unknown" : g_sourceCommit.substr(0, 7).c_str());
+    // the build tools' size on disk (measured in the background when this page opens and after changes)
+    static bool s_scanned;
+    if (!s_scanned)
+    {
+        s_scanned = true;
+        update::ScanBuildTools();
+    }
+    uint64_t toolsTotal = 0, caches = 0;
+    for (const update::ToolInfo &t : update::BuildTools())
+    {
+        toolsTotal += t.bytes;
+        if (t.cache)
+            caches += t.bytes;
+    }
+    const std::string toolsText = update::ScanningBuildTools() && !toolsTotal ? "measuring..."
+                                  : toolsTotal                                ? ToolBytes(toolsTotal)
+                                                                              : "not installed";
+    ImGui::TextColored(kDim, "Installed build: %s      Build tools: %s",
+                       g_sourceCommit.empty() ? "unknown" : g_sourceCommit.substr(0, 7).c_str(), toolsText.c_str());
     ImGui::TextColored(kDim, "Source: %s%s", st.sourceDir.c_str(), st.haveSource ? "" : "  (not downloaded)");
     if (!st.message.empty())
     {
@@ -2690,6 +2718,11 @@ void DrawUpdates()
     }
     if (ButtonRow(r++, busy ? "Working..." : "Check for Updates", !busy))
         update::Check();
+    if (st.state == update::State::UpdateAvailable &&
+        ButtonRow(r++, "Update and Rebuild", !busy))
+        OpenConfirm("Download the update and rebuild the game now? This takes a few minutes (longer the first time, "
+                    "while any missing build tools are installed).",
+                    [] { update::UpdateAndBuild(); });
     if (!st.haveSource && st.state == update::State::NoSource)
     {
         if (ButtonRow(r++, "Download Source from GitHub", !busy))
@@ -2702,76 +2735,12 @@ void DrawUpdates()
                     "Vulkan SDK, Python on Windows; Homebrew packages on macOS)? Tools you had before are left alone. Your "
                     "game files, profiles, and settings are not touched.",
                     [] { update::UninstallBuildTools(); });
-    {
-        // what the build tools take on disk (scanned in the background when this page opens, and after changes)
-        static bool s_scanned;
-        if (!s_scanned)
-        {
-            s_scanned = true;
-            update::ScanBuildTools();
-        }
-        const std::vector<update::ToolInfo> tools = update::BuildTools();
-        auto gb = [](uint64_t b) {
-            char t[32];
-            if (b >= (1ull << 30))
-                snprintf(t, sizeof(t), "%.2f GB", (double)b / (1ull << 30));
-            else
-                snprintf(t, sizeof(t), "%.0f MB", (double)b / (1ull << 20));
-            return std::string(t);
-        };
-        uint64_t total = 0, caches = 0;
-        for (const update::ToolInfo &t : tools)
-        {
-            total += t.bytes;
-            if (t.cache)
-                caches += t.bytes;
-        }
-        SectionTitle("BUILD TOOLS ON DISK");
-        if (update::ScanningBuildTools() && tools.empty())
-            ImGui::TextColored(kDim, "Measuring...");
-        else if (tools.empty())
-            ImGui::TextColored(kDim, "No build tools found.");
-        else
-        {
-            if (ImGui::BeginTable("buildtools", 2, ImGuiTableFlags_None,
-                                  ImVec2(ImGui::GetContentRegionAvail().x - 12.0f * g_scale, 0.0f)))
-            {
-                ImGui::TableSetupColumn("tool", ImGuiTableColumnFlags_WidthStretch);
-                ImGui::TableSetupColumn("size", ImGuiTableColumnFlags_WidthFixed, 110.0f * g_scale);
-                for (const update::ToolInfo &t : tools)
-                {
-                    ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    ImGui::TextColored(kText, "%s%s", t.name.c_str(), t.ours ? "" : "  (installed separately)");
-                    if (ImGui::IsItemHovered())
-                        ImGui::SetTooltip("%s", t.path.c_str());
-                    ImGui::TableNextColumn();
-                    ImGui::TextColored(t.cache ? kGold : kDim, "%s", gb(t.bytes).c_str());
-                }
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::TextColored(kGold, "Total%s", update::ScanningBuildTools() ? " (measuring...)" : "");
-                ImGui::TableNextColumn();
-                ImGui::TextColored(kGold, "%s", gb(total).c_str());
-                ImGui::EndTable();
-            }
-            ImGui::TextColored(kDim, "\"Installed separately\": there before the launcher set things up; uninstalling "
-                                     "leaves it alone.");
-        }
-        if (ButtonRow(r++, update::ScanningBuildTools() ? "Measuring..." : "Measure Again", !update::ScanningBuildTools()))
-            update::ScanBuildTools();
-        const std::string freeLabel = "Free Disk Space" + (caches ? " (" + gb(caches) + ")" : std::string());
-        if (ButtonRow(r++, freeLabel.c_str(), !busy && caches > 0))
-            OpenConfirm("Delete the build caches (vcpkg's downloads and work folders, the game's compiled objects)? "
-                        "Nothing you play with is touched; the next update rebuilds the game from scratch and takes longer.",
-                        [] { update::CleanBuildCache(); });
-    }
+    if (caches > 0 && ButtonRow(r++, ("Free Disk Space (" + ToolBytes(caches) + ")").c_str(), !busy))
+        OpenConfirm("Delete the build caches (vcpkg's downloads and work folders, the game's compiled objects)? "
+                    "Nothing you play with is touched; the next update rebuilds the game from scratch and takes longer.",
+                    [] { update::CleanBuildCache(); });
     if (ButtonRow(r++, "Package Latest Logs to Desktop (.zip)", !busy))
         update::PackageLatestLogs();
-    if (ButtonRow(r++, "Update and Rebuild", !busy && st.state == update::State::UpdateAvailable))
-        OpenConfirm("Download the update and rebuild the game now? This takes a few minutes (longer the first time, "
-                    "while any missing build tools are installed).",
-                    [] { update::UpdateAndBuild(); });
     if (st.state == update::State::Done)
         if (ButtonRow(r++, ">>  Restart Launcher"))
         {
@@ -3595,6 +3564,42 @@ void ClosePad(SDL_JoystickID id)
         g_lastPad = g_pads.empty() ? 0 : g_pads.front().id;
 }
 
+// another app is full screen in front of us (a game): leave its controller input alone
+bool OtherAppFullscreen()
+{
+#ifdef _WIN32
+    HWND ours = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+    HWND fg = GetForegroundWindow();
+    if (!fg || fg == ours || fg == GetShellWindow() || fg == GetDesktopWindow())
+        return false;
+    RECT wr;
+    MONITORINFO mi = { sizeof(mi) };
+    if (!GetWindowRect(fg, &wr) || !GetMonitorInfoA(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mi))
+        return false;
+    return wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right &&
+           wr.bottom >= mi.rcMonitor.bottom;
+#else
+    return false;
+#endif
+}
+
+// a controller press while the launcher is not the focused window: bring it forward (unless a full-screen app is in
+// front) and use the press only for that. True = drop this event.
+bool PadNeedsFocus()
+{
+    if (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS)
+        return false;
+    static Uint64 s_lastRaise;
+    const Uint64 now = SDL_GetTicks();
+    if (!(SDL_GetWindowFlags(g_window) & SDL_WINDOW_HIDDEN) && !OtherAppFullscreen() && now - s_lastRaise > 500)
+    {
+        s_lastRaise = now;
+        Log("controller: bringing the launcher forward");
+        BringLauncherToFront();
+    }
+    return true;
+}
+
 void HandleEvent(const SDL_Event &e)
 {
     switch (e.type)
@@ -3616,6 +3621,8 @@ void HandleEvent(const SDL_Event &e)
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     {
         const SDL_JoystickID id = e.gbutton.which;
+        if (PadNeedsFocus())
+            break;
         // a pad that has joined as player 2..4 only joins / leaves; the rest navigate as player 1
         bool joinedOther = false;
         for (int s = 1; s < 4; ++s)
@@ -3711,6 +3718,14 @@ void HandleEvent(const SDL_Event &e)
 void PollHeld()
 {
     const Uint64 now = SDL_GetTicks();
+    if (!(SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS))
+    {
+        // in the background: no stick navigation (a press brings the launcher forward first)
+        g_heldDpad = {};
+        for (PadState &p : g_pads)
+            p.heldDir = 0;
+        return;
+    }
     if (g_heldDpad.dir && now >= g_heldDpad.next)
     {
         PressDir(g_heldDpad.dir);
@@ -3881,7 +3896,10 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         Log("SDL_Init failed: %s", SDL_GetError());
         return 1;
     }
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+    // controllers are read while the launcher is not the focused window too: Windows and macOS often leave it behind
+    // other windows (at startup, and when a match ends), and with background events off the controller then did
+    // nothing at all. A press while unfocused brings the launcher forward instead (HandleEvent: PadNeedsFocus).
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     int ww = std::max(960, atoi(g_store.GetGlobal("_winw", "1280").c_str()));
     int wh = std::max(600, atoi(g_store.GetGlobal("_winh", "760").c_str()));
     SDL_Rect usable{};
