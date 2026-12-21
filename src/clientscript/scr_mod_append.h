@@ -144,8 +144,8 @@ bo1_rp_init()
 	PrecacheModel( "tag_origin" );
 	// its effects: Five's number portal inside (the DLC asset zones bring it to every map), the numbers and coronas
 	// streaming out, the perk machines' coloured lights cycling round it (its rainbow), a teleporter flash on a buy
-	bo1_rp_fx( "bo1_rp_portal", "maps/zombie/fx_zombie_portal_nix_num maps/zombie/fx_zombie_portal_nix_num_pp" );
-	bo1_rp_fx( "bo1_rp_numbers", "maps/zombie/fx_zombie_portal_nix_num_pp maps/zombie/fx_zombie_portal_nix_num_pp_fd" );
+	bo1_rp_fx( "bo1_rp_portal", "maps/zombie_moon/fx_moon_vril_glow maps/zombie/fx_zombie_teleporter_pad_glow" );
+	bo1_rp_fx( "bo1_rp_numbers", "maps/zombie/fx_zombie_portal_nix_num_pp_fd maps/zombie/fx_zombie_portal_nix_num_pp maps/zombie/fx_zombie_portal_nix_num" );
 	bo1_rp_fx( "bo1_rp_corona", "maps/zombie/fx_zombie_portal_corona_sm maps/zombie/fx_zombie_portal_corona_lg" );
 	bo1_rp_fx( "bo1_rp_flash", "maps/zombie/fx_transporter_start maps/zombie/fx_transporter_beam" );
 	level.bo1_rp_rainbow = [];
@@ -319,15 +319,8 @@ bo1_rp_effects( pos, normal )
 		wait 0.5;
 		PlayFXOnTag( level._effect["bo1_rp_portal"], portal, "tag_origin" );
 	}
-	if ( IsDefined( level._effect["bo1_rp_numbers"] ) && level._effect["bo1_rp_numbers"] != level._effect["bo1_rp_portal"] )
-	{
-		numbers = Spawn( "script_model", pos + ( 0, 0, 76 ) );
-		numbers.angles = ( -90, 0, 0 ); // streaming up out of the top
-		numbers SetModel( "tag_origin" );
-		wait 0.5;
-		PlayFXOnTag( level._effect["bo1_rp_numbers"], numbers, "tag_origin" );
-	}
 	level thread bo1_rp_coronas( self, centre, normal );
+	level thread bo1_rp_numbers( self, pos );
 	if ( level.bo1_rp_rainbow.size == 0 )
 		return;
 	prev = undefined;
@@ -344,6 +337,31 @@ bo1_rp_effects( pos, normal )
 		prev = glow;
 		wait 0.9;
 	}
+}
+
+// Five's number stream in short puffs (its emitter is wall-sized: each puff is a few numbers drifting off the machine)
+bo1_rp_numbers( machine, pos )
+{
+	machine endon( "death" );
+	if ( !IsDefined( level._effect["bo1_rp_numbers"] ) )
+		return;
+	for (;;)
+	{
+		wait RandomFloatRange( 3.0, 6.0 );
+		bo1_rp_number_puff( pos, 0.4 );
+	}
+}
+
+bo1_rp_number_puff( pos, secs )
+{
+	if ( !IsDefined( level._effect["bo1_rp_numbers"] ) )
+		return;
+	puff = Spawn( "script_model", pos + ( 0, 0, 60 ) );
+	puff SetModel( "tag_origin" );
+	wait 0.05;
+	PlayFXOnTag( level._effect["bo1_rp_numbers"], puff, "tag_origin" );
+	wait secs;
+	puff Delete();
 }
 
 bo1_rp_coronas( machine, centre, normal )
@@ -368,6 +386,7 @@ bo1_rp_buy( perk, pos, normal )
 		PlaySoundAtPosition( level.bo1_rp_sound, centre );
 	if ( IsDefined( level._effect["bo1_rp_flash"] ) )
 		PlayFX( level._effect["bo1_rp_flash"], pos + vector_scale( normal, 2 ) );
+	level thread bo1_rp_number_puff( pos, 1.0 );
 	if ( bo1_assetexists( "xmodel", level.bo1_rp_bottle_model ) )
 	{
 		bottle = Spawn( "script_model", centre );
