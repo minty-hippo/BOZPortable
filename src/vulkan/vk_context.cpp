@@ -1,3 +1,4 @@
+#include <map>
 // BOZportable native Vulkan renderer: the Vulkan instance and device, formats, memory, submission tracking.
 #include <chrono>
 #include "vk_internal.h"
@@ -651,12 +652,23 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL ValidationMessage(VkDebugUtilsMessageSever
                                                         VkDebugUtilsMessageTypeFlagsEXT,
                                                         const VkDebugUtilsMessengerCallbackDataEXT *d, void *)
 {
-    static std::atomic<int> count{ 0 };
-    if ((sev & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) && count++ < 200)
-        Log("validation: %.900s", d->pMessage ? d->pMessage : "");
+    // each kind of message (its id) a few times, so one repeated error does not hide the others
+    static std::mutex mx;
+    static std::map<int32_t, int> seen;
+    static int total = 0;
+    if (!(sev & (VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)))
+        return VK_FALSE;
+    std::lock_guard<std::mutex> lk(mx);
+    int &n = seen[d->messageIdNumber];
+    if (++n > 3 || total >= 600)
+        return VK_FALSE;
+    ++total;
+    Log("validation%s [%s x%d]: %.1200s", (sev & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) ? "" : " (warning)",
+        d->pMessageIdName ? d->pMessageIdName : "?", n, d->pMessage ? d->pMessage : "");
     return VK_FALSE;
 }
 
+static bool s_validateSync;
 static bool ValidationWanted()
 {
     if (!EnvVar("BO1_VK_VALIDATE").empty())
@@ -688,6 +700,8 @@ static bool ValidationWanted()
     g_vk.dbgPushAlways = strstr(buf, "pushalways") != nullptr;
     if (strstr(buf, "gpu"))
         SetEnvironmentVariableA("VK_KHRONOS_VALIDATION_VALIDATE_GPU_BASED", "GPU_BASED_GPU_ASSISTED");
+    // "sync": also synchronization validation (hazards between reads and writes on the GPU)
+    s_validateSync = strstr(buf, "sync") != nullptr;
     return true;
 }
 
@@ -707,17 +721,26 @@ bool EnsureContext()
     ici.ppEnabledExtensionNames = instExts;
     const char *validation = "VK_LAYER_KHRONOS_validation";
     const bool validate = ValidationWanted();
+    VkValidationFeatureEnableEXT syncFeature = VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+    VkValidationFeaturesEXT features = { VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT };
     if (validate)
     {
         ici.enabledLayerCount = 1;
         ici.ppEnabledLayerNames = &validation;
         ici.enabledExtensionCount = 3;
+        if (s_validateSync)
+        {
+            features.enabledValidationFeatureCount = 1;
+            features.pEnabledValidationFeatures = &syncFeature;
+            ici.pNext = &features;
+        }
     }
     if (vkCreateInstance(&ici, nullptr, &g_vk.instance) != VK_SUCCESS && validate)
     {
         Log("validation layer unavailable (install the Vulkan SDK)");
         ici.enabledLayerCount = 0;
         ici.enabledExtensionCount = 2;
+        ici.pNext = nullptr;
         g_vk.instance = VK_NULL_HANDLE;
         vkCreateInstance(&ici, nullptr, &g_vk.instance);
     }
@@ -730,13 +753,13 @@ bool EnsureContext()
     {
         auto create = (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.instance, "vkCreateDebugUtilsMessengerEXT");
         VkDebugUtilsMessengerCreateInfoEXT mi = { VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
-        mi.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        mi.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT;
         mi.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT;
         mi.pfnUserCallback = ValidationMessage;
         VkDebugUtilsMessengerEXT m = VK_NULL_HANDLE;
         if (create)
             create(g_vk.instance, &mi, nullptr, &m);
-        Log("validation layer on");
+        Log("validation layer on%s", s_validateSync ? " (with synchronization validation)" : "");
     }
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(g_vk.instance, &n, nullptr);
