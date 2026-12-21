@@ -3484,7 +3484,7 @@ void __cdecl Com_Frame()
                              "\"%s\" +set bo1_zombies 1 +set fs_b \"%s\" +set fs_h \"%s\\client2\" +set logfile 2 "
                              "+set net_ip 127.0.0.1 +set net_port %d +set r_fullscreen 0 +set r_borderless 0 "
                              "+set r_mode 1280x720 +set vid_xpos 80 +set vid_ypos 80 +set name Client2 %s +connect 127.0.0.1:%d",
-                             exe, Dvar_GetString("fs_basepath"), Dvar_GetString("fs_homepath"),
+                             exe, Dvar_GetString("fs_b"), Dvar_GetString("fs_h"),
                              (port ? port->current.integer : 3074) + 20, extra ? extra : "",
                              port ? port->current.integer : 3074);
                     STARTUPINFOA si = { sizeof(si) };
