@@ -309,19 +309,50 @@ bo1_rp_spawn( key )
 	}
 }
 
-// the perks a player can be given: those they lack (Quick Revive in a solo game only where its machine is: solo
-// Quick Revive hides that machine while the extra life lasts)
+// the perks a player can be given: those they lack. Solo Quick Revive (an extra life) on a map without its machine
+// goes three times, as the machine does before it leaves (bo1_perk_give)
 bo1_perk_choices( player, pool )
 {
 	perks = [];
 	soloRevive = bo1_solo() && !IsDefined( GetEnt( "specialty_quickrevive", "script_noteworthy" ) );
 	for ( i = 0; i < pool.size; i++ )
 	{
-		if ( player HasPerk( pool[i] ) || ( soloRevive && pool[i] == "specialty_quickrevive" ) )
+		if ( player HasPerk( pool[i] ) )
+			continue;
+		if ( soloRevive && pool[i] == "specialty_quickrevive" && IsDefined( level.solo_lives_given ) && level.solo_lives_given >= 3 )
 			continue;
 		perks[ perks.size ] = pool[i];
 	}
 	return perks;
+}
+
+// a perk from the random perk machine or the perk bottle. Solo Quick Revive where the map has no Quick Revive machine
+// (Nacht): the perk scripts' solo rules move that machine away (give_perk -> solo_revive_buy_trigger_move), so it is
+// given here instead with what the machine's solo setup does: the solo game rules and one extra life.
+bo1_perk_give( perk, bought )
+{
+	if ( perk != "specialty_quickrevive" || !bo1_solo() || IsDefined( GetEnt( "specialty_quickrevive", "script_noteworthy" ) ) )
+	{
+		self maps\_zombiemode_perks::give_perk( perk, bought );
+		return;
+	}
+	if ( IsDefined( level.flag ) && IsDefined( level.flag["solo_game"] ) && !flag( "solo_game" ) )
+		flag_set( "solo_game" );
+	if ( !IsDefined( level.solo_lives_given ) )
+		level.solo_lives_given = 0;
+	self SetPerk( perk );
+	if ( !IsDefined( self.num_perks ) )
+		self.num_perks = 0;
+	self.num_perks++;
+	if ( is_true( bought ) )
+		self thread maps\_zombiemode_audio::perk_vox( perk );
+	self.lives = 1;
+	level.solo_lives_given++;
+	self maps\_zombiemode_perks::perk_hud_create( perk );
+	if ( IsDefined( self.stats ) && IsDefined( self.stats["perks"] ) )
+		self.stats["perks"]++;
+	self thread maps\_zombiemode_perks::perk_think( perk );
+	logprint( "bo1_perk: solo Quick Revive for " + self.playername + " (extra life " + level.solo_lives_given + " of 3)\n" );
 }
 
 // the glass machine's effects: the portal inside, numbers and coronas streaming out, and a slow rainbow of the perk
@@ -448,7 +479,7 @@ bo1_rp_give( perk )
 	}
 	if ( self HasPerk( perk ) )
 		return;
-	self maps\_zombiemode_perks::give_perk( perk, true );
+	self bo1_perk_give( perk, true );
 	logprint( "bo1_rp: " + self.playername + " got " + perk + "\n" );
 }
 
@@ -485,6 +516,17 @@ bo1_rp_viewtest( pos, normal )
 		wait 3;
 	}
 	logprint( "bo1_rp_test: score " + p.score + " perks " + p.num_perks + "\n" );
+	// +set bo1_rp_testdown 1: down the player afterwards (solo Quick Revive's extra life should revive them)
+	if ( GetDvarInt( #"bo1_rp_testdown" ) == 1 )
+	{
+		p DisableInvulnerability();
+		p DoDamage( p.health + 1000, p.origin );
+		wait 2;
+		logprint( "bo1_rp_test: downed " + p maps\_laststand::player_is_in_laststand() + " lives " + p.lives + "\n" );
+		wait 14;
+		logprint( "bo1_rp_test: after 16 s downed " + p maps\_laststand::player_is_in_laststand() + " lives " + p.lives + " quick revive " + p HasPerk( "specialty_quickrevive" ) + "\n" );
+		p EnableInvulnerability();
+	}
 }
 
 // perks the bottle and the random perk machine can give: the eight perk scripts know (the DLC ones too: the DLC asset
@@ -583,7 +625,7 @@ bo1_pu_free_perk()
 		if ( perks.size > 0 )
 		{
 			perks = array_randomize( perks );
-			players[i] maps\_zombiemode_perks::give_perk( perks[0] );
+			players[i] bo1_perk_give( perks[0], false );
 		}
 	}
 }
