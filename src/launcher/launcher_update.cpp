@@ -632,6 +632,21 @@ void DoCheck()
         behind = 1;
         out = "Switches this copy to the '" + branch + "' branch as GitHub has it (" + remote + ").";
     }
+    // the source is current but the game was built from something else (an update whose build failed or was stopped):
+    // offer the rebuild
+    if (behind == 0 && !local.empty())
+    {
+        std::ifstream f(fs::path(g_gameDir) / "SOURCE_COMMIT");
+        std::string installed;
+        std::getline(f, installed);
+        installed = Trim(installed);
+        if (installed.size() >= 7 && installed.compare(0, local.size(), local) != 0)
+        {
+            behind = 1;
+            out = "The installed game (" + installed.substr(0, 7) + ") was not built from this source (" + local +
+                  "): an earlier update did not finish. Update and Rebuild builds it.";
+        }
+    }
     {
         std::lock_guard<std::mutex> lk(g_mx);
         g_status.localCommit = local;
@@ -906,6 +921,18 @@ void Init(const std::string &gameDir, const std::string &exePath, const std::str
     g_exePath = exePath;
     g_repoUrl = repoUrl;
     g_log = log;
+    // a source folder made by another user account, or on a drive without ownership (exFAT, a network share): git
+    // refuses it ("dubious ownership") and every check failed as if GitHub could not be reached. Allowed for the git
+    // commands this launcher runs (command-line scope config, which git honours for safe.directory).
+#if defined(_WIN32)
+    SetEnvironmentVariableA("GIT_CONFIG_COUNT", "1");
+    SetEnvironmentVariableA("GIT_CONFIG_KEY_0", "safe.directory");
+    SetEnvironmentVariableA("GIT_CONFIG_VALUE_0", "*");
+#else
+    setenv("GIT_CONFIG_COUNT", "1", 1);
+    setenv("GIT_CONFIG_KEY_0", "safe.directory", 1);
+    setenv("GIT_CONFIG_VALUE_0", "*", 1);
+#endif
     // leftovers of the last update (the old game files moved aside while they were running)
     std::error_code ec;
     for (const auto &e : fs::directory_iterator(fs::path(gameDir), ec))
