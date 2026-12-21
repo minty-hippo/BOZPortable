@@ -207,7 +207,11 @@ bo1_rp_spawn( key )
 	ground = BulletTrace( pos + ( 0, 0, 10 ), pos - ( 0, 0, 200 ), false, undefined );
 	pos = ground["position"];
 	ang = VectorToAngles( normal );
-	yaw = ang[1] + GetDvarFloat( #"bo1_rp_yaw" );
+	yaw = ang[1] + 90 + GetDvarFloat( #"bo1_rp_yaw" ); // the vending models face their +y
+	pool = "";
+	for ( i = 0; i < level.bo1_rp_perks.size; i++ )
+		pool = pool + " " + level.bo1_rp_perks[i];
+	logprint( "bo1_rp: perks" + pool + "\n" );
 	logprint( "bo1_rp: machine for " + trig.zombie_weapon_upgrade + " at " + pos + " yaw " + yaw + " model " + level.bo1_rp_model + "\n" );
 	if ( level.bo1_rp_model != "" )
 	{
