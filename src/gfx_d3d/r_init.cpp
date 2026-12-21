@@ -750,6 +750,10 @@ static int R_BorderlessWindowDpiAwareness(HWND hwnd)
 // already follows the window parms; this makes the r_mode dvar say the same, so the video settings menu shows the
 // mode actually drawn and applying it from there does not ask for a different one. Set internally (current and
 // latched together, so no vid_restart is queued), and only when the adapter lists that mode.
+// the r_mode exclusive full screen had before borderless set it to the monitor's size (put back for full screen, unless
+// the player changed r_mode since), and what borderless set it to
+static int s_modeBeforeBorderless = -1, s_modeSyncedTo = -1;
+
 static void R_BorderlessSyncMode(int width, int height)
 {
     char modeText[32];
@@ -765,7 +769,10 @@ static void R_BorderlessSyncMode(int width, int height)
         if ( !I_stricmp(dx.resolutionNameTable[modeIndex], modeText) )
         {
             Com_Printf(8, "borderless: r_mode %s -> %s (the back buffer's size)\n", Dvar_EnumToString(r_mode), modeText);
+            if ( s_modeBeforeBorderless < 0 )
+                s_modeBeforeBorderless = r_mode->current.integer;
             Dvar_SetInt((dvar_s *)r_mode, modeIndex);
+            s_modeSyncedTo = modeIndex;
             return;
         }
     }
@@ -1107,6 +1114,15 @@ void __cdecl R_SetWndParms(GfxWindowParms *wndParms)
     {
         R_BorderlessSetWndParms(wndParms);
         return;
+    }
+    if ( wndParms->fullscreen && s_modeBeforeBorderless >= 0 )
+    {
+        if ( r_mode->current.integer == s_modeSyncedTo ) // not changed since borderless set it
+        {
+            Dvar_SetInt((dvar_s *)r_mode, s_modeBeforeBorderless);
+            Com_Printf(8, "full screen: r_mode %s again (as before borderless)\n", Dvar_EnumToString(r_mode));
+        }
+        s_modeBeforeBorderless = s_modeSyncedTo = -1;
     }
     if ( wndParms->fullscreen || !R_SetCustomResolution(wndParms) )
     {
