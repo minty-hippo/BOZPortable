@@ -1193,6 +1193,7 @@ VkCommandBuffer Device::MainCmd()
 
 void Device::Barrier()
 {
+    ++m_barriers;
     VkMemoryBarrier2 mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
     mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     mb.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -1383,6 +1384,9 @@ bool Device::BeginPass()
     const bool srgb = m_rs[D3DRS_SRGBWRITEENABLE] != 0;
     if (m_inPass && !m_passDirty && srgb == m_passSrgb)
         return true;
+    if (m_inPass)
+        ++(m_passDirty ? m_passBreaksTarget : m_passBreaksSrgb);
+    ++m_passes;
     EndPass();
     VkRenderingAttachmentInfo color[4] = {};
     uint32_t ncolor = 0;
@@ -2133,8 +2137,11 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             (unsigned long long)m_frame, (unsigned long long)g_statWaits.exchange(0), g_statWaitNs.exchange(0) / 300.0 / 1e6,
             (unsigned long long)g_statAllocs.exchange(0), (unsigned long long)g_statBuffers.exchange(0),
             (unsigned long long)g_statImages.exchange(0));
-        Log("frame %llu: per frame: acquire %.2f ms, present %.2f ms, submit %.2f ms", (unsigned long long)m_frame,
-            m_acquireMs / 300.0, m_presentMs / 300.0, m_submitNs / 300.0 / 1e6);
+        Log("frame %llu: per frame: acquire %.2f ms, present %.2f ms, submit %.2f ms; %.1f rendering scopes (%.1f ended "
+            "for new targets, %.1f for an sRGB switch), %.1f barriers",
+            (unsigned long long)m_frame, m_acquireMs / 300.0, m_presentMs / 300.0, m_submitNs / 300.0 / 1e6,
+            m_passes / 300.0, m_passBreaksTarget / 300.0, m_passBreaksSrgb / 300.0, m_barriers / 300.0);
+        m_passes = m_passBreaksTarget = m_passBreaksSrgb = m_barriers = 0;
         m_acquireMs = m_presentMs = 0.0;
         m_submitNs = 0;
         m_drawNs = m_presentWaitNs = 0;
