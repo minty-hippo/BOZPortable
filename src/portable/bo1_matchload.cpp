@@ -167,6 +167,14 @@ float BO1_MatchLoad_Progress(int localClientNum, float zoneFraction)
         zoneFraction = 1.0f;
     const connstate_t cs = CL_GetLocalClientConnectionState(localClientNum);
     float p = 0.0f;
+    const float batchNow = DB_BO1_BatchFraction(nullptr, nullptr, nullptr);
+    if ( batchNow >= 0.0f && batchNow < 1.0f && cs <= CA_LOADING )
+    {
+        p = 0.05f + 0.70f * batchNow; // the level's zones loading (the host's own client waits in CONNECTING)
+        if ( p > s_client.peakProgress )
+            s_client.peakProgress = p;
+        return s_client.peakProgress;
+    }
     // steps: connecting 0 - 5%, the level's zones 5 - 75%, getting the game state and snapshots 75 - 82%, waiting for
     // the players 82 - 100%
     switch ( cs )
@@ -178,7 +186,8 @@ float BO1_MatchLoad_Progress(int localClientNum, float zoneFraction)
         break;
     case CA_CONNECTING:
     case CA_CHALLENGING:
-        p = 0.02f;
+        // a host whose zones are in: its server compiles the scripts and spawns the level before its client connects
+        p = batchNow >= 1.0f && com_sv_running && com_sv_running->current.enabled ? 0.77f : 0.02f;
         break;
     case CA_CONNECTED:
     case CA_SENDINGSTATS:
@@ -265,13 +274,16 @@ const char *BO1_MatchLoad_Status(int localClientNum)
     const connstate_t cs = CL_GetLocalClientConnectionState(localClientNum);
     const int percent = static_cast<int>(BO1_MatchLoad_Progress(localClientNum, 0.0f) * 100.0f + 0.5f);
     // the zones: which file of how many, for the host (before its client connects) and a joiner (loading)
-    if ( cs == CA_DISCONNECTED || cs == CA_LOADING )
     {
         const char *zone = nullptr;
         int index = 0, files = 0;
         const float batch = DB_BO1_BatchFraction(&zone, &index, &files);
-        if ( batch >= 0.0f && batch < 1.0f && zone && zone[0] )
+        if ( batch >= 0.0f && batch < 1.0f && zone && zone[0] && cs <= CA_LOADING )
             return va("Loading %s (%d of %d) - %d%%", ZoneLabel(zone), index, files, percent);
+    }
+    if ( cs == CA_DISCONNECTED || cs == CA_LOADING )
+    {
+        const float batch = DB_BO1_BatchFraction(nullptr, nullptr, nullptr);
         if ( cs == CA_DISCONNECTED && batch >= 1.0f )
             return va("Starting the level: compiling scripts, spawning - %d%%", percent);
         if ( cs == CA_LOADING )
@@ -282,8 +294,11 @@ const char *BO1_MatchLoad_Status(int localClientNum)
     {
     case CA_CONNECTING:
     case CA_CHALLENGING:
-        return com_sv_running && com_sv_running->current.enabled ? va("Joining your game - %d%%", percent)
-                                                                 : "Connecting to the host...";
+        if ( com_sv_running && com_sv_running->current.enabled )
+            return DB_BO1_BatchFraction(nullptr, nullptr, nullptr) >= 1.0f
+                       ? va("Starting the level: scripts and entities - %d%%", percent)
+                       : va("Joining your game - %d%%", percent);
+        return "Connecting to the host...";
     case CA_CONNECTED:
     case CA_SENDINGSTATS:
         return va("Receiving the game state - %d%%", percent);
@@ -304,8 +319,7 @@ const char *BO1_MatchLoad_Status(int localClientNum)
 void BO1_MatchLoad_Draw(int localClientNum)
 {
     rectDef_s r = {};
-    const bool menuBar = g_bo1ConnectLoadBar.valid;
-    if ( menuBar )
+    const bool menuBar = false; // the connect menu's bar is 2 units tall: always the clearer one below
     {
         r = g_bo1ConnectLoadBar.rect;
         UI_DrawLoadBar(&scrPlaceFull, r.x, r.y, r.w, r.h, r.horzAlign, r.vertAlign, g_bo1ConnectLoadBar.color,
