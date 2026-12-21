@@ -886,7 +886,8 @@ int SD_StartAlias(SndStartAliasInfo* startAliasInfo, unsigned int voice) {
     SoundFile* sf = startAliasInfo->alias->soundFile;
     static std::atomic<int> s_diagFails{0};
     auto failDiag = [&](const char* why, int fmt) {
-        if (s_diagFails.fetch_add(1) < 60) {
+        if (s_diagFails.fetch_add(1) < 60
+            || (startAliasInfo->alias->name && std::strstr((const char*)startAliasInfo->alias->name, "teleporter"))) {
             const char* aliasName = startAliasInfo->alias->name;
             const char* streamName = (sf->type == 2 && sf->u.streamSnd) ? (const char*)sf->u.streamSnd->filename : "";
             Com_Printf(9, "[lin_audio] skip '%s': %s (exists %d type %d fmt %d) %s\n", aliasName ? aliasName : "?", why,
@@ -967,7 +968,9 @@ int SD_StartAlias(SndStartAliasInfo* startAliasInfo, unsigned int voice) {
         if (a > peak) peak = a;
         if (a > 1.0f) { x = std::clamp(x, -1.0f, 1.0f); ++clipped; }
     }
-    if (g_diagStarts.fetch_add(1) < kDiagMaxStarts) {
+    // BOZportable: the random perk machine's teleporter sounds (from the DLC asset zones) are always logged
+    const bool alwaysLog = startAliasInfo->alias->name && std::strstr((const char*)startAliasInfo->alias->name, "teleporter");
+    if (g_diagStarts.fetch_add(1) < kDiagMaxStarts || alwaysLog) {
         const char* aliasName = startAliasInfo->alias->name;
         Com_Printf(9, "[lin_audio] start '%s' %s ch=%d rate=%u frames=%u -> peak=%.3f bad=%zu\n",
                    aliasName ? aliasName : "?", snd ? "loaded" : "streamed", ch, rate, frames, peak, clipped);
