@@ -74,6 +74,25 @@ bo1_pu_init()
 	bo1_rp_init();
 	if ( GetDvarInt( #"bo1_boxtest" ) > 0 )
 		level thread bo1_boxtest( GetDvarInt( #"bo1_boxtest" ) );
+	level thread bo1_nametest();
+}
+
+// test hook: +set bo1_testrestart 1 logs the players' names, restarts once (as the pause menu's Restart does) and
+// logs them again (names keep their punctuation across a restart)
+bo1_nametest()
+{
+	if ( GetDvar( #"bo1_testrestart" ) == "" )
+		return;
+	flag_wait( "all_players_connected" );
+	wait 10;
+	players = get_players();
+	for ( i = 0; i < players.size; i++ )
+		logprint( "bo1_nametest: " + GetDvar( #"bo1_testrestart" ) + " name '" + players[i].playername + "'\n" );
+	if ( GetDvar( #"bo1_testrestart" ) == "1" )
+	{
+		SetDvar( "bo1_testrestart", "2" );
+		map_restart( false );
+	}
 }
 
 // test hook: +set bo1_boxtest N opens the mystery box N times with the first player standing at it (the crash hunt)
