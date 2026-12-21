@@ -716,12 +716,28 @@ bool EnsureContext()
     app.pApplicationName = "BOZportable";
     app.pEngineName = "BOZportable";
     app.apiVersion = VK_API_VERSION_1_3;
-    const char *instExts[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
-                               VK_EXT_DEBUG_UTILS_EXTENSION_NAME };
+    // the window system's extensions, then (with validation) debug utils
+    std::vector<const char *> instExts;
+#if defined(_WIN32)
+    instExts = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
+#else
+    {
+        Uint32 n = 0;
+        const char *const *sdlExts = SDL_Vulkan_GetInstanceExtensions(&n);
+        if (!sdlExts)
+        {
+            Log("SDL has no Vulkan instance extensions (%s)", SDL_GetError());
+            return false;
+        }
+        instExts.assign(sdlExts, sdlExts + n);
+    }
+#endif
+    const uint32_t baseExts = (uint32_t)instExts.size();
+    instExts.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
     ici.pApplicationInfo = &app;
-    ici.enabledExtensionCount = 2;
-    ici.ppEnabledExtensionNames = instExts;
+    ici.enabledExtensionCount = baseExts;
+    ici.ppEnabledExtensionNames = instExts.data();
     const char *validation = "VK_LAYER_KHRONOS_validation";
     const bool validate = ValidationWanted();
     VkValidationFeatureEnableEXT syncFeature = VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
@@ -730,7 +746,7 @@ bool EnsureContext()
     {
         ici.enabledLayerCount = 1;
         ici.ppEnabledLayerNames = &validation;
-        ici.enabledExtensionCount = 3;
+        ici.enabledExtensionCount = baseExts + 1;
         if (s_validateSync)
         {
             features.enabledValidationFeatureCount = 1;
@@ -742,7 +758,7 @@ bool EnsureContext()
     {
         Log("validation layer unavailable (install the Vulkan SDK)");
         ici.enabledLayerCount = 0;
-        ici.enabledExtensionCount = 2;
+        ici.enabledExtensionCount = baseExts;
         ici.pNext = nullptr;
         g_vk.instance = VK_NULL_HANDLE;
         vkCreateInstance(&ici, nullptr, &g_vk.instance);

@@ -441,6 +441,24 @@ elseif(UNIX)
         target_link_libraries(BO1Zombies PUBLIC
             dxvk_d3d9 SDL3::SDL3 PkgConfig::VPX PkgConfig::FFMPEG Threads::Threads atomic dl m
         )
+        # r_backend native: the game's own Vulkan renderer (src/vulkan, as on Windows), when the Vulkan and shaderc
+        # development packages are installed (Debian / Ubuntu: libvulkan-dev, libshaderc-dev); DXVK-Native otherwise
+        find_package(Vulkan QUIET)
+        pkg_check_modules(SHADERC QUIET IMPORTED_TARGET shaderc)
+        if(Vulkan_FOUND AND SHADERC_FOUND)
+            message(STATUS "BO1Zombies: native Vulkan renderer enabled")
+            target_compile_definitions(BO1Zombies PUBLIC BO1Z_HAS_NATIVE_VK=1)
+            target_sources(BO1Zombies PRIVATE
+                "${SRC_DIR}/vulkan/vk_context.cpp"
+                "${SRC_DIR}/vulkan/vk_objects.cpp"
+                "${SRC_DIR}/vulkan/vk_device.cpp"
+                "${SRC_DIR}/vulkan/vk_draw.cpp"
+                "${SRC_DIR}/vulkan/vk_shader.cpp"
+                "${SRC_DIR}/vulkan/vk_d3d9.cpp")
+            target_link_libraries(BO1Zombies PUBLIC Vulkan::Vulkan PkgConfig::SHADERC)
+        else()
+            message(STATUS "BO1Zombies: native Vulkan renderer off (needs libvulkan-dev and libshaderc-dev)")
+        endif()
     endif()
 endif()
 

@@ -1397,6 +1397,21 @@ char __cdecl R_PreCreateWindow()
                 dx.d3d9 = BO1Metal_Create9();
             if ( !dx.d3d9 )
 #endif
+#if !defined(_WIN32) && defined(BO1Z_HAS_NATIVE_VK)
+            // Linux / Android: r_backend native is the game's own Vulkan renderer; otherwise (or without a Vulkan 1.3
+            // device) DXVK-Native, which the game links
+            {
+                if ( r_backend && r_backend->current.integer == 3 )
+                {
+                    dx.d3d9 = BO1Vk_Create9();
+                    if ( dx.d3d9 )
+                        Com_Printf(8, "Renderer: Vulkan (native)\n");
+                    else
+                        Com_PrintWarning(8, "r_backend native: no Vulkan 1.3 device with push descriptors; using DXVK\n");
+                }
+            }
+            if ( !dx.d3d9 )
+#endif
 #if defined(_WIN32) && !defined(BO1Z_METAL)
 #ifdef BO1Z_HAS_NATIVE_VK
             // r_backend native: the game's own Vulkan renderer (src/vulkan); without a Vulkan 1.3 GPU, DXVK

@@ -1935,6 +1935,7 @@ bool Device::CreateSwapchain()
 {
     if (!m_surface)
     {
+#if defined(_WIN32)
         VkWin32SurfaceCreateInfoKHR si = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
         si.hinstance = GetModuleHandleA(nullptr);
         si.hwnd = m_window;
@@ -1943,6 +1944,14 @@ bool Device::CreateSwapchain()
             Log("no Vulkan surface on the game window");
             return false;
         }
+#else
+        // the game's window is an SDL window here (made with SDL_WINDOW_VULKAN, as DXVK-Native needs it too)
+        if (!SDL_Vulkan_CreateSurface(reinterpret_cast<SDL_Window *>(m_window), g_vk.instance, nullptr, &m_surface))
+        {
+            Log("no Vulkan surface on the game window (%s)", SDL_GetError());
+            return false;
+        }
+#endif
         VkBool32 ok = VK_FALSE;
         vkGetPhysicalDeviceSurfaceSupportKHR(g_vk.phys, g_vk.queueFamily, m_surface, &ok);
         if (!ok)
@@ -2477,6 +2486,7 @@ void Device::PresentDrain()
     m_pdone.wait(lk, [this] { return m_ppending == 0 || m_pquit; });
 }
 
+#if defined(_WIN32)
 // window calls from the render thread in the window's own DPI awareness (coordinates are not rescaled between them)
 struct WindowDpiScope
 {
@@ -2600,6 +2610,23 @@ void Device::FullscreenFocusCheck()
         ApplyDisplayMode();
     }
 }
+
+#else
+// Linux / Android: full screen is the SDL window's (the platform layer sets it); no display mode change here
+void Device::ApplyDisplayMode()
+{
+    m_scDirty = true;
+}
+
+void Device::RestoreDisplayMode()
+{
+    m_fsActive = false;
+}
+
+void Device::FullscreenFocusCheck()
+{
+}
+#endif
 
 void Device::CompileStatus(unsigned int *done, unsigned int *total)
 {

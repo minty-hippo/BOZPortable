@@ -445,6 +445,18 @@ inline HANDLE CreateFileA(const char* name, uint32_t access, uint32_t share, voi
 }
 inline uint32_t GetFileSize(HANDLE h, uint32_t* high) { return Lin_GetFileSize(h, high); }
 inline void* GetModuleHandleA(const char* name) { (void)name; return nullptr; }
+// environment variables (the native Vulkan renderer's switches): setenv / getenv; a null value removes the variable
+inline int SetEnvironmentVariableA(const char* name, const char* value) {
+    return value ? setenv(name, value, 1) == 0 : unsetenv(name) == 0;
+}
+inline uint32_t GetEnvironmentVariableA(const char* name, char* buf, uint32_t size) {
+    const char* v = getenv(name);
+    if (!v) return 0;
+    const uint32_t len = static_cast<uint32_t>(strlen(v));
+    if (!buf || size <= len) return len + 1;
+    memcpy(buf, v, len + 1);
+    return len;
+}
 inline void* GetProcAddress(void* mod, const char* name) { (void)mod; (void)name; return nullptr; }
 inline const char* GetCommandLineA() { return ""; }
 inline void ExitProcess(uint32_t code) { exit(static_cast<int>(code)); }

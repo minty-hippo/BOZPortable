@@ -13,11 +13,19 @@
 //  - a timeline semaphore numbers the submissions; resources remember the last submission that used them
 #pragma once
 
+#if defined(_WIN32)
 #define VK_USE_PLATFORM_WIN32_KHR
 #define NOMINMAX
 #include <windows.h>
+#endif
+// elsewhere (Linux, Android): the Direct3D 9 types from DXVK-Native's headers, the window an SDL_Window (the HWND the
+// game passes around there), the surface and instance extensions from SDL
 #include <d3d9.h>
 #include <vulkan/vulkan.h>
+#if !defined(_WIN32)
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+#endif
 
 #include <atomic>
 #include <cstdint>
