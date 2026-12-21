@@ -18,6 +18,8 @@ extern "C" {
 #else
 #include <d3d9.h>
 #include <sys/wait.h>
+#include <signal.h>
+#include <cerrno>
 #include <unistd.h>
 #endif
 
@@ -116,6 +118,26 @@ void OpenAudio()
         SDL_ResumeAudioStreamDevice(g_audioStream);
 }
 
+// the helper process running now (yt-dlp, its download): TheaterYT_Stop ends it, so stopping never waits on a download
+std::mutex g_childMx;
+#if defined(_WIN32)
+HANDLE g_child = nullptr;
+#else
+pid_t g_child = 0;
+#endif
+
+void KillChild()
+{
+    std::lock_guard<std::mutex> lk(g_childMx);
+#if defined(_WIN32)
+    if (g_child)
+        TerminateProcess(g_child, 1);
+#else
+    if (g_child != 0)
+        kill(g_child, SIGKILL); // negative: the process group
+#endif
+}
+
 std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
 {
     std::string out;
@@ -141,12 +163,20 @@ std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
         return {};
     }
     CloseHandle(wr);
+    {
+        std::lock_guard<std::mutex> lk(g_childMx);
+        g_child = pi.hProcess;
+    }
     char buf[4096];
     DWORD n = 0;
     while (ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n > 0)
         out.append(buf, n);
     CloseHandle(rd);
     WaitForSingleObject(pi.hProcess, INFINITE);
+    {
+        std::lock_guard<std::mutex> lk(g_childMx);
+        g_child = nullptr;
+    }
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
@@ -154,14 +184,47 @@ std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
     if (outCode)
         *outCode = static_cast<int>(code);
 #else
-    const std::string wrapped = "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" " + cmd + " 2>&1";
-    FILE *p = popen(wrapped.c_str(), "r");
-    if (!p)
+    // sh -c in a child of our own (its pid, to end it on stop) with its output in a pipe
+    const std::string wrapped = "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH; " + cmd + " 2>&1";
+    int fds[2];
+    if (pipe(fds) != 0)
         return {};
+    const pid_t pid = fork();
+    if (pid < 0)
+    {
+        close(fds[0]);
+        close(fds[1]);
+        return {};
+    }
+    if (pid == 0)
+    {
+        setpgid(0, 0); // its own process group: a stop ends the shell and what it started
+        dup2(fds[1], 1);
+        dup2(fds[1], 2);
+        close(fds[0]);
+        close(fds[1]);
+        execl("/bin/sh", "sh", "-c", wrapped.c_str(), (char *)nullptr);
+        _exit(127);
+    }
+    close(fds[1]);
+    {
+        std::lock_guard<std::mutex> lk(g_childMx);
+        g_child = -pid; // the group
+    }
     char buf[4096];
-    while (fgets(buf, sizeof(buf), p))
-        out += buf;
-    const int st = pclose(p);
+    ssize_t n;
+    while ((n = read(fds[0], buf, sizeof(buf))) > 0 || (n < 0 && errno == EINTR))
+        if (n > 0)
+            out.append(buf, (size_t)n);
+    close(fds[0]);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+    {
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_childMx);
+        g_child = 0;
+    }
     if (outCode)
         *outCode = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 #endif
@@ -260,13 +323,20 @@ std::string ResolveStreamUrl(const std::string &url)
     if (ytdlp.empty())
         return {};
     std::error_code ec;
-    const fs::path outPath = fs::temp_directory_path(ec) / "boz_theater_video.mp4";
+#if defined(_WIN32)
+    const unsigned long procId = GetCurrentProcessId();
+#else
+    const unsigned long procId = (unsigned long)getpid();
+#endif
+    const fs::path outPath = fs::temp_directory_path(ec) / ("boz_theater_video_" + std::to_string(procId) + ".mp4");
     fs::remove(outPath, ec);
     SetStatusText("Downloading YouTube video...");
     const std::string args = " --no-update --no-warnings --no-playlist --force-overwrites -f \"18/b[vcodec!=none][acodec!=none][height<=480]/b[vcodec!=none][acodec!=none]/b\" -o \"" +
                              outPath.string() + "\" -- \"" + url + "\"";
     int rc = 1;
     std::string out = RunCapture("\"" + ytdlp + "\"" + args, &rc);
+    if (g_stop)
+        return {};
     if (rc != 0 || !fs::exists(outPath, ec))
     {
         Com_Printf(14, "TheaterYT: yt-dlp download failed (rc=%d), updating yt-dlp and retrying...\n", rc);
@@ -316,6 +386,7 @@ void DecodeWorker(std::string url)
         av_dict_free(&opts);
         Com_Printf(14, "TheaterYT: avformat_open_input failed (%s) for %s\n", errBuf, streamUrl.c_str());
         SetStatusText("Failed to open video stream.");
+        g_videoReadySignaled = true; // not playing here, but the others need not wait for us
         return;
     }
     av_dict_free(&opts);
@@ -324,6 +395,7 @@ void DecodeWorker(std::string url)
     {
         avformat_close_input(&fmt);
         SetStatusText("Failed to probe video stream.");
+        g_videoReadySignaled = true; // not playing here, but the others need not wait for us
         return;
     }
 
@@ -333,6 +405,7 @@ void DecodeWorker(std::string url)
     {
         avformat_close_input(&fmt);
         SetStatusText("No video track found.");
+        g_videoReadySignaled = true; // not playing here, but the others need not wait for us
         return;
     }
 
@@ -343,6 +416,7 @@ void DecodeWorker(std::string url)
         avcodec_free_context(&vCtx);
         avformat_close_input(&fmt);
         SetStatusText("Video codec init failed.");
+        g_videoReadySignaled = true; // not playing here, but the others need not wait for us
         return;
     }
 
@@ -509,6 +583,7 @@ void TheaterYT_Init() {}
 void TheaterYT_Stop()
 {
     g_stop = true;
+    KillChild();
     if (g_worker.joinable())
         g_worker.join();
     CloseAudio();

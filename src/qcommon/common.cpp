@@ -3463,6 +3463,48 @@ void __cdecl Com_Frame()
         BO1Pad_RunScript(); // test hook; must not depend on window focus
         Com_Frame_Try_Block_Function();
         ++com_frameNumber;
+#ifdef _WIN32
+        { // test hook (+set bo1_spawnclient 1): a hosted match starts a second copy of the game that joins it over the
+          // network, with its own home folder (log, config), so online features can be tried on one PC
+            static bool s_spawned;
+            static int s_since;
+            if ( !s_spawned && com_sv_running && com_sv_running->current.enabled && atoi(Dvar_GetString("bo1_spawnclient")) > 0 )
+            {
+                if ( !s_since )
+                    s_since = Sys_Milliseconds();
+                else if ( Sys_Milliseconds() - s_since > 10000 )
+                {
+                    s_spawned = true;
+                    char exe[MAX_PATH] = {};
+                    GetModuleFileNameA(nullptr, exe, sizeof(exe));
+                    const dvar_s *port = Dvar_FindVar("net_port");
+                    const char *extra = Dvar_GetString("bo1_spawnclient_args");
+                    char cmd[2048];
+                    snprintf(cmd, sizeof(cmd),
+                             "\"%s\" +set bo1_zombies 1 +set fs_b \"%s\" +set fs_h \"%s\\client2\" +set logfile 2 "
+                             "+set net_ip 127.0.0.1 +set net_port %d +set r_fullscreen 0 +set r_borderless 0 "
+                             "+set r_mode 1280x720 +set vid_xpos 80 +set vid_ypos 80 +set name Client2 %s +connect 127.0.0.1:%d",
+                             exe, Dvar_GetString("fs_basepath"), Dvar_GetString("fs_homepath"),
+                             (port ? port->current.integer : 3074) + 20, extra ? extra : "",
+                             port ? port->current.integer : 3074);
+                    STARTUPINFOA si = { sizeof(si) };
+                    PROCESS_INFORMATION pi = {};
+                    char dir[MAX_PATH];
+                    strncpy(dir, exe, sizeof(dir));
+                    if ( char *sl = strrchr(dir, '\\') )
+                        *sl = 0;
+                    if ( CreateProcessA(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, dir, &si, &pi) )
+                    {
+                        Com_Printf(16, "bo1_spawnclient: started a second game joining port %d\n", port ? port->current.integer : 3074);
+                        CloseHandle(pi.hThread);
+                        CloseHandle(pi.hProcess);
+                    }
+                    else
+                        Com_Printf(16, "bo1_spawnclient: CreateProcess failed (%lu)\n", GetLastError());
+                }
+            }
+        }
+#endif
         { // BOZportable splitscreen bring-up heartbeat (remove with the other bring-up logs)
             static int s_hbLast, s_hbFrames;
             const int now = Sys_Milliseconds();

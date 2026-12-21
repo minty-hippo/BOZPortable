@@ -6,6 +6,7 @@
 #include <win32/win_foreground.h>
 #include "launcher.h"
 #include "launcher_net.h"
+#include "launcher_discord.h"
 #include "launcher_nat.h"
 #include "launcher_update.h"
 #include "launcher_mapimage.h"
@@ -168,6 +169,7 @@ constexpr int kScreenCount = 7;
 
 Store g_store;
 std::string g_exePath;
+std::string DiscordAppId();
 SDL_Window *g_window;
 SDL_Renderer *g_renderer;
 bool g_running = true;
@@ -2221,6 +2223,27 @@ void DrawLobby()
     {
         if (ButtonRow(r++, "Copy Room Code"))
             SDL_SetClipboardText(v.code.c_str());
+        if (ButtonRow(r++, "Copy Discord Invite"))
+        {
+            // a message to paste in a Discord chat: friends copy the code into Join Lobby
+            const std::string msg = std::string("Join my Black Ops Zombies lobby (") + MapLabel(v.map) + ", " +
+                                    std::to_string(v.totalPlayers) + "/" + std::to_string(v.maxPlayers) +
+                                    " players) in BOZportable: Play Online > Join Lobby, room code `" + v.code + "`";
+            SDL_SetClipboardText(msg.c_str());
+            SetStatus(discord::Connected() ? "Invite copied. You can also invite from Discord: + in a chat > Invite to join."
+                                           : "Invite copied: paste it in a Discord chat.");
+        }
+        if (!DiscordAppId().empty())
+        {
+            const bool on = g_store.GetGlobal("_discord", "1") == "1";
+            if (Row(r++, "Discord Invites", !on ? "Off" : discord::Connected() ? "On" : "On (Discord not running)", true,
+                    "Shows this lobby on your Discord profile, and lets friends ask to join or be invited from Discord "
+                    "(+ in a chat > Invite to join). Accepting starts the game and joins the lobby."))
+            {
+                g_store.SetGlobal("_discord", on ? "0" : "1");
+                g_store.Save();
+            }
+        }
         const bool hide = g_store.GetGlobal("_hidecode", "0") == "1";
         if (Row(r++, "Hide Room Code", hide ? "On" : "Off", true,
                 "Masks the code on screen (it contains the host's internet address): for streaming or recording."))
@@ -2544,6 +2567,68 @@ void DrawSettings()
 
 std::string g_sourceCommit;
 const char *const kDefaultRepo = "https://github.com/minty-hippo/BOZPortable.git";
+
+#ifndef BO1_DISCORD_APP_ID
+#define BO1_DISCORD_APP_ID ""
+#endif
+std::string DiscordAppId()
+{
+    return g_store.GetGlobal("_discordappid", BO1_DISCORD_APP_ID);
+}
+
+// Discord presence follows the lobby; an invite accepted in Discord joins its lobby (leaving the one we are in)
+void DiscordTick()
+{
+    const bool want = !DiscordAppId().empty() && g_store.GetGlobal("_discord", "1") == "1";
+    if (want != discord::Enabled())
+    {
+        if (want)
+            discord::Init(DiscordAppId(), g_exePath);
+        else
+            discord::Shutdown();
+    }
+    if (!want)
+        return;
+    const net::View v = net::GetView();
+    discord::Presence p;
+    p.inLobby = v.phase == net::Phase::Lobby || v.phase == net::Phase::Starting || v.phase == net::Phase::InGame;
+    p.inGame = v.phase == net::Phase::Starting || v.phase == net::Phase::InGame;
+    p.isHost = v.isHost;
+    p.mapLabel = MapLabel(v.map);
+    p.players = v.totalPlayers;
+    p.maxPlayers = v.maxPlayers;
+    if (v.online && !v.code.empty() && v.code != "OFFLINE")
+        p.code = v.code;
+    p.canInvite = !p.code.empty() && v.phase == net::Phase::Lobby && !v.locked && v.totalPlayers < v.maxPlayers;
+    discord::SetPresence(p);
+
+    static std::string s_pending;
+    std::string code;
+    if (discord::TakeJoin(&code))
+    {
+        if (p.code == code)
+            return; // already in that lobby
+        s_pending = code;
+        if (v.phase != net::Phase::Idle && v.phase != net::Phase::Failed)
+        {
+            if (g_childRunning)
+            {
+                SetStatus("Discord invite: leave the match first, then accept it again.");
+                s_pending.clear();
+                return;
+            }
+            net::Leave();
+            return;
+        }
+    }
+    if (!s_pending.empty() && (v.phase == net::Phase::Idle || v.phase == net::Phase::Failed))
+    {
+        Log("discord: joining the invited lobby");
+        g_screen = Screen::Lobby;
+        net::JoinByCode(s_pending);
+        s_pending.clear();
+    }
+}
 
 #if defined(_WIN32)
 static const char *kToolsNote = "Install anything the build still needs? Git, Visual Studio Build Tools (C++ with Clang, "
@@ -3880,6 +3965,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
             else if (!done)
                 s_updateDoneSeen = false;
         }
+        DiscordTick();
         {
             net::StartOrder order;
             if (!g_childRunning && !g_pc.open && net::TakeStartOrder(&order))
@@ -4107,6 +4193,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     }
 
     KillGame();
+    discord::Shutdown();
     net::Shutdown();
     update::Shutdown();
     bo1import::Shutdown();

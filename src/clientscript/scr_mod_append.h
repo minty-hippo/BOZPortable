@@ -175,8 +175,13 @@ bo1_yt_init()
 {
 	if ( GetDvarInt( #"bo1_theater_youtube" ) != 1 )
 		return;
-	flag_wait( "power_on" );
-	flag_wait( "curtains_done" );
+	// test hook: +set bo1_yt_autoplay <link> plays it on the screen shortly after the match starts (no power needed)
+	autoplay = GetDvar( #"bo1_yt_autoplay" );
+	if ( autoplay == "" )
+	{
+		flag_wait( "power_on" );
+		flag_wait( "curtains_done" );
+	}
 	wait 7;
 	screen = getstruct( "struct_theater_screen", "targetname" );
 	if ( !IsDefined( screen ) )
@@ -187,6 +192,8 @@ bo1_yt_init()
 	level.bo1_yt_queue = [];
 	level.bo1_yt_playing = false;
 	level.bo1_yt_votes = [];
+	if ( autoplay != "" )
+		level thread bo1_yt_autoplay( autoplay );
 	proj = GetEnt( "trigger_change_projector_reels", "targetname" );
 	if ( IsDefined( proj ) )
 	{
@@ -225,6 +232,13 @@ bo1_yt_init()
 		trig SetHintString( "Hold ^3[{+activate}]^7 to Play/Queue YouTube Video [Cost: 5000]" );
 		level.bo1_yt_busy = false;
 	}
+}
+
+bo1_yt_autoplay( url )
+{
+	wait 20; // the other players' games are in by then
+	println( "bo1_yt_autoplay: " + url );
+	bo1_yt_enqueue( url, "Autoplay test", 60, undefined );
 }
 
 bo1_yt_player_session( player )
@@ -563,12 +577,62 @@ bo1_yt_booth_player_loop( p )
 		if ( IsDefined( p ) )
 		{
 			self thread teleport_2d_audio_specialroom_go( single );
-			self teleport_players( single, "core" );
+			bo1_yt_booth_return( p );
 			wait( 1.5 );
 			if ( IsDefined( p ) )
 				p DisableInvulnerability();
 		}
 	}
 	level.bo1_yt_booth_active--;
+}
+
+// one player out of the booth, back to the theater the way the stock teleporter returns everyone (teleport_players has
+// no "core" destination: a player sent there was left at an undefined spot, outside the playable area, and the
+// out-of-playable-area monitor killed them, so they came back in the start room)
+bo1_yt_booth_return( p )
+{
+	spots = [];
+	spots = get_array_spots( "theater_teleport_player", spots );
+	if ( spots.size == 0 )
+		spots = getstructarray( "initial_spawn_points", "targetname" );
+	exploder( 301 );
+	best = undefined;
+	for ( pass = 0; pass < 2 && !IsDefined( best ); pass++ )
+	{
+		start = RandomInt( spots.size );
+		for ( k = 0; k < spots.size; k++ )
+		{
+			s = spots[ ( start + k ) % spots.size ];
+			taken = false;
+			players = get_players();
+			for ( j = 0; j < players.size; j++ )
+				if ( IsDefined( players[j] ) && players[j] != p && DistanceSquared( players[j].origin, s.origin ) < 32 * 32 )
+					taken = true;
+			if ( !taken || pass == 1 )
+			{
+				best = s;
+				break;
+			}
+		}
+	}
+	setClientSysState( "levelNotify", "black_box_end", p );
+	if ( IsDefined( p.teleport_origin ) )
+	{
+		p Unlink();
+		p.teleport_origin Delete();
+		p.teleport_origin = undefined;
+	}
+	if ( IsDefined( best ) )
+	{
+		p SetOrigin( best.origin );
+		if ( IsDefined( best.angles ) )
+			p SetPlayerAngles( best.angles );
+	}
+	p EnableWeapons();
+	p EnableOffhandWeapons();
+	p FreezeControls( false );
+	setClientSysState( "levelNotify", "t2bfx", p );
+	p teleport_aftereffects();
+	p.inteleportation = false;
 }
 )BOZGSC";
