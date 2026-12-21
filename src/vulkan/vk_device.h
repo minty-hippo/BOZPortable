@@ -47,11 +47,7 @@ class InteropDevice final : public ID3D9VkInteropDevice
     void STDMETHODCALLTYPE TransitionTextureLayout(ID3D9VkInteropTexture *, const VkImageSubresourceRange *, VkImageLayout,
                                                    VkImageLayout) override {} // all images stay in GENERAL
     void STDMETHODCALLTYPE FlushRenderingCommands() override;
-    void STDMETHODCALLTYPE LockSubmissionQueue() override
-    {
-        g_devMx.lock();
-        g_queueMx.lock();
-    }
+    void STDMETHODCALLTYPE LockSubmissionQueue() override;
     void STDMETHODCALLTYPE ReleaseSubmissionQueue() override
     {
         g_queueMx.unlock();
@@ -287,13 +283,22 @@ class Device final : public IDirect3DDevice9
     bool m_waitPresents = false; // vsync off in a window, with VK_KHR_present_wait: see Present
     // presents run on their own thread (as DXVK's do): a present that blocks for the compositor no longer stops the
     // game from recording the next frame
+    // the queue thread's work, in order: submissions and presents (DXVK's submission thread does the same)
     struct PresentJob
     {
-        VkSwapchainKHR sc;
-        uint32_t idx;
-        VkSemaphore wait;
-        uint64_t id;
+        bool present = false;
+        // submit
+        VkCommandBuffer cbs[2] = {};
+        uint32_t ncb = 0;
+        VkSemaphore waitSem = VK_NULL_HANDLE, signalSem = VK_NULL_HANDLE;
+        uint64_t value = 0;
+        // present
+        VkSwapchainKHR sc = VK_NULL_HANDLE;
+        uint32_t idx = 0;
+        VkSemaphore wait = VK_NULL_HANDLE;
+        uint64_t id = 0;
     };
+    int m_presentsQueued = 0;
     std::thread m_presenter;
     std::mutex m_pmx;
     std::condition_variable m_pcv, m_pdone;
@@ -304,6 +309,9 @@ class Device final : public IDirect3DDevice9
     std::atomic<uint64_t> m_presentNsAcc{ 0 };
     void PresenterLoop();
     void PresentDrain();
+  public:
+    void QueueDrain() { PresentDrain(); } // the interop lock: everything handed over reaches the queue first
+  private:
     wchar_t m_fsDisplay[32] = {};
     bool m_fsActive = false, m_fsSuspended = false;
     std::shared_ptr<Image> m_presentResolve; // a multisampled back buffer's single-sample copy (kept between frames)

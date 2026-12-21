@@ -1243,38 +1243,23 @@ void Device::Submit(VkSemaphore wait, VkSemaphore signal)
     }
     vkEndCommandBuffer(m_cur->up);
     vkEndCommandBuffer(m_cur->main);
-    VkCommandBufferSubmitInfo cbs[2] = { { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO }, { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO } };
-    uint32_t ncb = 0;
+    // to the queue thread (in order with the presents): the game doesn't wait for the queue here
+    PresentJob job;
     if (m_cur->upUsed)
-        cbs[ncb++].commandBuffer = m_cur->up;
-    cbs[ncb++].commandBuffer = m_cur->main;
-    VkSemaphoreSubmitInfo waitInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-    waitInfo.semaphore = wait;
-    waitInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    VkSemaphoreSubmitInfo sig[2] = { { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO }, { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO } };
-    sig[0].semaphore = g_vk.timeline;
-    sig[0].value = value;
-    sig[0].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    sig[1].semaphore = signal;
-    sig[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    VkSubmitInfo2 si = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-    si.waitSemaphoreInfoCount = wait ? 1 : 0;
-    si.pWaitSemaphoreInfos = &waitInfo;
-    si.commandBufferInfoCount = ncb;
-    si.pCommandBufferInfos = cbs;
-    si.signalSemaphoreInfoCount = signal ? 2 : 1;
-    si.pSignalSemaphoreInfos = sig;
+        job.cbs[job.ncb++] = m_cur->up;
+    job.cbs[job.ncb++] = m_cur->main;
+    job.waitSem = wait;
+    job.signalSem = signal;
+    job.value = value;
     ++m_submits;
     const auto s0 = std::chrono::steady_clock::now();
-    VkResult r;
     {
-        std::lock_guard<std::mutex> q(g_queueMx);
-        r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+        std::lock_guard<std::mutex> lk(m_pmx);
+        m_pjobs.push_back(job);
+        ++m_ppending;
     }
+    m_pcv.notify_one();
     m_submitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - s0).count();
-    static int failures = 0;
-    if (r != VK_SUCCESS && failures++ < 3)
-        Log("submit failed (%d)%s", (int)r, r == VK_ERROR_DEVICE_LOST ? ": device lost" : "");
     m_cur->value = value;
     m_cur = nullptr;
     LinearRetire(value);
@@ -2247,10 +2232,17 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     const auto p0 = std::chrono::steady_clock::now();
     {
         std::unique_lock<std::mutex> lk(m_pmx);
-        m_pjobs.push_back({ m_swapchain, idx, m_scDone[idx], ++m_presentId });
+        PresentJob job;
+        job.present = true;
+        job.sc = m_swapchain;
+        job.idx = idx;
+        job.wait = m_scDone[idx];
+        job.id = ++m_presentId;
+        m_pjobs.push_back(job);
         ++m_ppending;
+        ++m_presentsQueued;
         m_pcv.notify_one();
-        m_pdone.wait(lk, [this] { return m_ppending <= 2 || m_pquit; });
+        m_pdone.wait(lk, [this] { return m_presentsQueued <= 2 || m_pquit; });
     }
     const double presMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count();
     m_presentMs += presMs;
@@ -2336,6 +2328,15 @@ HRESULT STDMETHODCALLTYPE Device::Reset(D3DPRESENT_PARAMETERS *pp)
     return D3D_OK;
 }
 
+// the upscaler submits to the queue itself: what the device handed to the queue thread goes first
+void STDMETHODCALLTYPE InteropDevice::LockSubmissionQueue()
+{
+    g_devMx.lock();
+    if (g_device)
+        g_device->QueueDrain();
+    g_queueMx.lock();
+}
+
 void Device::PresenterLoop()
 {
     for (;;)
@@ -2348,6 +2349,43 @@ void Device::PresenterLoop()
                 return; // quitting, nothing left
             j = m_pjobs.front();
             m_pjobs.pop_front();
+        }
+        if (!j.present)
+        {
+            VkCommandBufferSubmitInfo cbs[2] = { { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO },
+                                                 { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO } };
+            for (uint32_t k = 0; k < j.ncb; ++k)
+                cbs[k].commandBuffer = j.cbs[k];
+            VkSemaphoreSubmitInfo waitInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+            waitInfo.semaphore = j.waitSem;
+            waitInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            VkSemaphoreSubmitInfo sig[2] = { { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO }, { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO } };
+            sig[0].semaphore = g_vk.timeline;
+            sig[0].value = j.value;
+            sig[0].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            sig[1].semaphore = j.signalSem;
+            sig[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            VkSubmitInfo2 si = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+            si.waitSemaphoreInfoCount = j.waitSem ? 1 : 0;
+            si.pWaitSemaphoreInfos = &waitInfo;
+            si.commandBufferInfoCount = j.ncb;
+            si.pCommandBufferInfos = cbs;
+            si.signalSemaphoreInfoCount = j.signalSem ? 2 : 1;
+            si.pSignalSemaphoreInfos = sig;
+            VkResult r;
+            {
+                std::lock_guard<std::mutex> q(g_queueMx);
+                r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+            }
+            static int failures = 0;
+            if (r != VK_SUCCESS && failures++ < 3)
+                Log("submit failed (%d)%s", (int)r, r == VK_ERROR_DEVICE_LOST ? ": device lost" : "");
+            {
+                std::lock_guard<std::mutex> lk(m_pmx);
+                --m_ppending;
+            }
+            m_pdone.notify_all();
+            continue;
         }
         VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
         pi.waitSemaphoreCount = 1;
@@ -2383,6 +2421,7 @@ void Device::PresenterLoop()
         {
             std::lock_guard<std::mutex> lk(m_pmx);
             --m_ppending;
+            --m_presentsQueued;
         }
         m_pdone.notify_all();
     }
