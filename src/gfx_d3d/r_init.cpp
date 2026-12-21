@@ -631,13 +631,14 @@ int __cdecl R_GetDeviceType()
 // back buffer at the monitor's size (r_mode / r_customMode ignored), D3D windowed. A windowed device is not lost when
 // the window loses focus (Alt+Tab, a click on another monitor) and the display mode never changes. r_fullscreen 1 is
 // still exclusive full screen; r_fullscreen 0 + r_borderless 0 the normal window.
+bool R_DxvkActive(); // r_init.cpp: the device runs on DXVK
 static bool s_borderlessWindow; // borderless: the game window is the borderless one now
 // r_sceneScale (experimental): the 3D scene at this share of the display, the HUD / menus at full size. The engine
 // sizes its scene viewports and full-screen scene targets by vidConfig.sceneWidth / sceneHeight (a console feature).
 // Vulkan (DXVK): Render Resolution scales only the 3D scene (the HUD and menus stay at the full back buffer size)
 static bool R_RenderScaleIs3DOnly()
 {
-    return r_backend && r_backend->current.integer == 2;
+    return R_DxvkActive();
 }
 
 static float s_appliedRenderScale = -1.0f;
@@ -1339,7 +1340,11 @@ char __cdecl R_PreCreateWindow()
 #if defined(_WIN32) && !defined(BO1Z_METAL)
 #ifdef BO1Z_HAS_NATIVE_VK
             // r_backend native: the game's own Vulkan renderer (src/vulkan); without a Vulkan 1.3 GPU, DXVK
-            if ( r_backend && r_backend->current.integer == 3 )
+            // XeSS / FSR run on DXVK's Vulkan device: with one selected, native hands over to DXVK
+            const bool upscalerWanted = r_vk_upscale && r_vk_upscale->latched.integer != 0;
+            if ( r_backend && r_backend->current.integer == 3 && upscalerWanted )
+                Com_Printf(8, "Renderer: an upscaler is selected (r_vk_upscale), so Vulkan (DXVK) instead of native\n");
+            if ( r_backend && r_backend->current.integer == 3 && !upscalerWanted )
             {
                 if ( r_gpuDevice )
                     Dvar_MakeLatchedValueCurrent((dvar_s*)r_gpuDevice);
@@ -1425,6 +1430,12 @@ static void R_EnableDxvkLayer(const std::wstring &dir)
 }
 
 static HMODULE s_dxvk; // dxvk\d3d9.dll once loaded
+static bool s_dxvkInUse; // the device runs on DXVK (r_backend dxvk, or native handing over for an upscaler)
+
+bool R_DxvkActive()
+{
+    return s_dxvkInUse;
+}
 
 // an export of the loaded DXVK (the BOZportable build's BO1Dxvk_* functions); null without DXVK or with the official one
 void *BO1_DxvkProc(const char *name)
@@ -1493,6 +1504,7 @@ IDirect3D9 *R_CreateDxvk()
     typedef IDirect3D9 *(WINAPI * CreateFn)(UINT);
     CreateFn create = (CreateFn)GetProcAddress(s_dxvk, "Direct3DCreate9");
     IDirect3D9 *d3d = create ? create(D3D_SDK_VERSION) : nullptr;
+    s_dxvkInUse = d3d != nullptr;
     if ( d3d )
     {
         Com_Printf(8, "Renderer: Vulkan (DXVK Direct3D 9)\n");
@@ -1503,6 +1515,12 @@ IDirect3D9 *R_CreateDxvk()
     else
         Com_PrintWarning(8, "r_backend dxvk: DXVK found no Vulkan device; using Direct3D 9\n");
     return d3d;
+}
+#endif
+#if !(defined(_WIN32) && !defined(BO1Z_METAL))
+bool R_DxvkActive()
+{
+    return r_backend && r_backend->current.integer == 2;
 }
 #endif
 

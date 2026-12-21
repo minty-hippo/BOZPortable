@@ -181,11 +181,11 @@ const std::vector<Setting> &Settings()
               { "Custom", "Low", "Medium", "High", "Ultra" }, "", nullptr,
               "Sets the options below at once; change any of them afterwards to fine-tune.");
 #if defined(_WIN32)
-        combo("r_backend", "Renderer", "Graphics", G, { "0", "1", "2", "3" },
-              { "Direct3D 9", "D3D9 + Vulkan Upscalers", "Vulkan (DXVK)", "Vulkan (Native, experimental)" }, "2", nullptr,
-              "Vulkan (DXVK): the whole renderer on Vulkan with XeSS / FSR, the lowest latency and a sharp HUD at any "
-              "Render Resolution. Vulkan (Native): the game's own Vulkan renderer, no translation layer; shaders build in "
-              "the background so gameplay never stalls (no XeSS / FSR yet). D3D9 + Vulkan Upscalers: the older path.");
+        combo("r_backend", "Renderer", "Graphics", G, { "3", "2", "1", "0" },
+              { "Vulkan (Native)", "Vulkan (DXVK)", "D3D9 + Vulkan Upscalers", "Direct3D 9" }, "3", nullptr,
+              "Vulkan (Native): the game's own Vulkan renderer, no translation layer, the fastest; shaders build in the "
+              "background so gameplay doesn't stall. With an Upscaler (XeSS / FSR) selected it runs through Vulkan "
+              "(DXVK), which has them. Vulkan (DXVK): Direct3D 9 translated to Vulkan. Direct3D 9: Windows' own.");
         combo("r_gpuDevice", "Graphics Device", "Graphics", G, {}, {}, "auto", nullptr,
               "Choose which GPU to use on systems with both integrated (iGPU) and dedicated (dGPU) graphics.");
 #endif
@@ -354,6 +354,17 @@ void Store::Load(const std::string &dir)
         p.name = "Player";
         profiles.push_back(p);
     }
+#if defined(_WIN32)
+    // once: the native Vulkan renderer becomes the default for whoever was on the previous one (DXVK); an explicit
+    // Direct3D 9 choice stays
+    if (GetGlobal("_rendererDefault", "") != "native")
+    {
+        const std::string be = GetGlobal("r_backend", "2");
+        if (be == "2" || be.empty())
+            SetGlobal("r_backend", "3");
+        SetGlobal("_rendererDefault", "native");
+    }
+#endif
     activeProfile = 0;
     const std::string want = GetGlobal("_profile");
     for (size_t i = 0; i < profiles.size(); ++i)

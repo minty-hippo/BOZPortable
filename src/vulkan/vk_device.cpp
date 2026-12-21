@@ -329,6 +329,7 @@ void STDMETHODCALLTYPE Device::GetGammaRamp(UINT, D3DGAMMARAMP *ramp)
 HRESULT STDMETHODCALLTYPE Device::CreateTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
                                                 IDirect3DTexture9 **pp, HANDLE *)
 {
+    DEVLOCK;
     if (!pp || !FormatSupported(fmt))
         return D3DERR_INVALIDCALL;
     Texture *t = new Texture(w, h, levels, usage, fmt, pool);
@@ -343,6 +344,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateTexture(UINT w, UINT h, UINT levels, DWO
 HRESULT STDMETHODCALLTYPE Device::CreateVolumeTexture(UINT w, UINT h, UINT d, UINT levels, DWORD usage, D3DFORMAT fmt,
                                                       D3DPOOL pool, IDirect3DVolumeTexture9 **pp, HANDLE *)
 {
+    DEVLOCK;
     if (!pp || !FormatSupported(fmt))
         return D3DERR_INVALIDCALL;
     *pp = new VolumeTexture(w, h, d, levels, usage, fmt, pool);
@@ -351,6 +353,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateVolumeTexture(UINT w, UINT h, UINT d, UI
 HRESULT STDMETHODCALLTYPE Device::CreateCubeTexture(UINT edge, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
                                                     IDirect3DCubeTexture9 **pp, HANDLE *)
 {
+    DEVLOCK;
     if (!pp || !FormatSupported(fmt))
         return D3DERR_INVALIDCALL;
     *pp = new CubeTexture(edge, levels, usage, fmt, pool);
@@ -359,6 +362,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateCubeTexture(UINT edge, UINT levels, DWOR
 HRESULT STDMETHODCALLTYPE Device::CreateVertexBuffer(UINT len, DWORD usage, DWORD fvf, D3DPOOL pool,
                                                      IDirect3DVertexBuffer9 **pp, HANDLE *)
 {
+    DEVLOCK;
     if (!pp)
         return D3DERR_INVALIDCALL;
     *pp = new VertexBuffer(len, usage, fvf, pool);
@@ -367,6 +371,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateVertexBuffer(UINT len, DWORD usage, DWOR
 HRESULT STDMETHODCALLTYPE Device::CreateIndexBuffer(UINT len, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
                                                     IDirect3DIndexBuffer9 **pp, HANDLE *)
 {
+    DEVLOCK;
     if (!pp)
         return D3DERR_INVALIDCALL;
     *pp = new IndexBuffer(len, usage, fmt, pool);
@@ -375,6 +380,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateIndexBuffer(UINT len, DWORD usage, D3DFO
 HRESULT STDMETHODCALLTYPE Device::CreateRenderTarget(UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, DWORD, BOOL,
                                                      IDirect3DSurface9 **pp, HANDLE *)
 {
+    DEVLOCK;
     if (!pp)
         return D3DERR_INVALIDCALL;
     const uint32_t samples = ms > D3DMULTISAMPLE_NONMASKABLE ? (uint32_t)ms : 1;
@@ -391,6 +397,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateRenderTarget(UINT w, UINT h, D3DFORMAT f
 HRESULT STDMETHODCALLTYPE Device::CreateDepthStencilSurface(UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, DWORD,
                                                             BOOL, IDirect3DSurface9 **pp, HANDLE *)
 {
+    DEVLOCK;
     if (!pp)
         return D3DERR_INVALIDCALL;
     const uint32_t samples = ms > D3DMULTISAMPLE_NONMASKABLE ? (uint32_t)ms : 1;
@@ -403,6 +410,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateDepthStencilSurface(UINT w, UINT h, D3DF
 HRESULT STDMETHODCALLTYPE Device::CreateOffscreenPlainSurface(UINT w, UINT h, D3DFORMAT fmt, D3DPOOL pool,
                                                               IDirect3DSurface9 **pp, HANDLE *)
 {
+    DEVLOCK;
     if (!pp)
         return D3DERR_INVALIDCALL;
     std::shared_ptr<Image> img;
@@ -413,6 +421,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateOffscreenPlainSurface(UINT w, UINT h, D3
 }
 HRESULT STDMETHODCALLTYPE Device::CreateVertexDeclaration(const D3DVERTEXELEMENT9 *e, IDirect3DVertexDeclaration9 **pp)
 {
+    DEVLOCK;
     if (!pp || !e)
         return D3DERR_INVALIDCALL;
     *pp = new VertexDecl(e);
@@ -420,6 +429,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateVertexDeclaration(const D3DVERTEXELEMENT
 }
 HRESULT STDMETHODCALLTYPE Device::CreateVertexShader(const DWORD *code, IDirect3DVertexShader9 **pp)
 {
+    DEVLOCK;
     if (!pp || !code)
         return D3DERR_INVALIDCALL;
     *pp = new VertexShader(code);
@@ -427,6 +437,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateVertexShader(const DWORD *code, IDirect3
 }
 HRESULT STDMETHODCALLTYPE Device::CreatePixelShader(const DWORD *code, IDirect3DPixelShader9 **pp)
 {
+    DEVLOCK;
     if (!pp || !code)
         return D3DERR_INVALIDCALL;
     *pp = new PixelShader(code);
@@ -434,6 +445,7 @@ HRESULT STDMETHODCALLTYPE Device::CreatePixelShader(const DWORD *code, IDirect3D
 }
 HRESULT STDMETHODCALLTYPE Device::CreateQuery(D3DQUERYTYPE type, IDirect3DQuery9 **pp)
 {
+    DEVLOCK;
     if (type != D3DQUERYTYPE_EVENT && type != D3DQUERYTYPE_OCCLUSION)
         return D3DERR_NOTAVAILABLE;
     if (!pp) // a support check
@@ -469,6 +481,7 @@ template <class T> static void Swap(T *&slot, T *v)
 
 HRESULT STDMETHODCALLTYPE Device::SetRenderTarget(DWORD index, IDirect3DSurface9 *rt)
 {
+    DEVLOCK;
     if (index >= 4 || (index == 0 && !rt))
         return D3DERR_INVALIDCALL;
     SetRenderTargetInternal(index, static_cast<Surface *>(rt));
@@ -494,6 +507,7 @@ HRESULT STDMETHODCALLTYPE Device::GetRenderTarget(DWORD index, IDirect3DSurface9
 }
 HRESULT STDMETHODCALLTYPE Device::SetDepthStencilSurface(IDirect3DSurface9 *ds)
 {
+    DEVLOCK;
     if (m_depth != ds)
         m_passDirty = true;
     Swap(m_depth, static_cast<Surface *>(ds));
@@ -511,10 +525,12 @@ HRESULT STDMETHODCALLTYPE Device::GetDepthStencilSurface(IDirect3DSurface9 **pp)
 }
 HRESULT STDMETHODCALLTYPE Device::BeginScene()
 {
+    DEVLOCK;
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::EndScene()
 {
+    DEVLOCK;
     return D3D_OK;
 }
 HRESULT STDMETHODCALLTYPE Device::SetTransform(D3DTRANSFORMSTATETYPE, const D3DMATRIX *)
@@ -992,6 +1008,7 @@ void Device::Submit(VkSemaphore wait, VkSemaphore signal)
 
 void Device::Flush(bool wait)
 {
+    DEVLOCK;
     const uint64_t value = g_recording.load();
     if (m_cur)
         Submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
@@ -1019,6 +1036,7 @@ void Device::InitImageLayout(VkImage img, VkImageAspectFlags aspect, uint32_t le
 void Device::UploadImage(Image &img, uint32_t level, uint32_t layer, const RECT &r, uint32_t z0, uint32_t depth,
                          const void *data, uint32_t rowPitch, uint32_t slicePitch)
 {
+    DEVLOCK;
     if (!img.image || !data || img.depth)
         return;
     const FormatInfo &fi = GetFormat(img.d3dFormat);
@@ -1058,6 +1076,7 @@ void Device::UploadImage(Image &img, uint32_t level, uint32_t layer, const RECT 
 
 bool Device::ReadbackImage(Image &img, uint32_t level, uint32_t layer, const RECT &r, void *dst, uint32_t dstPitch)
 {
+    DEVLOCK;
     if (!img.image)
         return false;
     // a multisampled image is resolved into a temporary one first
@@ -1190,6 +1209,7 @@ static void ColorFromD3D(D3DCOLOR c, float rgba[4])
 
 HRESULT STDMETHODCALLTYPE Device::Clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
 {
+    DEVLOCK;
     if (g_vk.dumpGlsl && m_frame == 1200)
     {
         char b[160];
@@ -1303,6 +1323,7 @@ void Device::ClearRect(Surface *s, const RECT *r, const float rgba[4])
 
 HRESULT STDMETHODCALLTYPE Device::ColorFill(IDirect3DSurface9 *surface, const RECT *rect, D3DCOLOR color)
 {
+    DEVLOCK;
     float rgba[4];
     ColorFromD3D(color, rgba);
     ClearRect(static_cast<Surface *>(surface), rect, rgba);
@@ -1314,6 +1335,7 @@ HRESULT STDMETHODCALLTYPE Device::ColorFill(IDirect3DSurface9 *surface, const RE
 HRESULT STDMETHODCALLTYPE Device::StretchRect(IDirect3DSurface9 *srcS, const RECT *sr, IDirect3DSurface9 *dstS, const RECT *dr,
                                               D3DTEXTUREFILTERTYPE filter)
 {
+    DEVLOCK;
     Surface *src = static_cast<Surface *>(srcS), *dst = static_cast<Surface *>(dstS);
     if (!src || !dst || !src->m_img || !dst->m_img)
         return D3D_OK;
@@ -1403,6 +1425,7 @@ HRESULT STDMETHODCALLTYPE Device::StretchRect(IDirect3DSurface9 *srcS, const REC
 
 HRESULT STDMETHODCALLTYPE Device::UpdateSurface(IDirect3DSurface9 *srcS, const RECT *sr, IDirect3DSurface9 *dstS, const POINT *dp)
 {
+    DEVLOCK;
     Surface *src = static_cast<Surface *>(srcS), *dst = static_cast<Surface *>(dstS);
     if (!src || !dst || src->m_img || !dst->m_img)
         return D3DERR_INVALIDCALL;
@@ -1417,11 +1440,13 @@ HRESULT STDMETHODCALLTYPE Device::UpdateSurface(IDirect3DSurface9 *srcS, const R
 
 HRESULT STDMETHODCALLTYPE Device::UpdateTexture(IDirect3DBaseTexture9 *, IDirect3DBaseTexture9 *)
 {
+    DEVLOCK;
     return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE Device::GetRenderTargetData(IDirect3DSurface9 *rtS, IDirect3DSurface9 *dstS)
 {
+    DEVLOCK;
     Surface *rt = static_cast<Surface *>(rtS), *dst = static_cast<Surface *>(dstS);
     if (!rt || !dst || !rt->m_img || dst->m_img)
         return D3DERR_INVALIDCALL;
@@ -1432,6 +1457,7 @@ HRESULT STDMETHODCALLTYPE Device::GetRenderTargetData(IDirect3DSurface9 *rtS, ID
 
 HRESULT STDMETHODCALLTYPE Device::GetFrontBufferData(UINT, IDirect3DSurface9 *dst)
 {
+    DEVLOCK;
     return GetRenderTargetData(m_backBuffer, dst);
 }
 
@@ -1549,6 +1575,7 @@ void Device::DestroySwapchain()
 
 HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
+    DEVLOCK;
     if (g_vk.dumpGlsl && m_frame == 1200)
     {
         char b[80];
@@ -1683,6 +1710,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
 
 HRESULT STDMETHODCALLTYPE Device::Reset(D3DPRESENT_PARAMETERS *pp)
 {
+    DEVLOCK;
     if (!pp)
         return D3DERR_INVALIDCALL;
     Flush(true);

@@ -279,6 +279,7 @@ class Query : public Unknown<IDirect3DQuery9>
     HRESULT STDMETHODCALLTYPE GetData(void *data, DWORD size, DWORD flags) override;
     D3DQUERYTYPE m_type;
     uint64_t m_submission = 0; // the submission the end was recorded in
+    unsigned m_unflushedPolls = 0;
     bool m_issued = false;
     // occlusion: a query in the device's pool
     uint32_t m_slot = UINT32_MAX;

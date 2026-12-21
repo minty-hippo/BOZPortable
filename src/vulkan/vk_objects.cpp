@@ -206,6 +206,7 @@ uint8_t *Surface::Cpu()
 
 HRESULT STDMETHODCALLTYPE Surface::LockRect(D3DLOCKED_RECT *lr, const RECT *rect, DWORD flags)
 {
+    DEVLOCK;
     if (!lr || m_locked)
         return D3DERR_INVALIDCALL;
     const FormatInfo &fi = GetFormat(m_format);
@@ -236,6 +237,7 @@ HRESULT STDMETHODCALLTYPE Surface::LockRect(D3DLOCKED_RECT *lr, const RECT *rect
 
 HRESULT STDMETHODCALLTYPE Surface::UnlockRect()
 {
+    DEVLOCK;
     if (!m_locked)
         return D3DERR_INVALIDCALL;
     m_locked = false;
@@ -382,6 +384,7 @@ HRESULT STDMETHODCALLTYPE Volume::GetDesc(D3DVOLUME_DESC *d)
 }
 HRESULT STDMETHODCALLTYPE Volume::LockBox(D3DLOCKED_BOX *lb, const D3DBOX *box, DWORD flags)
 {
+    DEVLOCK;
     if (!lb || m_locked)
         return D3DERR_INVALIDCALL;
     const D3DFORMAT f = m_parent->m_format;
@@ -404,6 +407,7 @@ HRESULT STDMETHODCALLTYPE Volume::LockBox(D3DLOCKED_BOX *lb, const D3DBOX *box, 
 }
 HRESULT STDMETHODCALLTYPE Volume::UnlockBox()
 {
+    DEVLOCK;
     if (!m_locked)
         return D3DERR_INVALIDCALL;
     m_locked = false;
@@ -481,6 +485,7 @@ Buffer::~Buffer()
 
 void *Buffer::Lock(UINT offset, UINT size, DWORD flags)
 {
+    DEVLOCK;
     if (!m_cur.ptr)
         return nullptr;
     const bool busy = m_lastUse && m_lastUse > PollCompleted();
@@ -675,6 +680,7 @@ DWORD STDMETHODCALLTYPE Query::GetDataSize()
 
 HRESULT STDMETHODCALLTYPE Query::Issue(DWORD flags)
 {
+    DEVLOCK;
     if (flags & D3DISSUE_END)
     {
         m_submission = g_device->RecordingSubmission();
@@ -685,15 +691,20 @@ HRESULT STDMETHODCALLTYPE Query::Issue(DWORD flags)
 
 HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD flags)
 {
+    DEVLOCK;
     if (!m_issued)
         return S_OK;
     if (m_type == D3DQUERYTYPE_EVENT)
     {
         if (PollCompleted() < m_submission)
         {
-            // the engine spins on this (GPU sync): submit what is recorded so it can finish
-            if ((flags & D3DGETDATA_FLUSH) && g_recording.load() == m_submission)
+            // the engine spins on this (GPU sync): submit what is recorded so it can finish. Without
+            // D3DGETDATA_FLUSH too: a driver submits sooner or later, and a spin on unsubmitted work never ends
+            if (g_recording.load() == m_submission && ((flags & D3DGETDATA_FLUSH) || ++m_unflushedPolls > 16))
+            {
+                m_unflushedPolls = 0;
                 g_device->Flush(false);
+            }
             return S_FALSE;
         }
         if (data && size >= sizeof(BOOL))

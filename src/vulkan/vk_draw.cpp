@@ -721,6 +721,7 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
                      UINT startIndex, UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices,
                      D3DFORMAT upIndexFormat)
 {
+    DEVLOCK;
     if (g_vk.dumpGlsl && (m_frame == 1200 || m_frame == 1201))
     {
         // debug: every draw call of one frame by stream layout, before any early return (printed on the next frame)

@@ -102,6 +102,11 @@ struct Context
     bool dbgNoCull = false, dbgNoDepth = false, dbgNoScissor = false, dbgStream0Only = false, dbgWorldAlways = false, dbgWorldRed = false, dbgWorldSimpleVs = false, dbgCopyIb = false, dbgSkipAfterWorld = false, dbgPosOnly = false, dbgCopyVb = false, dbgPushAlways = false; // debug switches (main\vk_validate: nocull / nodepth)
 };
 extern Context g_vk;
+
+// Direct3D 9 calls can come from more than one thread (the loading screen and video playback update textures while
+// the render thread draws): everything that records GPU work or changes shared state takes this lock
+extern std::recursive_mutex g_devMx;
+#define DEVLOCK std::lock_guard<std::recursive_mutex> devLock_(::bo1vk::g_devMx)
 bool EnsureContext();
 
 // submissions: the number being recorded (first submission is 1), and the last one the GPU has finished

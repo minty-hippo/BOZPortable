@@ -5798,7 +5798,8 @@ void RB_UpscaleScene()
     const RECT *srcRect = sceneSurf == bb ? &sceneRect : nullptr;
 #ifdef _WIN32
     // Vulkan (DXVK) with an upscaler: the upscale runs on DXVK's own Vulkan device
-    if ( r_backend && r_backend->current.integer == 2 && r_vk_upscale && r_vk_upscale->current.integer != 0 )
+    extern bool R_DxvkActive();
+    if ( R_DxvkActive() && r_vk_upscale && r_vk_upscale->current.integer != 0 )
     {
         const bool wantXess = r_vk_upscale->current.integer >= 1 && r_vk_upscale->current.integer <= 6;
         R_DxvkTemporalInput temporal = {};
