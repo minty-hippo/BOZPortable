@@ -343,7 +343,12 @@ bool ArchiveHasAdpcm(const fs::path &iwd)
         in.seekg((std::streamoff)(e.localOffset + 30ull + U16(lh + 26) + U16(lh + 28)));
         if (!in.read((char *)hdr, 32))
             return false;
-        if ((int)U32(hdr + 28) == kFormatMsAdpcm)
+        // what Compress Sounds converts: not the sounds it leaves alone on purpose (more than 2 channels, or so short
+        // that Opus would not make them smaller: the UI typing clicks, under a kilobyte, stayed and the step never
+        // showed as done)
+        const uint32_t channels = U32(hdr + 12);
+        const uint64_t dataBytes = e.size - kHeaderSize;
+        if ((int)U32(hdr + 28) == kFormatMsAdpcm && channels >= 1 && channels <= 2 && dataBytes >= 4096)
             return true;
     }
     return false;
