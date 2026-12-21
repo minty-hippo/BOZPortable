@@ -501,7 +501,7 @@ bool EnsureBuildTools()
     }
     return true;
 }
-#else
+#elif defined(__APPLE__)
 bool HaveCommand(const std::string &cmd)
 {
     std::string out;
@@ -573,7 +573,70 @@ bool EnsureGit()
     // /usr/bin/git is Apple's: it needs the Command Line Tools
     return EnsureBuildTools() && HaveCommand("git --version");
 }
+#else
+// Linux (Ubuntu / Debian, WSL2 included): the distribution's packages, installed with apt through pkexec (the
+// system's own password prompt); without pkexec (WSL, no desktop polkit agent) the player runs the build script with
+// --install-deps in a terminal. The list matches tools/linux/build_local.sh.
+const char *kLinuxPackages = "build-essential clang lld cmake ninja-build meson pkg-config git zip patchelf glslang-tools python3 "
+    "libvulkan-dev libshaderc-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libvpx-dev "
+    "libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxkbcommon-dev "
+    "libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev libdrm-dev libgbm-dev "
+    "libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libibus-1.0-dev";
+
+bool HaveCommand(const std::string &cmd)
+{
+    std::string out;
+    return Run(cmd + " >/dev/null 2>&1", "", &out) == 0;
+}
+
+void AddBrewToPath()
+{
+}
+
+bool LinuxToolsPresent()
+{
+    return HaveCommand("command -v clang++ && command -v cmake && command -v ninja && command -v meson && command -v git && "
+                       "pkg-config --exists libavcodec libavformat libswscale libswresample vpx");
+}
+
+bool EnsureBuildTools()
+{
+    if (LinuxToolsPresent())
+        return true;
+    if (HaveCommand("command -v apt-get") && HaveCommand("command -v pkexec"))
+    {
+        Progress("Installing the build packages (your system asks for your password)...", 0.05f,
+                 "Installing build packages...");
+        Record("apt");
+        Run(std::string("pkexec sh -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y ") +
+                kLinuxPackages + "'",
+            "");
+        if (LinuxToolsPresent())
+            return true;
+    }
+    SetState(State::Failed, "The build packages are missing. In a terminal, run: " +
+                                (fs::path(FindSource()) / "tools" / "linux" / "build_local.sh").string() +
+                                " --install-deps");
+    return false;
+}
+
+bool EnsureGit()
+{
+    return HaveCommand("git --version");
+}
 #endif
+
+// the portable game folder each platform's build script fills (build\win-x64 on Windows)
+const char *RunDirName()
+{
+#if defined(_WIN32)
+    return "win-x64";
+#elif defined(__APPLE__)
+    return "macos-arm64";
+#else
+    return "linux-x64";
+#endif
+}
 
 bool HasGit(const std::string &dir)
 {
@@ -799,7 +862,7 @@ void DoUpdate()
                     Replace(e.path(), fs::path(g_gameDir) / "dxvk" / e.path().filename());
         }
     }
-#else
+#elif defined(__APPLE__)
     const fs::path zip = fs::temp_directory_path(ec) / "bozportable_update.zip";
     const fs::path unpack = fs::temp_directory_path(ec) / "bozportable_update";
     // the formulas build_local.sh installs (and their dependencies) are recorded, for Uninstall Build Tools
@@ -855,12 +918,39 @@ void DoUpdate()
         Replace(e.path(), fs::path(g_gameDir) / "lib" / e.path().filename());
     if (fs::exists(stage / "Play.command", ec))
         Replace(stage / "Play.command", fs::path(g_gameDir) / "Play.command");
+#else
+    // Linux: tools/linux/build_local.sh fills build/linux-x64 (the program, lib/ with SDL3 and DXVK-Native, Play.sh)
+    if (Run("bash " + Quote((fs::path(src) / "tools" / "linux" / "build_local.sh").string()), src) != 0)
+    {
+        SetState(State::Failed, "The build failed. See the log below.");
+        return;
+    }
+    const fs::path built = fs::path(src) / "build" / "linux-x64";
+    if (!fs::exists(built / "BO1Zombies", ec))
+    {
+        SetState(State::Failed, "The build did not produce the game.");
+        return;
+    }
+    SetState(State::Working, "Installing...", 0.92f, "Installing update...");
+    if (!fs::equivalent(built, fs::path(g_gameDir), ec))
+    {
+        if (!Replace(built / "BO1Zombies", fs::path(g_gameDir) / "BO1Zombies"))
+        {
+            SetState(State::Failed, "Could not install the new build.");
+            return;
+        }
+        fs::create_directories(fs::path(g_gameDir) / "lib", ec);
+        for (const auto &e : fs::directory_iterator(built / "lib", ec))
+            Replace(e.path(), fs::path(g_gameDir) / "lib" / e.path().filename());
+        if (fs::exists(built / "Play.sh", ec))
+            Replace(built / "Play.sh", fs::path(g_gameDir) / "Play.sh");
+    }
 #endif
     // the data that ships with the game (the build script stages it in its own folder only): data\main -> main (the
     // imported retail files there are left alone), the bundled mods, localization.txt
     {
         const fs::path game = fs::path(g_gameDir);
-        if (!fs::equivalent(fs::path(src) / "build" / "win-x64", game, ec))
+        if (!fs::equivalent(fs::path(src) / "build" / RunDirName(), game, ec))
         {
             const auto opts = fs::copy_options::recursive | fs::copy_options::overwrite_existing;
             if (fs::is_directory(fs::path(src) / "data" / "main", ec))
@@ -1119,7 +1209,7 @@ void DoUninstallBuildTools()
             ++removed;
         }
     }
-#else
+#elif defined(__APPLE__)
     AddBrewToPath();
     std::vector<std::string> formulas;
     for (const std::string &r : recorded)
@@ -1154,6 +1244,19 @@ void DoUninstallBuildTools()
     if (fs::exists("/Library/Developer/CommandLineTools", ec))
         AddLine("Apple's Command Line Tools stay installed (other apps use them; remove with "
                 "'sudo rm -rf /Library/Developer/CommandLineTools' if you want)");
+#else
+    // the SDL3 and DXVK-Native builds tools/linux/build_local.sh keeps
+    {
+        const char *xdg = getenv("XDG_CACHE_HOME");
+        const char *home = getenv("HOME");
+        if (xdg && *xdg)
+            removeDir(std::string(xdg) + "/BOZportable");
+        else if (home)
+            removeDir(std::string(home) + "/.cache/BOZportable");
+    }
+    if (std::find(recorded.begin(), recorded.end(), "apt") != recorded.end())
+        AddLine("The build packages installed with apt stay (other programs may use them); remove them with apt if "
+                "you want.");
 #endif
     SetState(State::Idle, "Removed " + std::to_string(removed) + " item(s). See the log below for details.", 1.0f,
              "Complete");
@@ -1260,7 +1363,7 @@ void ScanTools()
         add("Git", fs::path(pf.empty() ? "C:\\Program Files" : pf) / "Git", has("winget:Git.Git"), false);
     }
     add("Compiled game objects", fs::path(src) / "build" / "obj", true, true);
-#else
+#elif defined(__APPLE__)
     add("Apple Command Line Tools", "/Library/Developer/CommandLineTools", has("clt"), false);
     {
         std::string cellar;
@@ -1298,6 +1401,15 @@ void ScanTools()
     if (const char *home = getenv("HOME"))
         add("DXVK-Native build", fs::path(home) / "Library" / "Caches" / "BOZportable", true, false);
     add("Compiled game objects", fs::path(src) / "build" / "obj", true, true);
+#else
+    {
+        const char *xdg = getenv("XDG_CACHE_HOME");
+        const char *home = getenv("HOME");
+        const fs::path cache = xdg && *xdg ? fs::path(xdg) / "BOZportable"
+                                           : fs::path(home ? home : "/tmp") / ".cache" / "BOZportable";
+        add("SDL3 and DXVK-Native builds", cache, true, false);
+    }
+    add("Compiled game objects", fs::path(src) / "build" / "obj", true, true);
 #endif
     add("Source code", fs::path(src) / ".git", true, false);
     std::lock_guard<std::mutex> lk(g_toolsMx);
@@ -1330,7 +1442,7 @@ void DoCleanBuildCache()
         removeDir(fs::path(EnvVar("LOCALAPPDATA")) / "vcpkg" / "downloads");
 #endif
     removeDir(fs::path(FindSource()) / "build" / "obj");
-#if !defined(_WIN32)
+#if defined(__APPLE__)
     // Homebrew's downloaded bottles of the build's packages
     Run("brew cleanup --prune=0 dylibbundler cmake ninja meson pkg-config glslang molten-vk vulkan-loader vulkan-headers "
         "sdl3 ffmpeg libvpx",
@@ -1402,8 +1514,10 @@ void DoPackageLogs()
     const int rc = Run("powershell -NoProfile -Command \"Compress-Archive -Path '" + stage.string() +
                            "\\*' -DestinationPath '" + zipPath.string() + "' -Force\"",
                        "");
-#else
+#elif defined(__APPLE__)
     const int rc = Run("ditto -c -k --norsrc " + Quote(stage.string()) + " " + Quote(zipPath.string()), "");
+#else
+    const int rc = Run("zip -qr " + Quote(zipPath.string()) + " .", stage.string());
 #endif
     fs::remove_all(stage, ec);
 
@@ -1464,7 +1578,9 @@ void DoExportCleanPortable(std::string version, std::string destParent)
                 if (curSrc == srcRoot && (lower == "launcher" || lower == "players" || lower == "source" || lower == "obj" ||
                                           lower == "cache" || lower == "client2"))
                     continue;
-                if (isMainDir && (lower == "screenshots" || lower == "launcher" || lower == "players" || lower == "bo1_raw"))
+                // (vkcache: the native Vulkan renderer's shaders and pipeline cache, made for this GPU and driver)
+                if (isMainDir && (lower == "screenshots" || lower == "launcher" || lower == "players" || lower == "bo1_raw" ||
+                                  lower == "vkcache"))
                     continue;
                 self(self, e.path(), curDst / name, curSrc == srcRoot && lower == "main");
             }
@@ -1504,7 +1620,8 @@ void DoExportCleanPortable(std::string version, std::string destParent)
         }
 #if !defined(_WIN32)
         if (it.dst.parent_path() == dstRoot &&
-            (it.dst.filename() == "BO1Zombies" || it.dst.filename() == "Play.command"))
+            (it.dst.filename() == "BO1Zombies" || it.dst.filename() == "Play.command" ||
+             it.dst.filename() == "Play.sh"))
             fs::permissions(it.dst, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec |
                                         fs::perms::others_read | fs::perms::others_exec,
                             ec);

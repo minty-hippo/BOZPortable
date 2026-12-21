@@ -18,9 +18,12 @@ eval "$("$BREW" shellenv)"
 brew list dylibbundler cmake ninja meson pkg-config glslang molten-vk vulkan-loader vulkan-headers sdl3 ffmpeg libvpx >/dev/null 2>&1 ||
   brew install dylibbundler cmake ninja meson pkg-config glslang molten-vk vulkan-loader vulkan-headers sdl3 ffmpeg libvpx
 
+# sse2neon (x86 SSE intrinsics on ARM NEON) at a fixed release: master can change under every fresh build
+SSE2NEON_TAG=v1.9.1
 if [ ! -f third_party/sse2neon/sse2neon.h ]; then
   mkdir -p third_party/sse2neon
-  curl -fsSL https://raw.githubusercontent.com/DLTcollab/sse2neon/master/sse2neon.h -o third_party/sse2neon/sse2neon.h
+  curl -fsSL "https://raw.githubusercontent.com/DLTcollab/sse2neon/$SSE2NEON_TAG/sse2neon.h" -o third_party/sse2neon/sse2neon.h.part
+  mv third_party/sse2neon/sse2neon.h.part third_party/sse2neon/sse2neon.h
 fi
 
 KEY=$(cat tools/macos/dxvk-patches/*.patch | shasum | cut -c1-12)

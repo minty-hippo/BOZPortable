@@ -45,7 +45,8 @@
     },
     {
       "name": "linux-x64",
-      "displayName": "Linux x86_64 (Ptr32 arena)",
+      "displayName": "Linux x86_64 (Ptr32 arena; tools/linux/build_local.sh passes DXVK_ROOT and SDL3_DIR)",
+      "binaryDir": "${sourceDir}/build/obj/${presetName}",
       "inherits": "base",
       "generator": "Ninja",
       "cacheVariables": {
