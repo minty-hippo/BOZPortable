@@ -2698,9 +2698,71 @@ void DrawUpdates()
     if (ButtonRow(r++, "Install Build Tools", !busy))
         OpenConfirm(kToolsNote, [] { update::InstallBuildTools(); });
     if (ButtonRow(r++, "Uninstall Build Tools", !busy))
-        OpenConfirm("Uninstall the build tools installed for updating (Visual Studio Build Tools, vcpkg, Git, Vulkan SDK, "
-                    "Python on Windows; Homebrew packages on macOS)? Your game files, profiles, and settings are not touched.",
+        OpenConfirm("Uninstall the build tools this launcher installed for updating (Visual Studio Build Tools, vcpkg, Git, "
+                    "Vulkan SDK, Python on Windows; Homebrew packages on macOS)? Tools you had before are left alone. Your "
+                    "game files, profiles, and settings are not touched.",
                     [] { update::UninstallBuildTools(); });
+    {
+        // what the build tools take on disk (scanned in the background when this page opens, and after changes)
+        static bool s_scanned;
+        if (!s_scanned)
+        {
+            s_scanned = true;
+            update::ScanBuildTools();
+        }
+        const std::vector<update::ToolInfo> tools = update::BuildTools();
+        auto gb = [](uint64_t b) {
+            char t[32];
+            if (b >= (1ull << 30))
+                snprintf(t, sizeof(t), "%.2f GB", (double)b / (1ull << 30));
+            else
+                snprintf(t, sizeof(t), "%.0f MB", (double)b / (1ull << 20));
+            return std::string(t);
+        };
+        uint64_t total = 0, caches = 0;
+        for (const update::ToolInfo &t : tools)
+        {
+            total += t.bytes;
+            if (t.cache)
+                caches += t.bytes;
+        }
+        SectionTitle("BUILD TOOLS ON DISK");
+        if (update::ScanningBuildTools() && tools.empty())
+            ImGui::TextColored(kDim, "Measuring...");
+        else if (tools.empty())
+            ImGui::TextColored(kDim, "No build tools found.");
+        else
+        {
+            if (ImGui::BeginTable("buildtools", 2, ImGuiTableFlags_SizingStretchProp))
+            {
+                for (const update::ToolInfo &t : tools)
+                {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextColored(kText, "%s%s", t.name.c_str(), t.ours ? "" : "  (installed separately)");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", t.path.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::TextColored(t.cache ? kGold : kDim, "%s", gb(t.bytes).c_str());
+                }
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextColored(kGold, "Total%s", update::ScanningBuildTools() ? " (measuring...)" : "");
+                ImGui::TableNextColumn();
+                ImGui::TextColored(kGold, "%s", gb(total).c_str());
+                ImGui::EndTable();
+            }
+            ImGui::TextColored(kDim, "\"Installed separately\": there before the launcher set things up; uninstalling "
+                                     "leaves it alone.");
+        }
+        if (ButtonRow(r++, update::ScanningBuildTools() ? "Measuring..." : "Measure Again", !update::ScanningBuildTools()))
+            update::ScanBuildTools();
+        const std::string freeLabel = "Free Disk Space" + (caches ? " (" + gb(caches) + ")" : std::string());
+        if (ButtonRow(r++, freeLabel.c_str(), !busy && caches > 0))
+            OpenConfirm("Delete the build caches (vcpkg's downloads and work folders, the game's compiled objects)? "
+                        "Nothing you play with is touched; the next update rebuilds the game from scratch and takes longer.",
+                        [] { update::CleanBuildCache(); });
+    }
     if (ButtonRow(r++, "Package Latest Logs to Desktop (.zip)", !busy))
         update::PackageLatestLogs();
     if (ButtonRow(r++, "Update and Rebuild", !busy && st.state == update::State::UpdateAvailable))

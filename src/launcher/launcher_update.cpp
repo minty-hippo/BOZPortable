@@ -17,6 +17,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <atomic>
 #include <mutex>
 #include <thread>
 
@@ -39,6 +40,11 @@ namespace
 {
 std::mutex g_mx;
 Status g_status;
+std::mutex g_toolsMx;
+std::vector<ToolInfo> g_tools;
+std::thread g_toolsThread;
+std::atomic<bool> g_toolsScanning{ false };
+void ScanTools();
 std::thread g_worker;
 std::string g_gameDir, g_exePath, g_repoUrl;
 void (*g_log)(const char *) = nullptr;
@@ -56,8 +62,12 @@ void SetState(State s, const std::string &msg, float progress = -1.0f, const std
         g_status.progressLabel.clear();
 }
 
+thread_local bool t_quiet = false; // the disk-use scan: its commands stay out of the log
+
 void AddLine(const std::string &line)
 {
+    if (t_quiet)
+        return;
     if (g_log)
         g_log(("update: " + line).c_str());
     std::lock_guard<std::mutex> lk(g_mx);
@@ -137,7 +147,10 @@ int Run(const std::string &cmd, const std::string &cwd, std::string *output = nu
     return (int)code;
 #else
     setenv("GIT_TERMINAL_PROMPT", "0", 1);
-    const std::string full = (cwd.empty() ? "" : "cd '" + cwd + "' && ") + cmd + " 2>&1";
+    std::string qcwd;
+    for (char c : cwd)
+        qcwd += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    const std::string full = (cwd.empty() ? "" : "cd '" + qcwd + "' && ") + cmd + " 2>&1";
     FILE *p = popen(full.c_str(), "r");
     if (!p)
         return -1;
@@ -198,6 +211,54 @@ std::string FindSource()
     return (fs::path(g_gameDir) / "source").string();
 }
 
+// What this launcher itself installed (launcher/buildtools_installed.txt: "winget:<id>", "dir:<path>", "brew:<formula>",
+// "clt", "homebrew"): Uninstall Build Tools removes only these, never a tool the player had before
+fs::path RecordFile()
+{
+    return fs::path(g_gameDir) / "launcher" / "buildtools_installed.txt";
+}
+
+std::vector<std::string> Recorded()
+{
+    std::vector<std::string> out;
+    std::ifstream f(RecordFile());
+    std::string l;
+    while (std::getline(f, l))
+    {
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' '))
+            l.pop_back();
+        if (!l.empty())
+            out.push_back(l);
+    }
+    return out;
+}
+
+bool IsRecorded(const std::string &key)
+{
+    const std::vector<std::string> r = Recorded();
+    return std::find(r.begin(), r.end(), key) != r.end();
+}
+
+void Record(const std::string &key)
+{
+    if (IsRecorded(key))
+        return;
+    std::error_code ec;
+    fs::create_directories(RecordFile().parent_path(), ec);
+    std::ofstream f(RecordFile(), std::ios::app);
+    f << key << "\n";
+    AddLine("recorded as installed by the launcher: " + key);
+}
+
+void Unrecord(const std::string &key)
+{
+    std::vector<std::string> r = Recorded();
+    r.erase(std::remove(r.begin(), r.end(), key), r.end());
+    std::ofstream f(RecordFile(), std::ios::trunc);
+    for (const std::string &l : r)
+        f << l << "\n";
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Build tools: when something the build needs is missing, the launcher gets it (asked for, not silently: Windows shows
 // its permission prompt for each installer, macOS its own installer windows). Windows: winget installs Git, Visual
@@ -239,6 +300,8 @@ bool Winget(const std::string &id, const std::string &extra = {})
     const int rc = Run("winget install --id " + id + " -e --silent --accept-package-agreements --accept-source-agreements "
                        "--disable-interactivity " + extra, "");
     // winget: 0 = installed, -1978335189 (0x8A15002B) = already installed / no newer version
+    if (rc == 0)
+        Record("winget:" + id);
     return rc == 0 || rc == -1978335189;
 }
 
@@ -377,7 +440,10 @@ bool EnsureBuildTools()
         if (!fs::exists(fs::path(dir) / "bootstrap-vcpkg.bat", ec))
             Run("git clone --filter=blob:none https://github.com/microsoft/vcpkg " + Quote(dir), "");
         if (fs::exists(fs::path(dir) / "bootstrap-vcpkg.bat", ec))
+        {
+            Record("dir:" + dir);
             Run(Quote(dir + "\\bootstrap-vcpkg.bat") + " -disableMetrics", dir);
+        }
         vcpkg = VcpkgRoot(vsPath);
         if (vcpkg.empty())
         {
@@ -470,6 +536,7 @@ bool EnsureBuildTools()
     // Apple's Command Line Tools: the compiler, git, make
     if (!HaveCommand("xcode-select -p"))
     {
+        Record("clt");
         Run("xcode-select --install", "");
         if (!WaitFor("xcode-select -p",
                      "Install Apple's Command Line Developer Tools in the window that opened, then this continues...",
@@ -482,6 +549,7 @@ bool EnsureBuildTools()
     // Homebrew (CMake, Ninja, SDL3, ffmpeg, MoltenVK...: build_local.sh installs those with it)
     if (!HaveCommand("command -v brew"))
     {
+        Record("homebrew");
         Run("osascript -e 'tell application \"Terminal\" to activate' -e 'tell application \"Terminal\" to do script "
             "\"/bin/bash -c \\\"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\\\"\"'",
             "");
@@ -718,8 +786,33 @@ void DoUpdate()
 #else
     const fs::path zip = fs::temp_directory_path(ec) / "bozportable_update.zip";
     const fs::path unpack = fs::temp_directory_path(ec) / "bozportable_update";
-    if (Run("bash " + Quote((fs::path(src) / "tools" / "macos" / "build_local.sh").string()) + " " + Quote(zip.string()),
-            src) != 0)
+    // the formulas build_local.sh installs (and their dependencies) are recorded, for Uninstall Build Tools
+    auto formulas = []() {
+        std::string out;
+        Run("brew list --formula -1", "", &out);
+        std::vector<std::string> v;
+        size_t a = 0;
+        while (a < out.size())
+        {
+            size_t b = out.find('\n', a);
+            if (b == std::string::npos)
+                b = out.size();
+            const std::string f = Trim(out.substr(a, b - a));
+            if (!f.empty())
+                v.push_back(f);
+            a = b + 1;
+        }
+        return v;
+    };
+    const std::vector<std::string> before = formulas();
+    const int buildRc = Run("bash " + Quote((fs::path(src) / "tools" / "macos" / "build_local.sh").string()) + " " +
+                                Quote(zip.string()),
+                            src);
+    if (!before.empty())
+        for (const std::string &f : formulas())
+            if (std::find(before.begin(), before.end(), f) == before.end())
+                Record("brew:" + f);
+    if (buildRc != 0)
     {
         SetState(State::Failed, "The build failed. See the log below.");
         return;
@@ -841,6 +934,8 @@ void Shutdown()
 {
     if (g_worker.joinable())
         g_worker.join();
+    if (g_toolsThread.joinable())
+        g_toolsThread.join();
 }
 
 void Check()
@@ -850,12 +945,18 @@ void Check()
 
 void DownloadSource()
 {
-    Launch(DoClone);
+    Launch([] {
+        DoClone();
+        ScanTools();
+    });
 }
 
 void UpdateAndBuild()
 {
-    Launch(DoUpdate);
+    Launch([] {
+        DoUpdate();
+        ScanTools();
+    });
 }
 
 void InstallBuildTools()
@@ -867,6 +968,7 @@ void InstallBuildTools()
             AddLine("build tools are ready");
             DoCheck();
         }
+        ScanTools();
     });
 }
 
@@ -920,62 +1022,297 @@ bool IsExcludedCleanFile(const fs::path &p)
 
 void DoUninstallBuildTools()
 {
+    // only what this launcher installed (launcher/buildtools_installed.txt) is removed: a tool that was there before
+    // (Visual Studio, Git, Python, Homebrew packages the player uses for other things) is left alone
     Progress("Uninstalling build tools...", 0.10f, "Removing build tools...");
     std::error_code ec;
-#if defined(_WIN32)
-    const std::string userVcpkg = EnvVar("USERPROFILE") + "\\vcpkg";
-    if (!userVcpkg.empty() && fs::exists(userVcpkg, ec))
-    {
-        AddLine("removing " + userVcpkg + "...");
-        fs::remove_all(userVcpkg, ec);
+    const std::vector<std::string> recorded = Recorded();
+    int removed = 0;
+    auto removeDir = [&](const std::string &dir) {
+        if (dir.empty() || !fs::exists(dir, ec))
+            return;
+        AddLine("removing " + dir + "...");
+        fs::remove_all(dir, ec);
         if (ec)
-            AddLine("could not remove " + userVcpkg + ": " + ec.message());
+            AddLine("could not remove " + dir + ": " + ec.message());
         else
-            AddLine("removed " + userVcpkg);
-    }
+            ++removed;
+        ec.clear();
+    };
+#if defined(_WIN32)
+    // vcpkg: the copy the launcher cloned (older launchers cloned it to %USERPROFILE%\vcpkg without a record), and
+    // vcpkg's download / binary caches the build filled
+    const std::string userVcpkg = EnvVar("USERPROFILE").empty() ? std::string() : EnvVar("USERPROFILE") + "\\vcpkg";
+    for (const std::string &r : recorded)
+        if (r.rfind("dir:", 0) == 0)
+        {
+            removeDir(r.substr(4));
+            Unrecord(r);
+        }
+    if (!userVcpkg.empty() && fs::exists(fs::path(userVcpkg) / "bootstrap-vcpkg.bat", ec))
+        removeDir(userVcpkg);
+    if (!EnvVar("LOCALAPPDATA").empty())
+        removeDir(EnvVar("LOCALAPPDATA") + "\\vcpkg");
     if (EnvVar("VCPKG_ROOT") == userVcpkg)
         SetEnvironmentVariableA("VCPKG_ROOT", nullptr);
 
-    if (HaveCommand("winget --version"))
+    struct Pkg
     {
-        struct Pkg { const char *id; float prog; };
-        const Pkg pkgs[] = {
-            { "Microsoft.VisualStudio.2022.BuildTools", 0.30f },
-            { "KhronosGroup.VulkanSDK", 0.55f },
-            { "Python.Python.3.12", 0.75f },
-            { "Git.Git", 0.90f },
-        };
-        for (const Pkg &pkg : pkgs)
+        const char *id;
+        const char *name;
+        float prog;
+    };
+    const Pkg pkgs[] = {
+        { "Microsoft.VisualStudio.2022.BuildTools", "Visual Studio Build Tools", 0.30f },
+        { "KhronosGroup.VulkanSDK", "the Vulkan SDK", 0.55f },
+        { "Python.Python.3.12", "Python", 0.75f },
+        { "Git.Git", "Git", 0.90f },
+    };
+    const bool winget = HaveCommand("winget --version");
+    for (const Pkg &pkg : pkgs)
+    {
+        const std::string key = std::string("winget:") + pkg.id;
+        if (std::find(recorded.begin(), recorded.end(), key) == recorded.end())
         {
-            Progress(std::string("Checking ") + pkg.id + "...", pkg.prog, std::string("Uninstalling ") + pkg.id + "...");
-            std::string listOut;
-            if (Run(std::string("winget list --id ") + pkg.id + " -e --accept-source-agreements", "", &listOut) == 0 &&
-                listOut.find(pkg.id) != std::string::npos)
-            {
-                AddLine(std::string("uninstalling ") + pkg.id + " with winget (Windows may ask for permission)...");
-                Run(std::string("winget uninstall --id ") + pkg.id + " -e --silent --disable-interactivity", "");
-            }
-            else
-            {
-                AddLine(std::string(pkg.id) + ": not installed via winget");
-            }
+            AddLine(std::string(pkg.name) + ": not installed by this launcher, left alone (uninstall it in Windows "
+                                            "Settings > Apps if you no longer need it)");
+            continue;
         }
-    }
-    else
-    {
-        AddLine("winget is not available; uninstall Visual Studio Build Tools, Git, Vulkan SDK, or Python from Windows Settings.");
+        if (!winget)
+        {
+            AddLine(std::string(pkg.name) + ": winget is not available; uninstall it in Windows Settings > Apps");
+            continue;
+        }
+        Progress(std::string("Uninstalling ") + pkg.name + "...", pkg.prog, std::string("Uninstalling ") + pkg.name + "...");
+        AddLine(std::string("uninstalling ") + pkg.name + " with winget (Windows may ask for permission)...");
+        if (Run(std::string("winget uninstall --id ") + pkg.id + " -e --silent --disable-interactivity", "") == 0)
+        {
+            Unrecord(key);
+            ++removed;
+        }
     }
 #else
     AddBrewToPath();
-    if (HaveCommand("command -v brew"))
+    std::vector<std::string> formulas;
+    for (const std::string &r : recorded)
+        if (r.rfind("brew:", 0) == 0)
+            formulas.push_back(r.substr(5));
+    if (!formulas.empty() && HaveCommand("command -v brew"))
     {
-        Progress("Uninstalling Homebrew build packages...", 0.40f, "Running brew uninstall...");
-        Run("brew uninstall --ignore-dependencies cmake ninja sdl3 ffmpeg libvpx molten-vk python", "");
+        Progress("Uninstalling the Homebrew packages the build installed...", 0.40f, "Running brew uninstall...");
+        // a formula already gone makes brew fail the whole command: uninstall the ones still there
+        std::string listed;
+        Run("brew list --formula -1", "", &listed);
+        std::string cmd = "brew uninstall --ignore-dependencies";
+        int n = 0;
+        for (const std::string &f : formulas)
+            if (("\n" + listed).find("\n" + f + "\n") != std::string::npos)
+                cmd += " " + f, ++n;
+        if (n == 0 || Run(cmd, "") == 0)
+        {
+            for (const std::string &f : formulas)
+                Unrecord("brew:" + f);
+            removed += n;
+        }
     }
+    else
+        AddLine("no Homebrew packages were installed by this launcher's builds");
+    // the DXVK-Native build cache build_local.sh keeps
+    if (const char *home = getenv("HOME"))
+        removeDir(std::string(home) + "/Library/Caches/BOZportable");
+    if (std::find(recorded.begin(), recorded.end(), "homebrew") != recorded.end())
+        AddLine("Homebrew was installed by this launcher: other apps may use it now, so it stays. To remove it, see "
+                "https://github.com/Homebrew/install#uninstall-homebrew");
     if (fs::exists("/Library/Developer/CommandLineTools", ec))
-        AddLine("Note: Apple Command Line Tools are in /Library/Developer/CommandLineTools (remove with sudo rm -rf if desired).");
+        AddLine("Apple's Command Line Tools stay installed (other apps use them; remove with "
+                "'sudo rm -rf /Library/Developer/CommandLineTools' if you want)");
 #endif
-    SetState(State::Idle, "Build tools uninstalled. See the log below for details.", 1.0f, "Complete");
+    SetState(State::Idle, "Removed " + std::to_string(removed) + " item(s). See the log below for details.", 1.0f,
+             "Complete");
+}
+
+// ---- disk use
+uint64_t DirBytes(const fs::path &dir)
+{
+    std::error_code ec;
+    uint64_t total = 0;
+    if (!fs::is_directory(dir, ec))
+        return 0;
+    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; it != end;
+         it.increment(ec))
+    {
+        if (ec)
+        {
+            ec.clear();
+            continue;
+        }
+        if (it->is_symlink(ec))
+        {
+            if (it->is_directory(ec))
+                it.disable_recursion_pending();
+            continue;
+        }
+        if (it->is_regular_file(ec))
+            total += it->file_size(ec);
+        ec.clear();
+    }
+    return total;
+}
+
+void ScanTools()
+{
+    t_quiet = true;
+    std::vector<ToolInfo> out;
+    const std::vector<std::string> recorded = Recorded();
+    auto has = [&](const std::string &k) { return std::find(recorded.begin(), recorded.end(), k) != recorded.end(); };
+    auto add = [&](const std::string &name, const fs::path &path, bool ours, bool cache) {
+        std::error_code ec;
+        if (path.empty() || !fs::exists(path, ec))
+            return;
+        ToolInfo t;
+        t.name = name;
+        t.path = path.string();
+        t.bytes = DirBytes(path);
+        t.ours = ours;
+        t.cache = cache;
+        if (t.bytes > 0)
+            out.push_back(t);
+    };
+    const std::string src = FindSource();
+#if defined(_WIN32)
+    const std::string vs = VsInstall(false);
+    add("Visual Studio Build Tools", vs, has("winget:Microsoft.VisualStudio.2022.BuildTools"), false);
+    {
+        const std::string pf86 = EnvVar("ProgramFiles(x86)");
+        add("Windows SDK", fs::path(pf86.empty() ? "C:\\Program Files (x86)" : pf86) / "Windows Kits" / "10",
+            has("winget:Microsoft.VisualStudio.2022.BuildTools"), false);
+    }
+    const std::string vcpkg = VcpkgRoot(vs);
+    if (!vcpkg.empty())
+    {
+        const bool ours = has("dir:" + vcpkg) || vcpkg == EnvVar("USERPROFILE") + "\\vcpkg";
+        // the tool and its caches apart: the caches can go without breaking anything
+        uint64_t caches = 0;
+        for (const char *sub : { "buildtrees", "packages", "downloads" })
+            caches += DirBytes(fs::path(vcpkg) / sub);
+        ToolInfo t;
+        t.name = "vcpkg";
+        t.path = vcpkg;
+        t.bytes = DirBytes(vcpkg) - caches;
+        t.ours = ours;
+        out.push_back(t);
+        if (caches > 0)
+        {
+            ToolInfo c;
+            c.name = "vcpkg work folders (downloads, buildtrees, packages)";
+            c.path = vcpkg;
+            c.bytes = caches;
+            c.ours = ours;
+            c.cache = true;
+            out.push_back(c);
+        }
+    }
+    if (!EnvVar("LOCALAPPDATA").empty())
+    {
+        add("vcpkg download cache", fs::path(EnvVar("LOCALAPPDATA")) / "vcpkg" / "downloads", true, true);
+        add("vcpkg library cache (rebuilds faster)", fs::path(EnvVar("LOCALAPPDATA")) / "vcpkg" / "archives", true, false);
+    }
+    {
+        std::error_code ec;
+        std::string best;
+        for (const auto &e : fs::directory_iterator("C:\\VulkanSDK", ec))
+            if (e.is_directory(ec) && e.path().string() > best)
+                best = e.path().string();
+        add("Vulkan SDK", best.empty() ? EnvVar("VULKAN_SDK") : best, has("winget:KhronosGroup.VulkanSDK"), false);
+    }
+    if (has("winget:Python.Python.3.12") && !EnvVar("LOCALAPPDATA").empty())
+        add("Python", fs::path(EnvVar("LOCALAPPDATA")) / "Programs" / "Python" / "Python312", true, false);
+    {
+        const std::string pf = EnvVar("ProgramFiles");
+        add("Git", fs::path(pf.empty() ? "C:\\Program Files" : pf) / "Git", has("winget:Git.Git"), false);
+    }
+    add("Compiled game objects", fs::path(src) / "build" / "obj", true, true);
+#else
+    add("Apple Command Line Tools", "/Library/Developer/CommandLineTools", has("clt"), false);
+    {
+        std::string cellar;
+        Run("brew --cellar", "", &cellar);
+        cellar = Trim(cellar);
+        const char *buildFormulas[] = { "dylibbundler", "cmake", "ninja", "meson", "pkg-config", "glslang", "molten-vk",
+                                        "vulkan-loader", "vulkan-headers", "sdl3", "ffmpeg", "libvpx" };
+        if (!cellar.empty())
+        {
+            uint64_t used = 0, ours = 0;
+            for (const char *f : buildFormulas)
+            {
+                const uint64_t b = DirBytes(fs::path(cellar) / f);
+                used += b;
+                if (has(std::string("brew:") + f))
+                    ours += b;
+            }
+            // their dependencies the builds installed
+            for (const std::string &r : recorded)
+                if (r.rfind("brew:", 0) == 0 &&
+                    std::find_if(std::begin(buildFormulas), std::end(buildFormulas),
+                                 [&](const char *f) { return r.substr(5) == f; }) == std::end(buildFormulas))
+                    ours += DirBytes(fs::path(cellar) / r.substr(5)), used += DirBytes(fs::path(cellar) / r.substr(5));
+            if (used > 0)
+            {
+                ToolInfo t;
+                t.name = ours >= used ? "Homebrew packages for the build" : "Homebrew packages for the build (some were there before)";
+                t.path = cellar;
+                t.bytes = used;
+                t.ours = ours > 0;
+                out.push_back(t);
+            }
+        }
+    }
+    if (const char *home = getenv("HOME"))
+        add("DXVK-Native build", fs::path(home) / "Library" / "Caches" / "BOZportable", true, false);
+    add("Compiled game objects", fs::path(src) / "build" / "obj", true, true);
+#endif
+    add("Source code", fs::path(src) / ".git", true, false);
+    std::lock_guard<std::mutex> lk(g_toolsMx);
+    g_tools = out;
+}
+
+void DoCleanBuildCache()
+{
+    Progress("Deleting build caches...", 0.2f, "Freeing disk space...");
+    std::error_code ec;
+    uint64_t freed = 0;
+    auto removeDir = [&](const fs::path &dir) {
+        if (!fs::exists(dir, ec))
+            return;
+        const uint64_t b = DirBytes(dir);
+        AddLine("removing " + dir.string() + "...");
+        fs::remove_all(dir, ec);
+        if (ec)
+            AddLine("could not remove " + dir.string() + ": " + ec.message());
+        else
+            freed += b;
+        ec.clear();
+    };
+#if defined(_WIN32)
+    const std::string vcpkg = VcpkgRoot(VsInstall(false));
+    if (!vcpkg.empty())
+        for (const char *sub : { "buildtrees", "packages", "downloads" })
+            removeDir(fs::path(vcpkg) / sub);
+    if (!EnvVar("LOCALAPPDATA").empty())
+        removeDir(fs::path(EnvVar("LOCALAPPDATA")) / "vcpkg" / "downloads");
+#endif
+    removeDir(fs::path(FindSource()) / "build" / "obj");
+#if !defined(_WIN32)
+    // Homebrew's downloaded bottles of the build's packages
+    Run("brew cleanup --prune=0 dylibbundler cmake ninja meson pkg-config glslang molten-vk vulkan-loader vulkan-headers "
+        "sdl3 ffmpeg libvpx",
+        "");
+#endif
+    char mb[32];
+    snprintf(mb, sizeof(mb), "%.1f GB", (double)freed / (1024.0 * 1024.0 * 1024.0));
+    SetState(State::Idle, std::string("Freed ") + mb + ". The next update rebuilds the game from scratch (it takes longer).",
+             1.0f, "Complete");
+    ScanTools();
 }
 
 void DoPackageLogs()
@@ -1152,7 +1489,39 @@ void DoExportCleanPortable(std::string version)
 
 void UninstallBuildTools()
 {
-    Launch(DoUninstallBuildTools);
+    Launch([] {
+        DoUninstallBuildTools();
+        ScanTools();
+    });
+}
+
+void ScanBuildTools()
+{
+    if (g_toolsScanning)
+        return;
+    if (g_toolsThread.joinable())
+        g_toolsThread.join();
+    g_toolsScanning = true;
+    g_toolsThread = std::thread([] {
+        ScanTools();
+        g_toolsScanning = false;
+    });
+}
+
+bool ScanningBuildTools()
+{
+    return g_toolsScanning;
+}
+
+std::vector<ToolInfo> BuildTools()
+{
+    std::lock_guard<std::mutex> lk(g_toolsMx);
+    return g_tools;
+}
+
+void CleanBuildCache()
+{
+    Launch(DoCleanBuildCache);
 }
 
 void ExportCleanPortable(const std::string &version)

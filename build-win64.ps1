@@ -164,7 +164,8 @@ $ErrorActionPreference = "Continue"
 $log = Join-Path $PSScriptRoot "build.log"
 
 Write-Host "`n=== Configuring win-x64 preset ===" -ForegroundColor Cyan
-& cmake --preset win-x64 -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DCMAKE_MAKE_PROGRAM="$ninja" 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+# --clean-after-build: vcpkg deletes each library's sources and work folders once it is installed (gigabytes otherwise)
+& cmake --preset win-x64 -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DCMAKE_MAKE_PROGRAM="$ninja" "-DVCPKG_INSTALL_OPTIONS=--clean-after-build" 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
 $rc = $LASTEXITCODE
 if ($rc -ne 0) { Write-Host "Configure failed ($rc); see $log" -ForegroundColor Red; exit $rc }
 

@@ -1,6 +1,7 @@
 // BOZportable launcher: update from GitHub (see launcher_update.cpp).
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,20 @@ void UninstallBuildTools();
 void ExportCleanPortable(const std::string &version);
 // packages the latest log files into a .zip on Desktop
 void PackageLatestLogs();
+// what the build tools take on disk (the Updates page): scanned in the background, then read with BuildTools()
+struct ToolInfo
+{
+    std::string name;
+    std::string path;
+    uint64_t bytes = 0;
+    bool ours = false;  // set up by this launcher (Uninstall Build Tools removes it)
+    bool cache = false; // only a cache (Free Disk Space removes it; the next build makes it again)
+};
+void ScanBuildTools();
+bool ScanningBuildTools();
+std::vector<ToolInfo> BuildTools();
+// deletes the build caches (vcpkg's downloads / work folders, the game's compiled objects): the next update rebuilds
+void CleanBuildCache();
 bool Busy();
 Status Get();
 void Restart(); // starts the (new) launcher; the caller then exits
