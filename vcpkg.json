@@ -10,7 +10,8 @@
         "avcodec",
         "avformat",
         "swresample",
-        "swscale"
+        "swscale",
+        "opus"
       ]
     },
     "libvpx"

@@ -6,6 +6,7 @@
 // CMakeLists.txt, else <game>/source (cloned on first use). Missing build tools (Git, the compiler, CMake, vcpkg; on macOS
 // the Command Line Tools and Homebrew) are installed first, with the player's permission. git never prompts in a terminal.
 #include "launcher_update.h"
+#include <portable/bo1_import.h>
 
 #include <SDL3/SDL.h>
 
@@ -1468,6 +1469,9 @@ void DoExportCleanPortable(std::string version)
             {
                 if (IsExcludedCleanFile(e.path()))
                     continue;
+                // the game archives are written trimmed and with Opus sounds after the copy (WriteCompactArchives)
+                if (isMainDir && LowerStr(e.path().extension().string()) == ".iwd")
+                    continue;
                 const uint64_t sz = e.file_size(ec);
                 totalBytes += sz;
                 items.push_back({ e.path(), curDst / name, sz });
@@ -1503,11 +1507,29 @@ void DoExportCleanPortable(std::string version)
                             ec);
 #endif
         doneBytes += it.size;
-        const float frac = totalBytes > 0 ? 0.05f + 0.95f * static_cast<float>(static_cast<double>(doneBytes) /
+        const float frac = totalBytes > 0 ? 0.05f + 0.45f * static_cast<float>(static_cast<double>(doneBytes) /
                                                                                static_cast<double>(totalBytes))
                                           : static_cast<float>(i + 1) / static_cast<float>(items.size());
         Progress("Exporting clean portable build (" + std::to_string(i + 1) + "/" + std::to_string(items.size()) + ")...",
                  frac, "Copying " + it.dst.filename().string());
+    }
+
+    // the game archives: only what Zombies uses, the sounds as Opus (the game folder's own archives as they are)
+    {
+        std::string err;
+        const bool ok = bo1import::WriteCompactArchives(
+            g_gameDir, dstRoot.string(),
+            [&](const std::string &label, uint64_t done, uint64_t total) {
+                Progress("Writing the game archives (trimmed, Opus sounds)...",
+                         total ? 0.5f + 0.5f * (float)((double)done / (double)total) : 0.5f, label);
+            },
+            err);
+        if (!ok)
+        {
+            AddLine("game archives: " + err);
+            SetState(State::Failed, "Portable export failed while writing the game archives: " + err);
+            return;
+        }
     }
 
     SetState(State::Idle, "Exported clean portable build to " + dstRoot.string(), 1.0f, "Complete");

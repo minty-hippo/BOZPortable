@@ -8,6 +8,7 @@
 // The .iwd archives are not linked or copied whole: they are written again with only the images and sounds the
 // Zombies fastfiles use (bo1_iwdtrim.cpp), ~3 GB of the retail ~7 GB.
 #include "bo1_iwdtrim.h"
+#include "bo1_opus.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -686,6 +687,144 @@ void StartTrim(const std::string &dest)
         s_status.ok = ok;
         s_status.error = err;
     });
+}
+
+// the folder's archives and the fastfiles that decide what a trim keeps
+static void GameArchives(const fs::path &dir, std::vector<fs::path> &iwds, std::vector<fs::path> &ffs, uint64_t &bytes)
+{
+    std::error_code ec;
+    if (const fs::path main = Child(dir, "main"); !main.empty())
+        for (const auto &f : fs::directory_iterator(main, ec))
+            if (f.is_regular_file(ec) && IsIwd(f.path()))
+            {
+                iwds.push_back(f.path());
+                bytes += f.file_size(ec);
+            }
+    if (const fs::path zone = Child(dir, "zone"); !zone.empty())
+        for (const auto &sub : fs::directory_iterator(zone, ec))
+            for (const auto &ff : fs::directory_iterator(sub.path(), ec))
+                if (ff.is_regular_file(ec) && Lower(ff.path().extension().string()) == ".ff" &&
+                    bo1trim::ScanThisFastfile(ff.path().stem().string()))
+                    ffs.push_back(ff.path());
+    std::sort(iwds.begin(), iwds.end());
+    std::sort(ffs.begin(), ffs.end());
+}
+
+static bool CompressAll(const std::vector<fs::path> &iwds, const Report &report, std::string &err, uint64_t &in,
+                        uint64_t &out)
+{
+    std::error_code ec;
+    uint64_t total = 0, base = 0;
+    for (const fs::path &p : iwds)
+        total += fs::file_size(p, ec);
+    int files = 0;
+    for (const fs::path &p : iwds)
+    {
+        const uint64_t size = fs::file_size(p, ec);
+        if (bo1opus::ArchiveHasAdpcm(p))
+        {
+            const std::string label = "Compressing the sounds: " + p.filename().string();
+            bo1opus::Stats st;
+            if (!bo1opus::CompressArchive(p, p, [&](uint64_t d, uint64_t) { report(label, base + d, total, files, (int)iwds.size()); },
+                                          st, err))
+                return false;
+            in += st.bytesIn;
+            out += st.bytesOut;
+            SDL_Log("opus: %s: %d sounds, %.1f -> %.1f MB", p.filename().string().c_str(), st.converted,
+                    st.bytesIn / 1048576.0, st.bytesOut / 1048576.0);
+        }
+        base += size;
+        report(p.filename().string(), base, total, ++files, (int)iwds.size());
+    }
+    return true;
+}
+
+void StartCompress(const std::string &dest)
+{
+    if (Busy())
+        return;
+    if (s_worker.joinable())
+        s_worker.join();
+    {
+        std::lock_guard<std::mutex> lk(s_mx);
+        s_status = Status();
+        s_status.running = true;
+        s_status.compressing = true;
+        s_status.source = dest;
+    }
+    s_worker = std::thread([dest] {
+        std::vector<fs::path> iwds, ffs;
+        uint64_t bytes = 0, in = 0, out = 0;
+        GameArchives(fs::path(dest), iwds, ffs, bytes);
+        std::string err;
+        bool ok = !iwds.empty();
+        if (!ok)
+            err = "No game archives to compress.";
+        else
+            ok = CompressAll(iwds, Reporter(), err, in, out);
+        std::lock_guard<std::mutex> lk(s_mx);
+        s_status.running = false;
+        s_status.finished = true;
+        s_status.ok = ok;
+        s_status.error = err;
+        s_status.soundBytesIn = in;
+        s_status.soundBytesOut = out;
+    });
+}
+
+bool NeedsCompress(const std::string &dir)
+{
+    std::vector<fs::path> iwds, ffs;
+    uint64_t bytes = 0;
+    GameArchives(fs::path(dir), iwds, ffs, bytes);
+    for (const fs::path &p : iwds)
+        if (bo1opus::ArchiveHasAdpcm(p))
+            return true;
+    return false;
+}
+
+bool WriteCompactArchives(const std::string &srcGameDir, const std::string &dstGameDir,
+                          const std::function<void(const std::string &, uint64_t, uint64_t)> &report, std::string &err)
+{
+    std::vector<fs::path> iwds, ffs;
+    uint64_t bytes = 0;
+    GameArchives(fs::path(srcGameDir), iwds, ffs, bytes);
+    if (iwds.empty())
+        return true;
+    std::error_code ec;
+    uint64_t ffBytes = 0;
+    for (const fs::path &ff : ffs)
+        ffBytes += fs::file_size(ff, ec);
+    const Report rep = [&](const std::string &label, uint64_t done, uint64_t total, int, int) { report(label, done, total); };
+    std::vector<std::pair<fs::path, fs::path>> pairs;
+    std::vector<fs::path> outs;
+    const fs::path dstMain = fs::path(dstGameDir) / "main";
+    fs::create_directories(dstMain, ec);
+    for (const fs::path &p : iwds)
+    {
+        pairs.emplace_back(p, dstMain / p.filename());
+        outs.push_back(dstMain / p.filename());
+    }
+    uint64_t done = 0;
+    int files = 0;
+    if (ffs.empty())
+    {
+        // nothing says what the maps use: copied whole
+        for (const auto &pr : pairs)
+            if (!fs::copy_file(pr.first, pr.second, fs::copy_options::overwrite_existing, ec))
+            {
+                err = "can't copy " + pr.first.string() + ": " + ec.message();
+                return false;
+            }
+    }
+    else if (!TrimArchives(pairs, ffs, done, bytes + ffBytes, files, (int)(pairs.size() + ffs.size()), rep, err))
+        return false;
+    std::vector<fs::path> written;
+    for (const fs::path &o : outs)
+        if (fs::exists(o, ec))
+            written.push_back(o);
+    uint64_t in = 0, out = 0;
+    return CompressAll(written, rep, err, in, out);
 }
 
 uint64_t ArchiveBytes(const std::string &dir)

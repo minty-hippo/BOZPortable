@@ -11,6 +11,7 @@
 #include "launcher_update.h"
 #include "launcher_mapimage.h"
 #include <portable/bo1_import.h>
+#include <portable/bo1_opus.h>
 #include <mutex>
 
 #include <SDL3/SDL.h>
@@ -2793,6 +2794,7 @@ void DrawUpdates()
 // ---- game files: check / import the retail Black Ops files (Steam install found automatically, or a folder picked)
 bool g_haveCoreFiles = true;
 uint64_t g_archiveBytes = 0; // the game folder's .iwd archives
+bool g_needsCompress = false; // an archive still has the retail (MS-ADPCM) sounds
 std::vector<std::string> g_installs;
 std::mutex g_pickMx;
 std::string g_pickedFolder;
@@ -2809,6 +2811,7 @@ void RescanFiles()
 {
     g_haveCoreFiles = bo1import::HasCoreFiles(g_store.gameDir);
     g_archiveBytes = bo1import::ArchiveBytes(g_store.gameDir);
+    g_needsCompress = g_haveCoreFiles && bo1import::NeedsCompress(g_store.gameDir);
     mapimage::Start(g_store.gameDir); // the lobby's map pictures, from the (new) game files
     g_installs = bo1import::FindInstalls();
     ScanMaps(g_store.gameDir);
@@ -2868,7 +2871,9 @@ void DrawFiles()
     if (st.running)
     {
         const float frac = st.totalBytes ? (float)((double)st.doneBytes / (double)st.totalBytes) : 0.0f;
-        if (st.trimming)
+        if (st.compressing)
+            ImGui::Text("Compressing the game's sounds (Opus) in %s", st.source.c_str());
+        else if (st.trimming)
             ImGui::Text("Trimming the game archives in %s", st.source.c_str());
         else
             ImGui::Text("Importing from %s", st.source.c_str());
@@ -2885,12 +2890,16 @@ void DrawFiles()
     }
     if (st.finished)
     {
-        if (st.ok && st.trimming)
+        if (st.ok && st.compressing)
+            ImGui::TextColored(kGold, "Compressed the sounds: %.2f GB -> %.2f GB (archives now %.1f GB).",
+                               st.soundBytesIn / 1073741824.0, st.soundBytesOut / 1073741824.0, g_archiveBytes / 1073741824.0);
+        else if (st.ok && st.trimming)
             ImGui::TextColored(kGold, "Trimmed the game archives to %.1f GB.", g_archiveBytes / 1073741824.0);
         else if (st.ok)
             ImGui::TextColored(kGold, "Imported %d files from %s.", st.totalFiles, st.source.c_str());
         else
-            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s failed: %s", st.trimming ? "Trimming" : "Import",
+            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s failed: %s",
+                               st.compressing ? "Compressing" : st.trimming ? "Trimming" : "Import",
                                st.error.c_str());
     }
     for (const std::string &inst : g_installs)
@@ -2911,6 +2920,14 @@ void DrawFiles()
                             bo1import::StartTrim(g_store.gameDir);
                         });
     }
+    if (g_needsCompress && ButtonRow(r++, "Compress Sounds (Opus, saves about 2.5 GB)"))
+        OpenConfirm("Re-encode the game's sounds as Opus? The archives shrink by about 2.5 GB with no audible difference. "
+                    "This takes a few minutes and uses most of the CPU (your Black Ops install is not changed; "
+                    "re-importing restores the originals).",
+                    [] {
+                        Log("import: compressing the sounds in %s", g_store.gameDir.c_str());
+                        bo1import::StartCompress(g_store.gameDir);
+                    });
     if (ButtonRow(r++, g_pickPending ? "Waiting for the folder dialog..." : "Choose Black Ops Folder...", !g_pickPending))
     {
         g_pickPending = true;
@@ -2942,7 +2959,8 @@ void DrawFiles()
         ImGui::PopTextWrapPos();
     }
     if (ButtonRow(r++, "Export Clean Portable to Desktop", !updateBusy))
-        OpenConfirm("Export a clean, profile/config/log-free portable install (with your game files) to your Desktop?",
+        OpenConfirm("Export a clean, profile/config/log-free portable install to your Desktop? Its game archives are "
+                    "written trimmed to what Zombies uses and with Opus sounds (a few minutes).",
                     [] { update::ExportCleanPortable(g_sourceCommit.empty() ? "dev" : g_sourceCommit.substr(0, 7)); });
     if (ButtonRow(r++, "Check Again", !updateBusy))
     {
@@ -3884,6 +3902,17 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     g_store.Load(gameDir);
     std::error_code ec;
     fs::create_directories(g_store.launcherDir, ec);
+    if (g_selfTestLevel == 7)
+    {
+        // Opus sound compression test: copies (never the game folder's own archives) in launcher/opus_test
+        const std::string rep = bo1opus::SelfTestFolder(fs::path(gameDir) / "main", fs::path(g_store.launcherDir) / "opus_test");
+        if (FILE *f = fopen((fs::path(g_store.launcherDir) / "opus_selftest.txt").string().c_str(), "w"))
+        {
+            fputs(rep.c_str(), f);
+            fclose(f);
+        }
+        return 0;
+    }
     g_log = fopen((fs::path(g_store.launcherDir) / (g_selfTestLevel == 4 ? "launcher_selftest_join.log" : "launcher.log"))
                       .string()
                       .c_str(),

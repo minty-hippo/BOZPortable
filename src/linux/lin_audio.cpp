@@ -9,6 +9,7 @@
 #include <cstring>
 #include <algorithm>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <unordered_map>
 #include <memory>
@@ -430,6 +431,114 @@ bool DecodeXWma(const snd_asset* snd, const uint8_t* raw, uint32_t rawSize, std:
     return outFrames > 0;
 }
 
+// BOZportable Opus sounds (SND_ASSET_FORMAT_BOZ_OPUS, made by the launcher's "Compress Sound": bo1_opus.cpp).
+// Data: "BOP1", u16 channels, u16 pre-skip, u32 packets, u32 frames, then each packet as u16 size + bytes (20 ms at
+// 48 kHz). Long sounds decode in parallel slices, each started 4 packets early so the decoder has settled.
+constexpr int kOpusFrame = 960;
+bool DecodeOpusSlice(const std::vector<std::pair<const uint8_t*, uint16_t>>& packets, size_t first, size_t end,
+                     size_t warm, int ch, float* out, uint32_t outFrames, uint32_t preskip) {
+    const AVCodec* codec = avcodec_find_decoder_by_name("libopus");
+    if (!codec)
+        codec = avcodec_find_decoder(AV_CODEC_ID_OPUS);
+    if (!codec)
+        return false;
+    AVCodecContext* ctx = avcodec_alloc_context3(codec);
+    if (!ctx)
+        return false;
+    ctx->sample_rate = 48000;
+    av_channel_layout_default(&ctx->ch_layout, ch);
+    ctx->request_sample_fmt = AV_SAMPLE_FMT_FLT;
+    bool ok = avcodec_open2(ctx, codec, nullptr) >= 0;
+    AVPacket* pkt = av_packet_alloc();
+    AVFrame* frame = av_frame_alloc();
+    std::vector<uint8_t> padded;
+    const size_t start = first >= warm ? first - warm : 0;
+    // output position (in frames, before the pre-skip) of the packet `start`
+    int64_t pos = static_cast<int64_t>(start) * kOpusFrame;
+    for (size_t i = start; ok && i < end; ++i) {
+        padded.assign(packets[i].first, packets[i].first + packets[i].second);
+        padded.resize(packets[i].second + AV_INPUT_BUFFER_PADDING_SIZE, 0);
+        pkt->data = padded.data();
+        pkt->size = packets[i].second;
+        if (avcodec_send_packet(ctx, pkt) < 0) {
+            pos += kOpusFrame; // a bad packet: silence for its 20 ms
+            continue;
+        }
+        while (avcodec_receive_frame(ctx, frame) >= 0) {
+            const int n = frame->nb_samples;
+            const int fch = frame->ch_layout.nb_channels;
+            const bool keep = i >= first;
+            for (int s = 0; keep && s < n; ++s) {
+                const int64_t at = pos + s - static_cast<int64_t>(preskip);
+                if (at < 0 || at >= static_cast<int64_t>(outFrames))
+                    continue;
+                for (int c = 0; c < ch; ++c) {
+                    const int sc = std::min(c, fch - 1);
+                    float v = 0.0f;
+                    if (frame->format == AV_SAMPLE_FMT_FLTP)
+                        v = reinterpret_cast<const float*>(frame->extended_data[sc])[s];
+                    else if (frame->format == AV_SAMPLE_FMT_FLT)
+                        v = reinterpret_cast<const float*>(frame->extended_data[0])[s * fch + sc];
+                    else if (frame->format == AV_SAMPLE_FMT_S16)
+                        v = reinterpret_cast<const int16_t*>(frame->extended_data[0])[s * fch + sc] / 32768.0f;
+                    else if (frame->format == AV_SAMPLE_FMT_S16P)
+                        v = reinterpret_cast<const int16_t*>(frame->extended_data[sc])[s] / 32768.0f;
+                    out[static_cast<size_t>(at) * ch + c] = v;
+                }
+            }
+            pos += n;
+            av_frame_unref(frame);
+        }
+    }
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    avcodec_free_context(&ctx);
+    return ok;
+}
+
+bool DecodeBozOpus(const snd_asset* snd, const uint8_t* raw, uint32_t rawSize, std::vector<float>& outPcm,
+                   int& outChannels, uint32_t& outFrames) {
+    if (rawSize < 16 || std::memcmp(raw, "BOP1", 4) != 0)
+        return false;
+    const int ch = ReadLE16(raw + 4);
+    const uint32_t preskip = static_cast<uint16_t>(ReadLE16(raw + 6));
+    const uint32_t count = ReadLE32(raw + 8);
+    const uint32_t frames = ReadLE32(raw + 12);
+    if (ch < 1 || ch > 2 || !frames)
+        return false;
+    std::vector<std::pair<const uint8_t*, uint16_t>> packets;
+    packets.reserve(count);
+    size_t at = 16;
+    for (uint32_t i = 0; i < count && at + 2 <= rawSize; ++i) {
+        const uint16_t n = static_cast<uint16_t>(ReadLE16(raw + at));
+        if (at + 2 + n > rawSize)
+            break;
+        packets.emplace_back(raw + at + 2, n);
+        at += 2 + n;
+    }
+    outChannels = ch;
+    outFrames = snd && snd->frame_count && snd->frame_count < frames ? snd->frame_count : frames;
+    outPcm.assign(static_cast<size_t>(outFrames) * ch, 0.0f);
+    // slices of at least ~10 s, at most one per core
+    const size_t perSlice = 500;
+    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    const size_t slices = std::min<size_t>(std::max<size_t>(1, packets.size() / perSlice), cores);
+    if (slices <= 1)
+        return DecodeOpusSlice(packets, 0, packets.size(), 0, ch, outPcm.data(), outFrames, preskip);
+    std::vector<std::thread> threads;
+    std::atomic<bool> ok{ true };
+    for (size_t s = 0; s < slices; ++s) {
+        const size_t a = packets.size() * s / slices, b = packets.size() * (s + 1) / slices;
+        threads.emplace_back([&, a, b] {
+            if (!DecodeOpusSlice(packets, a, b, 4, ch, outPcm.data(), outFrames, preskip))
+                ok = false;
+        });
+    }
+    for (std::thread& t : threads)
+        t.join();
+    return ok;
+}
+
 bool DecodeSndAsset(const snd_asset* snd, std::vector<float>& outPcm, int& outChannels, uint32_t& outFrames) {
     if (!snd || !snd->data)
         return false;
@@ -510,6 +619,10 @@ bool DecodeSndRaw(const snd_asset* snd, const uint8_t* raw, uint32_t rawSize, st
 
     if (snd->format == SND_ASSET_FORMAT_WMA) {
         return DecodeXWma(snd, raw, rawSize, outPcm, outChannels, outFrames);
+    }
+
+    if (static_cast<int>(snd->format) == 8 /* BOZportable Opus */) {
+        return DecodeBozOpus(snd, raw, rawSize, outPcm, outChannels, outFrames);
     }
 
     return false;
@@ -985,4 +1098,17 @@ void SD_TruncateAudioDeviceNames(Font_s* font, float scale, int size) {
     (void)font;
     (void)scale;
     (void)size;
+}
+// The launcher's "Compress Sound" (bo1_opus.cpp): a streamed sound file (snd_asset header + data) decoded to float PCM
+bool BO1Snd_DecodeStreamFile(const uint8_t* file, size_t len, std::vector<float>& pcm, int& channels, uint32_t& frames) {
+    if (!file || len < sizeof(snd_asset))
+        return false;
+    snd_asset hdr;
+    std::memcpy(&hdr, file, sizeof(hdr));
+    if (hdr.header_size < sizeof(snd_asset) || hdr.header_size >= len)
+        return false;
+    uint32_t dataSize = static_cast<uint32_t>(len - hdr.header_size);
+    if (hdr.data_size && hdr.data_size < dataSize)
+        dataSize = hdr.data_size;
+    return DecodeSndRaw(&hdr, file + hdr.header_size, dataSize, pcm, channels, frames);
 }
