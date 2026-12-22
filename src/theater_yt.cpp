@@ -86,6 +86,12 @@ SDL_AudioStream *g_audioStream = nullptr;
 std::mutex g_audioMx;
 
 IDirect3DTexture9 *g_tex = nullptr;
+// the screen's own shaders (a textured quad): every renderer runs them, where the fixed-function pipeline the screen
+// used before isn't drawn by the Metal renderer (macOS)
+IDirect3DVertexShader9 *g_vs = nullptr;
+IDirect3DPixelShader9 *g_ps = nullptr;
+IDirect3DVertexDeclaration9 *g_decl = nullptr;
+IDirect3DDevice9 *g_shaderDev = nullptr;
 int g_texW = 0;
 int g_texH = 0;
 
@@ -767,6 +773,70 @@ void AnglesToAxes(const float ang[3], float fwd[3], float right[3], float up[3])
 }
 } // namespace
 
+static void ReleaseScreenShaders()
+{
+    if (g_vs)
+        g_vs->Release();
+    if (g_ps)
+        g_ps->Release();
+    if (g_decl)
+        g_decl->Release();
+    g_vs = nullptr;
+    g_ps = nullptr;
+    g_decl = nullptr;
+    g_shaderDev = nullptr;
+}
+
+// vs_3_0: o0 = position * c0..c3 (the view-projection, transposed), o1 = texcoord
+// ps_3_0: oC0 = tex2D(s0, texcoord)
+// (D3D9 shader bytecode by hand: there's no shader compiler on every platform)
+static_assert(sizeof(DWORD) == 4, "D3D9 shader bytecode is 32-bit tokens");
+static const uint32_t kScreenVS[] = {
+    0xFFFE0300,                                     // vs_3_0
+    0x0200001F, 0x80000000, 0x900F0000,             // dcl_position v0
+    0x0200001F, 0x80000005, 0x900F0001,             // dcl_texcoord v1
+    0x0200001F, 0x80000000, 0xE00F0000,             // dcl_position o0
+    0x0200001F, 0x80000005, 0xE00F0001,             // dcl_texcoord o1
+    0x03000014, 0xE00F0000, 0x90E40000, 0xA0E40000, // m4x4 o0, v0, c0
+    0x02000001, 0xE00F0001, 0x90E40001,             // mov o1, v1
+    0x0000FFFF,                                     // end
+};
+static const uint32_t kScreenPS[] = {
+    0xFFFF0300,                                     // ps_3_0
+    0x0200001F, 0x80000005, 0x900F0000,             // dcl_texcoord v0
+    0x0200001F, 0x90000000, 0xA00F0800,             // dcl_2d s0
+    0x03000042, 0x800F0000, 0x90E40000, 0xA0E40800, // texld r0, v0, s0
+    0x02000001, 0x800F0800, 0x80E40000,             // mov oC0, r0
+    0x0000FFFF,                                     // end
+};
+
+static bool EnsureScreenShaders(IDirect3DDevice9 *dev)
+{
+    if (g_shaderDev != dev)
+    {
+        // another device (a renderer restart): the old objects went with it
+        g_vs = nullptr;
+        g_ps = nullptr;
+        g_decl = nullptr;
+        g_shaderDev = dev;
+    }
+    if (!g_vs && FAILED(dev->CreateVertexShader(reinterpret_cast<const DWORD *>(kScreenVS), &g_vs)))
+        g_vs = nullptr;
+    if (!g_ps && FAILED(dev->CreatePixelShader(reinterpret_cast<const DWORD *>(kScreenPS), &g_ps)))
+        g_ps = nullptr;
+    if (!g_decl)
+    {
+        static const D3DVERTEXELEMENT9 kElems[] = {
+            { 0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
+            { 0, 12, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 },
+            D3DDECL_END(),
+        };
+        if (FAILED(dev->CreateVertexDeclaration(kElems, &g_decl)))
+            g_decl = nullptr;
+    }
+    return g_vs && g_ps && g_decl;
+}
+
 void TheaterYT_Init() {}
 
 void TheaterYT_Stop()
@@ -800,6 +870,7 @@ void TheaterYT_Stop()
         g_texW = 0;
         g_texH = 0;
     }
+    ReleaseScreenShaders();
     extern void Lin_AudioSetMasterGain(float gain);
     Lin_AudioSetMasterGain(1.0f);
 }
@@ -994,38 +1065,89 @@ void TheaterYT_Render3D(IDirect3DDevice9 *dev, const float viewMatrix[16], const
         { cx + right[0] * halfW - up[0] * halfH, cy + right[1] * halfW - up[1] * halfH, cz + right[2] * halfW - up[2] * halfH, 0.0f, 1.0f },
     };
 
-    IDirect3DStateBlock9 *sb = nullptr;
-    if (SUCCEEDED(dev->CreateStateBlock(D3DSBT_ALL, &sb)) && sb)
-        sb->Capture();
+    if (!EnsureScreenShaders(dev))
+        return;
 
-    D3DMATRIX ident = {};
-    ident.m[0][0] = ident.m[1][1] = ident.m[2][2] = ident.m[3][3] = 1.0f;
-    dev->SetTransform(D3DTS_WORLD, &ident);
-    dev->SetTransform(D3DTS_VIEW, reinterpret_cast<const D3DMATRIX *>(viewMatrix));
-    dev->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX *>(projMatrix));
-    dev->SetVertexShader(nullptr);
-    dev->SetPixelShader(nullptr);
-    dev->SetFVF(D3DFVF_XYZ | D3DFVF_TEX1);
+    // the view-projection for the vertex shader's m4x4 (row-vector D3D matrices: M = view * proj; c0..c3 = its columns)
+    const float *V = viewMatrix, *P = projMatrix;
+    float M[16];
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            M[r * 4 + c] = V[r * 4 + 0] * P[0 * 4 + c] + V[r * 4 + 1] * P[1 * 4 + c] + V[r * 4 + 2] * P[2 * 4 + c] +
+                           V[r * 4 + 3] * P[3 * 4 + c];
+    float consts[16];
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            consts[r * 4 + c] = M[c * 4 + r];
+
+    // everything this draw changes, saved here and put back after it: the engine keeps its own record of the device's
+    // state and doesn't set again what it thinks is set (a state block isn't enough: the Metal renderer's are empty, so
+    // the game drew on with the screen's settings there and its effects broke)
+    IDirect3DVertexShader9 *oldVs = nullptr;
+    IDirect3DPixelShader9 *oldPs = nullptr;
+    IDirect3DVertexDeclaration9 *oldDecl = nullptr;
+    IDirect3DBaseTexture9 *oldTex = nullptr;
+    IDirect3DVertexBuffer9 *oldVb = nullptr;
+    UINT oldVbOffset = 0, oldVbStride = 0;
+    DWORD oldFvf = 0;
+    float oldConsts[16] = {};
+    static const D3DRENDERSTATETYPE kStates[] = { D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_CULLMODE,
+                                                  D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE, D3DRS_CLIPPLANEENABLE,
+                                                  D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE, D3DRS_STENCILENABLE };
+    static const D3DSAMPLERSTATETYPE kSamplers[] = { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER,
+                                                     D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_SRGBTEXTURE };
+    DWORD oldStates[sizeof(kStates) / sizeof(kStates[0])] = {};
+    DWORD oldSamplers[sizeof(kSamplers) / sizeof(kSamplers[0])] = {};
+    dev->GetVertexShader(&oldVs);
+    dev->GetPixelShader(&oldPs);
+    dev->GetVertexDeclaration(&oldDecl);
+    dev->GetFVF(&oldFvf);
+    dev->GetTexture(0, &oldTex);
+    dev->GetStreamSource(0, &oldVb, &oldVbOffset, &oldVbStride);
+    dev->GetVertexShaderConstantF(0, oldConsts, 4);
+    for (size_t i = 0; i < sizeof(kStates) / sizeof(kStates[0]); ++i)
+        dev->GetRenderState(kStates[i], &oldStates[i]);
+    for (size_t i = 0; i < sizeof(kSamplers) / sizeof(kSamplers[0]); ++i)
+        dev->GetSamplerState(0, kSamplers[i], &oldSamplers[i]);
+
+    dev->SetVertexShader(g_vs);
+    dev->SetPixelShader(g_ps);
+    dev->SetVertexDeclaration(g_decl);
+    dev->SetVertexShaderConstantF(0, consts, 4);
     dev->SetTexture(0, g_tex);
     dev->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
     dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
     dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-    dev->SetRenderState(D3DRS_LIGHTING, FALSE);
     dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
     dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-    dev->SetRenderState(D3DRS_FOGENABLE, FALSE);
     dev->SetRenderState(D3DRS_CLIPPLANEENABLE, 0);
-    dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
-    dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
+    dev->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+    dev->SetRenderState(D3DRS_STENCILENABLE, FALSE);
     dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
     dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+    dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+    dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    dev->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
     dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, verts, sizeof(YtVert));
 
-    if (sb)
-    {
-        sb->Apply();
-        sb->Release();
-    }
+    for (size_t i = 0; i < sizeof(kStates) / sizeof(kStates[0]); ++i)
+        dev->SetRenderState(kStates[i], oldStates[i]);
+    for (size_t i = 0; i < sizeof(kSamplers) / sizeof(kSamplers[0]); ++i)
+        dev->SetSamplerState(0, kSamplers[i], oldSamplers[i]);
+    dev->SetVertexShaderConstantF(0, oldConsts, 4);
+    dev->SetStreamSource(0, oldVb, oldVbOffset, oldVbStride); // a DrawPrimitiveUP unbinds stream 0
+    dev->SetTexture(0, oldTex);
+    if (oldDecl)
+        dev->SetVertexDeclaration(oldDecl);
+    else
+        dev->SetFVF(oldFvf);
+    dev->SetVertexShader(oldVs);
+    dev->SetPixelShader(oldPs);
+    for (IUnknown *u : { (IUnknown *)oldVs, (IUnknown *)oldPs, (IUnknown *)oldDecl, (IUnknown *)oldTex, (IUnknown *)oldVb })
+        if (u)
+            u->Release();
 }
 
 void TheaterYT_SetPromptOpen(bool open)
