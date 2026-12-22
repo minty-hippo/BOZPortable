@@ -344,15 +344,18 @@ bo1_rp_spawn( key )
 	}
 	// power: every map with the machine except Nacht (no power switch) sells only once the power is on
 	needsPower = GetDvar( #"mapname" ) != "zombie_cod5_prototype" && IsDefined( level.flag ) && IsDefined( level.flag["power_on"] );
-	use = Spawn( "trigger_radius_use", pos + ( 0, 0, 8 ), 0, 64, 96 );
+	// the triggers stand at the machine's front at mid height: the prompt needs a clear line from the player's eye to
+	// the trigger (at the machine's base, inside the model, it showed only from a few angles)
+	tpos = pos + vector_scale( normal, 24 ) + ( 0, 0, 36 );
+	use = Spawn( "trigger_radius_use", tpos, 0, 64, 96 );
 	use SetCursorHint( "HINT_NOICON" );
 	hint = "Hold ^3[{+activate}]^7 for a Random Perk [Cost: 3000]";
 	// what a player who can't buy any more sees instead (each player gets the trigger that fits them)
-	full = Spawn( "trigger_radius_use", pos + ( 0, 0, 8 ), 0, 64, 96 );
+	full = Spawn( "trigger_radius_use", tpos, 0, 64, 96 );
 	full SetCursorHint( "HINT_NOICON" );
 	full SetHintString( "Perk limit reached: you can't buy any more perks" );
 	level.bo1_rp_full = full;
-	every = Spawn( "trigger_radius_use", pos + ( 0, 0, 8 ), 0, 64, 96 );
+	every = Spawn( "trigger_radius_use", tpos, 0, 64, 96 );
 	every SetCursorHint( "HINT_NOICON" );
 	every SetHintString( "You already have every perk" );
 	level thread bo1_rp_hints( use, full, every );
@@ -539,8 +542,8 @@ bo1_rp_effects( pos, normal )
 	}
 }
 
-// Five's number stream as an aura round the machine: brief bursts at its sides and top in turn, about two a second (the
-// emitter is wall-sized: a burst emits for an eighth of a second, a few numbers that drift off the machine and fade)
+// Five's number stream as an aura round the machine: brief bursts at its sides and top in turn, about three a second (the
+// emitter is wall-sized: a burst emits for a fifth of a second, a few numbers that drift off the machine and fade)
 bo1_rp_numbers( machine, pos )
 {
 	machine endon( "death" );
@@ -559,8 +562,8 @@ bo1_rp_numbers( machine, pos )
 			spot = pos + vector_scale( side, RandomFloatRange( -16, 16 ) ) + ( 0, 0, 92 );
 		else
 			spot = pos + vector_scale( side, RandomFloatRange( -18, 18 ) ) + vector_scale( fwd, 12 ) + ( 0, 0, RandomFloatRange( 10, 90 ) );
-		level thread bo1_rp_number_at( spot, 0.12 );
-		wait 0.45;
+		level thread bo1_rp_number_at( spot, 0.2 );
+		wait 0.35;
 	}
 }
 
