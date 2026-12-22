@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <cstdlib>
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <unistd.h>
@@ -17,7 +18,14 @@
 #include <setjmp.h>
 #include <pthread.h>
 #include <atomic>
+#include <dirent.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#else
+#include <sys/syscall.h>
+#endif
 #include <ctime>
+#include <string>
 #include <thread>
 #include <chrono>
 
@@ -155,6 +163,17 @@ void HangOut(const char *s)
 
 void OnHangDump(int, siginfo_t *, void *)
 {
+    {
+        // which thread this is (the main thread's own dump is labelled by the watchdog)
+        char name[64] = {};
+        pthread_getname_np(pthread_self(), name, sizeof(name));
+        if (!pthread_equal(pthread_self(), s_mainThread))
+        {
+            char line[160];
+            snprintf(line, sizeof(line), "[hang] thread \"%s\":\n", name[0] ? name : "(no name)");
+            HangOut(line);
+        }
+    }
     void *frames[64];
     const int n = backtrace(frames, 64);
     char line[1024];
@@ -174,6 +193,70 @@ void OnHangDump(int, siginfo_t *, void *)
         HangOut(line);
     }
 }
+
+// every thread but the main one and the caller: each writes its own stack (OnHangDump)
+void DumpOtherThreads()
+{
+    // what the main thread waits on is usually there (a worker stuck in a job, the sound thread)
+    HangOut("[hang] the other threads:\n");
+    const pthread_t self = pthread_self();
+#if defined(__APPLE__)
+    thread_act_array_t list = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &list, &count) == KERN_SUCCESS)
+    {
+        for (mach_msg_type_number_t t = 0; t < count; ++t)
+        {
+            const pthread_t pt = pthread_from_mach_thread_np(list[t]);
+            if (pt && !pthread_equal(pt, self) && !pthread_equal(pt, s_mainThread))
+            {
+                pthread_kill(pt, SIGUSR2);
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            }
+            mach_port_deallocate(mach_task_self(), list[t]);
+        }
+        vm_deallocate(mach_task_self(), (vm_address_t)list, count * sizeof(thread_act_t));
+    }
+#else
+    const long me = syscall(SYS_gettid);
+    if (DIR *d = opendir("/proc/self/task"))
+    {
+        while (dirent *e = readdir(d))
+        {
+            const long tid = atol(e->d_name);
+            if (tid <= 0 || tid == me || tid == getpid())
+                continue;
+            syscall(SYS_tgkill, getpid(), tid, SIGUSR2);
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        }
+        closedir(d);
+    }
+#endif
+}
+} // namespace
+
+// a stall the game noticed itself (a sound update that does not finish): every thread's stack to bo1_hang.log, once
+void BO1_DumpAllThreads(const char *why)
+{
+    static std::atomic<bool> s_done{ false };
+    if (s_done.exchange(true))
+        return;
+    if (s_hangFd < 0)
+        s_hangFd = open("bo1_hang.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    std::string reason = why ? why : "a stall";
+    // from a thread of its own: the caller (the main thread) is dumped like every other and doesn't wait for it
+    std::thread([reason]() {
+        char line[256];
+        snprintf(line, sizeof(line), "\n[hang] %s; the main thread's stack:\n", reason.c_str());
+        HangOut(line);
+        pthread_kill(s_mainThread, SIGUSR2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        DumpOtherThreads();
+    }).detach();
+}
+
+namespace
+{
 } // namespace
 
 void Lin_HangHeartbeat()
@@ -219,6 +302,10 @@ void Lin_InstallHangWatchdog()
             HangOut(line);
             pthread_kill(s_mainThread, SIGUSR2);
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            if (dumps == 0)
+            {
+                DumpOtherThreads();
+            }
             ++dumps;
         }
     }).detach();

@@ -9,6 +9,7 @@
 #include "snd_globals.h"
 #include <win32/win_common.h>
 #include <universal/com_workercmds.h>
+#include <win32/win_shared.h>
 
 #include <Windows.h>
 #include "snd_local.h"
@@ -1406,6 +1407,24 @@ char __cdecl SND_GetKnownLength(int playbackId, int *msec)
     return v3;
 }
 
+// BOZportable: the frame waits for the last sound update (run on a worker) for a moment, not for ever. A sound update
+// that never finished froze the whole game (macOS, about 10 minutes into a match): now the frame goes on, the sound
+// update is skipped until the last one is done, and the log says so.
+namespace
+{
+unsigned int s_sndStuckSince, s_sndStuckLog;
+struct SndWaitCtx
+{
+    jqBatchGroup *group;
+    unsigned int deadline;
+};
+bool __cdecl SND_WaitDeadlineCallback(void *context)
+{
+    const SndWaitCtx *c = static_cast<const SndWaitCtx *>(context);
+    return !jqPoll(c->group) || (int)(Sys_Milliseconds() - c->deadline) > 0;
+}
+} // namespace
+
 void SND_Update()
 {
     unsigned int unused; // [esp+0h] [ebp-4h] BYREF
@@ -1413,7 +1432,35 @@ void SND_Update()
     //unused = (unsigned int)this;
     if ( SND_Active() )
     {
-        Sys_AssistAndWaitWorkerCmdInternal(&updatesound_workerWorkerCmd);
+        SndWaitCtx ctx = { &updatesound_workerWorkerCmd.module->Group, Sys_Milliseconds() + 200 };
+        jqAssistWithBatches(SND_WaitDeadlineCallback, &ctx, ctx.group);
+        if ( jqPoll(ctx.group) )
+        {
+            // still running: skip this frame's update (the next frame looks again)
+            const unsigned int now = Sys_Milliseconds();
+            if ( !s_sndStuckSince )
+                s_sndStuckSince = now;
+#if !defined(_WIN32)
+            if ( now - s_sndStuckSince > 5000 )
+            {
+                // where it is stuck: every thread's stack to bo1_hang.log (once)
+                extern void BO1_DumpAllThreads(const char *why);
+                BO1_DumpAllThreads("the sound update has not finished for 5 s");
+            }
+#endif
+            if ( now - s_sndStuckLog > 10000 )
+            {
+                s_sndStuckLog = now;
+                Com_PrintWarning(9, "SND_Update: the last sound update has not finished for %u ms: skipping\n",
+                                 now - s_sndStuckSince);
+            }
+            return;
+        }
+        if ( s_sndStuckSince )
+        {
+            Com_PrintWarning(9, "SND_Update: the sound update finished after %u ms\n", Sys_Milliseconds() - s_sndStuckSince);
+            s_sndStuckSince = 0;
+        }
         Sys_AddWorkerCmdInternal(&updatesound_workerWorkerCmd, (unsigned __int8 *)&unused, 0);
     }
 }
