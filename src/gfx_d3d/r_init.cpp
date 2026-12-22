@@ -829,6 +829,7 @@ void R_LogGameWindow(const char *when)
     HWND hwnd = dx.windows[0].hwnd;
     if ( !hwnd )
         return;
+#ifdef _WIN32
     RECT wr;
     GetWindowRect(hwnd, &wr);
     MONITORINFOEXA mi;
@@ -841,6 +842,14 @@ void R_LogGameWindow(const char *when)
                r_borderless && r_borderless->current.enabled ? 1 : 0, Dvar_GetInt("vid_xpos"), Dvar_GetInt("vid_ypos"),
                (unsigned long)GetWindowLongA(hwnd, GWL_STYLE), IsIconic(hwnd) ? " minimised" : "",
                (GetWindowLongA(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) ? " topmost" : "");
+#else
+    // macOS / Linux: the window's position and the mode dvars (no monitor names or extended styles there)
+    RECT wr;
+    GetWindowRect(hwnd, &wr);
+    Com_Printf(8, "window (%s): rect %ld,%ld - %ld,%ld, r_fullscreen %d r_borderless %d vid_xpos %d vid_ypos %d\n", when,
+               (long)wr.left, (long)wr.top, (long)wr.right, (long)wr.bottom, Dvar_GetBool("r_fullscreen") ? 1 : 0,
+               r_borderless && r_borderless->current.enabled ? 1 : 0, Dvar_GetInt("vid_xpos"), Dvar_GetInt("vid_ypos"));
+#endif
 }
 
 void __cdecl R_BorderlessLogWindow(const char *when)
