@@ -245,12 +245,11 @@ int __cdecl FX_DecideVelocitySampleCount(const FxEditorElemDef *edElem, int inte
 {
     const FxCurve *curves[12]; // [esp+0h] [ebp-30h] BYREF
 
-    *(_QWORD *)curves = *(_QWORD *)&edElem->velShape[0][0][0];
-    *(_QWORD *)&curves[2] = *(_QWORD *)&edElem->velShape[0][1][0];
-    *(_QWORD *)&curves[4] = *(_QWORD *)&edElem->velShape[0][2][0];
-    *(_QWORD *)&curves[6] = *(_QWORD *)&edElem->velShape[1][0][0];
-    *(_QWORD *)&curves[8] = *(_QWORD *)&edElem->velShape[1][1][0];
-    *(_QWORD *)&curves[10] = *(_QWORD *)&edElem->velShape[1][2][0];
+    // 64-bit: the decompile copied the curve pairs as one 8-byte word (two 32-bit pointers); copy each handle
+    for ( int frame = 0; frame < 2; ++frame )
+        for ( int axis = 0; axis < 3; ++axis )
+            for ( int pick = 0; pick < 2; ++pick )
+                curves[(frame * 3 + axis) * 2 + pick] = edElem->velShape[frame][axis][pick];
     return FX_DecideSampleCount(12, curves, intervalLimit);
 }
 
