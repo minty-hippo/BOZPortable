@@ -1,0 +1,2 @@
+// BOZportable: the exe's icon (resource 1, which the game window class also loads)
+1 ICON "bozportable.ico"

@@ -1,9 +1,9 @@
-// BOZportable launcher: a desktop shortcut to the game with an icon made from the game's own pictures.
+// BOZportable launcher: a desktop shortcut to the game, with BOZportable's own icon or one made from the game's pictures.
 //
-// The icon is one of the game's Zombies pictures (the zombie skull medal by default), read from the player's imported
+// BOZportable's icon is the exe's own. Otherwise the icon is one of the game's Zombies pictures, read from the player's imported
 // .iwd archives (launcher_mapimage.cpp ReadGameImage), scaled to the usual icon sizes and written as
 // <game>/launcher/bo1zombies.ico on their machine. The shortcut starts the launcher (BO1Zombies.exe with no arguments).
-// The game window and the launcher window use the same icon file once it exists.
+// The game and launcher windows always show BOZportable's icon.
 #include "launcher_shortcut.h"
 #include "launcher_mapimage.h"
 
@@ -38,6 +38,7 @@ struct IconChoice
     const char *image; // images/<image>.iwi in the game's archives
 };
 const IconChoice kIcons[] = {
+    { "BOZportable", nullptr }, // the program's own icon (in the exe: res/bozportable.ico)
     { "Skull Medal", "zom_medals_skull_face" },
     { "Insta-Kill", "specialty_instakill_zombies" },
     { "Juggernog", "specialty_juggernaut_zombies" },
@@ -208,38 +209,11 @@ std::string IconPath(const std::string &launcherDir)
     return fs::exists(p, ec) ? p.string() : std::string();
 }
 
-bool CreateDesktopShortcut(const std::string &gameDir, const std::string &launcherDir, const std::string &exePath,
-                           int icon, std::string &message)
+#ifdef _WIN32
+// the desktop's "Black Ops Zombies Portable" shortcut, starting exePath, with the icon in iconFile (an .ico, or the exe)
+bool SaveShortcut(const std::string &exePath, const std::string &iconFile, const char *label, std::string &message)
 {
-    const IconChoice &choice = kIcons[std::clamp(icon, 0, kIconChoices - 1)];
-    int w = 0, h = 0;
-    std::vector<uint8_t> rgba;
-    if (!mapimage::ReadGameImage(gameDir, choice.image, w, h, rgba))
-    {
-        message = std::string("The game files have no ") + choice.label + " picture (import the game files first).";
-        return false;
-    }
-    const std::vector<uint8_t> ico = MakeIco(rgba, w, h);
-    std::error_code ec;
-    fs::create_directories(launcherDir, ec);
-    const fs::path icoPath = fs::path(launcherDir) / kIconFile;
-    {
-        FILE *f = nullptr;
-#ifdef _WIN32
-        _wfopen_s(&f, icoPath.wstring().c_str(), L"wb");
-#else
-        f = fopen(icoPath.string().c_str(), "wb");
-#endif
-        if (!f || fwrite(ico.data(), 1, ico.size(), f) != ico.size())
-        {
-            if (f)
-                fclose(f);
-            message = "Could not write the icon file " + icoPath.string() + ".";
-            return false;
-        }
-        fclose(f);
-    }
-#ifdef _WIN32
+    const fs::path icoPath = fs::path(iconFile);
     const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     bool ok = false;
     PWSTR desktop = nullptr;
@@ -272,9 +246,56 @@ bool CreateDesktopShortcut(const std::string &gameDir, const std::string &launch
     }
     if (SUCCEEDED(init))
         CoUninitialize();
-    message = ok ? std::string("Desktop shortcut made with the ") + choice.label + " icon."
+    message = ok ? std::string("Desktop shortcut made with the ") + label + " icon."
                  : "Could not make the desktop shortcut.";
     return ok;
+}
+#endif
+
+bool CreateDesktopShortcut(const std::string &gameDir, const std::string &launcherDir, const std::string &exePath,
+                           int icon, std::string &message)
+{
+    const IconChoice &choice = kIcons[std::clamp(icon, 0, kIconChoices - 1)];
+    std::error_code ec;
+    const fs::path icoPath = fs::path(launcherDir) / kIconFile;
+    if (!choice.image)
+    {
+        // BOZportable's own icon: the exe's (a picture made for an earlier shortcut goes)
+        fs::remove(icoPath, ec);
+#ifdef _WIN32
+        return SaveShortcut(exePath, exePath, choice.label, message);
+#else
+        message = "Desktop shortcuts are made on Windows.";
+        return false;
+#endif
+    }
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+    if (!mapimage::ReadGameImage(gameDir, choice.image, w, h, rgba))
+    {
+        message = std::string("The game files have no ") + choice.label + " picture (import the game files first).";
+        return false;
+    }
+    const std::vector<uint8_t> ico = MakeIco(rgba, w, h);
+    fs::create_directories(launcherDir, ec);
+    {
+        FILE *f = nullptr;
+#ifdef _WIN32
+        _wfopen_s(&f, icoPath.wstring().c_str(), L"wb");
+#else
+        f = fopen(icoPath.string().c_str(), "wb");
+#endif
+        if (!f || fwrite(ico.data(), 1, ico.size(), f) != ico.size())
+        {
+            if (f)
+                fclose(f);
+            message = "Could not write the icon file " + icoPath.string() + ".";
+            return false;
+        }
+        fclose(f);
+    }
+#ifdef _WIN32
+    return SaveShortcut(exePath, icoPath.string(), choice.label, message);
 #else
     message = "Icon saved to " + icoPath.string() + " (desktop shortcuts are made on Windows).";
     return true;

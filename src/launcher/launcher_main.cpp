@@ -7,6 +7,7 @@
 #include "launcher.h"
 #include "launcher_net.h"
 #include "launcher_discord.h"
+#include "bozportable_icon.h"
 #include "launcher_nat.h"
 #include "launcher_update.h"
 #include "launcher_mapimage.h"
@@ -2594,7 +2595,7 @@ bool SettingHidden(const Setting &s)
 const char *const kSettingsTabs[] = { "Graphics", "Display", "Audio", "Controls" };
 constexpr int kSettingsTabCount = 4;
 
-// Settings > Display: a desktop shortcut with an icon made from one of the game's Zombies pictures
+// Settings > Display: a desktop shortcut with BOZportable's icon or one made from one of the game's Zombies pictures
 // (launcher_shortcut.cpp); the chosen picture is previewed beside the rows (read in the background)
 void ShortcutRows(int &r)
 {
@@ -2613,7 +2614,7 @@ void ShortcutRows(int &r)
         s_icon = (s_icon + (g_act.right ? 1 : -1) + shortcut::IconCount()) % shortcut::IconCount();
     const ImVec2 rowsTop = ImGui::GetCursorScreenPos();
     if (Row(r++, "Shortcut Icon", shortcut::IconLabel(s_icon), true,
-            "The picture from the game's files the desktop shortcut uses. Left / Right to change."))
+            "The desktop shortcut's icon: BOZportable's own, or a picture from the game's files. Left / Right to change."))
         s_icon = (s_icon + 1) % shortcut::IconCount();
     if (Row(r++, "Create Desktop Shortcut", "", true,
             "Puts a Black Ops Zombies Portable shortcut on the desktop with the chosen icon (made again if it is there)."))
@@ -2621,8 +2622,6 @@ void ShortcutRows(int &r)
         std::string msg;
         shortcut::CreateDesktopShortcut(g_store.gameDir, g_store.launcherDir, g_exePath, s_icon, msg);
         Log("desktop shortcut: %s", msg.c_str());
-        shortcut::ApplyWindowIcon(SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr),
-                                  g_store.launcherDir);
         g_status = msg;
         g_statusUntil = SDL_GetTicks() + 8000;
     }
@@ -2650,11 +2649,17 @@ void ShortcutRows(int &r)
         const int pick = s_icon;
         const std::string dir = g_store.gameDir;
         s_loading = std::async(std::launch::async, [dir, pick] {
-            static const char *const kImages[] = { "zom_medals_skull_face", "specialty_instakill_zombies",
+            // 0: BOZportable's own icon (built in); then the game's pictures (launcher_shortcut.cpp kIcons)
+            static const char *const kImages[] = { nullptr, "zom_medals_skull_face", "specialty_instakill_zombies",
                                                    "specialty_juggernaut_zombies", "zom_icon_bullets",
                                                    "zom_icon_theater_reel" };
             Pic pic;
-            if (pick >= 0 && pick < (int)(sizeof(kImages) / sizeof(kImages[0])))
+            if (pick == 0)
+            {
+                pic.w = pic.h = kBozIconSize;
+                pic.rgba.assign(kBozIconRgba, kBozIconRgba + sizeof(kBozIconRgba));
+            }
+            else if (pick > 0 && pick < (int)(sizeof(kImages) / sizeof(kImages[0])))
                 mapimage::ReadGameImage(dir, kImages[pick], pic.w, pic.h, pic.rgba);
             return pic;
         });
@@ -4283,9 +4288,9 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         Log("SDL_CreateWindow failed: %s", SDL_GetError());
         return 1;
     }
-    // the desktop shortcut's icon (Settings > Display), once it has been made
-    shortcut::ApplyWindowIcon(SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr),
-                              g_store.launcherDir);
+    // BOZportable's icon (title bar, taskbar, Dock)
+    extern void BO1_SetBozWindowIcon(SDL_Window *window);
+    BO1_SetBozWindowIcon(g_window);
     if (usable.w > 0 && usable.h > 0)
     {
         const int wx = usable.x + std::max(16, (usable.w - ww) / 2);

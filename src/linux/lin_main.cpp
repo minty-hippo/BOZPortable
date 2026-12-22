@@ -104,6 +104,10 @@ static bool Lin_CreateWindowMain(const char* title, int width, int height, bool 
     }
 #endif
     g_sdlWindow = SDL_CreateWindow(title ? title : "Call of Duty: Black Ops Zombies", width, height, flags);
+    if (g_sdlWindow) {
+        extern void BO1_SetBozWindowIcon(SDL_Window* window);
+        BO1_SetBozWindowIcon(g_sdlWindow); // BOZportable's icon (title bar, Dock)
+    }
     if (!g_sdlWindow) {
         fprintf(stderr, "[SDL3] SDL_CreateWindow failed: %s\n", SDL_GetError());
         return false;

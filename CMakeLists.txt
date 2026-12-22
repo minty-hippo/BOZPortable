@@ -256,6 +256,9 @@ elseif(WIN32 AND BO1Z_64BIT)
         WIN32_EXECUTABLE TRUE
         VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
     )
+    # the exe's icon (resource 1: also the game window's, win_main.cpp Win_RegisterClass)
+    enable_language(RC)
+    target_sources(BO1Zombies PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/res/bozportable.rc")
 
 # ==============================================================================
 # POSIX: Linux (i686 / x86_64) and macOS (x86_64 / arm64)

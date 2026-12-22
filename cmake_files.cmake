@@ -2674,6 +2674,8 @@ set(SRC_UI
 	"${SRC_DIR}/launcher/launcher_net.cpp"
 	"${SRC_DIR}/launcher/launcher_discord.h"
 	"${SRC_DIR}/launcher/launcher_discord.cpp"
+	"${SRC_DIR}/launcher/bozportable_icon.h"
+	"${SRC_DIR}/launcher/bozportable_icon.cpp"
 	"${SRC_DIR}/launcher/launcher_nat.cpp"
 	"${SRC_DIR}/launcher/launcher_voice.cpp"
 	"${SRC_DIR}/launcher/launcher_update.h"

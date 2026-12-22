@@ -2292,22 +2292,7 @@ char __cdecl R_CreateWindow(GfxWindowParms *wndParms)
         }
         s_borderlessWindow = wndParms->borderless; // borderless
 #ifdef _WIN32
-        {
-            // BOZportable: the launcher's desktop-shortcut icon (made from the game's own pictures), when it exists
-            wchar_t icon[MAX_PATH] = {};
-            const DWORD n = GetModuleFileNameW(nullptr, icon, MAX_PATH);
-            wchar_t *slash = n ? wcsrchr(icon, L'\\') : nullptr;
-            if ( slash && (size_t)(slash - icon) + 30 < MAX_PATH )
-            {
-                wcscpy(slash + 1, L"launcher\\bo1zombies.ico");
-                if ( HICON big = (HICON)LoadImageW(nullptr, icon, IMAGE_ICON, GetSystemMetrics(SM_CXICON),
-                                                   GetSystemMetrics(SM_CYICON), LR_LOADFROMFILE) )
-                    SendMessageW(wndParms->hwnd, WM_SETICON, ICON_BIG, (LPARAM)big);
-                if ( HICON smallIcon = (HICON)LoadImageW(nullptr, icon, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
-                                                     GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE) )
-                    SendMessageW(wndParms->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)smallIcon);
-            }
-        }
+        // (its icon is BOZportable's, resource 1 of the exe, from the window class: win_main.cpp Win_RegisterClass)
         // started by the launcher (or from Explorer before the window existed), Windows left the game behind other
         // windows: bring it to the front (a headless client never takes focus)
         bool BO1_Precompiling();
