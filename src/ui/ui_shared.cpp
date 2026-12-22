@@ -11522,7 +11522,9 @@ static void BO1_AdjustNativePortableOption(int localClientNum, int row, int dir)
             float fov = (float)Dvar_GetFloat("cg_fov") + 5.0f * (float)dir;
             if ( fov < 65.0f ) fov = 65.0f;
             if ( fov > 120.0f ) fov = 120.0f;
-            Cbuf_AddText(localClientNum, va("set cg_fov %.0f\n", fov));
+            // bo1_mod_fov: the field of view the engine keeps (put back after map / script resets, saved for the
+            // launcher's Field of View)
+            Cbuf_AddText(localClientNum, va("set bo1_mod_fov %.0f\nset cg_fov %.0f\n", fov, fov));
             break;
         }
         case 7: // VSync (latched: Apply Video)

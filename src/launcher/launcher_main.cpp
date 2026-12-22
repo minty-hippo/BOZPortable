@@ -3671,16 +3671,32 @@ void DrawFrame()
             const float availW = (ds.x - margin) - minX;
             if (availW > 80.0f)
             {
-                std::string st = g_status;
-                ImVec2 sz = ImGui::CalcTextSize(st.c_str());
-                if (sz.x > availW)
+                const ImVec2 sz = ImGui::CalcTextSize(g_status.c_str());
+                if (sz.x <= availW)
+                    bg->AddText(ImVec2(ds.x - margin - sz.x, y), ImGui::GetColorU32(kGold), g_status.c_str());
+                else
                 {
-                    while (st.size() > 4 && ImGui::CalcTextSize((st + "...").c_str()).x > availW)
-                        st.pop_back();
-                    st += "...";
-                    sz = ImGui::CalcTextSize(st.c_str());
+                    // longer than the room beside the button hints (it depends on the Launcher Scale): it scrolls,
+                    // starting again whenever the text changes. A pause at the start, the text moving left at an
+                    // even pace until its end shows, a pause there, then from the start again.
+                    static std::string s_text;
+                    static Uint64 s_start;
+                    const Uint64 now = SDL_GetTicks();
+                    if (s_text != g_status)
+                    {
+                        s_text = g_status;
+                        s_start = now;
+                    }
+                    const float over = sz.x - availW;
+                    const float speed = 70.0f * g_scale; // pixels a second
+                    const double hold = 1500.0, travel = over / speed * 1000.0;
+                    const double cycle = hold + travel + hold;
+                    const double t = std::fmod((double)(now - s_start), cycle);
+                    const float shift = t < hold ? 0.0f : t < hold + travel ? (float)((t - hold) / travel) * over : over;
+                    bg->PushClipRect(ImVec2(minX, y - 2.0f), ImVec2(ds.x - margin, y + ImGui::GetFontSize() + 4.0f), true);
+                    bg->AddText(ImVec2(minX - shift, y), ImGui::GetColorU32(kGold), g_status.c_str());
+                    bg->PopClipRect();
                 }
-                bg->AddText(ImVec2(ds.x - margin - sz.x, y), ImGui::GetColorU32(kGold), st.c_str());
             }
         }
     }

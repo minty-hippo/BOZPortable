@@ -300,7 +300,11 @@ const std::vector<Setting> &Settings()
         combo("gpad_gyro", "Gyro Aiming", "Controls", P, { "0", "1", "2" }, { "Off", "Always On", "While Aiming" }, "2");
         slider("gpad_gyro_sens", "Gyro Sensitivity", "Controls", P, 0.1f, 10.0f, 0.05f, "%.2f", "1.00");
         toggle("gpad_gyro_invert", "Invert Gyro", "Controls", P, "0");
-        slider("cg_fov", "Field of View", "Controls", P, 65.0f, 120.0f, 1.0f, "%.0f", "65");
+        slider("cg_fov", "Field of View", "Controls", P, 65.0f, 120.0f, 1.0f, "%.0f", "65",
+               "Saved per profile. Changing it in game (the options menu or the settings panel) is kept here too.");
+        // the game keeps its field of view in bo1_mod_fov (the options menu's slider, saved in players\bo1_shared.cfg,
+        // put back whenever a map or script resets cg_fov): both carry the profile's value
+        v.back().after = "seta bo1_mod_fov \"$v\"\n";
         combo("_pttbutton", "Push-to-Talk Button", "Controls", P, { "back", "dpad_down", "l3", "v", "caps", "mouse4" },
               { "Controller: View / Back", "Controller: D-Pad Down", "Controller: Left Stick Click", "Keyboard: V",
                 "Keyboard: Caps Lock", "Mouse: Button 4" },
@@ -589,6 +593,7 @@ void Store::ReadBackGameConfig()
     std::string line, key, value;
     bool fullscreen = false, borderless = false, sawMode = false;
     int aaSamples = 0; // r_aaSamples as the game left it: MSAA is an Upscaler choice on Windows
+    float modFov = 0.0f; // bo1_mod_fov as the game left it (the field of view the player chose in game)
     while (std::getline(f, line))
     {
         if (!line.empty() && line.back() == '\r')
@@ -609,6 +614,8 @@ void Store::ReadBackGameConfig()
             borderless = value == "1", sawMode = true;
         else if (Lower(key) == "r_aasamples")
             aaSamples = atoi(value.c_str());
+        else if (Lower(key) == "bo1_mod_fov")
+            modFov = (float)atof(value.c_str());
         const Setting *s = FindSetting(key.c_str());
         if (!s || s->key[0] == '_')
             continue;
@@ -621,6 +628,21 @@ void Store::ReadBackGameConfig()
         prof.binds = binds;
     if (sawMode)
         SetGlobal("_displaymode", fullscreen ? "fullscreen" : (borderless ? "borderless" : "windowed"));
+    // the field of view: the engine saves the options menu's value in players\bo1_shared.cfg as it changes (newer
+    // than config.cfg, which is written at exit); it becomes the profile's Field of View
+    {
+        std::ifstream sh(fs::path(gameDir) / "players" / "bo1_shared.cfg");
+        std::string l, k, v;
+        while (std::getline(sh, l))
+        {
+            if (!l.empty() && l.back() == '\r')
+                l.pop_back();
+            if (ParseSeta(Trim(l), &k, &v) && Lower(k) == "bo1_mod_fov")
+                modFov = (float)atof(v.c_str());
+        }
+    }
+    if (modFov >= 65.0f && modFov <= 120.0f)
+        SetKV(prof.values, "cg_fov", std::to_string((int)(modFov + 0.5f)));
 #if defined(_WIN32)
     // the game keeps MSAA as r_vk_upscale off + r_aaSamples N; the launcher shows it as the Upscaler "MSAA Nx"
     if (aaSamples > 1 && GetGlobal("r_vk_upscale", "off") == "off")
