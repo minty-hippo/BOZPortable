@@ -21,6 +21,8 @@
 #include <cstring>
 #include <string>
 
+extern int g_bo1FxVisualIntervals; // fx_convert.cpp
+
 namespace
 {
 constexpr const char *kAuraName = "bo1/fx_rp_nix_aura";
@@ -161,7 +163,9 @@ const FxEffectDef *BuildAura()
         if ( ed->elemCount > 0 && ed->elems[0].alpha[0] )
             Com_Printf(21, "bo1_fx: alpha curve at 0.5 = %g (keys %d)\n",
                        FX_SampleCurve1D(ed->elems[0].alpha[0], 1.0f, 0.5f), (int)ed->elems[0].alpha[0]->keyCount);
+        g_bo1FxVisualIntervals = 16;
         s_auraDef = FX_Convert(ed, AuraAlloc);
+        g_bo1FxVisualIntervals = 0;
         if ( s_auraDef )
         {
             const FxElemDef *e = &s_auraDef->elemDefsEA[0];

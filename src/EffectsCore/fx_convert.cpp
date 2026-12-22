@@ -528,11 +528,17 @@ void __cdecl FX_GetVisualSampleRouting(const FxEditorElemDef *edElem, FxSampleCh
     }
 }
 
+// BOZportable: set while bo1_fx_builtin.cpp converts its effects: that many even visual intervals (its fade curves need
+// them; the error-based choice below settles on one interval, sampling only a curve's ends)
+int g_bo1FxVisualIntervals;
+
 int __cdecl FX_DecideVisualSampleCount(
                 const FxEditorElemDef *edElem,
                 const FxSampleChannel *routing,
                 int intervalLimit)
 {
+    if ( g_bo1FxVisualIntervals > 0 )
+        return (intervalLimit > 0 && g_bo1FxVisualIntervals > intervalLimit ? intervalLimit : g_bo1FxVisualIntervals) + 1;
     unsigned int curveCount; // [esp+4h] [ebp-38h]
     unsigned int curveCounta; // [esp+4h] [ebp-38h]
     const FxCurve *curves[12]; // [esp+8h] [ebp-34h] BYREF
