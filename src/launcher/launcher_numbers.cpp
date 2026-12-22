@@ -132,6 +132,24 @@ std::vector<Cloud> g_clouds;
 std::mt19937 g_rng(0x6e1c);
 double g_lastMs = 0;
 
+// The game's clouds blink on for 50 ms each, several times a second per spot: harsh on a screen you sit in front of.
+// The launcher keeps the swarms but calms them: a flicker cloud fades in and out over ~1-1.6 s, and spawns less
+// often to match, so about as many digits are lit at once without the strobing.
+constexpr int kCalmIntervalMul = 22;
+constexpr int kCalmLifeMs = 1000, kCalmLifeAmpMs = 600;
+
+struct Timing
+{
+    int intervalMs, delayAmpMs, lifeMs, lifeAmpMs, fadeInMs;
+};
+Timing TimingOf(const ElemDef &d)
+{
+    if (d.lifeMs >= 1000) // movers already move slowly
+        return { d.intervalMs, d.delayAmpMs, d.lifeMs, d.lifeAmpMs, d.fadeInMs };
+    const int interval = d.intervalMs * kCalmIntervalMul;
+    return { interval, interval, kCalmLifeMs, kCalmLifeAmpMs, 0 };
+}
+
 float Rand01()
 {
     return (float)(g_rng() & 0xffffff) / (float)0x1000000;
@@ -162,12 +180,13 @@ void Spawn(const Stream &s, double now)
     for (int k = 0; k < 3; ++k)
         center[k] = e.origin[k] + fwd[k] * o0 + left[k] * o1 + up[k] * o2;
     c.born = now;
-    c.dies = now + d.lifeMs + Rand01() * d.lifeAmpMs;
+    const Timing t = TimingOf(d);
+    c.dies = now + t.lifeMs + Rand01() * t.lifeAmpMs;
     const float speed = Pick(d.speed);
     for (int k = 0; k < 3; ++k)
         c.vel[k] = fwd[k] * speed;
     c.alpha = Pick(d.alpha) / 255.0f;
-    c.fadeInMs = d.fadeInMs;
+    c.fadeInMs = t.fadeInMs;
     const float radius = Pick(d.radius);
     c.digits.resize(d.count);
     for (Digit &g : c.digits)
@@ -244,28 +263,22 @@ bool Draw(SDL_Renderer *renderer, ImDrawList *dl, const ImVec2 &min, const ImVec
         g_clouds.clear();
         for (Stream &s : g_streams)
         {
-            const ElemDef &d = kEmitters[s.emitter].defs[s.elem];
-            s.next = now + Rand01() * d.delayAmpMs;
-            // movers: start with some already on their way, as the room would have been running a while
-            if (d.lifeMs > 1000)
-                for (double t = now - d.lifeMs; t < now; t += d.intervalMs)
-                {
-                    Spawn(s, t);
-                    Cloud &c = g_clouds.back();
-                    c.born = t;
-                }
+            const Timing tm = TimingOf(kEmitters[s.emitter].defs[s.elem]);
+            s.next = now + Rand01() * tm.delayAmpMs;
+            // start with some already lit, as the room would have been running a while
+            for (double t = s.next - tm.intervalMs; t > now - tm.lifeMs - tm.lifeAmpMs; t -= tm.intervalMs)
+                Spawn(s, t);
         }
     }
     g_lastMs = now;
     for (Stream &s : g_streams)
     {
-        const ElemDef &d = kEmitters[s.emitter].defs[s.elem];
-        // a frame can be longer than a 50 ms cloud: only spawn what's still alive now
+        const Timing tm = TimingOf(kEmitters[s.emitter].defs[s.elem]);
         while (s.next <= now)
         {
-            if (s.next + d.lifeMs + d.lifeAmpMs > now)
+            if (s.next + tm.lifeMs + tm.lifeAmpMs > now)
                 Spawn(s, s.next);
-            s.next += d.intervalMs;
+            s.next += tm.intervalMs;
         }
     }
     size_t keep = 0;
@@ -300,11 +313,21 @@ bool Draw(SDL_Renderer *renderer, ImDrawList *dl, const ImVec2 &min, const ImVec
     {
         const float age = (float)(now - c.born);
         float a = c.alpha;
-        if (c.fadeInMs > 0 && age < c.fadeInMs)
-            a *= age / c.fadeInMs;
         const float left = (float)(c.dies - now);
-        if (c.fadeInMs > 0 && left < 600.0f)
-            a *= left / 600.0f;
+        if (c.fadeInMs > 0)
+        {
+            if (age < c.fadeInMs)
+                a *= age / c.fadeInMs;
+            if (left < 600.0f)
+                a *= left / 600.0f;
+        }
+        else
+        {
+            // calmed flicker cloud: a smooth rise and fall over its whole life
+            const float u = std::clamp(age / (age + left), 0.0f, 1.0f);
+            const float wave = sinf(u * 3.14159265f);
+            a *= wave * wave;
+        }
         if (a <= 0.01f)
             continue;
         for (const Digit &g : c.digits)
