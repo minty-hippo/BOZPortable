@@ -1032,7 +1032,7 @@ bo1_yt_init()
 		autoplay = "https://www.youtube.com/watch?v=" + autoplay;
 	if ( autoplay == "" && GetDvarInt( #"bo1_yt_boothtest" ) != 1 && GetDvarInt( #"bo1_yt_prompttest" ) != 1
 		&& GetDvarInt( #"bo1_yt_doorscan" ) <= 0 && GetDvarInt( #"bo1_yt_exittest" ) <= 0
-		&& GetDvarInt( #"bo1_yt_buytest" ) != 1 )
+		&& GetDvarInt( #"bo1_yt_buytest" ) != 1 && GetDvarInt( #"bo1_yt_countdowntest" ) != 1 )
 	{
 		flag_wait( "power_on" );
 		flag_wait( "curtains_done" );
