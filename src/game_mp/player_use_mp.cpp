@@ -646,6 +646,11 @@ int Player_GetUseList(gentity_s *ent, useList_t *useList, int prevHintEntIndex)
     for (i = 0; i < v49; ++i)
     {
         gEnt = &g_entities[entityList[i]];
+        // a trigger the script made invisible to this player (SetInvisibleToPlayer) is not a candidate: the hint pass
+        // rejects it (clientMask), so picking it hid the prompt of a visible trigger in the same place (the random
+        // perk machine's "can't buy" trigger stands where its purchase trigger is)
+        if ((gEnt->r.clientMask[(int)ps->clientNum >> 5] & (1 << (ps->clientNum & 0x1F))) != 0)
+            continue;
         if (ent != gEnt && (gEnt->s.eType == 3 || (gEnt->r.contents & 0x200000) != 0))
         {
             if (gEnt->classname == scr_const.trigger_use_touch)

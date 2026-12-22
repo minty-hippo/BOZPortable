@@ -539,8 +539,8 @@ bo1_rp_effects( pos, normal )
 	}
 }
 
-// Five's number stream as an aura round the machine: short overlapping bursts at its sides and top, one every quarter
-// second (the emitter is wall-sized: each burst lives half a second, a few numbers drifting off the machine)
+// Five's number stream as an aura round the machine: brief bursts at its sides and top in turn, about two a second (the
+// emitter is wall-sized: a burst emits for an eighth of a second, a few numbers that drift off the machine and fade)
 bo1_rp_numbers( machine, pos )
 {
 	machine endon( "death" );
@@ -559,8 +559,8 @@ bo1_rp_numbers( machine, pos )
 			spot = pos + vector_scale( side, RandomFloatRange( -16, 16 ) ) + ( 0, 0, 92 );
 		else
 			spot = pos + vector_scale( side, RandomFloatRange( -18, 18 ) ) + vector_scale( fwd, 12 ) + ( 0, 0, RandomFloatRange( 10, 90 ) );
-		level thread bo1_rp_number_at( spot, 0.5 );
-		wait 0.25;
+		level thread bo1_rp_number_at( spot, 0.12 );
+		wait 0.45;
 	}
 }
 
