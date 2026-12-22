@@ -182,6 +182,7 @@ bool g_inContent;      // focus is in the right pane (else the left menu)
 int g_menuSel;
 int g_rowSel;          // selected row in the right pane
 bool g_navScrollToSel = false; // only scroll to selected row on keyboard/controller navigation
+bool g_animating = false;     // something on screen moves by itself this frame (the scrolling help text): no idle sleep
 bool g_modsOpen = false;       // collapsible Game Modifiers dropdown on Play / Lobby
 int g_rowCount;        // rows drawn last frame
 int g_settingsTab;
@@ -3693,6 +3694,7 @@ void DrawFrame()
                     const double cycle = hold + travel + hold;
                     const double t = std::fmod((double)(now - s_start), cycle);
                     const float shift = t < hold ? 0.0f : t < hold + travel ? (float)((t - hold) / travel) * over : over;
+                    g_animating = true; // drawn at the display's rate while it scrolls, not the idle ~10-30 fps
                     bg->PushClipRect(ImVec2(minX, y - 2.0f), ImVec2(ds.x - margin, y + ImGui::GetFontSize() + 4.0f), true);
                     bg->AddText(ImVec2(minX - shift, y), ImGui::GetColorU32(kGold), g_status.c_str());
                     bg->PopClipRect();
@@ -4245,7 +4247,11 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                 waitMs = 100;
             else if (now - s_lastInput > 1500)
                 waitMs = 25;
+            // something animating (the scrolling help text): smooth while it moves, minimised excepted
+            if (g_animating && !(wf & SDL_WINDOW_MINIMIZED))
+                waitMs = std::min(waitMs, 8);
         }
+        g_animating = false; // set again by this frame's drawing if still needed
         if (waitMs ? SDL_WaitEventTimeout(&e, waitMs) : SDL_PollEvent(&e))
         {
             do
