@@ -59,6 +59,7 @@ std::atomic<int> g_skipVotes{ 0 };
 std::atomic<int> g_skipNeeded{ 0 };
 std::atomic<bool> g_videoReadySignaled{ false };
 std::atomic<bool> g_goSignal{ false };
+std::atomic<int64_t> g_goAtUs{ 0 }; // when the host's go arrived (av_gettime_relative): a late client starts there
 std::atomic<int> g_elapsedSec{ 0 };
 std::atomic<int> g_remainingSec{ 0 };
 std::atomic<bool> g_inBooth{ false };
@@ -292,8 +293,92 @@ std::string DownloadLatestYtDlp()
 #endif
 }
 
+// yt-dlp (2025.11+) needs a JavaScript runtime for YouTube's player challenges; without one most formats are missing
+// ("Requested format is not available") or refused (403). Deno is the one it looks for by default, on PATH: fetch it
+// once next to yt-dlp and put that folder at the front of this process's PATH, so every yt-dlp run (any version)
+// finds it.
+void EnsureDenoOnPath()
+{
+    static std::atomic<bool> s_done{ false };
+    if (s_done.exchange(true))
+        return;
+    std::error_code ec;
+#if defined(_WIN32)
+    char exePath[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exePath, sizeof(exePath));
+    const fs::path dir = fs::path(exePath).parent_path() / "launcher" / "deno";
+    const fs::path deno = dir / "deno.exe";
+    int rc = 1;
+    if (!fs::exists(deno, ec))
+    {
+        RunCapture("where deno.exe", &rc);
+        if (rc == 0)
+            return; // already installed for this user
+        SetStatusText("Downloading the JavaScript runtime for yt-dlp...");
+        Com_Printf(14, "TheaterYT: fetching Deno for yt-dlp\n");
+        fs::create_directories(dir, ec);
+        const fs::path zip = dir / "deno.zip";
+        RunCapture("powershell -NoProfile -Command \"$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri "
+                   "'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip' -OutFile '" +
+                       zip.string() + "'; Expand-Archive -Force -Path '" + zip.string() + "' -DestinationPath '" + dir.string() +
+                       "'\"",
+                   &rc);
+        fs::remove(zip, ec);
+    }
+    if (!fs::exists(deno, ec))
+    {
+        Com_Printf(14, "TheaterYT: Deno is not available; YouTube downloads may fail\n");
+        return;
+    }
+    char cur[32767] = {};
+    GetEnvironmentVariableA("PATH", cur, sizeof(cur));
+    SetEnvironmentVariableA("PATH", (dir.string() + ";" + cur).c_str());
+#else
+    const char *home = getenv("HOME");
+    const fs::path dir = fs::path(home ? home : "/tmp") / ".bozportable" / "deno";
+    const fs::path deno = dir / "deno";
+    int rc = 1;
+    if (!fs::exists(deno, ec))
+    {
+        RunCapture("command -v deno", &rc);
+        if (rc == 0)
+            return;
+        SetStatusText("Downloading the JavaScript runtime for yt-dlp...");
+        Com_Printf(14, "TheaterYT: fetching Deno for yt-dlp\n");
+        fs::create_directories(dir, ec);
+#if defined(__APPLE__)
+#if defined(__aarch64__) || defined(__arm64__)
+        const char *asset = "deno-aarch64-apple-darwin.zip";
+#else
+        const char *asset = "deno-x86_64-apple-darwin.zip";
+#endif
+#elif defined(__aarch64__)
+        const char *asset = "deno-aarch64-unknown-linux-gnu.zip";
+#else
+        const char *asset = "deno-x86_64-unknown-linux-gnu.zip";
+#endif
+        const std::string zip = (dir / "deno.zip").string();
+        RunCapture(std::string("curl -fsSL https://github.com/denoland/deno/releases/latest/download/") + asset + " -o '" + zip +
+                       "' && (unzip -oq '" + zip + "' -d '" + dir.string() + "' || python3 -m zipfile -e '" + zip + "' '" +
+                       dir.string() + "') && chmod +x '" + deno.string() + "' && (xattr -d com.apple.quarantine '" +
+                       deno.string() + "' 2>/dev/null || true)",
+                   &rc);
+        fs::remove(dir / "deno.zip", ec);
+    }
+    if (!fs::exists(deno, ec))
+    {
+        Com_Printf(14, "TheaterYT: Deno is not available; YouTube downloads may fail\n");
+        return;
+    }
+    const char *cur = getenv("PATH");
+    setenv("PATH", (dir.string() + ":" + (cur ? cur : "/usr/bin:/bin")).c_str(), 1);
+#endif
+    Com_Printf(14, "TheaterYT: using Deno at %s\n", deno.string().c_str());
+}
+
 std::string FindOrFetchYtDlp()
 {
+    EnsureDenoOnPath();
     std::error_code ec;
 #if defined(_WIN32)
     char exePath[MAX_PATH] = {};
@@ -434,7 +519,8 @@ bool DownloadVideo(const std::string &ytdlp, const std::string &url, const fs::p
                    std::string &out)
 {
     std::error_code ec;
-    const std::string common = " --no-update --no-warnings --no-playlist --force-overwrites";
+    // warnings stay in the output: when every attempt fails, the cause (a missing JS runtime, say) is in the log
+    const std::string common = " --no-update --no-playlist --force-overwrites";
     const std::string combined = " -f \"18/b[vcodec!=none][acodec!=none][height<=480]/b[vcodec!=none][acodec!=none]/b\"";
     auto run = [&](const std::string &extra, const fs::path &to) {
         fs::remove(to, ec);
@@ -448,7 +534,21 @@ bool DownloadVideo(const std::string &ytdlp, const std::string &url, const fs::p
         size_t pos = out.rfind("ERROR:");
         if (pos != std::string::npos)
             e = out.substr(pos, out.find_first_of("\r\n", pos) - pos);
-        return e.empty() ? std::string("failed") : e;
+        if (e.empty())
+            e = "failed";
+        // and yt-dlp's first warning (a missing JavaScript runtime shows here), once per download
+        static thread_local std::string s_lastWarn;
+        const size_t w = out.find("WARNING:");
+        if (w != std::string::npos)
+        {
+            const std::string warn = out.substr(w, out.find_first_of("\r\n", w) - w);
+            if (warn != s_lastWarn)
+            {
+                s_lastWarn = warn;
+                e += " | " + warn;
+            }
+        }
+        return e;
     };
     // YouTube clients to ask, in turn: yt-dlp's default choice first, then ones whose streams download without the
     // proof-of-origin token newer yt-dlp versions' default clients need (an "HTTP Error 403: Forbidden" on the stream:
@@ -669,6 +769,38 @@ void DecodeWorker(std::string url)
         return;
     }
 
+    // ready after the host's go (a slow download): join the others where they are, not from the start
+    const AVRational aTb = aIdx >= 0 ? fmt->streams[aIdx]->time_base : AVRational{ 1, 1000000 };
+    bool catchingUp = false;
+    {
+        const int64_t goAt = g_goAtUs.load();
+        const int64_t lateUs = goAt > 0 ? av_gettime_relative() - goAt : 0;
+        if (lateUs > 1000000)
+        {
+            if (totalDurUs > 0 && lateUs >= totalDurUs)
+            {
+                Com_Printf(14, "TheaterYT: ready %.1f s after the go: the video is already over here\n", lateUs / 1e6);
+                av_frame_free(&frm);
+                av_packet_free(&pkt);
+                if (sws) sws_freeContext(sws);
+                if (swr) swr_free(&swr);
+                if (aCtx) avcodec_free_context(&aCtx);
+                avcodec_free_context(&vCtx);
+                avformat_close_input(&fmt);
+                CloseAudio();
+                return;
+            }
+            Com_Printf(14, "TheaterYT: ready %.1f s after the go: joining at that point\n", lateUs / 1e6);
+            const int64_t base = fmt->start_time != AV_NOPTS_VALUE ? fmt->start_time : 0;
+            av_seek_frame(fmt, -1, base + lateUs, AVSEEK_FLAG_BACKWARD);
+            avcodec_flush_buffers(vCtx);
+            if (aCtx)
+                avcodec_flush_buffers(aCtx);
+            startUs = goAt; // the clock counts from the go, as everyone else's
+            catchingUp = true;
+        }
+    }
+
     auto getClockUs = [&]() -> int64_t {
         if (startUs < 0)
             startUs = av_gettime_relative();
@@ -726,6 +858,14 @@ void DecodeWorker(std::string url)
             {
                 while (!g_stop && avcodec_receive_frame(aCtx, frm) == 0)
                 {
+                    // joining late: the sound from before the others' point is skipped (the seek lands on a keyframe
+                    // before it)
+                    if (catchingUp && frm->pts != AV_NOPTS_VALUE)
+                    {
+                        if (av_rescale_q(frm->pts, aTb, { 1, 1000000 }) < getClockUs() - 40000)
+                            continue;
+                        catchingUp = false;
+                    }
                     const int outSamples = swr_get_out_samples(swr, frm->nb_samples);
                     std::vector<int16_t> pcm(static_cast<size_t>(outSamples) * 2);
                     uint8_t *outPtr[1] = { reinterpret_cast<uint8_t *>(pcm.data()) };
@@ -932,6 +1072,7 @@ void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char 
     }
     g_videoReadySignaled = false;
     g_goSignal = false;
+    g_goAtUs = 0;
     g_stop = false;
     Com_Printf(14, "TheaterYT: playing %s\n", url);
     g_worker = std::thread(DecodeWorker, std::string(url));
@@ -1204,6 +1345,7 @@ bool TheaterYT_ConsumeVideoReady()
 void TheaterYT_Go()
 {
     Com_Printf(14, "TheaterYT: go\n");
+    g_goAtUs = av_gettime_relative();
     g_goSignal = true;
 }
 

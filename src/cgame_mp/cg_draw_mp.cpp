@@ -840,6 +840,8 @@ void __cdecl CG_Draw2DInternal(int localClientNum)
                     {
                         extern void CG_BotMenu_Draw(int lc);
                         CG_BotMenu_Draw(localClientNum);
+                        extern void CG_TheaterYT_DrawHud(int lc);
+                        CG_TheaterYT_DrawHud(localClientNum);
                     }
                     if ( zmSpectating )
                     {
