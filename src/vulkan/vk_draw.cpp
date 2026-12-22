@@ -926,7 +926,12 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
                          UINT startIndex, UINT upStride, const void *upVerts, UINT upVertCount, const void *upIndices,
                          D3DFORMAT upIndexFormat)
 {
+    // where a draw's CPU time goes (frame stats: the device lock, the pipeline choice, the dynamic state, constants and
+    // textures, vertices / indices and the draw itself), in CPU clock ticks
+    const uint64_t pt0 = ProfTicks();
     DEVLOCK;
+    m_prof[0] += ProfTicks() - pt0;
+    uint64_t pt = ProfTicks();
     if (g_vk.dumpGlsl && (m_frame == 1200 || m_frame == 1201))
     {
         // debug: every draw call of one frame by stream layout, before any early return (printed on the next frame)
@@ -1286,6 +1291,11 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
         }
     }
     Pipeline &pipe = *pipePtr;
+    {
+        const uint64_t n = ProfTicks();
+        m_prof[1] += n - pt;
+        pt = n;
+    }
     if (m_query && pipe.state.load() == 0)
     {
         // an occlusion query's draw whose pipeline a worker is still building: wait for it (a short wait, once)
@@ -1330,7 +1340,17 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe.pipe);
         m_boundPipe = pipe.pipe;
     }
+    {
+        const uint64_t n = ProfTicks();
+        m_prof[5] += n - pt; // the pass and the pipeline bind
+        pt = n;
+    }
     SetDynamicState(type);
+    {
+        const uint64_t n = ProfTicks();
+        m_prof[2] += n - pt;
+        pt = n;
+    }
     if (pv.depthSamplers || pv.compareSamplers)
         m_dirtyTex |= ps.m_info.samplersUsed; // compare / plain samplers can change with the bound texture
     for (uint32_t m = ps.m_info.samplersUsed; m; m &= m - 1)
@@ -1351,6 +1371,11 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
         m_dirtyTex = 0xFFFFFu;
     }
     PushConstantsAndTextures(vs.m_info, ps.m_info, false);
+    {
+        const uint64_t n = ProfTicks();
+        m_prof[3] += n - pt;
+        pt = n;
+    }
 
     // vertices
     const uint64_t now = g_recording.load();
@@ -1585,6 +1610,8 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
     }
     else
         vkCmdDraw(cb, count, 1, upVerts ? 0 : startVertex, 0);
+    m_prof[4] += ProfTicks() - pt;
+    ++m_profDraws;
     return D3D_OK;
 }
 } // namespace bo1vk

@@ -385,6 +385,8 @@ class Device final : public IDirect3DDevice9
         float blend[4];
     };
     DynState m_dyn = {};
+    uint64_t m_prof[6] = {}; // draw profile (ProfTicks): lock, pipeline choice, dynamic state, constants+textures, vertices+draw, pass+bind
+    uint64_t m_profDraws = 0;
     bool m_dynValid = false;
     uint64_t m_fastHits = 0;
     std::unordered_map<uint64_t, std::unique_ptr<Layout>> m_layouts;

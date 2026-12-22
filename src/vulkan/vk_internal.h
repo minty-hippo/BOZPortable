@@ -31,7 +31,13 @@
 #include <SDL3/SDL_vulkan.h>
 #endif
 
+#if defined(_MSC_VER) || defined(_WIN32)
+#include <intrin.h>
+#elif defined(__x86_64__)
+#include <x86intrin.h>
+#endif
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdint>
 #include <functional>
@@ -43,6 +49,16 @@
 #include <vector>
 
 #include "vk_shader.h"
+
+// a cheap clock for the draw profile (CPU ticks on x86, nanoseconds elsewhere)
+inline uint64_t ProfTicks()
+{
+#if defined(__x86_64__) || defined(_M_X64)
+    return __rdtsc();
+#else
+    return (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
+#endif
+}
 
 // a finished temporary file over the real one (the caches): atomic on both systems
 inline void BO1Vk_ReplaceFile(const std::string &from, const std::string &to)

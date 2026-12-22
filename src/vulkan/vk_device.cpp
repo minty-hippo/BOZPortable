@@ -2502,6 +2502,18 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
         Log("frame %llu: pipeline choice reused for %llu draws", (unsigned long long)m_frame, (unsigned long long)m_fastHits);
         m_fastHits = 0;
+        {
+            uint64_t sum = 0;
+            for (uint64_t v : m_prof)
+                sum += v;
+            const double dn = (double)std::max<uint64_t>(1, m_profDraws);
+            Log("frame %llu: draw profile (ticks per draw): lock %.0f, pipeline choice %.0f, pass+bind %.0f, dynamic state "
+                "%.0f, constants+textures %.0f, vertices+draw %.0f; total %.0f",
+                (unsigned long long)m_frame, m_prof[0] / dn, m_prof[1] / dn, m_prof[5] / dn, m_prof[2] / dn, m_prof[3] / dn,
+                m_prof[4] / dn, sum / dn);
+            memset(m_prof, 0, sizeof(m_prof));
+            m_profDraws = 0;
+        }
         Log("frame %llu: %llu draws; dropped: %llu compiling, %llu failed, %llu no shader info, %llu no target, %llu no "
             "stream, %llu no pass; pipelines %u / %u built",
             (unsigned long long)m_frame, (unsigned long long)m_draws, (unsigned long long)m_dropCompiling,
