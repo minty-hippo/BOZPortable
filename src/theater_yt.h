@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 struct IDirect3DDevice9;
 
@@ -55,3 +56,13 @@ bool TheaterYT_IsAudioEverywhere();
 void TheaterYT_ToggleDuckGameAudio();
 bool TheaterYT_IsDuckGameAudio();
 float TheaterYT_GameAudioScale();
+
+// YouTube search (yt-dlp) for the in-game browser; blocks, so it runs on a thread
+struct TheaterYTResult
+{
+    std::string id, title, channel;
+    int durSec = 0;
+};
+bool TheaterYT_Search(const char *query, int maxResults, std::vector<TheaterYTResult> &out, std::string &err);
+std::string TheaterYT_GetClipboard();
+std::string TheaterYT_CleanText(const std::string &in);

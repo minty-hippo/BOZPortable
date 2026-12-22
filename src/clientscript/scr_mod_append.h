@@ -1380,7 +1380,7 @@ bo1_yt_timeout()
 {
 	self endon( "disconnect" );
 	self endon( "bo1_yt_url" );
-	wait 90;
+	wait 180; // cg_ytbrowser.cpp kChooseSeconds: the browser shows this time and closes itself with it
 	self notify( "bo1_yt_url", 0, "", "" );
 }
 

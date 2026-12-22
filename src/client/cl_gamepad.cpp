@@ -985,6 +985,13 @@ void __cdecl CL_GamepadButtonEventForPort(
     {
         __debugbreak();
     }
+    {
+        // the theater's YouTube browser reads the controller itself while it is open: presses don't reach the game
+        // (releases do, so nothing stays held)
+        extern bool CG_YTBrowser_BlocksPad(int lc);
+        if ( buttonEvent != 0 && CG_YTBrowser_BlocksPad(localClientNum) )
+            return;
+    }
     if ( Key_IsCatcherActive(localClientNum, 16) )
         CL_GamepadResetMenuScrollTime(localClientNum, key, buttonEvent == 1, time);
     CL_GamepadButtonEvent(localClientNum, portIndex, key, buttonEvent, time, button);

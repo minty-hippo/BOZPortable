@@ -25,6 +25,7 @@ extern "C" {
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -302,6 +303,12 @@ void EnsureDenoOnPath()
     static std::atomic<bool> s_done{ false };
     if (s_done.exchange(true))
         return;
+    // yt-dlp's output (titles) as UTF-8 through the pipe, not the console code page
+#if defined(_WIN32)
+    SetEnvironmentVariableA("PYTHONIOENCODING", "utf-8");
+#else
+    setenv("PYTHONIOENCODING", "utf-8", 1);
+#endif
     std::error_code ec;
 #if defined(_WIN32)
     char exePath[MAX_PATH] = {};
@@ -1397,6 +1404,152 @@ void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle)
             }
         }
     }
+}
+
+// text the game's fonts can draw (and a server command can carry): UTF-8 sequences dropped, quotes and semicolons
+// swapped for harmless ones, runs of spaces made one
+std::string TheaterYT_CleanText(const std::string &in)
+{
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i)
+    {
+        unsigned char c = static_cast<unsigned char>(in[i]);
+        if (c >= 0x80)
+        {
+            // a curly quote or dash keeps its meaning; anything else (accents, emoji) is left out
+            if (c == 0xE2 && i + 2 < in.size() && static_cast<unsigned char>(in[i + 1]) == 0x80)
+            {
+                const unsigned char d = static_cast<unsigned char>(in[i + 2]);
+                if (d == 0x98 || d == 0x99)
+                    out += '\'';
+                else if (d == 0x9C || d == 0x9D)
+                    out += '\'';
+                else if (d == 0x93 || d == 0x94)
+                    out += '-';
+                i += 2;
+                continue;
+            }
+            continue;
+        }
+        if (c < 32)
+            c = ' ';
+        if (c == '"')
+            c = '\'';
+        else if (c == ';')
+            c = ',';
+        else if (c == '\\')
+            c = '/';
+        if (c == ' ' && (out.empty() || out.back() == ' '))
+            continue;
+        out += static_cast<char>(c);
+    }
+    while (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    return out;
+}
+
+// YouTube search through yt-dlp ("ytsearchN:"), one line per video. The query reaches a command line, so only
+// letters, digits, spaces and a little punctuation are kept.
+bool TheaterYT_Search(const char *query, int maxResults, std::vector<TheaterYTResult> &out, std::string &err)
+{
+    out.clear();
+    err.clear();
+    std::string q;
+    for (const char *p = query ? query : ""; *p; ++p)
+    {
+        const unsigned char c = static_cast<unsigned char>(*p);
+        if (isalnum(c) || c == ' ' || c == '-' || c == '.' || c == ',' || c == '\'' || c == '?' || c == ':' || c == '+' ||
+            c == '#' || c == '(' || c == ')')
+            q += static_cast<char>(c);
+    }
+    while (!q.empty() && q.back() == ' ')
+        q.pop_back();
+    if (q.empty())
+    {
+        err = "Type something to search for.";
+        return false;
+    }
+    const std::string ytdlp = FindOrFetchYtDlp();
+    if (ytdlp.empty())
+    {
+        err = "yt-dlp could not be downloaded.";
+        return false;
+    }
+    maxResults = std::clamp(maxResults, 1, 30);
+    int rc = 1;
+    const std::string res = RunCapture("\"" + ytdlp + "\" --no-update --no-warnings --flat-playlist --print "
+                                       "\"%(id)s|||%(duration)s|||%(channel)s|||%(title)s\" -- \"ytsearch" +
+                                           std::to_string(maxResults) + ":" + q + "\"",
+                                       &rc);
+    size_t pos = 0;
+    while (pos < res.size())
+    {
+        size_t end = res.find_first_of("\r\n", pos);
+        if (end == std::string::npos)
+            end = res.size();
+        const std::string line = res.substr(pos, end - pos);
+        pos = end + 1;
+        const size_t a = line.find("|||");
+        const size_t b = a == std::string::npos ? a : line.find("|||", a + 3);
+        const size_t c = b == std::string::npos ? b : line.find("|||", b + 3);
+        if (c == std::string::npos)
+            continue;
+        TheaterYTResult r;
+        r.id = line.substr(0, a);
+        if (r.id.size() != 11)
+            continue;
+        bool idOk = true;
+        for (char ch : r.id)
+            idOk = idOk && (isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_');
+        if (!idOk)
+            continue;
+        const std::string dur = line.substr(a + 3, b - a - 3);
+        r.durSec = static_cast<int>(atof(dur.c_str()));
+        if (r.durSec <= 0)
+            continue; // a live stream or a premiere: nothing to download
+        r.channel = TheaterYT_CleanText(line.substr(b + 3, c - b - 3));
+        if (r.channel == "NA")
+            r.channel.clear();
+        r.title = TheaterYT_CleanText(line.substr(c + 3));
+        if (r.title.empty())
+            r.title = "YouTube Video";
+        out.push_back(std::move(r));
+    }
+    if (out.empty())
+    {
+        err = rc == 0 ? "No videos found." : "The search failed (yt-dlp could not reach YouTube).";
+        if (rc != 0)
+            Com_Printf(14, "TheaterYT: search failed: %.300s\n", res.c_str());
+        return false;
+    }
+    return true;
+}
+
+std::string TheaterYT_GetClipboard()
+{
+    std::string text;
+#if defined(_WIN32)
+    if (OpenClipboard(nullptr))
+    {
+        if (HANDLE h = GetClipboardData(CF_TEXT))
+        {
+            if (const char *p = static_cast<const char *>(GlobalLock(h)))
+            {
+                text = p;
+                GlobalUnlock(h);
+            }
+        }
+        CloseClipboard();
+    }
+#else
+    if (char *p = SDL_GetClipboardText())
+    {
+        text = p;
+        SDL_free(p);
+    }
+#endif
+    return text;
 }
 
 void TheaterYT_SetPlaybackState(bool playing, int votes, int needed)

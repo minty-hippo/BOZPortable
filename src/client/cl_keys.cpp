@@ -1921,6 +1921,12 @@ static int CL_Key3DMenuTranslate(int localClientNum, int key, const KeyState *ke
 
 void __cdecl CL_KeyEvent(int localClientNum, int key, int down, unsigned int time)
 {
+    {
+        // the theater's YouTube browser takes the keyboard while it is open (not with the console open)
+        extern bool CG_YTBrowser_KeyEvent(int lc, int key, int down);
+        if ( localClientNum == 0 && (CL_GetLocalClientUIGlobals(0)->keyCatchers & 1) == 0 && CG_YTBrowser_KeyEvent(0, key, down) )
+            return;
+    }
     if ( localClientNum == 0 && !Key_IsCatcherActive(0, -1)
         && key != 96 && key != 126 && key != 27
         && CL_GetLocalClientConnectionState(0) == CA_ACTIVE )
@@ -2386,6 +2392,11 @@ void __cdecl CL_CharEvent(int localClientNum, int key)
     if ( DevGui_IsActive() || key == 96 || key == 126 )
         return;
     LocalClientUIGlobals = CL_GetLocalClientUIGlobals(localClientNum);
+    {
+        extern bool CG_YTBrowser_CharEvent(int lc, int ch);
+        if ( localClientNum == 0 && (LocalClientUIGlobals->keyCatchers & 1) == 0 && CG_YTBrowser_CharEvent(0, key) )
+            return;
+    }
     if ( (LocalClientUIGlobals->keyCatchers & 1) != 0 )
     {
         if ( key == 8 && Con_CancelAutoComplete() )

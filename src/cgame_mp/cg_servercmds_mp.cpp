@@ -862,9 +862,7 @@ void __cdecl CG_DeployServerCommand(int localClientNum)
         if ( localClientNum == 0 )
         {
             extern void TheaterYT_SetPromptOpen(bool open);
-            extern void Lin_OverlaySetOpen(bool open);
-            TheaterYT_SetPromptOpen(true);
-            Lin_OverlaySetOpen(true);
+            TheaterYT_SetPromptOpen(true); // the in-game browser opens (cg_ytbrowser.cpp)
         }
         return;
     }

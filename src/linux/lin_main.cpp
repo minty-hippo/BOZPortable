@@ -186,6 +186,8 @@ int main(int argc, char** argv) {
     signal(SIGTERM, Lin_SignalHandler);
     extern void Lin_InstallCrashHandler();
     Lin_InstallCrashHandler();
+    extern void Lin_InstallHangWatchdog();
+    Lin_InstallHangWatchdog();
 
     // macOS starts a process with 256 open files; the game keeps every .iwd open and the texture streamer and sound
     // index open more. Raise the limit as far as the system allows, so a full install never runs short.
@@ -373,6 +375,8 @@ int main(int argc, char** argv) {
     Com_Init(cmdline.data());
 
     while (!g_quitRequested) {
+        extern void Lin_HangHeartbeat();
+        Lin_HangHeartbeat();
         Lin_PumpEvents();
         Lin_LobbyFrame();
         Com_Frame();

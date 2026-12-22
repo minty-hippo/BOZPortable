@@ -26,6 +26,7 @@
 #include <ui/ui_shared.h>
 #include "../theater_yt.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -216,6 +217,14 @@ void CG_BotMenu_Input(int lc, int padIdx, bool padActive)
         return;
     MenuState &m = s_menu[lc];
     const unsigned int now = Sys_Milliseconds();
+    extern bool CG_YTBrowser_IsOpen();
+    if ( lc == 0 && CG_YTBrowser_IsOpen() )
+    {
+        m.open = false;
+        m.heldSince = 0;
+        m.sel = -1;
+        return;
+    }
     {
         // the keyboard key for "hold Y" bot orders: H, unless the player has bound H to something else
         static bool s_bound;
@@ -358,12 +367,12 @@ void CG_BotMenu_DrawHintLine(int lc, Font_s *font, float fontscale, float y, int
                 fontscale, color, textStyle);
 }
 
-// The theater's "now playing" box (title, time, volume) drawn with the game's own HUD text. Windows and Linux draw it
-// in the ImGui overlay (lin_overlay.cpp); macOS has no overlay (its Metal renderer), so it is drawn here instead.
+// The theater's "now playing" box (title, time, volume, a progress bar; or the download status; and what's queued),
+// drawn with the game's own HUD text, the same on every platform (the macOS build has no ImGui overlay).
 void CG_TheaterYT_DrawHud(int lc)
 {
-#if !defined(__LINUX__) && !defined(_WIN64)
-    if ( lc != 0 )
+    extern bool CG_YTBrowser_IsOpen();
+    if ( lc != 0 || CG_YTBrowser_IsOpen() )
         return;
     const char *status = TheaterYT_StatusText();
     const char *queued = TheaterYT_QueuedText();
@@ -374,73 +383,83 @@ void CG_TheaterYT_DrawHud(int lc)
         return;
     const ScreenPlacement *scrPlace = &scrPlaceView[lc];
     Material *white = Material_RegisterHandle("white", 7);
-    Font_s *font = UI_GetFontHandle(scrPlace, 0, 0.22f);
-    const float scale = 0.22f;
-    const float bg[4] = { 0.03f, 0.04f, 0.06f, 0.76f };
+    const float bg[4] = { 0.04f, 0.04f, 0.05f, 0.80f };
     const float gold[4] = { 1.0f, 0.85f, 0.28f, 1.0f };
+    const float whiteC[4] = { 0.94f, 0.94f, 0.94f, 1.0f };
+    const float dim[4] = { 0.68f, 0.68f, 0.70f, 1.0f };
     const float green[4] = { 0.55f, 0.95f, 0.55f, 1.0f };
-    const float boxW = 190.0f, x = 8.0f, lineH = 13.0f;
-    float y = 10.0f;
+    const float track[4] = { 0.25f, 0.25f, 0.27f, 1.0f };
+    const float red[4] = { 0.85f, 0.14f, 0.11f, 1.0f };
+    const float boxW = 210.0f, x = 8.0f, inner = boxW - 12.0f;
+    const float y0 = 8.0f;
 
-    // a line cut to the box, with "..." when it doesn't fit
-    auto fit = [&](const char *src, char *dst, size_t n, float maxW) {
-        Com_sprintf(dst, (int)n, "%s", src);
-        if ( (float)UI_TextWidth(dst, 0, font, scale) <= maxW )
-            return;
-        size_t len = strlen(dst);
+    auto font = [&](float sc) { return UI_GetFontHandle(scrPlace, 0, sc); };
+    auto width = [&](const char *t, float sc) { return (float)UI_TextWidth(t, 0, font(sc), sc); };
+    auto text = [&](const char *t, float tx, float ty, float sc, const float *c) {
+        UI_DrawText(scrPlace, (char *)t, 0x7FFFFFFF, font(sc), tx, ty, 1, 1, sc, c, 3);
+    };
+    // a line cut to fit, with "..."
+    auto fit = [&](const char *src, float sc, float maxW) {
+        static char out[600];
+        Com_sprintf(out, sizeof(out), "%s", src);
+        if ( width(out, sc) <= maxW )
+            return (const char *)out;
+        size_t len = strlen(out);
         while ( len > 0 )
         {
-            dst[--len] = 0;
+            out[--len] = 0;
             char t[600];
-            Com_sprintf(t, sizeof(t), "%s...", dst);
-            if ( (float)UI_TextWidth(t, 0, font, scale) <= maxW )
+            Com_sprintf(t, sizeof(t), "%s...", out);
+            if ( width(t, sc) <= maxW )
             {
-                Com_sprintf(dst, (int)n, "%s", t);
-                return;
+                Com_sprintf(out, sizeof(out), "%s", t);
+                break;
             }
         }
+        return (const char *)out;
     };
 
-    char l1[600] = {}, l2[160] = {}, l3[600] = {};
+    float h = 6.0f;
     if ( hasStatus )
-        fit(status, l1, sizeof(l1), boxW - 10.0f);
+        h += 16.0f;
+    else if ( playing )
+        h += 40.0f;
+    if ( hasQueued )
+        h += 13.0f;
+    UI_DrawHandlePic(scrPlace, x, y0, boxW, h, 1, 1, bg, white);
+    UI_DrawHandlePic(scrPlace, x, y0, 2.0f, h, 1, 1, red, white);
+    float y = y0 + 4.0f;
+    const float tx = x + 7.0f;
+    if ( hasStatus )
+    {
+        text(fit(status, 0.21f, inner), tx, y + 11.0f, 0.21f, gold);
+        y += 16.0f;
+    }
     else if ( playing )
     {
+        text("NOW PLAYING", tx, y + 9.0f, 0.17f, gold);
         const char *title = TheaterYT_Title();
-        char t[600];
-        Com_sprintf(t, sizeof(t), "NOW PLAYING: %s", (title && *title) ? title : "YouTube Video");
-        fit(t, l1, sizeof(l1), boxW - 10.0f);
+        text(fit((title && *title) ? title : "YouTube Video", 0.22f, inner), tx, y + 22.0f, 0.22f, whiteC);
         int el = 0, rem = 0;
         TheaterYT_GetTimes(el, rem);
-        char vol[16];
+        char times[64], vol[16];
+        Com_sprintf(times, sizeof(times), "%d:%02d / %d:%02d", el / 60, el % 60, (el + rem) / 60, (el + rem) % 60);
         if ( TheaterYT_IsMuted() )
             Com_sprintf(vol, sizeof(vol), "MUTED");
         else
             Com_sprintf(vol, sizeof(vol), "VOL %d%%", (int)(TheaterYT_GetVolume() * 100.0f + 0.5f));
-        Com_sprintf(l2, sizeof(l2), "%d:%02d  |  -%d:%02d  |  %s", el / 60, el % 60, rem / 60, rem % 60, vol);
+        text(times, tx, y + 35.0f, 0.18f, dim);
+        text(vol, x + boxW - 6.0f - width(vol, 0.18f), y + 35.0f, 0.18f, dim);
+        const float total = (float)(el + rem);
+        const float frac = total > 0.0f ? std::min(1.0f, (float)el / total) : 0.0f;
+        UI_DrawHandlePic(scrPlace, tx, y + 38.5f, inner - 1.0f, 2.0f, 1, 1, track, white);
+        UI_DrawHandlePic(scrPlace, tx, y + 38.5f, (inner - 1.0f) * frac, 2.0f, 1, 1, red, white);
+        y += 40.0f;
     }
     if ( hasQueued )
     {
         char t[600];
         Com_sprintf(t, sizeof(t), "QUEUED: %s", queued);
-        fit(t, l3, sizeof(l3), boxW - 10.0f);
+        text(fit(t, 0.18f, inner), tx, y + 10.0f, 0.18f, green);
     }
-    const int lines = (l1[0] ? 1 : 0) + (l2[0] ? 1 : 0) + (l3[0] ? 1 : 0);
-    UI_DrawHandlePic(scrPlace, x, y, boxW, lineH * (float)lines + 6.0f, 1, 1, bg, white);
-    y += lineH;
-    if ( l1[0] )
-    {
-        UI_DrawText(scrPlace, l1, 0x7FFFFFFF, font, x + 5.0f, y, 1, 1, scale, gold, 3);
-        y += lineH;
-    }
-    if ( l2[0] )
-    {
-        UI_DrawText(scrPlace, l2, 0x7FFFFFFF, font, x + 5.0f, y, 1, 1, scale, gold, 3);
-        y += lineH;
-    }
-    if ( l3[0] )
-        UI_DrawText(scrPlace, l3, 0x7FFFFFFF, font, x + 5.0f, y, 1, 1, scale, green, 3);
-#else
-    (void)lc;
-#endif
 }

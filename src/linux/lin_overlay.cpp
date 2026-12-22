@@ -1476,16 +1476,7 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
     const bool hasBadgeContent =
         g_pinStatusBadge && (!Lin_LobbyGetRoomCode().empty() || !Lin_LobbyGetActivePeers().empty());
 
-    const char* ytStatus = TheaterYT_StatusText();
-    const bool hasYtStatus = (ytStatus && *ytStatus);
-    const char* ytQueued = TheaterYT_QueuedText();
-    const bool hasYtQueued = (ytQueued && *ytQueued);
-    const bool ytTicker = hasYtStatus || hasYtQueued || TheaterYT_IsPlaying();
-    if (TheaterYT_ConsumeVideoReady()) {
-        extern void CL_AddReliableCommand(int localClientNum, const char* cmd);
-        CL_AddReliableCommand(0, "bo1_yt_ready");
-    }
-    if (!g_open && !hasBadgeContent && !TheaterYT_IsPromptOpen() && !ytTicker) {
+    if (!g_open && !hasBadgeContent) {
         return;
     }
 
@@ -1551,142 +1542,13 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
 
     ImGui::NewFrame();
 
-    if (g_pinStatusBadge || (g_open && !TheaterYT_IsPromptOpen())) {
+    if (g_pinStatusBadge || g_open) {
         DrawStatusBadge();
     }
-    if (TheaterYT_IsPromptOpen()) {
-        static char s_ytUrl[512] = "";
-        static std::atomic<bool> s_probing{ false };
-        static std::atomic<bool> s_probeReady{ false };
-        static int s_probeDur = 180;
-        static std::string s_probeUrl;
-        static std::string s_probeTitle;
-        if (s_probeReady.exchange(false)) {
-            extern void CL_AddReliableCommand(int localClientNum, const char* cmd);
-            char cmdBuf[1024];
-            snprintf(cmdBuf, sizeof(cmdBuf), "bo1_yt_url %d \"%s\" \"%s\"", s_probeDur, s_probeTitle.c_str(), s_probeUrl.c_str());
-            CL_AddReliableCommand(0, cmdBuf);
-            s_probing = false;
-            TheaterYT_SetPromptOpen(false);
-            Lin_OverlaySetOpen(false);
-        }
-        ImGuiIO& yio = ImGui::GetIO();
-        ImGui::SetNextWindowPos(ImVec2(yio.DisplaySize.x * 0.5f, yio.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-        const float modalW = std::min(yio.DisplaySize.x * 0.88f, 680.0f * std::max(1.0f, g_appliedScale)); // scaled with the UI (4K)
-        ImGui::SetNextWindowSize(ImVec2(modalW, 0.0f), ImGuiCond_Always);
-        if (ImGui::Begin("Theater Screen - Play YouTube Video", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::TextWrapped("You are temporarily safe from zombies while entering a YouTube link.");
-            ImGui::Spacing();
-            ImGui::SetNextItemWidth(-1.0f);
-            const bool enterPressed = ImGui::InputText("##yt_url", s_ytUrl, sizeof(s_ytUrl), ImGuiInputTextFlags_EnterReturnsTrue);
-            ImGui::Spacing();
-            if (ImGui::Button("Paste")) {
-                if (const char* clip = ImGui::GetClipboardText()) {
-                    snprintf(s_ytUrl, sizeof(s_ytUrl), "%s", clip);
-                }
-            }
-            ImGui::SameLine();
-            static bool s_badUrl = false;
-            if ((ImGui::Button("Play on Theater Screen") || enterPressed) && s_ytUrl[0] != '\0' && !s_probing.load() &&
-                !(s_badUrl = !TheaterYT_UrlAllowed(s_ytUrl))) {
-                s_probing = true;
-                s_probeUrl = s_ytUrl;
-                std::string urlCopy = s_ytUrl;
-                std::thread([urlCopy]() {
-                    int dur = 180;
-                    std::string title;
-                    TheaterYT_ProbeInfo(urlCopy.c_str(), dur, title);
-                    s_probeDur = dur;
-                    s_probeTitle = title;
-                    s_probeReady = true;
-                }).detach();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel (Refund 5000)") && !s_probing.load()) {
-                extern void CL_AddReliableCommand(int localClientNum, const char* cmd);
-                CL_AddReliableCommand(0, "bo1_yt_cancel");
-                TheaterYT_SetPromptOpen(false);
-                Lin_OverlaySetOpen(false);
-            }
-            if (s_badUrl) {
-                ImGui::Spacing();
-                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "That is not a YouTube link (https://www.youtube.com/... or https://youtu.be/...).");
-            } else if (s_probing.load()) {
-                ImGui::Spacing();
-                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "Checking video length...");
-            } else if (const char* st = TheaterYT_StatusText(); st && *st) {
-                ImGui::Spacing();
-                ImGui::TextWrapped("%s", st);
-            }
-        }
-        ImGui::End();
-    } else if (g_open) {
+    if (g_open) {
         DrawLobbyWindow();
     }
-    if (!TheaterYT_IsPromptOpen() && ytTicker) {
-        // sized with the UI scale (at 4K the fixed sizes were a sliver)
-        const float boxW = S(340.0f);
-        const float topY = S(24.0f);
-        ImGui::SetNextWindowPos(ImVec2(S(16.0f), topY), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(boxW, 0.0f), ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(0.76f);
-        if (ImGui::Begin("##yt_ticker", nullptr,
-                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav |
-                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs)) {
-            if (hasYtStatus) {
-                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "%s", ytStatus);
-                const float frac = 0.5f + 0.5f * sinf(static_cast<float>(ImGui::GetTime()) * 3.0f);
-                ImGui::ProgressBar(frac, ImVec2(boxW - S(16.0f), S(5.0f)), "");
-            } else if (TheaterYT_IsPlaying()) {
-                const char* title = TheaterYT_Title();
-                char line[600];
-                snprintf(line, sizeof(line), "NOW PLAYING: %s", (title && *title) ? title : "YouTube Video");
-                const float avail = ImGui::GetContentRegionAvail().x;
-                const ImVec2 ts = ImGui::CalcTextSize(line);
-                const ImVec2 cur = ImGui::GetCursorScreenPos();
-                const float h = ImGui::GetTextLineHeight();
-                ImDrawList* dl = ImGui::GetWindowDrawList();
-                dl->PushClipRect(cur, ImVec2(cur.x + avail, cur.y + h + 2.0f), true);
-                if (ts.x <= avail) {
-                    dl->AddText(cur, IM_COL32(255, 217, 71, 255), line);
-                } else {
-                    const float gap = S(50.0f);
-                    const float period = ts.x + gap;
-                    const float off = fmodf(static_cast<float>(ImGui::GetTime()) * S(45.0f), period);
-                    dl->AddText(ImVec2(cur.x - off, cur.y), IM_COL32(255, 217, 71, 255), line);
-                    dl->AddText(ImVec2(cur.x - off + period, cur.y), IM_COL32(255, 217, 71, 255), line);
-                }
-                dl->PopClipRect();
-                ImGui::Dummy(ImVec2(avail, h));
-            }
-            if (hasYtQueued) {
-                ImGui::TextColored(ImVec4(0.55f, 0.95f, 0.55f, 1.0f), "QUEUED: %s", ytQueued);
-            }
-        }
-        ImGui::End();
-
-        if (!hasYtStatus && TheaterYT_IsPlaying()) {
-            int el = 0, rem = 0;
-            TheaterYT_GetTimes(el, rem);
-            ImGui::SetNextWindowPos(ImVec2(S(16.0f) + boxW + S(8.0f), topY), ImGuiCond_Always);
-            ImGui::SetNextWindowBgAlpha(0.76f);
-            if (ImGui::Begin("##yt_time", nullptr,
-                             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav |
-                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs)) {
-                // and its volume (d-pad up / down change it in 10% steps)
-                extern float TheaterYT_GetVolume();
-                extern bool TheaterYT_IsMuted();
-                char vol[16];
-                if (TheaterYT_IsMuted())
-                    snprintf(vol, sizeof(vol), "MUTED");
-                else
-                    snprintf(vol, sizeof(vol), "VOL %d%%", (int)(TheaterYT_GetVolume() * 100.0f + 0.5f));
-                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "%d:%02d  |  -%d:%02d  |  %s", el / 60, el % 60,
-                                   rem / 60, rem % 60, vol);
-            }
-            ImGui::End();
-        }
-    }
+    // (the theater's now-playing box and YouTube browser are drawn by the game: cg_botmenu.cpp, cg_ytbrowser.cpp)
 
     ImGui::Render();
 

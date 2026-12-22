@@ -628,6 +628,18 @@ usercmd_s *__cdecl CL_CreateCmd(usercmd_s *result, int localClientNum)
     oldAngles = LocalClientGlobals->viewangles[0];
     CL_AdjustAngles(localClientNum);
     memset((unsigned __int8 *)&cmd, 0, sizeof(cmd));
+    if ( localClientNum == 0 )
+    {
+        // the theater video is downloaded here: tell the host (every platform; this used to be sent from the ImGui
+        // overlay, which the macOS build doesn't have, so the host waited out its 60 s for a Mac player)
+        extern bool TheaterYT_ConsumeVideoReady();
+        if ( TheaterYT_ConsumeVideoReady() )
+            CL_AddReliableCommand(0, "bo1_yt_ready");
+        // the theater's YouTube browser reads the controller here (while it is open the player is frozen)
+        extern void CG_YTBrowser_Input(int lc, int padIdx, bool padActive);
+        const int ytPad = Com_LocalClient_GetControllerIndex(0);
+        CG_YTBrowser_Input(0, ytPad, GPad_IsActive(ytPad));
+    }
     if ( !Key_IsCatcherActive(localClientNum, 8) || !CG_HandleLocationSelectionInput(localClientNum, &cmd) )
     {
         CL_CmdButtons(localClientNum, &cmd);

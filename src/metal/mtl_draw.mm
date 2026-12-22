@@ -404,7 +404,13 @@ void Device::FrameEnd(id<MTLCommandBuffer> cb)
     DrawCaches *dc = Caches(m_dc);
     dispatch_semaphore_t sem = dc->inFlight;
     const uint64_t frame = g_frameIndex.load();
-    [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> c) {
+        // a frame the GPU gave up on (a fault or a timeout): to stderr (the launcher's game_output.log) from this
+        // Metal thread, the first few times
+        static std::atomic<int> s_errors{ 0 };
+        if (c.status == MTLCommandBufferStatusError && s_errors.fetch_add(1) < 8)
+            fprintf(stderr, "[metal] frame %llu failed on the GPU: %s\n", (unsigned long long)frame,
+                    c.error ? c.error.localizedDescription.UTF8String : "(no error)");
         uint64_t prev = g_completedFrame.load();
         while (prev < frame && !g_completedFrame.compare_exchange_weak(prev, frame))
         {

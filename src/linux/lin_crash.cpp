@@ -15,6 +15,11 @@
 #endif
 
 #include <setjmp.h>
+#include <pthread.h>
+#include <atomic>
+#include <ctime>
+#include <thread>
+#include <chrono>
 
 // Faultable sections (BO1_TryFaultable): a SIGSEGV/SIGBUS inside one returns to it instead of killing the game.
 static thread_local sigjmp_buf *t_faultJmp;
@@ -115,6 +120,9 @@ void OnCrash(int sig, siginfo_t *si, void *uctx)
 
 void Lin_InstallCrashHandler()
 {
+    // a report from an earlier run is kept as .prev, so a log zip never passes an old crash off as this run's
+    rename("bo1_crash.log", "bo1_crash.log.prev");
+    rename("bo1_hang.log", "bo1_hang.log.prev");
     static char altstack[64 * 1024];
     stack_t ss{};
     ss.ss_sp = altstack;
@@ -126,4 +134,92 @@ void Lin_InstallCrashHandler()
     sigemptyset(&sa.sa_mask);
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP})
         sigaction(sig, &sa, nullptr);
+}
+
+// Hang report: the main loop calls Lin_HangHeartbeat once a frame; when it hasn't for 6 s, a watchdog thread asks the
+// main thread (SIGUSR2) for its stack and writes it to bo1_hang.log (and stderr), then again every 10 s while it stays
+// stuck, so a freeze ("the game stopped and had to be closed") leaves the place it stopped in.
+namespace
+{
+std::atomic<uint64_t> s_beat{ 0 };
+pthread_t s_mainThread;
+int s_hangFd = -1;
+
+void HangOut(const char *s)
+{
+    const size_t n = strlen(s);
+    (void)!write(2, s, n);
+    if (s_hangFd >= 0)
+        (void)!write(s_hangFd, s, n);
+}
+
+void OnHangDump(int, siginfo_t *, void *)
+{
+    void *frames[64];
+    const int n = backtrace(frames, 64);
+    char line[1024];
+    for (int i = 0; i < n; ++i)
+    {
+        Dl_info di{};
+        if (dladdr(frames[i], &di) && di.dli_fname)
+        {
+            const char *mod = strrchr(di.dli_fname, '/');
+            mod = mod ? mod + 1 : di.dli_fname;
+            snprintf(line, sizeof(line), "  #%02d %p %s+0x%lx  %s+0x%lx\n", i, frames[i], mod,
+                     (unsigned long)((uintptr_t)frames[i] - (uintptr_t)di.dli_fbase), di.dli_sname ? di.dli_sname : "?",
+                     (unsigned long)(di.dli_saddr ? (uintptr_t)frames[i] - (uintptr_t)di.dli_saddr : 0));
+        }
+        else
+            snprintf(line, sizeof(line), "  #%02d %p\n", i, frames[i]);
+        HangOut(line);
+    }
+}
+} // namespace
+
+void Lin_HangHeartbeat()
+{
+    s_beat.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Lin_InstallHangWatchdog()
+{
+    s_mainThread = pthread_self();
+    struct sigaction sa{};
+    sa.sa_sigaction = OnHangDump;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGUSR2, &sa, nullptr);
+    std::thread([] {
+        uint64_t last = s_beat.load();
+        int stuckMs = 0, dumps = 0;
+        const time_t start = time(nullptr);
+        for (;;)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            const uint64_t now = s_beat.load(std::memory_order_relaxed);
+            if (now != last || now == 0) // not started yet, or moving
+            {
+                if (dumps > 0 && now != last)
+                {
+                    HangOut("[hang] the main thread is moving again\n");
+                    dumps = 0;
+                }
+                last = now;
+                stuckMs = 0;
+                continue;
+            }
+            stuckMs += 500;
+            if (stuckMs < 6000 || (stuckMs - 6000) % 10000 != 0 || dumps >= 6)
+                continue;
+            if (s_hangFd < 0)
+                s_hangFd = open("bo1_hang.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            char line[256];
+            snprintf(line, sizeof(line), "\n[hang] the main thread has not finished a frame for %d s (%ld s after start); its stack:\n",
+                     stuckMs / 1000, (long)(time(nullptr) - start));
+            HangOut(line);
+            pthread_kill(s_mainThread, SIGUSR2);
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            ++dumps;
+        }
+    }).detach();
 }

@@ -843,6 +843,10 @@ void __cdecl CG_Draw2DInternal(int localClientNum)
                         extern void CG_TheaterYT_DrawHud(int lc);
                         CG_TheaterYT_DrawHud(localClientNum);
                     }
+                    {
+                        extern void CG_YTBrowser_Draw(int lc);
+                        CG_YTBrowser_Draw(localClientNum); // over everything else, the scoreboard too
+                    }
                     if ( zmSpectating )
                     {
                         if ( !isScoreboardVisible )
