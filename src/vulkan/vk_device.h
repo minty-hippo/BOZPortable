@@ -459,7 +459,28 @@ class Device final : public IDirect3DDevice9
     uint32_t m_uboOff[5] = {};
     bool m_uboBound = false; // set 0 bound with m_uboOff in this command buffer
     bool UboReserve(VkDeviceSize worst); // false: no memory
-    bool m_texPushed = false; // set 1 pushed in this command buffer
+    bool m_texPushed = false; // set 1 bound in this command buffer
+    // set 1: a descriptor set per combination of textures and samplers the shaders read, made once and kept (by the
+    // images' numbers, views and samplers); the pool is retired (after the GPU is done with it) when it fills up
+    struct TexKey
+    {
+        uint32_t ps, vs;
+        struct Entry
+        {
+            uint64_t uid;
+            VkImageView view;
+            VkSampler sampler;
+        } e[20];
+    };
+    struct TexSet
+    {
+        TexKey key;
+        VkDescriptorSet set;
+    };
+    std::unordered_multimap<uint64_t, TexSet> m_texSets;
+    VkDescriptorPool m_texPool = VK_NULL_HANDLE;
+    uint32_t m_texPoolUsed = 0;
+    VkDescriptorSet BindTextureSet(const TexKey &key, const VkWriteDescriptorSet *writes, uint32_t n);
     VkDescriptorImageInfo m_lastTex[20] = {};
     Image *m_lastTexImg[20] = {};
     uint32_t m_pushedPs = 0, m_pushedVs = 0; // the sampler slots the last push carried

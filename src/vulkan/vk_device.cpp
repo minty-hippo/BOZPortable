@@ -152,6 +152,10 @@ Device::~Device()
     if (m_uboPool)
         vkDestroyDescriptorPool(g_vk.dev, m_uboPool, nullptr);
     m_uboPool = VK_NULL_HANDLE;
+    m_texSets.clear();
+    if (m_texPool)
+        vkDestroyDescriptorPool(g_vk.dev, m_texPool, nullptr);
+    m_texPool = VK_NULL_HANDLE;
     {
         std::lock_guard<std::mutex> lk(m_pmx);
         m_pquit = true;

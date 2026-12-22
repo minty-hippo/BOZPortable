@@ -1,5 +1,6 @@
 // BOZportable native Vulkan renderer: the Direct3D 9 resource objects.
 #pragma once
+#include <atomic>
 
 #include "vk_internal.h"
 #include "../gfx_d3d/d3d9_vk_interop.h"
@@ -10,9 +11,18 @@ class Device;
 extern Device *g_device; // the one device (the engine makes one)
 
 // the GPU image behind a texture or a standalone surface. Always in VK_IMAGE_LAYOUT_GENERAL.
+// a number no other image ever had (the texture descriptor set cache's keys: a destroyed image's view handle can be
+// reused by a new image, its number cannot)
+inline uint64_t NextImageUid()
+{
+    static std::atomic<uint64_t> s_next{ 1 };
+    return s_next.fetch_add(1);
+}
+
 struct Image
 {
     ~Image();
+    uint64_t uid = NextImageUid();
     VkImage image = VK_NULL_HANDLE;
     Allocation mem;
     D3DFORMAT d3dFormat = D3DFMT_UNKNOWN;

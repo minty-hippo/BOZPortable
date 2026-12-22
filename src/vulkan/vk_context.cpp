@@ -1043,8 +1043,8 @@ bool EnsureContext()
         bind(kBindVsSampler0 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_VERTEX_BIT);
     for (int k = 0; k < 16; ++k)
         bind(kBindPsSampler0 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT);
+    // set 1: allocated sets, one per combination of textures and samplers, cached (Device::BindTextures)
     VkDescriptorSetLayoutCreateInfo dl = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    dl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     dl.bindingCount = (uint32_t)binds.size();
     dl.pBindings = binds.data();
     vkCreateDescriptorSetLayout(g_vk.dev, &dl, nullptr, &g_vk.setLayout);

@@ -704,7 +704,56 @@ bool Device::UboReserve(VkDeviceSize worst)
     return true;
 }
 
-// constants (when they changed: set 0, new offsets) and the textures the shaders read (when they changed: set 1, a push)
+// set 1 for a combination of textures and samplers: the cached one, or a new one written from the draw's writes
+VkDescriptorSet Device::BindTextureSet(const TexKey &key, const VkWriteDescriptorSet *writes, uint32_t n)
+{
+    const size_t used = offsetof(TexKey, e) + sizeof(TexKey::Entry) * (size_t)(__builtin_popcount(key.ps) + __builtin_popcount(key.vs));
+    const uint64_t h = HashBytes(&key, std::min(used, sizeof(key)), 0x7e5);
+    auto range = m_texSets.equal_range(h);
+    for (auto it = range.first; it != range.second; ++it)
+        if (memcmp(&it->second.key, &key, sizeof(key)) == 0)
+            return it->second.set;
+    constexpr uint32_t kSets = 4096;
+    if (!m_texPool || m_texPoolUsed >= kSets)
+    {
+        if (m_texPool)
+        {
+            // full: retired once the GPU is past the submission being recorded (its sets may be bound there)
+            const VkDescriptorPool old = m_texPool;
+            DeferDestroy([old] { vkDestroyDescriptorPool(g_vk.dev, old, nullptr); }, g_recording.load());
+            m_texSets.clear();
+            Log("texture descriptor sets: %u made, a new pool", m_texPoolUsed);
+        }
+        VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets * 20 };
+        VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        pi.maxSets = kSets;
+        pi.poolSizeCount = 1;
+        pi.pPoolSizes = &ps;
+        m_texPool = VK_NULL_HANDLE;
+        m_texPoolUsed = 0;
+        if (vkCreateDescriptorPool(g_vk.dev, &pi, nullptr, &m_texPool) != VK_SUCCESS)
+            return VK_NULL_HANDLE;
+    }
+    VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    ai.descriptorPool = m_texPool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &g_vk.setLayout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (vkAllocateDescriptorSets(g_vk.dev, &ai, &set) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    ++m_texPoolUsed;
+    VkWriteDescriptorSet w[20];
+    for (uint32_t i = 0; i < n && i < 20; ++i)
+    {
+        w[i] = writes[i];
+        w[i].dstSet = set;
+    }
+    vkUpdateDescriptorSets(g_vk.dev, std::min(n, 20u), w, 0, nullptr);
+    m_texSets.emplace(h, TexSet{ key, set });
+    return set;
+}
+
+// constants (when they changed: set 0, new offsets) and the textures the shaders read (when they changed: set 1)
 void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi, bool)
 {
     const uint32_t psUsed = pi.samplersUsed & 0xFFFF, vsUsed = vi.samplersUsed & 0xF;
@@ -786,9 +835,9 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
         sp = n;
     }
 
-    // textures: pushed when one the shaders read changed, a slot is read that the last push did not carry, or the set
-    // was disturbed (a new command buffer, another pipeline layout). A push replaces the whole push descriptor set: it
-    // carries every sampler the current shaders read.
+    // textures: a new set 1 when one the shaders read changed, a slot is read that the bound set does not carry, or the
+    // set was disturbed (a new command buffer, another pipeline layout). The set carries every sampler the current
+    // shaders read, from the cache when that combination was seen before.
     const bool texDirty = (m_dirtyTex & (psUsed | vsUsed << 16)) != 0 || (psUsed & ~m_pushedPs) != 0 ||
                           (vsUsed & ~m_pushedVs) != 0 || !m_texPushed;
     if (!texDirty)
@@ -853,7 +902,27 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
         sp = n;
     }
     if (nw)
-        g_vk.pushDescriptorSet(m_cur->main, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 1, nw, w);
+    {
+        TexKey key;
+        memset(&key, 0, sizeof(key));
+        key.ps = psUsed;
+        key.vs = vsUsed;
+        uint32_t e = 0;
+        for (uint32_t m = psUsed; m; m &= m - 1)
+        {
+            const int k = __builtin_ctz(m);
+            key.e[e++] = { m_lastTexImg[k] ? m_lastTexImg[k]->uid : 0, m_lastTex[k].imageView, m_lastTex[k].sampler };
+        }
+        for (uint32_t m = vsUsed; m; m &= m - 1)
+        {
+            const int k = 16 + __builtin_ctz(m);
+            key.e[e++] = { m_lastTexImg[k] ? m_lastTexImg[k]->uid : 0, m_lastTex[k].imageView, m_lastTex[k].sampler };
+        }
+        const VkDescriptorSet set = BindTextureSet(key, w, nw);
+        if (set)
+            vkCmdBindDescriptorSets(m_cur->main, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 1, 1, &set, 0,
+                                    nullptr);
+    }
     m_texPushed = true;
     m_prof[8] += ProfTicks() - sp;
     m_profPushes += nw ? 1 : 0;
