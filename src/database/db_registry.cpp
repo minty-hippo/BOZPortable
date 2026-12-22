@@ -1966,6 +1966,14 @@ static void DB_ModDropDeferred(unsigned int zoneIndex)
     Sys_LeaveCriticalSection(CRITSECT_DBHASH);
 }
 
+// +set bo1_rp_glasslist 1: logs the loaded materials with "glass" in their name and their sort keys
+static void DB_LogGlassMaterial(XAssetHeader header, void *)
+{
+    Material *m = header.material;
+    if ( m && m->info.name && I_stristr(m->info.name, "glass") )
+        Com_Printf(16, "glass material: %s sortKey %d\n", (const char *)m->info.name, (int)m->info.sortKey);
+}
+
 // BOZportable: "bo1_randomperk_vending", the random perk machine (scr_mod_append.h bo1_rp_*): the Speed Cola machine
 // with every surface in a glass material, made when it is first looked up (on every machine of an online game, as
 // each looks up the model the server's script set). It belongs to the zone of whichever of the two goes away with
@@ -2001,6 +2009,9 @@ static XAssetEntryPoolEntry *DB_BuildGlassVendingModel()
         if ( e && e->entry.zoneIndex && e->entry.asset.header.material )
             mat = e;
     }
+    const dvar_s *listDvar = Dvar_FindVar("bo1_rp_glasslist");
+    if ( listDvar && listDvar->current.integer )
+        DB_EnumXAssets_FastFile(ASSET_TYPE_MATERIAL, DB_LogGlassMaterial, 0, false);
     if ( src && mat && src->entry.asset.header.model->numsurfs <= ARRAY_COUNT(s_mats) )
     {
         XModel copy = *src->entry.asset.header.model;
@@ -2017,8 +2028,9 @@ static XAssetEntryPoolEntry *DB_BuildGlassVendingModel()
         entry.zoneIndex = g_zoneIndex;
         result = DB_LinkXAssetEntry(&entry, 0);
         g_zoneIndex = zoneIndex;
-        Com_Printf(16, "random perk machine: '%s' from '%s' in '%s' (zone %s)\n", kGlassVendingModel,
+        Com_Printf(16, "random perk machine: '%s' from '%s' in '%s' (sortKey %d, zone %s)\n", kGlassVendingModel,
                    DB_GetXAssetName(&src->entry.asset), DB_GetXAssetName(&mat->entry.asset),
+                   (int)mat->entry.asset.header.material->info.sortKey,
                    g_zoneNames[srcStays ? matZone : srcZone].name);
     }
     else
