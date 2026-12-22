@@ -1628,7 +1628,7 @@ bo1_yt_booth_player_loop( p )
 	title.color = ( 1.0, 0.85, 0.28 );
 	title.alpha = 1;
 	title SetText( "Booth:" );
-	hud.x = 86;
+	hud.x = 76;
 	hud SetValue( 30 );
 
 	while ( IsDefined( p ) && p.sessionstate != "spectator" )
