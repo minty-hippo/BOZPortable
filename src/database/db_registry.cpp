@@ -1,4 +1,6 @@
 #include <cstdlib>
+#include <filesystem>
+#include <system_error>
 #include "db_registry.h"
 #include <universal/profile.h>
 #include <clientscript/cscr_parsetree.h>
@@ -4144,16 +4146,19 @@ void __cdecl DB_LoadXZone(XZoneInfo *zoneInfo, unsigned int zoneCount)
         long long batchBytes = 0;
         for ( unsigned int z = 0; z < zoneInfoCount; ++z )
         {
+            // std::filesystem (not GetFileAttributesExA): this file builds on macOS and Linux too
             char path[256];
-            WIN32_FILE_ATTRIBUTE_DATA attr;
+            std::error_code ec;
             DB_BuildOSPath_Unlocalized(g_zoneInfo[z].name, ".ff", sizeof(path), path);
-            if ( !GetFileAttributesExA(path, GetFileExInfoStandard, &attr) )
+            std::uintmax_t size = std::filesystem::file_size(path, ec);
+            if ( ec )
             {
                 DB_BuildOSPath(g_zoneInfo[z].name, ".ff", sizeof(path), path);
-                if ( !GetFileAttributesExA(path, GetFileExInfoStandard, &attr) )
+                size = std::filesystem::file_size(path, ec);
+                if ( ec )
                     continue;
             }
-            batchBytes += ((long long)attr.nFileSizeHigh << 32) | attr.nFileSizeLow;
+            batchBytes += (long long)size;
         }
         DB_BO1_BatchBegin(batchBytes, (int)zoneInfoCount);
         g_loadingAssets = zoneInfoCount;
