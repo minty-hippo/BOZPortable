@@ -5,8 +5,9 @@
 // (misc/fx_misc_nix_numbers*, frontend.ff, which zombie maps don't load) use the materials
 // gfx_fxt_misc_nixnumber_0pc..9pc; the zombie zones that carry Five's number portal carry those materials too. The
 // menu's own effects blink clouds of digits on for 50 ms several times a second; this one keeps the digits and the
-// look but fills a volume round the machine calmly: each digit fades in and out over ~1.3-2.6 s and drifts slowly
-// up. Two layers: a denser one hugging the machine and a sparser, dimmer one further out.
+// look but fills a volume round the machine calmly: small clouds of digits (the menu's element type) fade in and out
+// over ~1.3-2.6 s and drift slowly up. Two layers: a denser one hugging the machine and a sparser, dimmer one
+// further out.
 //
 // The script asks for it like any effect (loadfx "bo1/fx_rp_nix_aura"); bo1_assetexists("fx", ...) says whether
 // this map has the materials. FX_Register_FastFile hands back the built definition.
@@ -55,13 +56,13 @@ int DigitMaterials(Material *mats[10], std::string &list)
 // one layer of digits. Graph values: velocity -0.5..0.5 times the scale (units per second), size/alpha 0..1 times
 // the scale (units); a second curve makes the range a random pick between the two.
 std::string Layer(const char *name, int intervalMsec, int lifeBase, int lifeAmp, float halfBox, float zLow, float zHigh,
-                  float size, float alphaPeak, const std::string &materials)
+                  float size, float alphaPeak, int density, float radius, const std::string &materials)
 {
     char buf[4096];
     snprintf(buf, sizeof(buf),
              "{\n"
              "\tname \"%s\";\n"
-             "\teditorFlags looping useRandAlpha useRandSize0 useRandSize1 useRandVel0;\n"
+             "\teditorFlags looping useRandAlpha useRandSize0 useRandSize1 useRandVel0 useRandScale;\n"
              "\tflags spawnRelative spawnOffsetNone runRelToEffect nonUniformScale;\n"
              "\tspawnRange 0 0;\n"
              "\tfadeInRange 0 0;\n"
@@ -93,7 +94,8 @@ std::string Layer(const char *name, int intervalMsec, int lifeBase, int lifeAmp,
              "\tvelGraph1Y 1 { { 0 0 1 0 } { 0 0 1 0 } };\n"
              "\tvelGraph1Z 1 { { 0 0 1 0 } { 0 0 1 0 } };\n"
              "\trotGraph 0 { { 0 0 1 0 } { 0 0 1 0 } };\n"
-             "\tscaleGraph 1 { { 0 1 1 1 } { 0 1 1 1 } };\n"
+             // the cloud's radius: 70-100% of radius
+             "\tscaleGraph %g { { 0 0.7 1 0.7 } { 0 1 1 1 } };\n"
              // digits are twice as tall as wide (16x32), a little larger or smaller at random
              "\tsizeGraph0 %g { { 0 0.7 1 0.7 } { 0 1 1 1 } };\n"
              "\tsizeGraph1 %g { { 0 0.7 1 0.7 } { 0 1 1 1 } };\n"
@@ -102,15 +104,16 @@ std::string Layer(const char *name, int intervalMsec, int lifeBase, int lifeAmp,
              "\talphaGraph 1 { { 0 0 0.15 %g 0.3 %g 0.5 %g 0.7 %g 0.85 %g 1 0 } "
              "{ 0 0 0.15 %g 0.3 %g 0.5 %g 0.7 %g 0.85 %g 1 0 } };\n"
              "\tsortOrder 5;\n"
-             "\tbillboardSprite\n\t{\n%s\t};\n"
+             "\tcloudDensity %d 0;\n"
+             "\tcloud\n\t{\n%s\t};\n"
              "}\n",
              name, intervalMsec, lifeBase, lifeAmp, -halfBox, 2 * halfBox, -halfBox, 2 * halfBox, zLow, zHigh - zLow,
-             size, 2 * size,
+             radius, size, 2 * size,
              // curve 0: the dimmer pick
              alphaPeak * 0.6f * 0.3f, alphaPeak * 0.6f * 0.8f, alphaPeak * 0.6f, alphaPeak * 0.6f * 0.8f,
              alphaPeak * 0.6f * 0.3f,
              // curve 1: the brighter pick
-             alphaPeak * 0.3f, alphaPeak * 0.8f, alphaPeak, alphaPeak * 0.8f, alphaPeak * 0.3f, materials.c_str());
+             alphaPeak * 0.3f, alphaPeak * 0.8f, alphaPeak, alphaPeak * 0.8f, alphaPeak * 0.3f, density, materials.c_str());
     return buf;
 }
 
@@ -144,8 +147,11 @@ const FxEffectDef *BuildAura()
 
     std::string text = "iwfx 3\n\n";
     //           name     interval life         half  z low  z high size alpha
-    text += Layer("inner", 35, 1300, 1300, 30.0f, 2.0f, 100.0f, 2.6f, 1.0f, list);
-    text += Layer("outer", 90, 1600, 1000, 52.0f, 0.0f, 118.0f, 2.1f, 0.6f, list);
+    // the digit materials draw as particle clouds (as in the menu's own effects): each element is a small cloud of
+    // digits that fades in and out as one
+    //           name     interval life         half  z low  z high size  alpha density radius
+    text += Layer("inner", 200, 1300, 1300, 22.0f, 10.0f, 95.0f, 1.4f, 1.0f, 20, 22.0f, list);
+    text += Layer("outer", 380, 1600, 1000, 44.0f, 0.0f, 112.0f, 1.2f, 0.6f, 16, 28.0f, list);
 
     FxEditorEffectDef *ed = new FxEditorEffectDef;
     memset(ed, 0, sizeof(*ed));
