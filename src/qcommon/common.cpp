@@ -3289,6 +3289,25 @@ void BO1_LauncherHandoff(const char *state)
     }
 }
 
+// the match's round (from the host's script, "bo1_round"), for the launcher's Discord status: <fs_h>/launcher/round.txt
+void BO1_LauncherReportRound(int round)
+{
+    const dvar_s *home = Dvar_FindVar("fs_h");
+    if ( !Dvar_GetBool("bo1_launcherchild") || !home || !home->current.string || !*home->current.string )
+        return;
+    static int s_last = -1;
+    if ( round == s_last )
+        return;
+    s_last = round;
+    char path[1024];
+    Com_sprintf(path, sizeof(path), "%s/launcher/round.txt", (const char *)home->current.string);
+    if ( FILE *f = fopen(path, "wb") )
+    {
+        fprintf(f, "%d\n", round);
+        fclose(f);
+    }
+}
+
 // a launcher child leaving its match: the window goes away first (before the disconnect, whose frames drew the HUD's
 // icons over an empty world), then the launcher is told to come back
 void BO1_LauncherChildHideNow()

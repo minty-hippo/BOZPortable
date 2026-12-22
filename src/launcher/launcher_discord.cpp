@@ -116,14 +116,18 @@ bool Open()
     {
         if (!dir || !*dir)
             continue;
-        for (int i = 0; i < 10; ++i)
+        // Discord's own socket, and those of its Flatpak and Snap packages (in the runtime directory)
+        static const char *const kSub[] = { "", "app/com.discordapp.Discord/", "snap.discord/", "snap.discord-canary/" };
+        for (int k = 0; k < 40; ++k)
         {
+            const int i = k % 10;
+            const char *sub = kSub[k / 10];
             sockaddr_un a{};
             a.sun_family = AF_UNIX;
             std::string d = dir;
             if (!d.empty() && d.back() == '/')
                 d.pop_back();
-            snprintf(a.sun_path, sizeof(a.sun_path), "%s/discord-ipc-%d", d.c_str(), i);
+            snprintf(a.sun_path, sizeof(a.sun_path), "%s/%sdiscord-ipc-%d", d.c_str(), sub, i);
             const int s = socket(AF_UNIX, SOCK_STREAM, 0);
             if (s < 0)
                 return false;
@@ -277,14 +281,33 @@ std::string PartyId(const std::string &code)
 
 std::string ActivityJson(const Presence &p)
 {
-    if (!p.inLobby)
-        return "null"; // clears our status
+    // details (first line) and state (second line); a party's size shows after the state as "(2 of 4)"
+    std::string details, state;
+    const std::string round = p.round > 0 ? "Round " + std::to_string(p.round) : std::string();
+    if (p.inLobby)
+    {
+        details = p.mapLabel.empty() ? std::string("Zombies") : p.mapLabel;
+        if (p.inGame)
+            state = round.empty() ? std::string("In a match") : round;
+        else
+            state = p.isHost ? "Hosting a lobby" : "In a lobby";
+    }
+    else if (p.inGame)
+    {
+        details = p.mapLabel.empty() ? std::string("Zombies") : p.mapLabel;
+        state = p.offline.empty() ? std::string("Playing") : p.offline;
+        if (!round.empty())
+            state += " - " + round;
+    }
+    else
+        details = "In the menus";
     std::string a = "{";
-    a += "\"details\":\"" + Esc(p.mapLabel.empty() ? std::string("Zombies") : p.mapLabel) + "\",";
-    a += "\"state\":\"" + std::string(p.inGame ? "In a match" : p.isHost ? "Hosting a lobby" : "In a lobby") + "\",";
+    a += "\"details\":\"" + Esc(details) + "\",";
+    if (!state.empty())
+        a += "\"state\":\"" + Esc(state) + "\",";
     a += "\"timestamps\":{\"start\":" + std::to_string(g_startedAt) + "},";
     a += "\"assets\":{\"large_image\":\"bo1z\",\"large_text\":\"BOZportable\"},";
-    if (!p.code.empty())
+    if (p.inLobby && !p.code.empty())
     {
         a += "\"party\":{\"id\":\"" + PartyId(p.code) + "\",\"size\":[" + std::to_string(p.players < 1 ? 1 : p.players) +
              "," + std::to_string(p.maxPlayers < 1 ? 4 : p.maxPlayers) + "]},";
@@ -357,6 +380,14 @@ void HandleFrame(uint32_t op, const std::string &json)
     }
     if (op != 1)
         return;
+    // events come as "cmd":"DISPATCH"; the answers to our own commands name the event they subscribed to in their
+    // data (read as an event, a SUBSCRIBE's answer looked like an accepted invite)
+    if (StrField(json, "cmd") != "DISPATCH")
+    {
+        if (StrField(json, "evt") == "ERROR")
+            Log("discord: error %s", StrField(json, "message").c_str());
+        return;
+    }
     const std::string evt = StrField(json, "evt");
     if (evt == "READY")
     {
@@ -480,6 +511,9 @@ void ThreadMain()
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
+    if (g_connected && g_ready)
+        SendFrame(1, "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + std::to_string(Pid()) + ",\"activity\":null},\"nonce\":\"" +
+                         Nonce() + "\"}"); // the launcher is closing: the status goes with it
     Close();
     g_connected = false;
 }
@@ -519,10 +553,12 @@ void SetPresence(const Presence &p)
     std::lock_guard<std::mutex> lk(g_mx);
     const bool changed = p.inLobby != g_want.inLobby || p.inGame != g_want.inGame || p.canInvite != g_want.canInvite ||
                          p.isHost != g_want.isHost || p.mapLabel != g_want.mapLabel || p.code != g_want.code ||
-                         p.players != g_want.players || p.maxPlayers != g_want.maxPlayers;
+                         p.players != g_want.players || p.maxPlayers != g_want.maxPlayers || p.round != g_want.round ||
+                         p.offline != g_want.offline;
     if (changed)
     {
-        if (p.inLobby && !g_want.inLobby)
+        // the elapsed time counts from entering the menus, a lobby, or a match
+        if (p.inLobby != g_want.inLobby || p.inGame != g_want.inGame)
             g_startedAt = (int64_t)time(nullptr);
         g_want = p;
         g_wantDirty = true;

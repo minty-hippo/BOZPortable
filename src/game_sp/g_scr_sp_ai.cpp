@@ -442,6 +442,12 @@ static void G_f_bo1_yt_go_all()
     SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("bo1_yt_go %d", level.time + 1500));
 }
 
+// the round, for every player's launcher (their Discord status): "bo1_round <n>"
+static void G_f_bo1_round_all()
+{
+    SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("bo1_round %d", Scr_GetInt(0, SCRIPTINSTANCE_SERVER)));
+}
+
 // how many players have the video ready, for everyone's status line
 static void G_f_bo1_yt_wait_all()
 {
@@ -656,6 +662,7 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_yt_stop_all", G_f_bo1_yt_stop_all, 0 },
     { "bo1_yt_go_all", G_f_bo1_yt_go_all, 0 },
     { "bo1_yt_wait_all", G_f_bo1_yt_wait_all, 0 },
+    { "bo1_round_all", G_f_bo1_round_all, 0 },
     { "bo1_yt_state", G_f_bo1_yt_state, 0 },
     { "bo1_startpoints", G_f_bo1_startpoints, 0 },
     { "getaispeciesarray", G_f_getaispeciesarray, 0 },

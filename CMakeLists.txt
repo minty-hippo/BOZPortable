@@ -36,9 +36,9 @@ include(cmake_files.cmake)
 target_sources(BO1Zombies PRIVATE "${SRC_DIR}/portable/arena.cpp")
 
 # ----- Common Preprocessor Defines -----
-# Discord Rich Presence / lobby invites: the Discord application's ID (public; empty turns the feature off unless the
-# launcher's settings name one)
-set(BO1_DISCORD_APP_ID "" CACHE STRING "Discord application ID for Rich Presence and lobby invites")
+# Discord Rich Presence / lobby invites: another Discord application's ID (public) in place of BOZportable's own
+# (launcher_main.cpp); empty keeps that one
+set(BO1_DISCORD_APP_ID "" CACHE STRING "Discord application ID for Rich Presence and lobby invites (empty: BOZportable's)")
 if(BO1_DISCORD_APP_ID)
     target_compile_definitions(BO1Zombies PRIVATE BO1_DISCORD_APP_ID="${BO1_DISCORD_APP_ID}")
 endif()

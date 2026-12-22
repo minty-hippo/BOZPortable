@@ -212,6 +212,8 @@ HANDLE g_child;
 pid_t g_child;
 #endif
 bool g_childRunning;
+std::string g_childMap;   // the map a game the launcher started is on ("+map <name>"), for the Discord status
+int g_childLocal = 1;     // local players in it (bo1_splitplayers)
 // handoff with the game (launcher/handoff.txt, written by the game): the launcher stays up while the game starts and
 // hides once the game's loading screen is drawn; it comes back as soon as the game hides its window at the end
 enum class ChildPhase { Starting, Playing, Leaving };
@@ -746,6 +748,16 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     {
         std::error_code ec;
         fs::remove(fs::path(g_store.launcherDir) / "handoff.txt", ec);
+        fs::remove(fs::path(g_store.launcherDir) / "round.txt", ec);
+    }
+    g_childMap.clear();
+    g_childLocal = 1;
+    for (size_t i = 0; i + 1 < args.size(); ++i)
+    {
+        if (args[i] == "+map" || args[i] == "+devmap")
+            g_childMap = args[i + 1];
+        else if (args[i] == "bo1_splitplayers" && i >= 1 && args[i - 1] == "+set")
+            g_childLocal = std::max(1, atoi(args[i + 1].c_str()));
     }
 #if defined(_WIN32)
     // "allowdupe" first: a second copy of the game (a lobby member on the same PC) skips the single-instance check
@@ -2779,8 +2791,10 @@ void DrawSettings()
 std::string g_sourceCommit;
 const char *const kDefaultRepo = "https://github.com/minty-hippo/BOZPortable.git";
 
+// the BOZportable Discord application (its ID is public: Discord apps are identified by it, it grants nothing); a build
+// can set another with -DBO1_DISCORD_APP_ID=..., a player with "_discordappid" in the launcher settings
 #ifndef BO1_DISCORD_APP_ID
-#define BO1_DISCORD_APP_ID ""
+#define BO1_DISCORD_APP_ID "1584820484367720542"
 #endif
 std::string DiscordAppId()
 {
@@ -2804,8 +2818,33 @@ void DiscordTick()
     discord::Presence p;
     p.inLobby = v.phase == net::Phase::Lobby || v.phase == net::Phase::Starting || v.phase == net::Phase::InGame;
     p.inGame = v.phase == net::Phase::Starting || v.phase == net::Phase::InGame;
+    // the round, from the game (launcher/round.txt; every player's game writes it from the host's script), read
+    // every couple of seconds while a game runs
+    {
+        static int s_round;
+        static Uint64 s_readAt;
+        if (!g_childRunning)
+            s_round = 0;
+        else if (SDL_GetTicks() - s_readAt > 2000)
+        {
+            s_readAt = SDL_GetTicks();
+            std::ifstream f(fs::path(g_store.launcherDir) / "round.txt");
+            int r = 0;
+            if (f >> r)
+                s_round = std::clamp(r, 0, 9999);
+        }
+        p.round = s_round;
+    }
+    if (!p.inLobby && g_childRunning)
+    {
+        // a solo or splitscreen game
+        p.inGame = true;
+        p.mapLabel = MapLabel(g_childMap);
+        p.offline = g_childLocal > 1 ? "Splitscreen (" + std::to_string(g_childLocal) + " players)" : std::string("Solo");
+    }
     p.isHost = v.isHost;
-    p.mapLabel = MapLabel(v.map);
+    if (p.inLobby)
+        p.mapLabel = MapLabel(v.map);
     p.players = v.totalPlayers;
     p.maxPlayers = v.maxPlayers;
     if (v.online && !v.code.empty() && v.code != "OFFLINE")

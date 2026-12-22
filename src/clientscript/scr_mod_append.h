@@ -82,9 +82,31 @@ bo1_latejoin_spawn()
 	}
 }
 
+// the round, sent to every player's game for their launcher's Discord status: when it changes, and again when someone
+// joins (so a late joiner has it too)
+bo1_round_report()
+{
+	last = -1;
+	lastPlayers = -1;
+	for ( ;; )
+	{
+		wait 2;
+		if ( !IsDefined( level.round_number ) )
+			continue;
+		count = get_players().size;
+		if ( level.round_number != last || count != lastPlayers )
+		{
+			bo1_round_all( level.round_number );
+			last = level.round_number;
+			lastPlayers = count;
+		}
+	}
+}
+
 bo1_pu_init()
 {
 	level thread bo1_latejoin_watch();
+	level thread bo1_round_report();
 	// the campaign's "get to cover" hint (maps/_gameskill.gsc) checks level vars zombies never sets, a script error
 	// that ended the low-health overlay thread the first time a player was hurt: its own switch turns it off
 	level.enable_cover_warning = false;

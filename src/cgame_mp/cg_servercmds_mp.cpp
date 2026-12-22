@@ -888,6 +888,14 @@ void __cdecl CG_DeployServerCommand(int localClientNum)
             TheaterYT_Go(inMs);
         return;
     }
+    if ( !strcmp(cmd, "bo1_round") )
+    {
+        // the match's round, for the launcher's Discord status
+        extern void BO1_LauncherReportRound(int round);
+        if ( localClientNum == 0 )
+            BO1_LauncherReportRound(atoi(Cmd_Argv(1)));
+        return;
+    }
     if ( !strcmp(cmd, "bo1_yt_wait") )
     {
         extern void TheaterYT_SetWaitCounts(int ready, int total);
