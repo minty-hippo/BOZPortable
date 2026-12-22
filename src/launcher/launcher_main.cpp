@@ -1568,7 +1568,13 @@ void ExpandEnd(const char *id)
     const ImVec2 cur = ImGui::GetCursorScreenPos();
     e.height = cur.y - e.y0;
     if (e.shown < 1.0f)
-        ImGui::SetCursorScreenPos(ImVec2(cur.x, e.y0 + e.height * e.shown)); // what follows moves with the edge
+    {
+        // what follows moves with the edge: the cursor goes back up, then an empty item (ImGui wants one after a
+        // cursor move; its spacing is taken off first so it lands exactly at the edge)
+        const float spacing = ImGui::GetStyle().ItemSpacing.y;
+        ImGui::SetCursorScreenPos(ImVec2(cur.x, e.y0 + e.height * e.shown - spacing));
+        ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    }
 }
 
 bool Row(int index, const char *label, const char *value, bool enabled = true, const char *help = nullptr)
