@@ -444,6 +444,22 @@ class Device final : public IDirect3DDevice9
     // the last pushed descriptors: a push replaces the whole set, so every push carries everything the shaders read;
     // unchanged ones are pushed again from these (constants without a new copy)
     VkDescriptorBufferInfo m_lastUbo[5] = {}; // VS constF, VS int/bool, driver, PS constF, PS int/bool
+    // the constants' memory: 4 MB chunks, each with its descriptor set (set 0) of five dynamic uniform buffers; a draw
+    // binds the chunk's set with the offsets of its constants. A chunk is reused once the GPU is past its last use.
+    struct UboChunk
+    {
+        BufferAlloc b;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkDeviceSize used = 0;
+        uint64_t lastUse = 0;
+    };
+    std::vector<std::unique_ptr<UboChunk>> m_uboChunks;
+    UboChunk *m_uboCur = nullptr;
+    VkDescriptorPool m_uboPool = VK_NULL_HANDLE;
+    uint32_t m_uboOff[5] = {};
+    bool m_uboBound = false; // set 0 bound with m_uboOff in this command buffer
+    bool UboReserve(VkDeviceSize worst); // false: no memory
+    bool m_texPushed = false; // set 1 pushed in this command buffer
     VkDescriptorImageInfo m_lastTex[20] = {};
     Image *m_lastTexImg[20] = {};
     uint32_t m_pushedPs = 0, m_pushedVs = 0; // the sampler slots the last push carried

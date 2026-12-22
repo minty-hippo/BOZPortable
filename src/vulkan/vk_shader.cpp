@@ -636,7 +636,7 @@ class Translator
             const bool depth = pixel && (m_depthSamplers & (1u << k)) && t == 2;
             const bool compare = depth && (m_compareSamplers & (1u << k));
             const char *tt = compare ? "sampler2DShadow" : t == 3 ? "samplerCube" : t == 4 ? "sampler3D" : "sampler2D";
-            s += Fmt("layout(set = 0, binding = %d) uniform %s tex%d;\n", (pixel ? kBindPsSampler0 : kBindVsSampler0) + k, tt, k);
+            s += Fmt("layout(set = 1, binding = %d) uniform %s tex%d;\n", (pixel ? kBindPsSampler0 : kBindVsSampler0) + k, tt, k);
         }
         return s;
     }

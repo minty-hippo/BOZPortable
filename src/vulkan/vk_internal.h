@@ -142,7 +142,8 @@ struct Context
     PFN_vkWaitForPresentKHR waitForPresent = nullptr; // VK_KHR_present_wait (null without it)
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;    // set 1: the samplers (push descriptors)
+    VkDescriptorSetLayout uboSetLayout = VK_NULL_HANDLE; // set 0: the constants (dynamic uniform buffers)
     std::string cacheDir; // SPIR-V and pipeline cache files
     char deviceName[256] = {};
     bool dumpGlsl = false; // write each translated shader to cacheDir\glsl

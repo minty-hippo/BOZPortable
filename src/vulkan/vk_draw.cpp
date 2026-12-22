@@ -637,12 +637,76 @@ void Device::SetDynamicState(D3DPRIMITIVETYPE type)
     m_dynValid = true;
 }
 
-// constants (when they changed) and the textures the shaders read, as push descriptors
+// the constants' memory: a chunk with room for a whole draw's constants (worst case), a new / recycled one when the
+// current chunk is full. A new chunk means every constant block is copied again (the bound set's offsets are relative
+// to its chunk's buffer).
+bool Device::UboReserve(VkDeviceSize worst)
+{
+    constexpr VkDeviceSize kSize = 4ull << 20;
+    if (m_uboCur && m_uboCur->used + worst <= m_uboCur->b.size)
+        return true;
+    const uint64_t done = PollCompleted();
+    UboChunk *next = nullptr;
+    for (auto &c : m_uboChunks)
+        if (c.get() != m_uboCur && c->lastUse <= done)
+        {
+            next = c.get();
+            break;
+        }
+    if (!next)
+    {
+        if (!m_uboPool)
+        {
+            VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 5 * 256 };
+            VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+            pi.maxSets = 256;
+            pi.poolSizeCount = 1;
+            pi.pPoolSizes = &ps;
+            if (vkCreateDescriptorPool(g_vk.dev, &pi, nullptr, &m_uboPool) != VK_SUCCESS)
+                return false;
+        }
+        auto c = std::make_unique<UboChunk>();
+        if (!CreateBuffer(kSize, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, c->b))
+            return false;
+        VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        ai.descriptorPool = m_uboPool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &g_vk.uboSetLayout;
+        if (vkAllocateDescriptorSets(g_vk.dev, &ai, &c->set) != VK_SUCCESS)
+        {
+            DestroyBuffer(c->b);
+            return false;
+        }
+        // each binding's range is the block its shaders declare; the dynamic offset picks the draw's copy
+        const VkDeviceSize ranges[5] = { sizeof(m_vsF), sizeof(int) * 4 * 32, sizeof(m_driver), sizeof(m_psF),
+                                         sizeof(int) * 4 * 32 };
+        VkDescriptorBufferInfo bi[5];
+        VkWriteDescriptorSet w[5];
+        for (int k = 0; k < 5; ++k)
+        {
+            bi[k] = { c->b.buf, 0, ranges[k] };
+            w[k] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+            w[k].dstSet = c->set;
+            w[k].dstBinding = (uint32_t)k; // kBindVsConstF .. kBindPsConstIB are 0..4
+            w[k].descriptorCount = 1;
+            w[k].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            w[k].pBufferInfo = &bi[k];
+        }
+        vkUpdateDescriptorSets(g_vk.dev, 5, w, 0, nullptr);
+        next = c.get();
+        m_uboChunks.push_back(std::move(c));
+    }
+    next->used = 0;
+    m_uboCur = next;
+    // the offsets in force point into the old chunk: everything is copied again into this one
+    m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
+    m_uboRows[0] = m_uboRows[1] = 0;
+    return true;
+}
+
+// constants (when they changed: set 0, new offsets) and the textures the shaders read (when they changed: set 1, a push)
 void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi, bool)
 {
-    // A push replaces the whole push descriptor set: what a push leaves out is undefined afterwards. So nothing is
-    // pushed while nothing changed, and when anything did, the push carries every binding the current shaders read:
-    // changed constants in new memory, unchanged ones from where they were last put.
     const uint32_t psUsed = pi.samplersUsed & 0xFFFF, vsUsed = vi.samplersUsed & 0xF;
     // float constants: only the registers the shaders read are copied (the engine changes constants on nearly every
     // draw, and the whole 4 KB + 3.5 KB arrays were copied each time). A shader reading more registers than the last
@@ -652,86 +716,93 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
         m_dirtyVsF = true;
     if (psRows > m_uboRows[1])
         m_dirtyPsF = true;
-    const bool anyDirty = m_dirtyVsF || m_dirtyPsF || m_dirtyVsIB || m_dirtyPsIB || m_dirtyDriver ||
-                          (m_dirtyTex & (psUsed | vsUsed << 16));
-    if (!anyDirty && (psUsed & ~m_pushedPs) == 0 && (vsUsed & ~m_pushedVs) == 0)
+
+    uint64_t sp = ProfTicks();
+    const bool uboDirty = m_dirtyVsF || m_dirtyPsF || m_dirtyVsIB || m_dirtyPsIB || m_dirtyDriver;
+    if (uboDirty || !m_uboBound)
+    {
+        const VkDeviceSize align = std::max<VkDeviceSize>(16, g_vk.props.limits.minUniformBufferOffsetAlignment);
+        // the worst case of one draw: every block in full plus alignment, and a whole block's range past the last offset
+        const VkDeviceSize worst = sizeof(m_vsF) + sizeof(m_psF) + 3 * 512 + 6 * align + sizeof(m_vsF);
+        if (!UboReserve(worst))
+            return;
+        UboChunk &c = *m_uboCur;
+        c.lastUse = g_recording.load();
+        auto upload = [&](int k, const void *data, size_t copied) {
+            const VkDeviceSize off = (c.used + align - 1) / align * align;
+            memcpy(c.b.ptr + off, data, copied);
+            c.used = off + copied;
+            m_uboOff[k] = (uint32_t)off;
+        };
+        if (m_dirtyVsF)
+        {
+            upload(0, m_vsF, std::max<size_t>(16, (size_t)vsRows * 16));
+            m_uboRows[0] = vsRows;
+        }
+        if (m_dirtyPsF)
+        {
+            upload(3, m_psF, std::max<size_t>(16, (size_t)psRows * 16));
+            m_uboRows[1] = psRows;
+        }
+        if (m_dirtyVsIB || m_dirtyPsIB)
+        {
+            struct IB
+            {
+                int i[16][4];
+                int b[16][4];
+            } ib[2];
+            for (int s = 0; s < 2; ++s)
+            {
+                memcpy(ib[s].i, s ? m_psI : m_vsI, sizeof(ib[s].i));
+                for (int k = 0; k < 16; ++k)
+                    ib[s].b[k][0] = ib[s].b[k][1] = ib[s].b[k][2] = ib[s].b[k][3] = (s ? m_psB[k] : m_vsB[k]) ? 1 : 0;
+            }
+            if (m_dirtyVsIB)
+                upload(1, &ib[0], sizeof(IB));
+            if (m_dirtyPsIB)
+                upload(4, &ib[1], sizeof(IB));
+        }
+        if (m_dirtyDriver)
+        {
+            // Direct3D 9 pixel centres: geometry half a pixel right and down of Vulkan's (in clip space, where +y is up
+            // on screen through the flipped viewport), with DXVK's small bias. It was half a pixel up and left: a pixel
+            // off in full-size passes, and in the quarter / eighth-size bloom passes several screen pixels (misaligned
+            // bloom).
+            constexpr float cf = 2.0f * (0.5f - 1.0f / 128.0f);
+            m_driver.halfPixel[0] = m_vp.Width ? cf / (float)m_vp.Width : 0.0f;
+            m_driver.halfPixel[1] = m_vp.Height ? -cf / (float)m_vp.Height : 0.0f;
+            m_driver.alphaRef = (m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
+            m_driver.alphaFunc = m_rs[D3DRS_ALPHATESTENABLE] ? (int)m_rs[D3DRS_ALPHAFUNC] : 8;
+            upload(2, &m_driver, sizeof(m_driver));
+        }
+        m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = false;
+        vkCmdBindDescriptorSets(m_cur->main, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 0, 1, &c.set, 5,
+                                m_uboOff);
+        m_uboBound = true;
+    }
+    {
+        const uint64_t n = ProfTicks();
+        m_prof[6] += n - sp;
+        sp = n;
+    }
+
+    // textures: pushed when one the shaders read changed, a slot is read that the last push did not carry, or the set
+    // was disturbed (a new command buffer, another pipeline layout). A push replaces the whole push descriptor set: it
+    // carries every sampler the current shaders read.
+    const bool texDirty = (m_dirtyTex & (psUsed | vsUsed << 16)) != 0 || (psUsed & ~m_pushedPs) != 0 ||
+                          (vsUsed & ~m_pushedVs) != 0 || !m_texPushed;
+    if (!texDirty)
     {
         // the same descriptors stay in force: keep what they read alive
         for (uint32_t m = psUsed; m; m &= m - 1)
             MarkUsed(m_lastTexImg[__builtin_ctz(m)]);
         for (uint32_t m = vsUsed; m; m &= m - 1)
             MarkUsed(m_lastTexImg[16 + __builtin_ctz(m)]);
+        m_prof[7] += ProfTicks() - sp;
         return;
     }
-    uint64_t sp = ProfTicks();
-    VkWriteDescriptorSet w[32];
+    VkWriteDescriptorSet w[20];
     uint32_t nw = 0;
-    const VkDeviceSize align = std::max<VkDeviceSize>(16, g_vk.props.limits.minUniformBufferOffsetAlignment);
-    // size: the block the shaders declare (the descriptor's range); copied: the part they read
-    auto upload = [&](int i, const void *data, size_t size, size_t copied) {
-        LinearSlice sl;
-        if (!LinearAlloc(size, align, sl))
-            return;
-        memcpy(sl.ptr, data, std::min(copied, size));
-        m_lastUbo[i] = { sl.buf, sl.offset, size };
-    };
-    if (m_dirtyVsF)
-    {
-        upload(0, m_vsF, sizeof(m_vsF), (size_t)vsRows * 16);
-        m_uboRows[0] = vsRows;
-    }
-    if (m_dirtyPsF)
-    {
-        upload(3, m_psF, sizeof(m_psF), (size_t)psRows * 16);
-        m_uboRows[1] = psRows;
-    }
-    if (m_dirtyVsIB || m_dirtyPsIB)
-    {
-        struct IB
-        {
-            int i[16][4];
-            int b[16][4];
-        } ib[2];
-        for (int s = 0; s < 2; ++s)
-        {
-            memcpy(ib[s].i, s ? m_psI : m_vsI, sizeof(ib[s].i));
-            for (int k = 0; k < 16; ++k)
-                ib[s].b[k][0] = ib[s].b[k][1] = ib[s].b[k][2] = ib[s].b[k][3] = (s ? m_psB[k] : m_vsB[k]) ? 1 : 0;
-        }
-        if (m_dirtyVsIB)
-            upload(1, &ib[0], sizeof(IB), sizeof(IB));
-        if (m_dirtyPsIB)
-            upload(4, &ib[1], sizeof(IB), sizeof(IB));
-    }
-    if (m_dirtyDriver)
-    {
-        // Direct3D 9 pixel centres: geometry half a pixel right and down of Vulkan's (in clip space, where +y is up on
-        // screen through the flipped viewport), with DXVK's small bias. It was half a pixel up and left: a pixel off in
-        // full-size passes, and in the quarter / eighth-size bloom passes several screen pixels (misaligned bloom).
-        constexpr float cf = 2.0f * (0.5f - 1.0f / 128.0f);
-        m_driver.halfPixel[0] = m_vp.Width ? cf / (float)m_vp.Width : 0.0f;
-        m_driver.halfPixel[1] = m_vp.Height ? -cf / (float)m_vp.Height : 0.0f;
-        m_driver.alphaRef = (m_rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
-        m_driver.alphaFunc = m_rs[D3DRS_ALPHATESTENABLE] ? (int)m_rs[D3DRS_ALPHAFUNC] : 8;
-        upload(2, &m_driver, sizeof(m_driver), sizeof(m_driver));
-    }
-    m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = false;
-    {
-        const uint64_t n = ProfTicks();
-        m_prof[6] += n - sp;
-        sp = n;
-    }
-    static const uint32_t kUboBinding[5] = { kBindVsConstF, kBindVsConstIB, kBindDriver, kBindPsConstF, kBindPsConstIB };
-    for (int i = 0; i < 5; ++i)
-        if (m_lastUbo[i].buffer)
-        {
-            VkWriteDescriptorSet &x = w[nw++];
-            x = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-            x.dstBinding = kUboBinding[i];
-            x.descriptorCount = 1;
-            x.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-            x.pBufferInfo = &m_lastUbo[i];
-        }
     auto tex = [&](int slot, uint32_t binding, int want, bool compareWanted) {
         if (m_dirtyTex & (1u << slot))
         {
@@ -782,7 +853,8 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
         sp = n;
     }
     if (nw)
-        g_vk.pushDescriptorSet(m_cur->main, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 0, nw, w);
+        g_vk.pushDescriptorSet(m_cur->main, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 1, nw, w);
+    m_texPushed = true;
     m_prof[8] += ProfTicks() - sp;
     m_profPushes += nw ? 1 : 0;
     m_profWrites += nw;
@@ -1814,6 +1886,7 @@ bool Device::DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, 
     // the copy pipeline's static state replaced some)
     m_boundPipe = VK_NULL_HANDLE;
     m_dynValid = false;
+    m_uboBound = m_texPushed = false;
     m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
     m_dirtyTex = 0xFFFFFu;
     MarkUsed(&src);

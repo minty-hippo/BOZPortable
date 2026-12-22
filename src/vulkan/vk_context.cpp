@@ -1014,8 +1014,10 @@ bool EnsureContext()
     sci.pNext = &st;
     vkCreateSemaphore(g_vk.dev, &sci, nullptr, &g_vk.timeline);
 
-    // one descriptor set layout for every pipeline (push descriptors): constants, driver values, 4 vertex and 16
-    // pixel samplers
+    // two descriptor sets for every pipeline: set 0 the constants and driver values as dynamic uniform buffers (a draw
+    // that changes constants binds new offsets: cheap), set 1 the 4 vertex and 16 pixel samplers as push descriptors
+    // (pushed only when a texture or sampler changes). One push set for everything re-pushed every texture with each
+    // constant change: the driver's push took 2-4.5 microseconds, most of a draw's CPU time.
     std::vector<VkDescriptorSetLayoutBinding> binds;
     auto bind = [&](uint32_t b, VkDescriptorType t, VkShaderStageFlags stages) {
         VkDescriptorSetLayoutBinding x = {};
@@ -1025,11 +1027,18 @@ bool EnsureContext()
         x.stageFlags = stages;
         binds.push_back(x);
     };
-    bind(kBindVsConstF, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_VERTEX_BIT);
-    bind(kBindVsConstIB, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_VERTEX_BIT);
-    bind(kBindDriver, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
-    bind(kBindPsConstF, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT);
-    bind(kBindPsConstIB, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT);
+    bind(kBindVsConstF, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_VERTEX_BIT);
+    bind(kBindVsConstIB, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_VERTEX_BIT);
+    bind(kBindDriver, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+    bind(kBindPsConstF, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_FRAGMENT_BIT);
+    bind(kBindPsConstIB, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_SHADER_STAGE_FRAGMENT_BIT);
+    {
+        VkDescriptorSetLayoutCreateInfo ul = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        ul.bindingCount = (uint32_t)binds.size();
+        ul.pBindings = binds.data();
+        vkCreateDescriptorSetLayout(g_vk.dev, &ul, nullptr, &g_vk.uboSetLayout);
+        binds.clear();
+    }
     for (int k = 0; k < 4; ++k)
         bind(kBindVsSampler0 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_VERTEX_BIT);
     for (int k = 0; k < 16; ++k)
@@ -1040,8 +1049,9 @@ bool EnsureContext()
     dl.pBindings = binds.data();
     vkCreateDescriptorSetLayout(g_vk.dev, &dl, nullptr, &g_vk.setLayout);
     VkPipelineLayoutCreateInfo pl = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-    pl.setLayoutCount = 1;
-    pl.pSetLayouts = &g_vk.setLayout;
+    const VkDescriptorSetLayout sets[2] = { g_vk.uboSetLayout, g_vk.setLayout };
+    pl.setLayoutCount = 2;
+    pl.pSetLayouts = sets;
     vkCreatePipelineLayout(g_vk.dev, &pl, nullptr, &g_vk.pipelineLayout);
 
     g_vk.cacheDir = CacheDir();

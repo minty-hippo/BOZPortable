@@ -144,6 +144,14 @@ Device::~Device()
             kv.second->Release();
     m_ffDecls.clear();
     Flush(true);
+    // the constants' chunks (the flush above waited for the GPU)
+    for (auto &c : m_uboChunks)
+        DestroyBuffer(c->b);
+    m_uboChunks.clear();
+    m_uboCur = nullptr;
+    if (m_uboPool)
+        vkDestroyDescriptorPool(g_vk.dev, m_uboPool, nullptr);
+    m_uboPool = VK_NULL_HANDLE;
     {
         std::lock_guard<std::mutex> lk(m_pmx);
         m_pquit = true;
@@ -1194,6 +1202,7 @@ void Device::EnsureRecording()
     // a new command buffer has no state
     m_boundPipe = VK_NULL_HANDLE;
     m_dynValid = false;
+    m_uboBound = m_texPushed = false;
     m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
     m_dirtyTex = 0xFFFFFu;
 }
