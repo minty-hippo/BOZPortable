@@ -268,6 +268,9 @@ const std::vector<Setting> &Settings()
               "Metal draws the game directly on your Mac's GPU: no translation layers, shaders compiled in the background. "
               "Vulkan (DXVK + MoltenVK) is the older compatibility path.");
 #endif
+        toggle("_menunumbers", "Background Numbers", "Display", G, "1",
+               "The flickering red numbers from the original game's main menu behind the launcher (read from your "
+               "game files).");
         combo("_uiscale", "Launcher Scale", "Display", G, { "0.75", "0.9", "1", "1.1", "1.25", "1.5", "1.75", "2" },
               { "75%", "90%", "100%", "110%", "125%", "150%", "175%", "200%" }, "1", nullptr,
               "Size of this launcher's text and controls (on top of the automatic size for your screen).");

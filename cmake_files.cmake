@@ -2667,6 +2667,8 @@ set(SRC_UI
 	"${SRC_DIR}/launcher/launcher_shortcut.cpp"
 	"${SRC_DIR}/launcher/launcher_music.h"
 	"${SRC_DIR}/launcher/launcher_music.cpp"
+	"${SRC_DIR}/launcher/launcher_numbers.h"
+	"${SRC_DIR}/launcher/launcher_numbers.cpp"
 	"${SRC_DIR}/launcher/launcher_net.cpp"
 	"${SRC_DIR}/launcher/launcher_discord.h"
 	"${SRC_DIR}/launcher/launcher_discord.cpp"

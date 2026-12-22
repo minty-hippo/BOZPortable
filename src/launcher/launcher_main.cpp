@@ -12,6 +12,7 @@
 #include "launcher_mapimage.h"
 #include "launcher_shortcut.h"
 #include "launcher_music.h"
+#include "launcher_numbers.h"
 #include <future>
 #include <portable/bo1_import.h>
 #include <portable/bo1_opus.h>
@@ -183,6 +184,7 @@ bool g_inContent;      // focus is in the right pane (else the left menu)
 int g_menuSel;
 int g_rowSel;          // selected row in the right pane
 bool g_navScrollToSel = false; // only scroll to selected row on keyboard/controller navigation
+bool g_bgAnimating = false;   // the background numbers are on: ~30 fps rather than the idle rate
 bool g_animating = false;     // something on screen moves by itself this frame (the scrolling help text): no idle sleep
 bool g_modsOpen = false;       // collapsible Game Modifiers dropdown on Play / Lobby
 int g_rowCount;        // rows drawn last frame
@@ -3681,6 +3683,14 @@ void DrawFrame()
     const ImVec2 ds = io.DisplaySize;
     bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, IM_COL32(34, 10, 13, 255), IM_COL32(20, 6, 8, 255),
                                 IM_COL32(10, 3, 4, 255), IM_COL32(26, 8, 10, 255));
+    // the original main menu's flickering numbers (Settings > Display > Background Numbers)
+    if (g_store.Get("_menunumbers") != "0" && !g_store.gameDir.empty())
+    {
+        bo1l::numbers::Start(g_store.gameDir);
+        g_bgAnimating = bo1l::numbers::Draw(g_renderer, bg, ImVec2(0, 0), ds, g_scale);
+    }
+    else
+        g_bgAnimating = false;
     const float margin = 28.0f * g_scale;
     const float menuW = 285.0f * g_scale;
 
@@ -4346,6 +4356,9 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
             // something animating (the scrolling help text): smooth while it moves, minimised excepted
             if (g_animating && !(wf & SDL_WINDOW_MINIMIZED))
                 waitMs = std::min(waitMs, 8);
+            // the background numbers flicker every 50-100 ms: ~30 fps is enough, focused or not
+            if (g_bgAnimating && !(wf & SDL_WINDOW_MINIMIZED))
+                waitMs = std::min(waitMs, 30);
         }
         g_animating = false; // set again by this frame's drawing if still needed
         if (waitMs ? SDL_WaitEventTimeout(&e, waitMs) : SDL_PollEvent(&e))
@@ -4628,6 +4641,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     KillGame();
     discord::Shutdown();
     Music_Shutdown();
+    bo1l::numbers::Shutdown();
     net::Shutdown();
     update::Shutdown();
     bo1import::Shutdown();
