@@ -1133,6 +1133,7 @@ void __cdecl R_DrawIndexedPrimitive(GfxCmdBufPrimState *state, const GfxDrawPrim
         RB_TrackDrawPrimCall(state, triCount);
         if ( r_logFile && r_logFile->current.integer )
             RB_LogPrint("device->DrawIndexedPrimitive( D3DPT_TRIANGLELIST, 0, 0, args->vertexCount, args->baseIndex, triCount )\n");
+#ifdef _WIN32
         __try
         {
             hr = device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, args->vertexCount, args->baseIndex, triCount);
@@ -1141,6 +1142,10 @@ void __cdecl R_DrawIndexedPrimitive(GfxCmdBufPrimState *state, const GfxDrawPrim
         {
             hr = E_FAIL;
         }
+#else
+        // (no structured exceptions off Windows; Linux's C++ library also defines __try as try)
+        hr = device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, args->vertexCount, args->baseIndex, triCount);
+#endif
         if ( hr < 0 )
         {
             ++g_disableRendering;

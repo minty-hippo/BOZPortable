@@ -1,6 +1,6 @@
 extern "C" {
-#ifdef BO1Z_METAL
 #include <sys/resource.h>
+#ifdef BO1Z_METAL
 #include "../metal/mtl_d3d9.h"
 #endif
 #include <libavutil/log.h>
