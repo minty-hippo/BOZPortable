@@ -836,6 +836,16 @@ bo1_rp_viewtest( pos, normal )
 	}
 	wait 2;
 	logprint( "bo1_rp_test: player at " + p.origin + " machine at " + pos + "\n" );
+	for ( d = 40; d <= 100; d += 30 )
+	{
+		q = pos + vector_scale( normal, d );
+		top = q + ( 0, 0, 100 );
+		bot = q - ( 0, 0, 100 );
+		b1 = BulletTrace( top, bot, true, undefined );
+		ph = PhysicsTrace( top, bot );
+		pl = PlayerPhysicsTrace( top, bot );
+		logprint( "bo1_rp_test: d " + d + " bullet " + b1["position"][2] + " physics " + ph[2] + " player " + pl[2] + "\n" );
+	}
 	p maps\_zombiemode_score::add_to_player_score( 10000 );
 	wait 20;
 	buys = GetDvarInt( #"bo1_rp_testbuys" );
