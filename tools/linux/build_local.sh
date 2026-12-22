@@ -22,7 +22,7 @@ APT_PACKAGES=(
   libvulkan-dev libshaderc-dev
   libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libvpx-dev
   # SDL3's video, audio and input backends
-  libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxkbcommon-dev
+  libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev libxkbcommon-dev
   libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev libdrm-dev libgbm-dev
   libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libibus-1.0-dev
 )
@@ -52,12 +52,14 @@ if [ ! -f "$SDL/lib/cmake/SDL3/SDL3Config.cmake" ]; then
   T="$(mktemp -d)"
   git clone --depth 1 --branch "$SDL_TAG" https://github.com/libsdl-org/SDL.git "$T/sdl" </dev/null
   cmake -S "$T/sdl" -B "$T/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SDL" \
-    -DCMAKE_INSTALL_LIBDIR=lib -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+    -DCMAKE_INSTALL_LIBDIR=lib -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_X11_XTEST=OFF
   cmake --build "$T/build" -j "$JOBS"
   cmake --install "$T/build"
   rm -rf "$T"
 fi
 export PKG_CONFIG_PATH="$SDL/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+# (DXVK's build asks for "SDL3", which pkg-config spells "sdl3": it finds this one through CMake)
+export CMAKE_PREFIX_PATH="$SDL${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 
 # ---- DXVK-Native (Direct3D 9 on Vulkan, SDL3 window system): the fallback renderer, built once
 DXVK="$CACHE/dxvk-$DXVK_TAG-linux-$ARCH"

@@ -30,6 +30,15 @@ set(TL_DIR    "${CMAKE_CURRENT_SOURCE_DIR}/tl")
 set(DW_DIR    "${CMAKE_CURRENT_SOURCE_DIR}/DemonWare")
 set(IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
 
+# the game: a program, or on Android a library SDL3's Java activity loads (android/)
+macro(bo1z_add_target name)
+    if(ANDROID)
+        add_library(${name} SHARED ${ARGN})
+    else()
+        add_executable(${name} ${ARGN})
+    endif()
+endmacro()
+
 include(cmake_files.cmake)
 
 # Ptr32 arena (no-op on 32-bit, but always compiled so the header stays honest)
@@ -265,17 +274,42 @@ elseif(WIN32 AND BO1Z_64BIT)
 #   Clang + SDL3 + DXVK-Native (D3D9 -> Vulkan; MoltenVK -> Metal on macOS) + FFmpeg + Dear ImGui
 # ==============================================================================
 elseif(UNIX)
-    find_package(PkgConfig REQUIRED)
-    find_package(SDL3 REQUIRED)
     find_package(Threads REQUIRED)
-    pkg_check_modules(VPX REQUIRED IMPORTED_TARGET vpx)
-    pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
-        libavformat
-        libavcodec
-        libavutil
-        libswscale
-        libswresample
-    )
+    if(ANDROID)
+        # Android (android/, arm64): FFmpeg, libvpx and shaderc from vcpkg (arm64-android), SDL3 from its source at the
+        # tag whose Java activity android/ carries, DXVK's Direct3D 9 headers only (the renderer is the game's own
+        # Vulkan one: no DXVK library)
+        include(FetchContent)
+        set(SDL_SHARED ON CACHE BOOL "" FORCE)
+        set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+        set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(SDL3 GIT_REPOSITORY https://github.com/libsdl-org/SDL.git GIT_TAG release-3.4.20
+                             GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(SDL3)
+        FetchContent_Declare(dxvk_headers GIT_REPOSITORY https://github.com/doitsujin/dxvk.git GIT_TAG v2.6.1
+                             GIT_SHALLOW TRUE GIT_SUBMODULES "" SOURCE_SUBDIR no-build)
+        FetchContent_MakeAvailable(dxvk_headers)
+        set(DXVK_ROOT "${dxvk_headers_SOURCE_DIR}")
+        find_package(FFMPEG REQUIRED)            # vcpkg's FindFFMPEG wrapper
+        find_package(unofficial-libvpx CONFIG REQUIRED)
+        find_package(unofficial-shaderc CONFIG REQUIRED)
+        add_library(bo1z_ffmpeg INTERFACE)
+        target_include_directories(bo1z_ffmpeg INTERFACE ${FFMPEG_INCLUDE_DIRS})
+        target_link_libraries(bo1z_ffmpeg INTERFACE ${FFMPEG_LIBRARIES})
+        add_library(PkgConfig::FFMPEG ALIAS bo1z_ffmpeg)
+        add_library(PkgConfig::VPX ALIAS unofficial::libvpx::libvpx)
+    else()
+        find_package(PkgConfig REQUIRED)
+        find_package(SDL3 REQUIRED)
+        pkg_check_modules(VPX REQUIRED IMPORTED_TARGET vpx)
+        pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
+            libavformat
+            libavcodec
+            libavutil
+            libswscale
+            libswresample
+        )
+    endif()
 
     if(BO1Z_64BIT)
         set(_dxvk_default "/usr/local/dxvk-native")
@@ -431,6 +465,21 @@ elseif(UNIX)
             dxvk_d3d9 SDL3::SDL3 ${BO1Z_VPX_TARGET} PkgConfig::FFMPEG Threads::Threads
             "-framework CoreFoundation" "-framework Foundation" "-framework AppKit" "-framework Metal" "-framework MetalFX" "-framework QuartzCore" "-framework IOKit"
         )
+    elseif(ANDROID)
+        # the game's own Vulkan renderer (the NDK's libvulkan, shaderc from vcpkg); Android's own pieces in src/android
+        target_compile_definitions(BO1Zombies PUBLIC BO1Z_HAS_NATIVE_VK=1 BO1Z_ANDROID)
+        target_sources(BO1Zombies PRIVATE
+            "${SRC_DIR}/vulkan/vk_context.cpp"
+            "${SRC_DIR}/vulkan/vk_objects.cpp"
+            "${SRC_DIR}/vulkan/vk_device.cpp"
+            "${SRC_DIR}/vulkan/vk_draw.cpp"
+            "${SRC_DIR}/vulkan/vk_shader.cpp"
+            "${SRC_DIR}/vulkan/vk_d3d9.cpp"
+            "${SRC_DIR}/android/and_sys.cpp")
+        target_link_libraries(BO1Zombies PUBLIC
+            SDL3::SDL3 PkgConfig::VPX PkgConfig::FFMPEG unofficial::shaderc::shaderc Threads::Threads
+            vulkan android log m dl)
+        target_link_options(BO1Zombies PRIVATE -Wl,--export-dynamic -Wl,-z,max-page-size=16384)
     else()
         if(NOT BO1Z_64BIT)
             target_link_options(BO1Zombies PRIVATE -m32)

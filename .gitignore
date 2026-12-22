@@ -442,3 +442,10 @@ bo1_emergency.log
 /deps/
 /build-*/
 _claude_xfer/
+
+# Android (android/): machine-specific SDK paths and Gradle output
+android/local.properties
+android/.gradle/
+android/app/.cxx/
+android/app/build/
+android/build/

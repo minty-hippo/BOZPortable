@@ -3000,7 +3000,7 @@ set(TL_PHYSICS_FILES
 # Build target
 # ======================================================================
 
-add_executable(${BIN_NAME}
+bo1z_add_target(${BIN_NAME}
 	${DW_DEMONWAREROOT_FILES}
 	${DW_BDCORE_FILES}
 	${DW_BDPLATFORM_FILES}

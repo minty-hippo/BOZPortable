@@ -6,7 +6,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <dlfcn.h>
+#if defined(__ANDROID__) && __ANDROID_API__ < 33
+// bionic's backtrace() arrives with Android 13: the unwinder's (src/android/and_sys.cpp)
+int BO1And_Backtrace(void **frames, int max);
+#define backtrace(f, n) BO1And_Backtrace((f), (n))
+#else
 #include <execinfo.h>
+#endif
 #include <unistd.h>
 #include <fcntl.h>
 #if defined(__APPLE__)

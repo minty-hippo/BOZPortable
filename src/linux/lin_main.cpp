@@ -7,6 +7,11 @@ extern "C" {
 }
 #include "lin_local.h"
 #include "lin_lobby.h"
+#ifdef __ANDROID__
+#include <SDL3/SDL_main.h> // the game's main() is SDL_main, called by SDL3's Java activity (android/)
+std::string BO1And_GameDir();
+bool BO1And_HasGameFiles(const std::string &dir);
+#endif
 #include <universal/dvar.h>
 
 #include <cstdio>
@@ -283,6 +288,29 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
+#ifdef __ANDROID__
+    {
+        // the game folder (src/android/and_sys.cpp): the game runs from there, and starts in its own menus (the
+        // launcher, which runs the game as a separate program elsewhere, is not on Android yet)
+        const std::string dir = BO1And_GameDir();
+        setenv("BO1_GAME_DIR", dir.c_str(), 1);
+        chdir(dir.c_str());
+        if (!BO1And_HasGameFiles(dir))
+        {
+            const std::string msg = "Copy the game's main and zone folders (from your PC's Black Ops folder, or "
+                                    "BOZportable's game folder) into:\n\n" + dir +
+                                    "\n\nThen start BOZportable again.";
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "BOZportable: game files needed", msg.c_str(), nullptr);
+            return EXIT_SUCCESS;
+        }
+        static std::string s_fsb = dir;
+        static const char *s_argv[] = { "BOZportable", "+set", "fs_b", s_fsb.c_str(), "+set", "fs_h", s_fsb.c_str(),
+                                        "+set", "bo1_zombies", "1", "+set", "bo1_nolauncher", "1", nullptr };
+        argc = 13;
+        argv = const_cast<char **>(s_argv);
+    }
+#endif
+
     {
         // BOZportable: first run without the launcher - import the retail game files if the game folder lacks them
         std::string gameDir;
@@ -325,9 +353,11 @@ int main(int argc, char** argv) {
             fflush(nullptr);
             _exit(code);
         }
+#ifndef __ANDROID__ // (Android: the game files were checked above; there is no PC install to import from)
         extern bool BO1_FirstRunSetup(const char *gameDir);
         if (!BO1_FirstRunSetup(gameDir.c_str()))
             return EXIT_SUCCESS;
+#endif
     }
 
     g_startTicks = SDL_GetTicks();

@@ -1,0 +1,83 @@
+// The app: SDL3's Java activity (src/main/java/org/libsdl/app, from SDL release-3.4.20, the version the native side
+// builds) and libBO1Zombies.so, built by the repo's own CMakeLists.txt with the NDK.
+//
+// Libraries: FFmpeg, libvpx and shaderc come from vcpkg for arm64-android (vcpkg.json at the top of the repo), SDL3
+// from its own source (CMake FetchContent, the tag below). vcpkg is found from VCPKG_ROOT, or vcpkg.dir in
+// local.properties, or C:\vcpkg / ~/vcpkg; vcpkg's Android triplets need ANDROID_NDK_HOME, which
+// tools/android/build.ps1 sets (Android Studio: set it in the environment Studio starts from).
+plugins {
+    id 'com.android.application'
+}
+
+def localProps = new Properties()
+def lp = rootProject.file('local.properties')
+if (lp.exists()) lp.withInputStream { localProps.load(it) }
+
+def findVcpkg = {
+    def candidates = [System.getenv('VCPKG_ROOT'), localProps.getProperty('vcpkg.dir'), 'C:/vcpkg', 'C:/src/vcpkg',
+                      System.getProperty('user.home') + '/vcpkg']
+    for (c in candidates) {
+        if (c && new File(c, 'scripts/buildsystems/vcpkg.cmake').exists()) return c.replace('\\', '/')
+    }
+    return null
+}
+def vcpkgRoot = findVcpkg()
+
+android {
+    namespace 'com.bozportable.game'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'com.bozportable.game'
+        minSdk 29          // Android 10: Vulkan 1.1 everywhere, and the storage rules this app follows
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                def args = ['-DANDROID_STL=c++_shared', '-DANDROID_PLATFORM=android-29', '-DCMAKE_BUILD_TYPE=Release']
+                if (vcpkgRoot) {
+                    args += ["-DCMAKE_TOOLCHAIN_FILE=${vcpkgRoot}/scripts/buildsystems/vcpkg.cmake",
+                             "-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=${android.ndkDirectory.absolutePath.replace('\\', '/')}/build/cmake/android.toolchain.cmake",
+                             '-DVCPKG_TARGET_TRIPLET=arm64-android',
+                             "-DVCPKG_MANIFEST_DIR=${rootProject.projectDir.parentFile.absolutePath.replace('\\', '/')}"]
+                }
+                arguments(*args)
+                targets 'BO1Zombies'
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            // a release-optimized game even in debug APKs (the C++ debug build is too slow to play)
+            externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=Release' } }
+            jniDebuggable true
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug   // sideloaded builds: signed with the debug key for now
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path '../../CMakeLists.txt'
+            version '3.31.6'
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging true   // libraries unpacked on install (the game finds its own .so's path)
+        }
+    }
+
+    lint {
+        abortOnError false
+    }
+}
