@@ -2504,15 +2504,19 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         m_fastHits = 0;
         {
             uint64_t sum = 0;
-            for (uint64_t v : m_prof)
-                sum += v;
+            for (int k = 0; k < 6; ++k)
+                sum += m_prof[k];
             const double dn = (double)std::max<uint64_t>(1, m_profDraws);
             Log("frame %llu: draw profile (ticks per draw): lock %.0f, pipeline choice %.0f, pass+bind %.0f, dynamic state "
                 "%.0f, constants+textures %.0f, vertices+draw %.0f; total %.0f",
                 (unsigned long long)m_frame, m_prof[0] / dn, m_prof[1] / dn, m_prof[5] / dn, m_prof[2] / dn, m_prof[3] / dn,
                 m_prof[4] / dn, sum / dn);
+            Log("frame %llu: constants+textures: uploads %.0f, texture descriptors %.0f, push %.0f; %.2f pushes and %.1f "
+                "descriptor writes per draw",
+                (unsigned long long)m_frame, m_prof[6] / dn, m_prof[7] / dn, m_prof[8] / dn, m_profPushes / dn,
+                m_profWrites / dn);
             memset(m_prof, 0, sizeof(m_prof));
-            m_profDraws = 0;
+            m_profDraws = m_profPushes = m_profWrites = 0;
         }
         Log("frame %llu: %llu draws; dropped: %llu compiling, %llu failed, %llu no shader info, %llu no target, %llu no "
             "stream, %llu no pass; pipelines %u / %u built",

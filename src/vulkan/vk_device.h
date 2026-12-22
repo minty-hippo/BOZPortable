@@ -385,7 +385,9 @@ class Device final : public IDirect3DDevice9
         float blend[4];
     };
     DynState m_dyn = {};
-    uint64_t m_prof[6] = {}; // draw profile (ProfTicks): lock, pipeline choice, dynamic state, constants+textures, vertices+draw, pass+bind
+    uint64_t m_prof[9] = {}; // [6] constant uploads, [7] texture descriptors, [8] the push call
+    uint64_t m_profPushes = 0, m_profWrites = 0;
+    uint64_t m_profUnused_ = 0; // draw profile (ProfTicks): lock, pipeline choice, dynamic state, constants+textures, vertices+draw, pass+bind
     uint64_t m_profDraws = 0;
     bool m_dynValid = false;
     uint64_t m_fastHits = 0;

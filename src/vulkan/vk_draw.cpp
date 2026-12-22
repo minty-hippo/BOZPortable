@@ -663,6 +663,7 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
             MarkUsed(m_lastTexImg[16 + __builtin_ctz(m)]);
         return;
     }
+    uint64_t sp = ProfTicks();
     VkWriteDescriptorSet w[32];
     uint32_t nw = 0;
     const VkDeviceSize align = std::max<VkDeviceSize>(16, g_vk.props.limits.minUniformBufferOffsetAlignment);
@@ -715,6 +716,11 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
         upload(2, &m_driver, sizeof(m_driver), sizeof(m_driver));
     }
     m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = false;
+    {
+        const uint64_t n = ProfTicks();
+        m_prof[6] += n - sp;
+        sp = n;
+    }
     static const uint32_t kUboBinding[5] = { kBindVsConstF, kBindVsConstIB, kBindDriver, kBindPsConstF, kBindPsConstIB };
     for (int i = 0; i < 5; ++i)
         if (m_lastUbo[i].buffer)
@@ -770,8 +776,16 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
     }
     m_pushedPs = psUsed;
     m_pushedVs = vsUsed;
+    {
+        const uint64_t n = ProfTicks();
+        m_prof[7] += n - sp;
+        sp = n;
+    }
     if (nw)
         g_vk.pushDescriptorSet(m_cur->main, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 0, nw, w);
+    m_prof[8] += ProfTicks() - sp;
+    m_profPushes += nw ? 1 : 0;
+    m_profWrites += nw;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
