@@ -1657,7 +1657,10 @@ bo1_yt_booth_player_loop( p )
 		p EnableInvulnerability();
 		single = [];
 		single[0] = p;
-		self thread teleport_pad_player_fx( single );
+		// this player's own electric teleport effect for the teleport delay (the stock teleport_pad_player_fx loops
+		// on the shared teleporter until its "fx_done": with players leaving one at a time, each one's effect ran
+		// until someone else's departure or the booth closing, so its length varied from player to player)
+		p thread bo1_yt_transport_fx();
 		self thread teleport_2d_audio_specialroom_start( single );
 		wait( level.teleport_delay );
 		if ( IsDefined( p ) )
@@ -1670,6 +1673,17 @@ bo1_yt_booth_player_loop( p )
 		}
 	}
 	level.bo1_yt_booth_active--;
+}
+
+// the stock teleport_pad_player_fx for one player: the transported screen effect renewed through the teleport delay
+bo1_yt_transport_fx()
+{
+	self endon( "disconnect" );
+	for ( t = 0; t < level.teleport_delay; t += 0.05 )
+	{
+		self SetTransported( level.teleport_delay );
+		wait 0.05;
+	}
 }
 
 // one player out of the booth, back to the theater the way the stock teleporter returns everyone (teleport_players has

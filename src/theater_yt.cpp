@@ -18,6 +18,7 @@ extern "C" {
 #else
 #include <d3d9.h>
 #include <sys/wait.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <cerrno>
 #include <unistd.h>
@@ -200,10 +201,24 @@ std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
     if (pid == 0)
     {
         setpgid(0, 0); // its own process group: a stop ends the shell and what it started
-        dup2(fds[1], 1);
-        dup2(fds[1], 2);
+        // stdin /dev/null, stdout and stderr the pipe, whatever the game had: started from the launcher on macOS
+        // the game can have no stdin (and the pipe can then be fd 0-2), and yt-dlp (a bundled Python) refuses to
+        // start without valid standard streams ("can't initialize sys standard streams")
+        const int w = fcntl(fds[1], F_DUPFD, 3);
         close(fds[0]);
         close(fds[1]);
+        const int devNull = open("/dev/null", O_RDONLY);
+        if (devNull >= 0 && devNull != 0)
+        {
+            dup2(devNull, 0);
+            close(devNull);
+        }
+        if (w >= 0)
+        {
+            dup2(w, 1);
+            dup2(w, 2);
+            close(w);
+        }
         execl("/bin/sh", "sh", "-c", wrapped.c_str(), (char *)nullptr);
         _exit(127);
     }
