@@ -818,6 +818,24 @@ bo1_rp_viewtest( pos, normal )
 	eye = pos + vector_scale( normal, 120 ) + vector_scale( ( 0 - normal[1], normal[0], 0 ), GetDvarFloat( #"bo1_rp_viewside" ) );
 	p SetOrigin( eye );
 	p SetPlayerAngles( VectorToAngles( ( pos + ( 0, 0, 40 ) ) - ( eye + ( 0, 0, 60 ) ) ) );
+	// the floor's profile out from the machine's front, and either side of it (placement evidence)
+	along = ( 0 - normal[1], normal[0], 0 );
+	for ( o = -60; o <= 60; o += 30 )
+	{
+		line = "bo1_rp_test: floor along " + o + ":";
+		for ( d = 0; d <= 160; d += 10 )
+		{
+			q = pos + vector_scale( normal, d ) + vector_scale( along, o );
+			z = bo1_rp_floor( q, pos[2] + 120 );
+			if ( IsDefined( z ) )
+				line = line + " " + int( z * 10 ) / 10;
+			else
+				line = line + " -";
+		}
+		logprint( line + "\n" );
+	}
+	wait 2;
+	logprint( "bo1_rp_test: player at " + p.origin + " machine at " + pos + "\n" );
 	p maps\_zombiemode_score::add_to_player_score( 10000 );
 	wait 20;
 	buys = GetDvarInt( #"bo1_rp_testbuys" );
