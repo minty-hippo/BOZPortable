@@ -436,27 +436,56 @@ bool DownloadVideo(const std::string &ytdlp, const std::string &url, const fs::p
         out = RunCapture("\"" + ytdlp + "\"" + common + extra + " -o \"" + to.string() + "\" -- \"" + url + "\"", &rc);
         return rc == 0 && fs::exists(to, ec) && fs::file_size(to, ec) > 0;
     };
-    // test: +set bo1_yt_dlstep 2 or 3 starts at that step
+    // the last "ERROR:" line of a failed attempt, for the log
+    auto lastError = [&]() {
+        std::string e;
+        size_t pos = out.rfind("ERROR:");
+        if (pos != std::string::npos)
+            e = out.substr(pos, out.find_first_of("\r\n", pos) - pos);
+        return e.empty() ? std::string("failed") : e;
+    };
+    // YouTube clients to ask, in turn: yt-dlp's default choice first, then ones whose streams download without the
+    // proof-of-origin token newer yt-dlp versions' default clients need (an "HTTP Error 403: Forbidden" on the stream:
+    // a joiner's yt-dlp asked through "visionos"). HLS (m3u8) formats are preferred where a client has them.
+    static const char *kClients[] = { "", "web_safari", "tv", "android_vr", "mweb", "web_embedded" };
+    const std::string hlsFirst = " -f \"b[protocol^=m3u8][vcodec!=none][acodec!=none][height<=480]/"
+                                 "b[protocol^=m3u8][vcodec!=none][acodec!=none]/18/b[vcodec!=none][acodec!=none][height<=480]/"
+                                 "b[vcodec!=none][acodec!=none]/b\"";
+    auto clientArg = [](const char *client) {
+        return client[0] ? std::string(" --extractor-args \"youtube:player_client=") + client + "\"" : std::string();
+    };
+    // test: +set bo1_yt_dlstep 2 or 3 starts at that step (2: the other clients, 3: separate streams)
     const int firstStep = Dvar_GetInt("bo1_yt_dlstep");
-    if (firstStep <= 1 && run(combined, outPath))
-        return true;
+    for (size_t c = 0; c < sizeof(kClients) / sizeof(kClients[0]) && !g_stop; ++c)
+    {
+        if ((c == 0 && firstStep > 1) || (c > 0 && firstStep > 2))
+            continue;
+        if (run(clientArg(kClients[c]) + (c == 0 ? combined : hlsFirst), outPath))
+        {
+            if (c > 0)
+                Com_Printf(14, "TheaterYT: downloaded through the %s client\n", kClients[c]);
+            return true;
+        }
+        Com_Printf(14, "TheaterYT: %s client: %s\n", kClients[c][0] ? kClients[c] : "default", lastError().c_str());
+    }
     if (g_stop)
         return false;
-    if (firstStep <= 2)
-    {
-        Com_Printf(14, "TheaterYT: no combined format (%s); trying the Safari client\n",
-               out.find("Requested format is not available") != std::string::npos ? "not offered" : "failed");
-        if (run(" --extractor-args \"youtube:player_client=web_safari,default\"" + combined, outPath))
-            return true;
-        if (g_stop)
-            return false;
-    }
     Com_Printf(14, "TheaterYT: downloading video and audio separately to join them\n");
     const fs::path tmp = outPath.parent_path();
     const fs::path vPath = tmp / ("boz_theater_v_" + std::to_string(procId) + ".bin");
     const fs::path aPath = tmp / ("boz_theater_a_" + std::to_string(procId) + ".bin");
-    bool ok = run(" -f \"bv*[height<=480][vcodec^=avc1]/bv*[height<=480][vcodec!=none]/bv*[vcodec!=none]/bv*\"", vPath) && !g_stop &&
-              run(" -f \"ba[ext=m4a]/ba[acodec!=none]/ba/b\"", aPath) && !g_stop;
+    bool ok = false;
+    for (const char *client : { "", "web_safari", "tv", "android_vr" })
+    {
+        if (g_stop)
+            break;
+        ok = run(clientArg(client) + " -f \"bv*[height<=480][vcodec^=avc1]/bv*[height<=480][vcodec!=none]/bv*[vcodec!=none]/bv*\"",
+                 vPath) && !g_stop &&
+             run(clientArg(client) + " -f \"ba[ext=m4a]/ba[acodec!=none]/ba/b\"", aPath) && !g_stop;
+        if (ok)
+            break;
+        Com_Printf(14, "TheaterYT: separate streams, %s client: %s\n", client[0] ? client : "default", lastError().c_str());
+    }
     if (ok)
     {
         SetStatusText("Preparing YouTube video...");
