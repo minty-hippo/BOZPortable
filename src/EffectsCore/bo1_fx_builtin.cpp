@@ -152,31 +152,17 @@ const FxEffectDef *BuildAura()
     // the digit materials draw as particle clouds (as in the menu's own effects): each element is a small cloud of
     // digits that fades in and out as one
     //           name     interval life         half  z low  z high size  alpha density radius
-    text += Layer("inner", 200, 1300, 1300, 22.0f, 10.0f, 95.0f, 1.4f, 1.0f, 20, 22.0f, list);
-    text += Layer("outer", 380, 1600, 1000, 44.0f, 0.0f, 112.0f, 1.2f, 0.6f, 16, 28.0f, list);
+    text += Layer("inner", 180, 1300, 1300, 22.0f, 10.0f, 95.0f, 1.9f, 1.0f, 24, 22.0f, list);
+    text += Layer("outer", 340, 1600, 1000, 44.0f, 0.0f, 108.0f, 1.6f, 0.65f, 18, 26.0f, list);
 
     FxEditorEffectDef *ed = new FxEditorEffectDef;
     memset(ed, 0, sizeof(*ed));
     strncpy(ed->name, kAuraName, sizeof(ed->name) - 1);
     if ( FX_LoadEditorEffectFromBuffer(text.c_str(), kAuraName, ed) )
     {
-        if ( ed->elemCount > 0 && ed->elems[0].alpha[0] )
-            Com_Printf(21, "bo1_fx: alpha curve at 0.5 = %g (keys %d)\n",
-                       FX_SampleCurve1D(ed->elems[0].alpha[0], 1.0f, 0.5f), (int)ed->elems[0].alpha[0]->keyCount);
         g_bo1FxVisualIntervals = 16;
         s_auraDef = FX_Convert(ed, AuraAlloc);
         g_bo1FxVisualIntervals = 0;
-        if ( s_auraDef )
-        {
-            const FxElemDef *e = &s_auraDef->elemDefsEA[0];
-            char line[512];
-            int at = snprintf(line, sizeof(line), "bo1_fx: elem0 type %d visIntervals %d alphas", e->elemType,
-                              e->visStateIntervalCount);
-            for ( int k = 0; k <= e->visStateIntervalCount && at < (int)sizeof(line) - 16; ++k )
-                at += snprintf(line + at, sizeof(line) - at, " %d/%d", e->visSamples[k].base.color[3],
-                               e->visSamples[k].amplitude.color[3]);
-            Com_Printf(21, "%s\n", line);
-        }
     }
     delete ed;
     s_auraFailed = !s_auraDef;
