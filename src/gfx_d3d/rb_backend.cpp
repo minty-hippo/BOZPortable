@@ -5341,6 +5341,11 @@ void RB_SwapBuffers()
 
         const bool bo1Perf = g_bo1ProfOn; // p1: bo1_frameperf GPU / Present timing (measurement only)
         const long long bo1PresentStart = bo1Perf ? RB_BO1PresentBegin() : 0;
+        if ( !rg.renderHiResShot && !dx.resizeWindow )
+        {
+            extern void TheaterYT_DrawThumbs(IDirect3DDevice9 * dev);
+            TheaterYT_DrawThumbs(dx.device); // the theater browser's video pictures, over the game's own UI
+        }
 #if defined(__LINUX__) || defined(_WIN64)
         if ( !rg.renderHiResShot && !dx.resizeWindow )
             Lin_OverlayRender(dx.device);

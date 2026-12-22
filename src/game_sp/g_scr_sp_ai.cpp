@@ -436,9 +436,18 @@ static void G_f_bo1_yt_stop_all()
     SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, "bo1_yt_stop");
 }
 
+// the start: a match time 1.5 s ahead, so the command reaches every player before it and they all begin together
 static void G_f_bo1_yt_go_all()
 {
-    SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, "bo1_yt_go");
+    SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("bo1_yt_go %d", level.time + 1500));
+}
+
+// how many players have the video ready, for everyone's status line
+static void G_f_bo1_yt_wait_all()
+{
+    const int ready = Scr_GetInt(0, SCRIPTINSTANCE_SERVER);
+    const int total = Scr_GetInt(1, SCRIPTINSTANCE_SERVER);
+    SV_GameSendServerCommand(-1, SV_CMD_RELIABLE, va("bo1_yt_wait %d %d", ready, total));
 }
 
 static void G_f_bo1_yt_state()
@@ -646,6 +655,7 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_yt_booth", G_f_bo1_yt_booth, 0 },
     { "bo1_yt_stop_all", G_f_bo1_yt_stop_all, 0 },
     { "bo1_yt_go_all", G_f_bo1_yt_go_all, 0 },
+    { "bo1_yt_wait_all", G_f_bo1_yt_wait_all, 0 },
     { "bo1_yt_state", G_f_bo1_yt_state, 0 },
     { "bo1_startpoints", G_f_bo1_startpoints, 0 },
     { "getaispeciesarray", G_f_getaispeciesarray, 0 },

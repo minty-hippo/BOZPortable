@@ -1444,23 +1444,46 @@ bo1_yt_queue_runner()
 bo1_yt_start_and_wait( dur, owner )
 {
 	level endon( "bo1_yt_next" );
-	level.bo1_yt_ready_count = 0;
-	humans = 0;
+	// everyone downloads first: the video starts when every player in the match says it is ready (or has given up on
+	// it), counted again each time so a player who leaves isn't waited for. Everyone sees the count. After 150 s the
+	// rest start anyway and a slow player joins at the same point when theirs is ready (theater_yt.cpp).
 	players = getplayers();
 	for ( i = 0; i < players.size; i++ )
 	{
 		if ( IsDefined( players[i] ) && !players[i] istestclient() )
 		{
-			humans++;
+			players[i].bo1_yt_isready = false;
 			players[i] thread bo1_yt_player_ready();
 		}
 	}
 	waited = 0.0;
-	while ( level.bo1_yt_ready_count < humans && waited < 60.0 )
+	lastReady = -1;
+	lastHumans = -1;
+	for ( ;; )
 	{
+		humans = 0;
+		ready = 0;
+		players = getplayers();
+		for ( i = 0; i < players.size; i++ )
+		{
+			if ( !IsDefined( players[i] ) || players[i] istestclient() )
+				continue;
+			humans++;
+			if ( IsDefined( players[i].bo1_yt_isready ) && players[i].bo1_yt_isready )
+				ready++;
+		}
+		if ( ready != lastReady || humans != lastHumans )
+		{
+			bo1_yt_wait_all( ready, humans );
+			lastReady = ready;
+			lastHumans = humans;
+		}
+		if ( ready >= humans || waited >= 150.0 )
+			break;
 		wait 0.2;
 		waited += 0.2;
 	}
+	// a start time a moment ahead, so every player begins at the same moment of the match's clock
 	bo1_yt_go_all();
 	if ( IsDefined( owner ) )
 	{
@@ -1471,7 +1494,7 @@ bo1_yt_start_and_wait( dur, owner )
 	}
 	if ( dur < 5 )
 		dur = 180;
-	wait( dur + 2 );
+	wait( dur + 3.5 );
 	level notify( "bo1_yt_next" );
 }
 
@@ -1480,7 +1503,7 @@ bo1_yt_player_ready()
 	level endon( "bo1_yt_next" );
 	self endon( "disconnect" );
 	self waittill( "bo1_yt_ready" );
-	level.bo1_yt_ready_count++;
+	self.bo1_yt_isready = true;
 }
 
 bo1_yt_skip_watch()

@@ -26,7 +26,8 @@ const char *TheaterYT_Title();
 void TheaterYT_ShowQueued(const char *title);
 const char *TheaterYT_QueuedText();
 bool TheaterYT_ConsumeVideoReady();
-void TheaterYT_Go();
+void TheaterYT_Go(int inMs);
+void TheaterYT_SetWaitCounts(int ready, int total);
 void TheaterYT_GetTimes(int &outElapsedSec, int &outRemainingSec);
 
 // true for a plain https YouTube link (youtube.com, its www / m / music hosts, youtu.be) made only of the characters a
@@ -66,3 +67,10 @@ struct TheaterYTResult
 bool TheaterYT_Search(const char *query, int maxResults, std::vector<TheaterYTResult> &out, std::string &err);
 std::string TheaterYT_GetClipboard();
 std::string TheaterYT_CleanText(const std::string &in);
+
+// thumbnails for the browser's results (i.ytimg.com), drawn by the renderer just before present
+void TheaterYT_RequestThumbs(const std::vector<std::string> &ids);
+void TheaterYT_ThumbsBegin();
+void TheaterYT_ThumbsAdd(const char *id, float x, float y, float w, float h); // screen pixels
+void TheaterYT_ThumbsEnd();
+void TheaterYT_DrawThumbs(IDirect3DDevice9 *dev);

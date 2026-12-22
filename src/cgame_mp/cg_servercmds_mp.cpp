@@ -878,8 +878,21 @@ void __cdecl CG_DeployServerCommand(int localClientNum)
     }
     if ( !strcmp(cmd, "bo1_yt_go") )
     {
-        extern void TheaterYT_Go();
-        TheaterYT_Go();
+        // "bo1_yt_go <match time>": start when this player's clock of the match reaches it (an older host sends no
+        // time: now)
+        extern void TheaterYT_Go(int inMs);
+        int inMs = 0;
+        if ( Cmd_Argc() > 1 )
+            inMs = atoi(Cmd_Argv(1)) - CG_GetLocalClientGlobals(localClientNum)->time;
+        if ( localClientNum == 0 )
+            TheaterYT_Go(inMs);
+        return;
+    }
+    if ( !strcmp(cmd, "bo1_yt_wait") )
+    {
+        extern void TheaterYT_SetWaitCounts(int ready, int total);
+        if ( localClientNum == 0 )
+            TheaterYT_SetWaitCounts(atoi(Cmd_Argv(1)), atoi(Cmd_Argv(2)));
         return;
     }
     if ( !strcmp(cmd, "bo1_yt_queued") )

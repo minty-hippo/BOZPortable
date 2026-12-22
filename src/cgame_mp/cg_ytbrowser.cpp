@@ -46,7 +46,7 @@ namespace
 // the server gives the player this long to choose (bo1_yt_timeout); the browser closes itself a moment before
 constexpr int kChooseSeconds = 180;
 constexpr int kMaxResults = 18;
-constexpr int kRowsShown = 6;
+constexpr int kRowsShown = 5;
 
 enum Focus
 {
@@ -199,6 +199,12 @@ void PickUp()
         return;
     }
     s_b.results = std::move(s_job.results);
+    {
+        std::vector<std::string> ids;
+        for (const auto &r : s_b.results)
+            ids.push_back(r.id);
+        TheaterYT_RequestThumbs(ids);
+    }
     s_b.sel = 0;
     s_b.scroll = 0;
     s_b.message = s_b.results.empty() ? s_job.err : std::string();
@@ -382,6 +388,12 @@ void SyncOpen()
         s_b.searchedQuery = keepQuery;
         s_b.query = keepQuery;
         s_b.focus = keep.empty() ? FOCUS_KEYS : FOCUS_RESULTS;
+        {
+            std::vector<std::string> ids;
+            for (const auto &r : keep)
+                ids.push_back(r.id);
+            TheaterYT_RequestThumbs(ids);
+        }
         ++s_generation;
         Key_ClearStates(0); // nothing held from before (a key let go while the browser has it stays let go)
         // test switch: +set bo1_yt_browsertest "<search>" searches for it as the browser opens (+set
@@ -671,7 +683,8 @@ void CG_YTBrowser_Draw(int lc)
         y += 24.0f;
     }
 
-    const float areaTop = y, areaH = 246.0f;
+    const float areaTop = y;
+    TheaterYT_ThumbsBegin();
     if (s_b.usingPad && s_b.focus == FOCUS_KEYS)
     {
         // the on-screen keyboard
@@ -700,8 +713,9 @@ void CG_YTBrowser_Draw(int lc)
     }
     else
     {
-        // the results
-        const float rowH = 39.0f, gap = 2.0f;
+        // the results: a thumbnail (drawn by the renderer over the black box: TheaterYT_DrawThumbs), the title, the
+        // channel and the length
+        const float rowH = 46.0f, gap = 2.0f;
         if (s_b.results.empty())
         {
             const char *t = s_busy.load() ? "" : "Search for a video above, or pick a quick search.";
@@ -716,15 +730,20 @@ void CG_YTBrowser_Draw(int lc)
             const float ry = areaTop + i * (rowH + gap);
             const bool sel = idx == s_b.sel && (s_b.focus == FOCUS_RESULTS || !s_b.usingPad);
             p.Rect(x0 + pad, ry, W - pad * 2, rowH, sel ? kSel : kRow);
-            // a small player-style badge with the length, where a thumbnail would be
-            const float bw = 62.0f;
-            p.Rect(x0 + pad + 4.0f, ry + 4.0f, bw, rowH - 8.0f, kBlack);
-            const std::string d = Duration(r.durSec);
-            p.Text(d.c_str(), x0 + pad + 4.0f + (bw - p.Width(d.c_str(), 0.22f)) * 0.5f, ry + 24.0f, 0.22f, kWhite);
-            const float tx = x0 + pad + bw + 12.0f, maxW = W - pad * 2 - bw - 20.0f;
-            p.Text(p.Fit(r.title, 0.24f, maxW).c_str(), tx, ry + 17.0f, 0.24f, sel ? kWhite : kWhite);
+            const float th = rowH - 6.0f, tw = th * 16.0f / 9.0f;
+            const float thx = x0 + pad + 3.0f, thy = ry + 3.0f;
+            p.Rect(thx, thy, tw, th, kBlack);
+            {
+                float rx = thx, rY = thy, rw = tw, rh = th;
+                ScrPlace_ApplyRect(p.sp, &rx, &rY, &rw, &rh, 2, 2);
+                TheaterYT_ThumbsAdd(r.id.c_str(), rx, rY, rw, rh);
+            }
+            const float tx = thx + tw + 9.0f, maxW = x0 + W - pad - 8.0f - tx;
+            p.Text(p.Fit(r.title, 0.24f, maxW).c_str(), tx, ry + 19.0f, 0.24f, kWhite);
+            std::string sub = Duration(r.durSec);
             if (!r.channel.empty())
-                p.Text(p.Fit(r.channel, 0.20f, maxW).c_str(), tx, ry + 32.0f, 0.20f, sel ? kC4 : kDim);
+                sub = r.channel + "   " + sub;
+            p.Text(p.Fit(sub, 0.20f, maxW).c_str(), tx, ry + 36.0f, 0.20f, sel ? kC4 : kDim);
         }
         // a scroll bar when there are more
         if ((int)s_b.results.size() > kRowsShown)
@@ -736,6 +755,8 @@ void CG_YTBrowser_Draw(int lc)
             p.Rect(x0 + W - pad + 3.0f, areaTop + top * trackH, 3.0f, trackH * frac, kGold);
         }
     }
+
+    TheaterYT_ThumbsEnd();
 
     // a status line and the controls
     {

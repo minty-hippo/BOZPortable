@@ -6,6 +6,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/time.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
@@ -25,6 +26,8 @@ extern "C" {
 #endif
 
 #include <algorithm>
+#include <deque>
+#include <map>
 #include <cctype>
 #include <atomic>
 #include <chrono>
@@ -60,7 +63,8 @@ std::atomic<int> g_skipVotes{ 0 };
 std::atomic<int> g_skipNeeded{ 0 };
 std::atomic<bool> g_videoReadySignaled{ false };
 std::atomic<bool> g_goSignal{ false };
-std::atomic<int64_t> g_goAtUs{ 0 }; // when the host's go arrived (av_gettime_relative): a late client starts there
+std::atomic<int64_t> g_goAtUs{ 0 }; // the start time on this clock (av_gettime_relative), from the host's go
+std::atomic<int> g_waitReady{ 0 }, g_waitTotal{ 0 }; // players with the video ready, from the host, until the go
 std::atomic<int> g_elapsedSec{ 0 };
 std::atomic<int> g_remainingSec{ 0 };
 std::atomic<bool> g_inBooth{ false };
@@ -148,7 +152,8 @@ void KillChild()
 #endif
 }
 
-std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
+// track: the process is the one TheaterYT_Stop ends (the video's yt-dlp); a side job (a thumbnail, a search) is not
+std::string RunCapture(const std::string &cmd, int *outCode = nullptr, bool track = true)
 {
     std::string out;
 #if defined(_WIN32)
@@ -173,6 +178,7 @@ std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
         return {};
     }
     CloseHandle(wr);
+    if (track)
     {
         std::lock_guard<std::mutex> lk(g_childMx);
         g_child = pi.hProcess;
@@ -183,6 +189,7 @@ std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
         out.append(buf, n);
     CloseHandle(rd);
     WaitForSingleObject(pi.hProcess, INFINITE);
+    if (track)
     {
         std::lock_guard<std::mutex> lk(g_childMx);
         g_child = nullptr;
@@ -231,6 +238,7 @@ std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
         _exit(127);
     }
     close(fds[1]);
+    if (track)
     {
         std::lock_guard<std::mutex> lk(g_childMx);
         g_child = -pid; // the group
@@ -245,6 +253,7 @@ std::string RunCapture(const std::string &cmd, int *outCode = nullptr)
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
     {
     }
+    if (track)
     {
         std::lock_guard<std::mutex> lk(g_childMx);
         g_child = 0;
@@ -761,8 +770,13 @@ void DecodeWorker(std::string url)
     SetStatusText("Waiting for other players...");
     Com_Printf(14, "TheaterYT: ready, waiting for the host's go\n");
     g_videoReadySignaled = true;
-    while (!g_stop && !g_goSignal.load())
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // until the host's start time (it can be a moment ahead: everyone begins together)
+    while (!g_stop && (!g_goSignal.load() || av_gettime_relative() < g_goAtUs.load()))
+    {
+        if (g_goSignal.load())
+            SetStatusText("Starting...");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
     if (g_stop)
     {
         av_frame_free(&frm);
@@ -782,6 +796,11 @@ void DecodeWorker(std::string url)
     {
         const int64_t goAt = g_goAtUs.load();
         const int64_t lateUs = goAt > 0 ? av_gettime_relative() - goAt : 0;
+        if (goAt > 0)
+        {
+            startUs = goAt; // the clock counts from the start time, the same moment for everyone
+            catchingUp = lateUs > 0; // sound from before now is skipped, so it lines up with the picture
+        }
         if (lateUs > 1000000)
         {
             if (totalDurUs > 0 && lateUs >= totalDurUs)
@@ -1080,6 +1099,8 @@ void TheaterYT_PlayUrl(const float origin[3], const float angles[3], const char 
     g_videoReadySignaled = false;
     g_goSignal = false;
     g_goAtUs = 0;
+    g_waitReady = 0;
+    g_waitTotal = 0;
     g_stop = false;
     Com_Printf(14, "TheaterYT: playing %s\n", url);
     g_worker = std::thread(DecodeWorker, std::string(url));
@@ -1313,6 +1334,11 @@ const char *TheaterYT_StatusText()
     static thread_local std::string s_copy;
     std::lock_guard<std::mutex> lk(g_mx);
     s_copy = g_status;
+    const int total = g_waitTotal.load();
+    const bool waiting = s_copy.rfind("Downloading", 0) == 0 || s_copy.rfind("Preparing", 0) == 0 ||
+                         s_copy.rfind("Connecting", 0) == 0 || s_copy.rfind("Waiting", 0) == 0;
+    if (waiting && total > 1)
+        s_copy += " (" + std::to_string(g_waitReady.load()) + "/" + std::to_string(total) + " players ready)";
     return s_copy.c_str();
 }
 
@@ -1349,11 +1375,21 @@ bool TheaterYT_ConsumeVideoReady()
     return g_videoReadySignaled.exchange(false);
 }
 
-void TheaterYT_Go()
+// inMs: how far ahead of now (or, negative, how long ago) the host's start time is on this player's clock of the
+// match: everyone starts at that moment, and a player still downloading joins at the same point later
+void TheaterYT_Go(int inMs)
 {
-    Com_Printf(14, "TheaterYT: go\n");
-    g_goAtUs = av_gettime_relative();
+    inMs = std::clamp(inMs, -24 * 3600 * 1000, 5000);
+    Com_Printf(14, "TheaterYT: go in %d ms\n", inMs);
+    g_goAtUs = av_gettime_relative() + static_cast<int64_t>(inMs) * 1000;
     g_goSignal = true;
+    g_waitTotal = 0;
+}
+
+void TheaterYT_SetWaitCounts(int ready, int total)
+{
+    g_waitReady = ready;
+    g_waitTotal = total;
 }
 
 void TheaterYT_GetTimes(int &outElapsedSec, int &outRemainingSec)
@@ -1481,7 +1517,7 @@ bool TheaterYT_Search(const char *query, int maxResults, std::vector<TheaterYTRe
     const std::string res = RunCapture("\"" + ytdlp + "\" --no-update --no-warnings --flat-playlist --print "
                                        "\"%(id)s|||%(duration)s|||%(channel)s|||%(title)s\" -- \"ytsearch" +
                                            std::to_string(maxResults) + ":" + q + "\"",
-                                       &rc);
+                                       &rc, false);
     size_t pos = 0;
     while (pos < res.size())
     {
@@ -1550,6 +1586,378 @@ std::string TheaterYT_GetClipboard()
     }
 #endif
     return text;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Thumbnails for the in-game browser: each video's 320x180 picture from i.ytimg.com, fetched with curl on a few
+// threads, decoded with FFmpeg into one 1024x512 atlas (160x90 cells), and drawn as plain 2D quads just before the
+// frame is shown (TheaterYT_DrawThumbs, from the renderer's present on every platform).
+namespace
+{
+constexpr int kThumbW = 160, kThumbH = 90;
+constexpr int kAtlasW = 1024, kAtlasH = 512, kAtlasCols = 6, kAtlasCells = 30;
+
+struct Thumb
+{
+    int cell = -1;
+    bool loaded = false, failed = false, uploaded = false;
+    std::vector<uint8_t> px; // kThumbW x kThumbH BGRA once loaded
+};
+struct ThumbDraw
+{
+    std::string id;
+    float x, y, w, h;
+};
+std::mutex g_thMx;
+std::map<std::string, Thumb> g_thumbs;
+std::deque<std::string> g_thumbQueue;
+int g_thumbWorkers = 0;
+std::vector<ThumbDraw> g_thumbDraws, g_thumbBuild;
+uint64_t g_thumbDrawMs = 0;
+IDirect3DTexture9 *g_thumbTex = nullptr;
+IDirect3DDevice9 *g_thumbDev = nullptr;
+
+bool DecodeImageBgra(const std::string &path, int outW, int outH, std::vector<uint8_t> &out)
+{
+    AVFormatContext *fmt = nullptr;
+    if (avformat_open_input(&fmt, path.c_str(), nullptr, nullptr) != 0)
+        return false;
+    bool ok = false;
+    AVCodecContext *ctx = nullptr;
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *frm = av_frame_alloc();
+    const int vi = avformat_find_stream_info(fmt, nullptr) >= 0
+                       ? av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0)
+                       : -1;
+    if (vi >= 0)
+    {
+        const AVCodec *dec = avcodec_find_decoder(fmt->streams[vi]->codecpar->codec_id);
+        ctx = dec ? avcodec_alloc_context3(dec) : nullptr;
+        if (ctx && avcodec_parameters_to_context(ctx, fmt->streams[vi]->codecpar) >= 0 && avcodec_open2(ctx, dec, nullptr) == 0)
+        {
+            while (!ok && av_read_frame(fmt, pkt) >= 0)
+            {
+                if (pkt->stream_index == vi && avcodec_send_packet(ctx, pkt) == 0)
+                {
+                    avcodec_send_packet(ctx, nullptr); // a still: flush it out now
+                    if (avcodec_receive_frame(ctx, frm) == 0 && frm->width > 0 && frm->height > 0)
+                    {
+                        // fill the cell keeping the picture's shape (a 4:3 picture's middle)
+                        const float srcAspect = (float)frm->width / (float)frm->height;
+                        const float dstAspect = (float)outW / (float)outH;
+                        int cropW = frm->width, cropH = frm->height, cropX = 0, cropY = 0;
+                        if (srcAspect > dstAspect)
+                        {
+                            cropW = (int)(frm->height * dstAspect);
+                            cropX = (frm->width - cropW) / 2;
+                        }
+                        else
+                        {
+                            cropH = (int)(frm->width / dstAspect);
+                            cropY = (frm->height - cropH) / 2;
+                        }
+                        SwsContext *sws = sws_getContext(cropW, cropH, (AVPixelFormat)frm->format, outW, outH,
+                                                         AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+                        if (sws)
+                        {
+                            const AVPixFmtDescriptor *d = av_pix_fmt_desc_get((AVPixelFormat)frm->format);
+                            const uint8_t *src[4] = {};
+                            for (int pl = 0; pl < 4 && frm->data[pl]; ++pl)
+                            {
+                                const int sx = pl > 0 && d ? (cropX >> d->log2_chroma_w) : cropX;
+                                const int sy = pl > 0 && d ? (cropY >> d->log2_chroma_h) : cropY;
+                                const int bpp = (d && d->comp[0].step > 0 && pl == 0) ? d->comp[0].step : 1;
+                                src[pl] = frm->data[pl] + sy * frm->linesize[pl] + sx * bpp;
+                            }
+                            out.assign((size_t)outW * outH * 4, 0);
+                            uint8_t *dst[4] = { out.data(), nullptr, nullptr, nullptr };
+                            int dstStride[4] = { outW * 4, 0, 0, 0 };
+                            sws_scale(sws, src, frm->linesize, 0, cropH, dst, dstStride);
+                            sws_freeContext(sws);
+                            for (size_t i = 3; i < out.size(); i += 4)
+                                out[i] = 255;
+                            ok = true;
+                        }
+                    }
+                }
+                av_packet_unref(pkt);
+            }
+        }
+    }
+    av_frame_free(&frm);
+    av_packet_free(&pkt);
+    if (ctx)
+        avcodec_free_context(&ctx);
+    avformat_close_input(&fmt);
+    return ok;
+}
+
+void ThumbWorker()
+{
+    std::error_code ec;
+    for (;;)
+    {
+        std::string id;
+        {
+            std::lock_guard<std::mutex> lk(g_thMx);
+            if (g_thumbQueue.empty())
+            {
+                --g_thumbWorkers;
+                return;
+            }
+            id = g_thumbQueue.front();
+            g_thumbQueue.pop_front();
+            if (!g_thumbs.count(id))
+                continue; // no longer wanted
+        }
+        const fs::path path = fs::temp_directory_path(ec) / ("boz_thumb_" + id + ".jpg");
+        int rc = 1;
+#if defined(_WIN32)
+        const char *curl = "curl.exe";
+#else
+        const char *curl = "curl";
+#endif
+        RunCapture(std::string(curl) + " -fsSL --max-time 10 -o \"" + path.string() + "\" https://i.ytimg.com/vi/" + id +
+                       "/mqdefault.jpg",
+                   &rc, false);
+        std::vector<uint8_t> px;
+        const bool ok = rc == 0 && DecodeImageBgra(path.string(), kThumbW, kThumbH, px);
+        fs::remove(path, ec);
+        std::lock_guard<std::mutex> lk(g_thMx);
+        auto it = g_thumbs.find(id);
+        if (it == g_thumbs.end())
+            continue;
+        it->second.failed = !ok;
+        it->second.loaded = ok;
+        it->second.uploaded = false;
+        it->second.px = std::move(px);
+    }
+}
+} // namespace
+
+// the thumbnails a result list needs (the browser calls it with each new list): others are dropped, new ones fetched
+void TheaterYT_RequestThumbs(const std::vector<std::string> &ids)
+{
+    std::lock_guard<std::mutex> lk(g_thMx);
+    for (auto it = g_thumbs.begin(); it != g_thumbs.end();)
+    {
+        bool keep = false;
+        for (const auto &id : ids)
+            keep = keep || id == it->first;
+        it = keep ? std::next(it) : g_thumbs.erase(it);
+    }
+    g_thumbQueue.clear();
+    bool used[kAtlasCells] = {};
+    for (const auto &t : g_thumbs)
+        if (t.second.cell >= 0)
+            used[t.second.cell] = true;
+    for (const auto &id : ids)
+    {
+        if (g_thumbs.count(id) || id.size() != 11)
+            continue;
+        int cell = -1;
+        for (int c = 0; c < kAtlasCells && cell < 0; ++c)
+            if (!used[c])
+                cell = c;
+        if (cell < 0)
+            break;
+        used[cell] = true;
+        g_thumbs[id].cell = cell;
+        g_thumbQueue.push_back(id);
+    }
+    while (g_thumbWorkers < 4 && (int)g_thumbQueue.size() > g_thumbWorkers)
+    {
+        ++g_thumbWorkers;
+        std::thread(ThumbWorker).detach();
+    }
+}
+
+// a frame's thumbnails, in screen pixels: Begin, Add for each, End (the renderer draws the last list ended)
+void TheaterYT_ThumbsBegin()
+{
+    g_thumbBuild.clear();
+}
+
+void TheaterYT_ThumbsAdd(const char *id, float x, float y, float w, float h)
+{
+    g_thumbBuild.push_back({ id, x, y, w, h });
+}
+
+void TheaterYT_ThumbsEnd()
+{
+    std::lock_guard<std::mutex> lk(g_thMx);
+    g_thumbDraws = g_thumbBuild;
+    g_thumbDrawMs = SDL_GetTicks();
+}
+
+void TheaterYT_DrawThumbs(IDirect3DDevice9 *dev)
+{
+    if (!dev)
+        return;
+    std::vector<ThumbDraw> draws;
+    struct Up
+    {
+        int cell;
+        std::vector<uint8_t> px;
+    };
+    std::vector<Up> uploads;
+    {
+        std::lock_guard<std::mutex> lk(g_thMx);
+        if (g_thumbDraws.empty() || SDL_GetTicks() - g_thumbDrawMs > 200)
+            return; // the browser is closed (its list is old)
+        if (g_thumbDev != dev)
+        {
+            g_thumbTex = nullptr; // another device: the old texture went with it
+            g_thumbDev = dev;
+            for (auto &t : g_thumbs)
+                t.second.uploaded = false;
+        }
+        for (const auto &d : g_thumbDraws)
+        {
+            auto it = g_thumbs.find(d.id);
+            if (it != g_thumbs.end() && it->second.loaded)
+                draws.push_back(d);
+        }
+        for (auto &t : g_thumbs)
+            if (t.second.loaded && !t.second.uploaded && t.second.cell >= 0)
+            {
+                uploads.push_back({ t.second.cell, t.second.px });
+                t.second.uploaded = true;
+            }
+    }
+    if (draws.empty() && uploads.empty())
+        return;
+    if (!g_thumbTex &&
+        FAILED(dev->CreateTexture(kAtlasW, kAtlasH, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &g_thumbTex, nullptr)))
+    {
+        g_thumbTex = nullptr;
+        return;
+    }
+    for (const Up &u : uploads)
+    {
+        const int cx = (u.cell % kAtlasCols) * kThumbW, cy = (u.cell / kAtlasCols) * kThumbH;
+        RECT r = { cx, cy, cx + kThumbW, cy + kThumbH };
+        D3DLOCKED_RECT lr = {};
+        if (SUCCEEDED(g_thumbTex->LockRect(0, &lr, &r, 0)))
+        {
+            for (int y = 0; y < kThumbH; ++y)
+                std::memcpy(static_cast<uint8_t *>(lr.pBits) + y * lr.Pitch, u.px.data() + y * kThumbW * 4, kThumbW * 4);
+            g_thumbTex->UnlockRect(0);
+        }
+    }
+    if (draws.empty() || !EnsureScreenShaders(dev))
+        return;
+
+    IDirect3DSurface9 *rt = nullptr;
+    D3DSURFACE_DESC rd = {};
+    if (FAILED(dev->GetRenderTarget(0, &rt)) || !rt)
+        return;
+    rt->GetDesc(&rd);
+    rt->Release();
+    const float W = (float)rd.Width, H = (float)rd.Height;
+    if (W <= 0 || H <= 0)
+        return;
+
+    std::vector<YtVert> v;
+    v.reserve(draws.size() * 6);
+    {
+        std::lock_guard<std::mutex> lk(g_thMx);
+        for (const auto &d : draws)
+        {
+            auto it = g_thumbs.find(d.id);
+            if (it == g_thumbs.end() || it->second.cell < 0)
+                continue;
+            const int cell = it->second.cell;
+            const float u0 = (float)((cell % kAtlasCols) * kThumbW) / kAtlasW;
+            const float v0 = (float)((cell / kAtlasCols) * kThumbH) / kAtlasH;
+            const float u1 = u0 + (float)kThumbW / kAtlasW, v1 = v0 + (float)kThumbH / kAtlasH;
+            const YtVert a = { d.x, d.y, 0.0f, u0, v0 }, b = { d.x + d.w, d.y, 0.0f, u1, v0 },
+                         c = { d.x, d.y + d.h, 0.0f, u0, v1 }, e = { d.x + d.w, d.y + d.h, 0.0f, u1, v1 };
+            v.insert(v.end(), { a, b, c, b, e, c });
+        }
+    }
+    if (v.empty())
+        return;
+    // pixels to clip space (with D3D9's half-pixel offset), as c0..c3 rows
+    const float consts[16] = { 2.0f / W, 0, 0, -1.0f - 1.0f / W, 0, -2.0f / H, 0, 1.0f + 1.0f / H,
+                               0,        0, 0, 0.5f,             0, 0,         0, 1.0f };
+
+    IDirect3DVertexShader9 *oldVs = nullptr;
+    IDirect3DPixelShader9 *oldPs = nullptr;
+    IDirect3DVertexDeclaration9 *oldDecl = nullptr;
+    IDirect3DBaseTexture9 *oldTex = nullptr;
+    IDirect3DVertexBuffer9 *oldVb = nullptr;
+    UINT oldVbOffset = 0, oldVbStride = 0;
+    DWORD oldFvf = 0;
+    float oldConsts[16] = {};
+    D3DVIEWPORT9 oldVp = {};
+    static const D3DRENDERSTATETYPE kStates[] = { D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_CULLMODE,
+                                                  D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE, D3DRS_CLIPPLANEENABLE,
+                                                  D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE, D3DRS_STENCILENABLE,
+                                                  D3DRS_SCISSORTESTENABLE };
+    static const D3DSAMPLERSTATETYPE kSamplers[] = { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER,
+                                                     D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_SRGBTEXTURE };
+    DWORD oldStates[sizeof(kStates) / sizeof(kStates[0])] = {};
+    DWORD oldSamplers[sizeof(kSamplers) / sizeof(kSamplers[0])] = {};
+    dev->GetVertexShader(&oldVs);
+    dev->GetPixelShader(&oldPs);
+    dev->GetVertexDeclaration(&oldDecl);
+    dev->GetFVF(&oldFvf);
+    dev->GetTexture(0, &oldTex);
+    dev->GetStreamSource(0, &oldVb, &oldVbOffset, &oldVbStride);
+    dev->GetVertexShaderConstantF(0, oldConsts, 4);
+    dev->GetViewport(&oldVp);
+    for (size_t i = 0; i < sizeof(kStates) / sizeof(kStates[0]); ++i)
+        dev->GetRenderState(kStates[i], &oldStates[i]);
+    for (size_t i = 0; i < sizeof(kSamplers) / sizeof(kSamplers[0]); ++i)
+        dev->GetSamplerState(0, kSamplers[i], &oldSamplers[i]);
+
+    if (SUCCEEDED(dev->BeginScene()))
+    {
+        const D3DVIEWPORT9 vp = { 0, 0, rd.Width, rd.Height, 0.0f, 1.0f };
+        dev->SetViewport(&vp);
+        dev->SetVertexShader(g_vs);
+        dev->SetPixelShader(g_ps);
+        dev->SetVertexDeclaration(g_decl);
+        dev->SetVertexShaderConstantF(0, consts, 4);
+        dev->SetTexture(0, g_thumbTex);
+        dev->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+        dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+        dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+        dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+        dev->SetRenderState(D3DRS_CLIPPLANEENABLE, 0);
+        dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
+        dev->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+        dev->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+        dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+        dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+        dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+        dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+        dev->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+        dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, (UINT)(v.size() / 3), v.data(), sizeof(YtVert));
+        dev->EndScene();
+    }
+
+    dev->SetViewport(&oldVp);
+    for (size_t i = 0; i < sizeof(kStates) / sizeof(kStates[0]); ++i)
+        dev->SetRenderState(kStates[i], oldStates[i]);
+    for (size_t i = 0; i < sizeof(kSamplers) / sizeof(kSamplers[0]); ++i)
+        dev->SetSamplerState(0, kSamplers[i], oldSamplers[i]);
+    dev->SetVertexShaderConstantF(0, oldConsts, 4);
+    dev->SetStreamSource(0, oldVb, oldVbOffset, oldVbStride);
+    dev->SetTexture(0, oldTex);
+    if (oldDecl)
+        dev->SetVertexDeclaration(oldDecl);
+    else
+        dev->SetFVF(oldFvf);
+    dev->SetVertexShader(oldVs);
+    dev->SetPixelShader(oldPs);
+    for (IUnknown *u : { (IUnknown *)oldVs, (IUnknown *)oldPs, (IUnknown *)oldDecl, (IUnknown *)oldTex, (IUnknown *)oldVb })
+        if (u)
+            u->Release();
 }
 
 void TheaterYT_SetPlaybackState(bool playing, int votes, int needed)
