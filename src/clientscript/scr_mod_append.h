@@ -232,6 +232,7 @@ bo1_rp_init()
 	// from the menu's digit materials: bo1_fx_builtin.cpp); maps without those materials keep Five's number bursts
 	if ( GetDvar( #"bo1_rp_aura" ) != "0" && bo1_assetexists( "fx", "bo1/fx_rp_nix_aura" ) )
 		level._effect[ "bo1_rp_aura" ] = loadfx( "bo1/fx_rp_nix_aura" );
+	logprint( "bo1_rp: number aura " + IsDefined( level._effect[ "bo1_rp_aura" ] ) + "\n" );
 	bo1_rp_fx( "bo1_rp_corona", "maps/zombie/fx_zombie_portal_corona_sm maps/zombie/fx_zombie_portal_corona_lg" );
 	bo1_rp_fx( "bo1_rp_flash", "maps/zombie/fx_transporter_start maps/zombie/fx_transporter_beam" );
 	level.bo1_rp_rainbow = [];
@@ -603,6 +604,7 @@ bo1_rp_numbers( machine, pos )
 		aura SetModel( "tag_origin" );
 		wait 0.1;
 		PlayFXOnTag( level._effect["bo1_rp_aura"], aura, "tag_origin" );
+		logprint( "bo1_rp: number aura playing at " + pos + "\n" );
 		return;
 	}
 	if ( !IsDefined( level._effect["bo1_rp_numbers"] ) )
@@ -836,16 +838,6 @@ bo1_rp_viewtest( pos, normal )
 	}
 	wait 2;
 	logprint( "bo1_rp_test: player at " + p.origin + " machine at " + pos + "\n" );
-	for ( d = 40; d <= 100; d += 30 )
-	{
-		q = pos + vector_scale( normal, d );
-		top = q + ( 0, 0, 100 );
-		bot = q - ( 0, 0, 100 );
-		b1 = BulletTrace( top, bot, true, undefined );
-		ph = PhysicsTrace( top, bot );
-		pl = PlayerPhysicsTrace( top, bot );
-		logprint( "bo1_rp_test: d " + d + " bullet " + b1["position"][2] + " physics " + ph[2] + " player " + pl[2] + "\n" );
-	}
 	p maps\_zombiemode_score::add_to_player_score( 10000 );
 	wait 20;
 	buys = GetDvarInt( #"bo1_rp_testbuys" );
