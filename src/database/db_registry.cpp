@@ -2000,15 +2000,25 @@ static XAssetEntryPoolEntry *DB_BuildGlassVendingModel()
     char list[256];
     const dvar_s *glassDvar = Dvar_FindVar("bo1_rp_glass");
     I_strncpyz(list, glassDvar && glassDvar->current.string && glassDvar->current.string[0] ? glassDvar->current.string
-                         : "mc/mtl_p_rus_lab_glass_out mc/mtl_lightning_chamber_glass mc/mtl_zombie_vending_sleight_glass",
+                         : "mc/mtl_p_rus_lab_glass_out mc/mtl_lightning_chamber_glass mc/global_glass wc/global_glass "
+                           "mc/mtl_zombie_vending_sleight_glass",
                sizeof(list));
-    XAssetEntryPoolEntry *mat = 0;
+    // the first that draws after the world's decal layers (sort key 40+: translucent): a glass sorted among the decals
+    // (Five's lab glass is 29) has the floor's blended layers drawn over it, hiding the machine's lower part where the
+    // floor shows through (Kino). Failing that, the first found.
+    XAssetEntryPoolEntry *mat = 0, *firstFound = 0;
     for ( char *tok = strtok(list, " "); tok && !mat; tok = strtok(0, " ") )
     {
         XAssetEntryPoolEntry *e = DB_FindXAssetEntry(ASSET_TYPE_MATERIAL, tok);
-        if ( e && e->entry.zoneIndex && e->entry.asset.header.material )
+        if ( !e || !e->entry.zoneIndex || !e->entry.asset.header.material )
+            continue;
+        if ( !firstFound )
+            firstFound = e;
+        if ( e->entry.asset.header.material->info.sortKey >= 40 )
             mat = e;
     }
+    if ( !mat )
+        mat = firstFound;
     const dvar_s *listDvar = Dvar_FindVar("bo1_rp_glasslist");
     if ( listDvar && listDvar->current.integer )
         DB_EnumXAssets_FastFile(ASSET_TYPE_MATERIAL, DB_LogGlassMaterial, 0, false);

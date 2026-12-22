@@ -91,9 +91,9 @@ std::string Layer(const char *name, int intervalMsec, int lifeBase, int lifeAmp,
              // digits are twice as tall as wide (16x32), a little larger or smaller at random
              "\tsizeGraph0 %g { { 0 0.7 1 0.7 } { 0 1 1 1 } };\n"
              "\tsizeGraph1 %g { { 0 0.7 1 0.7 } { 0 1 1 1 } };\n"
-             "\tcolorGraph { { 0 1 1 1 1 1 1 1 } { 0 1 1 1 1 1 1 1 } };\n"
+             "\tcolorGraph 1 { { 0 1 1 1 1 1 1 1 } { 0 1 1 1 1 1 1 1 } };\n"
              // a smooth rise and fall over the digit's life (no blinking), peaking at 60-100% of alphaPeak
-             "\talphaGraph { { 0 0 0.15 %g 0.3 %g 0.5 %g 0.7 %g 0.85 %g 1 0 } "
+             "\talphaGraph 1 { { 0 0 0.15 %g 0.3 %g 0.5 %g 0.7 %g 0.85 %g 1 0 } "
              "{ 0 0 0.15 %g 0.3 %g 0.5 %g 0.7 %g 0.85 %g 1 0 } };\n"
              "\tsortOrder 5;\n"
              "\tbillboardSprite\n\t{\n%s\t};\n"
