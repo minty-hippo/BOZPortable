@@ -1027,6 +1027,9 @@ bo1_yt_init()
 		return;
 	// test hook: +set bo1_yt_autoplay <link> plays it on the screen shortly after the match starts (no power needed)
 	autoplay = GetDvar( #"bo1_yt_autoplay" );
+	// a bare video id works too (a command line can't carry "//": it starts a comment)
+	if ( autoplay != "" && !IsSubStr( autoplay, "youtu" ) )
+		autoplay = "https://www.youtube.com/watch?v=" + autoplay;
 	if ( autoplay == "" && GetDvarInt( #"bo1_yt_boothtest" ) != 1 && GetDvarInt( #"bo1_yt_prompttest" ) != 1
 		&& GetDvarInt( #"bo1_yt_doorscan" ) <= 0 && GetDvarInt( #"bo1_yt_exittest" ) <= 0
 		&& GetDvarInt( #"bo1_yt_buytest" ) != 1 )
