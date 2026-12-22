@@ -157,7 +157,23 @@ const FxEffectDef *BuildAura()
     memset(ed, 0, sizeof(*ed));
     strncpy(ed->name, kAuraName, sizeof(ed->name) - 1);
     if ( FX_LoadEditorEffectFromBuffer(text.c_str(), kAuraName, ed) )
+    {
+        if ( ed->elemCount > 0 && ed->elems[0].alpha[0] )
+            Com_Printf(21, "bo1_fx: alpha curve at 0.5 = %g (keys %d)\n",
+                       FX_SampleCurve1D(ed->elems[0].alpha[0], 1.0f, 0.5f), (int)ed->elems[0].alpha[0]->keyCount);
         s_auraDef = FX_Convert(ed, AuraAlloc);
+        if ( s_auraDef )
+        {
+            const FxElemDef *e = &s_auraDef->elemDefsEA[0];
+            char line[512];
+            int at = snprintf(line, sizeof(line), "bo1_fx: elem0 type %d visIntervals %d alphas", e->elemType,
+                              e->visStateIntervalCount);
+            for ( int k = 0; k <= e->visStateIntervalCount && at < (int)sizeof(line) - 16; ++k )
+                at += snprintf(line + at, sizeof(line) - at, " %d/%d", e->visSamples[k].base.color[3],
+                               e->visSamples[k].amplitude.color[3]);
+            Com_Printf(21, "%s\n", line);
+        }
+    }
     delete ed;
     s_auraFailed = !s_auraDef;
     Com_Printf(21, "bo1_fx: %s %s (%d digit materials)\n", kAuraName, s_auraDef ? "built" : "FAILED", digits);
