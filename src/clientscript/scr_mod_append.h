@@ -1162,6 +1162,9 @@ bo1_yt_countdowntest()
 
 bo1_yt_viewscreen( screen, dist )
 {
+	// the power on, so the stage curtains open in front of the screen
+	if ( IsDefined( level.flag ) && IsDefined( level.flag["power_on"] ) && !flag( "power_on" ) )
+		flag_set( "power_on" );
 	wait 6;
 	p = get_players()[0];
 	p EnableInvulnerability();
