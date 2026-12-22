@@ -88,6 +88,12 @@ std::string Layer(const char *name, int intervalMsec, int lifeBase, int lifeAmp,
              "\tvelGraph0X 6 { { 0 -0.5 1 -0.5 } { 0 0.5 1 0.5 } };\n"
              "\tvelGraph0Y 6 { { 0 -0.5 1 -0.5 } { 0 0.5 1 0.5 } };\n"
              "\tvelGraph0Z 12 { { 0 0.17 1 0.17 } { 0 0.5 1 0.5 } };\n"
+             // the converter reads every graph: no world-space velocity, no spin, scale 1
+             "\tvelGraph1X 1 { { 0 0 1 0 } { 0 0 1 0 } };\n"
+             "\tvelGraph1Y 1 { { 0 0 1 0 } { 0 0 1 0 } };\n"
+             "\tvelGraph1Z 1 { { 0 0 1 0 } { 0 0 1 0 } };\n"
+             "\trotGraph 0 { { 0 0 1 0 } { 0 0 1 0 } };\n"
+             "\tscaleGraph 1 { { 0 1 1 1 } { 0 1 1 1 } };\n"
              // digits are twice as tall as wide (16x32), a little larger or smaller at random
              "\tsizeGraph0 %g { { 0 0.7 1 0.7 } { 0 1 1 1 } };\n"
              "\tsizeGraph1 %g { { 0 0.7 1 0.7 } { 0 1 1 1 } };\n"
