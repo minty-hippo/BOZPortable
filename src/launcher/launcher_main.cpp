@@ -1522,6 +1522,54 @@ void StartLobbyGame(const net::StartOrder &o)
 ImVec2 g_contentMin, g_contentMax;
 
 // a settings-style row: label left, value right. Returns true if it was activated (A / Enter / click).
+// an expanding section (Game Modifiers, Advanced Graphics): its rows slide down from the header row when it opens
+// (and back up when it closes), indented a little. ExpandBegin returns whether to draw the rows (also while closing);
+// ExpandEnd after them.
+struct ExpandState
+{
+    bool open = false;
+    Uint64 changed = 0;
+    float height = 0.0f; // the rows' full height, from the last frame they were drawn
+    float shown = 0.0f;  // 0..1 this frame
+    float y0 = 0.0f;
+};
+std::map<std::string, ExpandState> g_expand;
+
+bool ExpandBegin(const char *id, bool open)
+{
+    ExpandState &e = g_expand[id];
+    const Uint64 now = SDL_GetTicks();
+    if (open != e.open)
+    {
+        e.open = open;
+        e.changed = now;
+    }
+    const float t = std::clamp((float)(now - e.changed) / 180.0f, 0.0f, 1.0f);
+    const float eased = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+    e.shown = e.changed == 0 ? (open ? 1.0f : 0.0f) : open ? eased : 1.0f - eased;
+    if (e.shown <= 0.0f)
+        return false;
+    if (e.shown < 1.0f)
+        g_animating = true;
+    e.y0 = ImGui::GetCursorScreenPos().y;
+    const ImVec2 wmin = ImGui::GetWindowPos();
+    const float visible = e.height > 0.0f ? e.height * e.shown : 0.0f;
+    ImGui::PushClipRect(ImVec2(wmin.x, e.y0), ImVec2(wmin.x + ImGui::GetWindowWidth(), e.y0 + (e.shown < 1.0f ? visible : 100000.0f)), true);
+    ImGui::Indent(22.0f * g_scale);
+    return true;
+}
+
+void ExpandEnd(const char *id)
+{
+    ExpandState &e = g_expand[id];
+    ImGui::Unindent(22.0f * g_scale);
+    ImGui::PopClipRect();
+    const ImVec2 cur = ImGui::GetCursorScreenPos();
+    e.height = cur.y - e.y0;
+    if (e.shown < 1.0f)
+        ImGui::SetCursorScreenPos(ImVec2(cur.x, e.y0 + e.height * e.shown)); // what follows moves with the edge
+}
+
 bool Row(int index, const char *label, const char *value, bool enabled = true, const char *help = nullptr)
 {
     ImGui::PushID(index);
@@ -1551,9 +1599,23 @@ bool Row(int index, const char *label, const char *value, bool enabled = true, c
     dl->AddText(ImVec2(p.x + 14.0f * g_scale, ty), ImGui::GetColorU32(enabled ? kText : kDim), label);
     if (value && *value)
     {
-        std::string v = selected && enabled ? std::string("<  ") + value + "  >" : std::string(value);
+        // "Show  [>]" / "Hide  [v]": an expanding row, drawn with a solid triangle after the word; On / Off (two states)
+        // has no left / right arrows; any other value, selected, has solid triangles either side
+        std::string v = value;
+        int expander = 0; // 1 closed (right), 2 open (down)
+        for (const char *suffix : { "  [>]", "  [v]" })
+            if (v.size() > 5 && v.compare(v.size() - 5, 5, suffix) == 0)
+            {
+                expander = suffix[3] == '>' ? 1 : 2;
+                v.erase(v.size() - 5);
+            }
+        const bool twoState = expander || v == "On" || v == "Off";
+        const bool arrows = selected && enabled && !twoState;
+        const float tri = fs * 0.42f;          // a triangle's size
+        const float gap = 10.0f * g_scale;     // between a triangle and the value
+        const float extra = arrows ? 2.0f * (tri + gap) : expander ? tri + gap : 0.0f;
         // a narrow row: shorten the value rather than draw it over the label
-        const float room = w - ImGui::CalcTextSize(label).x - 48.0f * g_scale;
+        const float room = w - ImGui::CalcTextSize(label).x - 48.0f * g_scale - extra;
         if (ImGui::CalcTextSize(v.c_str()).x > room)
         {
             while (v.size() > 4 && ImGui::CalcTextSize((v + "...").c_str()).x > room)
@@ -1561,7 +1623,31 @@ bool Row(int index, const char *label, const char *value, bool enabled = true, c
             v += "...";
         }
         const ImVec2 sz = ImGui::CalcTextSize(v.c_str());
-        dl->AddText(ImVec2(p.x + w - sz.x - 14.0f * g_scale, ty), ImGui::GetColorU32(selected ? kGold : kText), v.c_str());
+        const ImU32 col = ImGui::GetColorU32(selected ? kGold : kText);
+        const float right = p.x + w - 14.0f * g_scale;
+        const float cy = p.y + h * 0.5f;
+        float x = right - sz.x;
+        if (arrows)
+        {
+            // right arrow at the far right, the value, then the left arrow
+            dl->AddTriangleFilled(ImVec2(right - tri, cy - tri * 0.62f), ImVec2(right, cy), ImVec2(right - tri, cy + tri * 0.62f), col);
+            x = right - tri - gap - sz.x;
+            const float lx = x - gap;
+            dl->AddTriangleFilled(ImVec2(lx, cy - tri * 0.62f), ImVec2(lx - tri, cy), ImVec2(lx, cy + tri * 0.62f), col);
+        }
+        else if (expander)
+        {
+            // the word, then a solid triangle: right while closed, down while open
+            const float cx = right - tri * 0.5f;
+            if (expander == 1)
+                dl->AddTriangleFilled(ImVec2(cx - tri * 0.4f, cy - tri * 0.62f), ImVec2(cx + tri * 0.5f, cy),
+                                      ImVec2(cx - tri * 0.4f, cy + tri * 0.62f), ImGui::GetColorU32(kGold));
+            else
+                dl->AddTriangleFilled(ImVec2(cx - tri * 0.62f, cy - tri * 0.4f), ImVec2(cx + tri * 0.62f, cy - tri * 0.4f),
+                                      ImVec2(cx, cy + tri * 0.5f), ImGui::GetColorU32(kGold));
+            x = right - tri - gap - sz.x;
+        }
+        dl->AddText(ImVec2(x, ty), col, v.c_str());
     }
     if (selected && help)
         g_status = help, g_statusUntil = SDL_GetTicks() + 50;
@@ -1901,7 +1987,7 @@ void DrawPlay()
             g_modsOpen = false;
         ++r;
     }
-    if (g_modsOpen)
+    if (ExpandBegin("play_mods", g_modsOpen))
     {
         MaxPlayersRow(r, true);
         StartPointsRow(r, true);
@@ -1912,6 +1998,7 @@ void DrawPlay()
         if (strcmp(g_maps[g_mapIdx].ff, "zombie_theater") == 0)
             ToggleRow(r, "Theater YouTube Screen", "_theater_yt", true,
                       "Kino der Toten: lets a player spend 5000 points to play a YouTube video with audio on the theater screen.");
+        ExpandEnd("play_mods");
     }
     ImGui::EndChild();
 
@@ -2205,7 +2292,7 @@ void DrawLobby()
             g_modsOpen = false;
         ++r;
     }
-    if (g_modsOpen)
+    if (ExpandBegin("lobby_mods", g_modsOpen))
     {
         if (host)
         {
@@ -2219,6 +2306,7 @@ void DrawLobby()
                           "Kino der Toten: lets a player spend 5000 points to play a YouTube video with audio on the theater screen.");
         }
         TeamHealthRow(r); // each player's own HUD
+        ExpandEnd("lobby_mods");
     }
     {
         // voice
@@ -2619,18 +2707,19 @@ void DrawSettings()
             SettingRow(r++, s);
             if (!strcmp(s.key, "_preset"))
             {
-                if (Row(r++, "Advanced Graphics", s_advGraphicsOpen ? "Hide" : "Show", true,
+                if (Row(r++, "Advanced Graphics", s_advGraphicsOpen ? "Hide  [v]" : "Show  [>]", true,
                         "Individual quality settings controlled by Quality Preset."))
                 {
                     s_advGraphicsOpen = !s_advGraphicsOpen;
                 }
-                if (s_advGraphicsOpen)
+                if (ExpandBegin("adv_graphics", s_advGraphicsOpen))
                 {
                     for (const Setting &adv : Settings())
                     {
                         if (!strcmp(adv.tab, tab) && !SettingHidden(adv) && isPresetControlled(adv.key))
                             SettingRow(r++, adv);
                     }
+                    ExpandEnd("adv_graphics");
                 }
             }
         }
