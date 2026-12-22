@@ -1659,6 +1659,17 @@ void __cdecl SV_FrameInternal(int controllerIndex, int msec)
     {
         __debugbreak();
     }
+    {
+        // test switch: +set bo1_test_latebots <seconds> adds two co-op bots that far into the match (a mid-match join)
+        static int s_lateBotsDone;
+        const int at = Dvar_GetInt("bo1_test_latebots");
+        if ( at > 0 && s_lateBotsDone < 2 && com_sv_running && com_sv_running->current.enabled
+            && level.time > at * 1000 + s_lateBotsDone * 2000 )
+        {
+            ++s_lateBotsDone;
+            Cbuf_AddText(0, va("set bo1_coop_bots %d\ncoop_bot_add\n", s_lateBotsDone));
+        }
+    }
     frameMsec = 1000 / sv_fps->current.integer;
     if ( sv.timeResidual >= frameMsec
         && !Assert_MyHandler(

@@ -25,8 +25,66 @@ bo1lp()
 	return WeaponClipSize( self.laststandpistol );
 }
 
+// a player (a bot added from the menu, or a person) joining a match already under way: the game spawns a late
+// joiner with maps/_zombiemode.gsc's spectator_respawn, which needs a respawn spot the round start gives only to the
+// players already there. Without one the spawn failed half way (script errors), and the bot came in with no team and
+// no health: downed, shot at as an enemy, and the health regen dividing by zero. Here it gets one next to a teammate
+// who is playing, before the game spawns it.
+bo1_latejoin_watch()
+{
+	for ( ;; )
+	{
+		// "connecting" comes before the game's own short waits in its connect code: "connected" resumes this only after
+		// the spawn already ran
+		level waittill( "connecting", player );
+		if ( !IsDefined( player ) || IsDefined( player.spectator_respawn ) )
+			continue;
+		spot = undefined;
+		players = get_players();
+		for ( i = 0; i < players.size; i++ )
+		{
+			p = players[i];
+			if ( !IsDefined( p ) || p == player || !IsDefined( p.sessionstate ) || p.sessionstate != "playing" )
+				continue;
+			if ( !IsDefined( spot ) || !p istestclient() )
+				spot = p;
+			if ( !p istestclient() )
+				break;
+		}
+		if ( !IsDefined( spot ) )
+			continue; // the match is starting: the round start places everyone
+		s = SpawnStruct();
+		s.origin = spot.origin;
+		s.angles = spot.angles;
+		player.spectator_respawn = s;
+		logprint( "bo1_latejoin: " + player.name + " joins next to " + spot.name + "\n" );
+		player thread bo1_latejoin_spawn();
+	}
+}
+
+// the late joiner goes in as a spectator (until the round ends, in the original game): bring them into the match now,
+// the way the round end brings spectators back (spectator_respawn, next to the team)
+bo1_latejoin_spawn()
+{
+	self endon( "disconnect" );
+	for ( i = 0; i < 80; i++ )
+	{
+		wait 0.25;
+		if ( !IsDefined( self.sessionstate ) || self.sessionstate == "playing" )
+			return;
+		if ( self.sessionstate != "spectator" || !IsDefined( level.spawnPlayer ) )
+			continue;
+		if ( !IsDefined( level.custom_spawnPlayer ) )
+			level.custom_spawnPlayer = maps\_zombiemode::spectator_respawn; // as the first round end sets it
+		self [[ level.spawnPlayer ]]();
+		logprint( "bo1_latejoin: " + self.name + " spawned (" + self.sessionstate + ", health " + self.health + ")\n" );
+		return;
+	}
+}
+
 bo1_pu_init()
 {
+	level thread bo1_latejoin_watch();
 	// the campaign's "get to cover" hint (maps/_gameskill.gsc) checks level vars zombies never sets, a script error
 	// that ended the low-health overlay thread the first time a player was hurt: its own switch turns it off
 	level.enable_cover_warning = false;
