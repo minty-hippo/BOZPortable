@@ -440,8 +440,8 @@ bool DownloadVideo(const std::string &ytdlp, const std::string &url, const fs::p
     const fs::path tmp = outPath.parent_path();
     const fs::path vPath = tmp / ("boz_theater_v_" + std::to_string(procId) + ".bin");
     const fs::path aPath = tmp / ("boz_theater_a_" + std::to_string(procId) + ".bin");
-    bool ok = run(" -f \"bv*[height<=480][vcodec!=none]/bv*[vcodec!=none]/bv*\"", vPath) && !g_stop &&
-              run(" -f \"ba[acodec!=none]/ba/b\"", aPath) && !g_stop;
+    bool ok = run(" -f \"bv*[height<=480][vcodec^=avc1]/bv*[height<=480][vcodec!=none]/bv*[vcodec!=none]/bv*\"", vPath) && !g_stop &&
+              run(" -f \"ba[ext=m4a]/ba[acodec!=none]/ba/b\"", aPath) && !g_stop;
     if (ok)
     {
         SetStatusText("Preparing YouTube video...");
