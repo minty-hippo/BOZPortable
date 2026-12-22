@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 
 bool __cdecl SV_BotCommand(int issuer, int type, int target, int ent);
 
@@ -439,7 +440,13 @@ void CG_TheaterYT_DrawHud(int lc)
     {
         text("NOW PLAYING", tx, y + 9.0f, 0.17f, gold);
         const char *title = TheaterYT_Title();
-        text(fit((title && *title) ? title : "YouTube Video", 0.22f, inner), tx, y + 22.0f, 0.22f, whiteC);
+        {
+            // a long title scrolls
+            extern std::string CG_YT_Marquee(const std::string &text, Font_s *font, float scale, float maxW, const void *key);
+            static int s_hudKey;
+            const std::string shown = CG_YT_Marquee((title && *title) ? title : "YouTube Video", font(0.22f), 0.22f, inner, &s_hudKey);
+            text(shown.c_str(), tx, y + 22.0f, 0.22f, whiteC);
+        }
         int el = 0, rem = 0;
         TheaterYT_GetTimes(el, rem);
         char times[64], vol[16];

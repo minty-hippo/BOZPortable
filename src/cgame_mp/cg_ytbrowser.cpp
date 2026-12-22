@@ -41,6 +41,41 @@
 
 void __cdecl CL_AddReliableCommand(int localClientNum, const char *cmd);
 
+// A line too long for its space, scrolling: it waits a moment at its start, then moves left a character at a time
+// and comes round again after a gap. Returns the part to draw now (whole characters, so no clipping is needed).
+// key: when it changes (another title) the scroll starts over.
+std::string CG_YT_Marquee(const std::string &text, Font_s *font, float scale, float maxW, const void *key)
+{
+    if ((float)UI_TextWidth(text.c_str(), 0, font, scale) <= maxW)
+        return text;
+    static const void *s_key;
+    static std::string s_text;
+    static unsigned int s_since;
+    const unsigned int now = Sys_Milliseconds();
+    if (key != s_key || text != s_text)
+    {
+        s_key = key;
+        s_text = text;
+        s_since = now;
+    }
+    const std::string loop = text + "        " + text;
+    const int cycle = (int)text.size() + 8;
+    const int pauseSteps = 12, stepMs = 130;
+    const int step = (int)((now - s_since) / stepMs) % (cycle + pauseSteps);
+    const int start = step < pauseSteps ? 0 : step - pauseSteps;
+    std::string out;
+    for (size_t i = (size_t)start; i < loop.size(); ++i)
+    {
+        out += loop[i];
+        if ((float)UI_TextWidth(out.c_str(), 0, font, scale) > maxW)
+        {
+            out.pop_back();
+            break;
+        }
+    }
+    return out;
+}
+
 namespace
 {
 // the server gives the player this long to choose (bo1_yt_timeout); the browser closes itself a moment before
@@ -739,7 +774,9 @@ void CG_YTBrowser_Draw(int lc)
                 TheaterYT_ThumbsAdd(r.id.c_str(), rx, rY, rw, rh);
             }
             const float tx = thx + tw + 9.0f, maxW = x0 + W - pad - 8.0f - tx;
-            p.Text(p.Fit(r.title, 0.24f, maxW).c_str(), tx, ry + 19.0f, 0.24f, kWhite);
+            // the chosen video's title scrolls when it is too long; the others end in "..."
+            const std::string title = sel ? CG_YT_Marquee(r.title, p.FontFor(0.24f), 0.24f, maxW, &s_b) : p.Fit(r.title, 0.24f, maxW);
+            p.Text(title.c_str(), tx, ry + 19.0f, 0.24f, kWhite);
             std::string sub = Duration(r.durSec);
             if (!r.channel.empty())
                 sub = r.channel + "   " + sub;
