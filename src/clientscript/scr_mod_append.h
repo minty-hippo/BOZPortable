@@ -1601,7 +1601,20 @@ bo1_yt_booth_player_loop( p )
 	hud.fontScale = 1.4;
 	hud.color = ( 1.0, 0.85, 0.28 );
 	hud.alpha = 1;
-	hud.label = &"BOOTH: ";
+	// the countdown: "Booth:" set once as plain text (a label must be a localized string key; &"BOOTH: " was a script
+	// error that ended this loop, so the booth timer never ran), the seconds beside it
+	title = NewClientHudElem( p );
+	title.alignX = "left";
+	title.alignY = "top";
+	title.horzAlign = "left";
+	title.vertAlign = "top";
+	title.x = 20;
+	title.y = 72;
+	title.fontScale = 1.4;
+	title.color = ( 1.0, 0.85, 0.28 );
+	title.alpha = 1;
+	title SetText( "Booth:" );
+	hud.x = 86;
 	hud SetValue( 30 );
 
 	while ( IsDefined( p ) && p.sessionstate != "spectator" )
@@ -1621,6 +1634,8 @@ bo1_yt_booth_player_loop( p )
 	}
 	if ( IsDefined( hud ) )
 		hud Destroy();
+	if ( IsDefined( title ) )
+		title Destroy();
 	if ( IsDefined( p ) )
 	{
 		p notify( "bo1_yt_left_booth" );

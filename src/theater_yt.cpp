@@ -255,7 +255,12 @@ std::string DownloadLatestYtDlp()
     SetStatusText("Downloading latest yt-dlp...");
     fs::create_directories(local.parent_path(), ec);
     int rc = 1;
-    RunCapture("curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o '" +
+#if defined(__APPLE__)
+    const char *asset = "yt-dlp_macos";
+#else
+    const char *asset = "yt-dlp_linux";
+#endif
+    RunCapture(std::string("curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/") + asset + " -o '" +
                    local.string() + "' && chmod +x '" + local.string() + "' && (xattr -d com.apple.quarantine '" +
                    local.string() + "' 2>/dev/null || true)",
                &rc);
@@ -311,6 +316,139 @@ std::string ExtractHttpLine(const std::string &out)
     return {};
 }
 
+// Joins a video-only and an audio-only download into one .mp4 (stream copy, no re-encode) with the FFmpeg libraries
+// the game ships: players have no ffmpeg.exe for yt-dlp to merge with.
+bool RemuxVideoAudio(const fs::path &videoPath, const fs::path &audioPath, const fs::path &outPath)
+{
+    AVFormatContext *in[2] = {}, *outFmt = nullptr;
+    int map[2] = { -1, -1 }; // the stream each input contributes, and its output index
+    int outIdx[2] = { -1, -1 };
+    bool ok = false;
+    const std::string paths[2] = { videoPath.string(), audioPath.string() };
+    const AVMediaType kinds[2] = { AVMEDIA_TYPE_VIDEO, AVMEDIA_TYPE_AUDIO };
+    AVPacket *pkt = nullptr;
+    do
+    {
+        bool opened = true;
+        for (int i = 0; i < 2 && opened; ++i)
+        {
+            opened = avformat_open_input(&in[i], paths[i].c_str(), nullptr, nullptr) == 0
+                     && avformat_find_stream_info(in[i], nullptr) >= 0;
+            if (opened)
+                map[i] = av_find_best_stream(in[i], kinds[i], -1, -1, nullptr, 0);
+            opened = opened && map[i] >= 0;
+        }
+        if (!opened)
+            break;
+        if (avformat_alloc_output_context2(&outFmt, nullptr, "mp4", outPath.string().c_str()) < 0 || !outFmt)
+            break;
+        bool streams = true;
+        for (int i = 0; i < 2 && streams; ++i)
+        {
+            AVStream *st = avformat_new_stream(outFmt, nullptr);
+            streams = st && avcodec_parameters_copy(st->codecpar, in[i]->streams[map[i]]->codecpar) >= 0;
+            if (streams)
+            {
+                st->codecpar->codec_tag = 0;
+                st->time_base = in[i]->streams[map[i]]->time_base;
+                outIdx[i] = st->index;
+            }
+        }
+        if (!streams)
+            break;
+        if (!(outFmt->oformat->flags & AVFMT_NOFILE) && avio_open(&outFmt->pb, outPath.string().c_str(), AVIO_FLAG_WRITE) < 0)
+            break;
+        if (avformat_write_header(outFmt, nullptr) < 0)
+            break;
+        pkt = av_packet_alloc();
+        // interleave by time: read from whichever input is behind
+        bool done[2] = { false, false };
+        double last[2] = { 0.0, 0.0 };
+        bool failed = false;
+        while ((!done[0] || !done[1]) && !failed && !g_stop)
+        {
+            const int i = done[0] ? 1 : done[1] ? 0 : (last[0] <= last[1] ? 0 : 1);
+            const int r = av_read_frame(in[i], pkt);
+            if (r < 0)
+            {
+                done[i] = true;
+                continue;
+            }
+            if (pkt->stream_index != map[i])
+            {
+                av_packet_unref(pkt);
+                continue;
+            }
+            const AVRational tbIn = in[i]->streams[map[i]]->time_base;
+            if (pkt->pts != AV_NOPTS_VALUE)
+                last[i] = pkt->pts * av_q2d(tbIn);
+            av_packet_rescale_ts(pkt, tbIn, outFmt->streams[outIdx[i]]->time_base);
+            pkt->stream_index = outIdx[i];
+            pkt->pos = -1;
+            failed = av_interleaved_write_frame(outFmt, pkt) < 0;
+            av_packet_unref(pkt);
+        }
+        ok = !failed && !g_stop && av_write_trailer(outFmt) == 0;
+    } while (false);
+    av_packet_free(&pkt);
+    if (outFmt)
+    {
+        if (!(outFmt->oformat->flags & AVFMT_NOFILE) && outFmt->pb)
+            avio_closep(&outFmt->pb);
+        avformat_free_context(outFmt);
+    }
+    for (AVFormatContext *&c : in)
+        if (c)
+            avformat_close_input(&c);
+    return ok;
+}
+
+// One video to outPath (an .mp4 with picture and sound), trying in turn:
+//  1. a single file that already has both (format 18 / a combined one, as before)
+//  2. the same through the Safari web client, which still lists combined (HLS) formats when the others don't
+//  3. the best video-only and audio-only formats, joined here (RemuxVideoAudio)
+// YouTube increasingly serves only separate streams to some clients ("Requested format is not available").
+bool DownloadVideo(const std::string &ytdlp, const std::string &url, const fs::path &outPath, unsigned long procId,
+                   std::string &out)
+{
+    std::error_code ec;
+    const std::string common = " --no-update --no-warnings --no-playlist --force-overwrites";
+    const std::string combined = " -f \"18/b[vcodec!=none][acodec!=none][height<=480]/b[vcodec!=none][acodec!=none]/b\"";
+    auto run = [&](const std::string &extra, const fs::path &to) {
+        fs::remove(to, ec);
+        int rc = 1;
+        out = RunCapture("\"" + ytdlp + "\"" + common + extra + " -o \"" + to.string() + "\" -- \"" + url + "\"", &rc);
+        return rc == 0 && fs::exists(to, ec) && fs::file_size(to, ec) > 0;
+    };
+    if (run(combined, outPath))
+        return true;
+    if (g_stop)
+        return false;
+    Com_Printf(14, "TheaterYT: no combined format (%s); trying the Safari client\n",
+               out.find("Requested format is not available") != std::string::npos ? "not offered" : "failed");
+    if (run(" --extractor-args \"youtube:player_client=web_safari,default\"" + combined, outPath))
+        return true;
+    if (g_stop)
+        return false;
+    Com_Printf(14, "TheaterYT: downloading video and audio separately to join them\n");
+    const fs::path tmp = outPath.parent_path();
+    const fs::path vPath = tmp / ("boz_theater_v_" + std::to_string(procId) + ".bin");
+    const fs::path aPath = tmp / ("boz_theater_a_" + std::to_string(procId) + ".bin");
+    bool ok = run(" -f \"bv*[height<=480][vcodec!=none]/bv*[vcodec!=none]/bv*\"", vPath) && !g_stop &&
+              run(" -f \"ba[acodec!=none]/ba/b\"", aPath) && !g_stop;
+    if (ok)
+    {
+        SetStatusText("Preparing YouTube video...");
+        fs::remove(outPath, ec);
+        ok = RemuxVideoAudio(vPath, aPath, outPath);
+        if (!ok)
+            out = "joining the video and audio failed";
+    }
+    fs::remove(vPath, ec);
+    fs::remove(aPath, ec);
+    return ok && fs::exists(outPath, ec);
+}
+
 std::string ResolveStreamUrl(const std::string &url)
 {
     // the URL came from another player (through the host): only a YouTube link, never a local path or another protocol
@@ -332,25 +470,23 @@ std::string ResolveStreamUrl(const std::string &url)
     fs::remove(outPath, ec);
     SetStatusText("Downloading YouTube video...");
     Com_Printf(14, "TheaterYT: downloading with %s\n", ytdlp.c_str());
-    const std::string args = " --no-update --no-warnings --no-playlist --force-overwrites -f \"18/b[vcodec!=none][acodec!=none][height<=480]/b[vcodec!=none][acodec!=none]/b\" -o \"" +
-                             outPath.string() + "\" -- \"" + url + "\"";
-    int rc = 1;
-    std::string out = RunCapture("\"" + ytdlp + "\"" + args, &rc);
-    if (g_stop)
-        return {};
-    if (rc != 0 || !fs::exists(outPath, ec))
+    std::string out;
+    bool ok = DownloadVideo(ytdlp, url, outPath, procId, out);
+    if (!ok && !g_stop)
     {
-        Com_Printf(14, "TheaterYT: yt-dlp download failed (rc=%d), updating yt-dlp and retrying...\n", rc);
+        Com_Printf(14, "TheaterYT: yt-dlp download failed, updating yt-dlp and retrying...\n");
         const std::string updated = DownloadLatestYtDlp();
         if (!updated.empty())
         {
             SetStatusText("Downloading YouTube video...");
-            out = RunCapture("\"" + updated + "\"" + args, &rc);
+            ok = DownloadVideo(updated, url, outPath, procId, out);
         }
     }
-    if (rc != 0 || !fs::exists(outPath, ec))
+    if (g_stop)
+        return {};
+    if (!ok)
     {
-        Com_Printf(14, "TheaterYT: yt-dlp download failed (rc=%d): %s\n", rc, out.c_str());
+        Com_Printf(14, "TheaterYT: yt-dlp download failed: %s\n", out.c_str());
         return {};
     }
     {
