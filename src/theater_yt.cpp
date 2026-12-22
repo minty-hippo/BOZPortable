@@ -37,6 +37,7 @@ extern "C" {
 #include <vector>
 
 void __cdecl Com_Printf(int channel, const char *fmt, ...);
+int __cdecl Dvar_GetInt(const char *dvarName);
 
 namespace fs = std::filesystem;
 
@@ -420,16 +421,21 @@ bool DownloadVideo(const std::string &ytdlp, const std::string &url, const fs::p
         out = RunCapture("\"" + ytdlp + "\"" + common + extra + " -o \"" + to.string() + "\" -- \"" + url + "\"", &rc);
         return rc == 0 && fs::exists(to, ec) && fs::file_size(to, ec) > 0;
     };
-    if (run(combined, outPath))
+    // test: +set bo1_yt_dlstep 2 or 3 starts at that step
+    const int firstStep = Dvar_GetInt("bo1_yt_dlstep");
+    if (firstStep <= 1 && run(combined, outPath))
         return true;
     if (g_stop)
         return false;
-    Com_Printf(14, "TheaterYT: no combined format (%s); trying the Safari client\n",
+    if (firstStep <= 2)
+    {
+        Com_Printf(14, "TheaterYT: no combined format (%s); trying the Safari client\n",
                out.find("Requested format is not available") != std::string::npos ? "not offered" : "failed");
-    if (run(" --extractor-args \"youtube:player_client=web_safari,default\"" + combined, outPath))
-        return true;
-    if (g_stop)
-        return false;
+        if (run(" --extractor-args \"youtube:player_client=web_safari,default\"" + combined, outPath))
+            return true;
+        if (g_stop)
+            return false;
+    }
     Com_Printf(14, "TheaterYT: downloading video and audio separately to join them\n");
     const fs::path tmp = outPath.parent_path();
     const fs::path vPath = tmp / ("boz_theater_v_" + std::to_string(procId) + ".bin");
