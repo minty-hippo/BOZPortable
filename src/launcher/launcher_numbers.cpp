@@ -284,7 +284,7 @@ bool Draw(SDL_Renderer *renderer, ImDrawList *dl, const ImVec2 &min, const ImVec
     const float cx = min.x + 0.5f * w, cy = min.y + 0.5f * h;
     const float cellW = 1.0f / 8.0f, cellH = 1.0f / 2.0f; // atlas: "12345678" over "90"
     // the game's digits are 1x2 units; a little larger here so they read at a launcher's size
-    const float digitH = 2.6f * f, digitW = 1.3f * f;
+    const float digitH = 3.6f * f, digitW = 1.8f * f;
     size_t quads = 0;
     for (const Cloud &c : g_clouds)
         quads += c.digits.size();

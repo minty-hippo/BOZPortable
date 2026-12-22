@@ -3737,7 +3737,7 @@ void DrawFrame()
     g_contentMin = ImVec2(margin * 2 + menuW, menuTop);
     g_contentMax = ImVec2(ds.x - margin, ds.y - margin - 26.0f * g_scale);
     bg->AddRectFilled(ImVec2(g_contentMin.x - 12.0f * g_scale, g_contentMin.y - 12.0f * g_scale),
-                      ImVec2(g_contentMax.x + 12.0f * g_scale, g_contentMax.y + 12.0f * g_scale), kPanelBg);
+                      ImVec2(g_contentMax.x + 12.0f * g_scale, g_contentMax.y + 12.0f * g_scale), g_bgAnimating ? IM_COL32(22, 8, 10, 175) : kPanelBg); // the numbers show through
     bg->AddRectFilled(ImVec2(g_contentMin.x - 12.0f * g_scale, g_contentMin.y - 12.0f * g_scale),
                       ImVec2(g_contentMax.x + 12.0f * g_scale, g_contentMin.y - 10.0f * g_scale), kBorder);
     ImGui::SetCursorScreenPos(g_contentMin);
