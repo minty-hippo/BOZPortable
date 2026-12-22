@@ -278,6 +278,9 @@ inline const FxEffectDef *__cdecl FX_Register(const char *name)
     return FX_Register((char *)name);
 }
 const FxEffectDef *__cdecl FX_Register_FastFile(const char *name);
+// zombies: effects built at map load from .efx text (bo1_fx_builtin.cpp); null when the name isn't one of them
+const FxEffectDef *BO1_FxBuiltin(const char *name);
+bool BO1_FxBuiltinAvailable(const char *name);
 const FxEffectDef *__cdecl FX_Register_LoadObj(char *name);
 int __cdecl FX_GetHashIndex(char *name, bool *exists);
 int __cdecl FX_HashName(char *name);

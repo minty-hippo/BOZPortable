@@ -1510,6 +1510,9 @@ const FxEffectDef *__cdecl FX_Register(char *name)
 
 const FxEffectDef *__cdecl FX_Register_FastFile(const char *name)
 {
+    // zombies: effects the port builds at map load (bo1_fx_builtin.cpp)
+    if ( const FxEffectDef *builtin = BO1_FxBuiltin(name) )
+        return builtin;
     if ( !I_strncmp(name, "fx/", 3)
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\EffectsCore\\fx_load_obj.cpp",

@@ -211,6 +211,7 @@ set(SRC_EFFECTSCORE
 	"${SRC_DIR}/EffectsCore/fx_graph.cpp"
 	"${SRC_DIR}/EffectsCore/fx_graph.h"
 	"${SRC_DIR}/EffectsCore/fx_load_obj.cpp"
+	"${SRC_DIR}/EffectsCore/bo1_fx_builtin.cpp"
 	"${SRC_DIR}/EffectsCore/fx_load_obj.h"
 	"${SRC_DIR}/EffectsCore/fx_marks.cpp"
 	"${SRC_DIR}/EffectsCore/fx_marks.h"

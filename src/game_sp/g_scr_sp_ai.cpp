@@ -2,6 +2,7 @@
 // Searched after BO1Zombies's own tables and before the generated not-ported table (see
 // src/game_sp/scr_sp_tables.h). Add a row per real port, keep the end marker last, then rerun
 // `python tools/gen_sp_builtins.py` so the name's not-ported stub is dropped.
+#include <EffectsCore/fx_load_obj.h>
 #include "scr_sp_tables.h"
 #include "g_scr_sp_ai.h"
 #include "actor_sp_ext.h"
@@ -472,6 +473,8 @@ static bool G_BO1AssetExists(const char *type, const char *name)
     {
         return SND_FindAlias(name) != nullptr;
     }
+    if ( !I_stricmp(type, "fx") && BO1_FxBuiltinAvailable(name) ) // built at map load (bo1_fx_builtin.cpp)
+        return true;
     const XAssetType t = !I_stricmp(type, "material")    ? ASSET_TYPE_MATERIAL
                          : !I_stricmp(type, "fx")          ? ASSET_TYPE_FX
                          : !I_stricmp(type, "weaponfile")  ? ASSET_TYPE_WEAPON // in a zone, precached or not

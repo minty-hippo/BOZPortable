@@ -228,6 +228,10 @@ bo1_rp_init()
 	// streaming out, the perk machines' coloured lights cycling round it (its rainbow), a teleporter flash on a buy
 	bo1_rp_fx( "bo1_rp_portal", "maps/zombie_moon/fx_moon_vril_glow maps/zombie/fx_zombie_teleporter_pad_glow" );
 	bo1_rp_fx( "bo1_rp_numbers", "maps/zombie/fx_zombie_portal_nix_num_pp_fd maps/zombie/fx_zombie_portal_nix_num_pp maps/zombie/fx_zombie_portal_nix_num" );
+	// the original main menu's red numbers, calm, filling the space round the machine (built by the game at map load
+	// from the menu's digit materials: bo1_fx_builtin.cpp); maps without those materials keep Five's number bursts
+	if ( GetDvar( #"bo1_rp_aura" ) != "0" && bo1_assetexists( "fx", "bo1/fx_rp_nix_aura" ) )
+		level._effect[ "bo1_rp_aura" ] = loadfx( "bo1/fx_rp_nix_aura" );
 	bo1_rp_fx( "bo1_rp_corona", "maps/zombie/fx_zombie_portal_corona_sm maps/zombie/fx_zombie_portal_corona_lg" );
 	bo1_rp_fx( "bo1_rp_flash", "maps/zombie/fx_transporter_start maps/zombie/fx_transporter_beam" );
 	level.bo1_rp_rainbow = [];
@@ -308,20 +312,62 @@ bo1_rp_spawn( key )
 	}
 	normal = VectorNormalize( ( normal[0], normal[1], 0 ) );
 	along = ( 0 - normal[1], normal[0], 0 );
+	out = 22 + GetDvarFloat( #"bo1_rp_out" );
+	// the floor in front of the wall buy: the machine should stand level with it
+	refFloor = bo1_rp_floor( wallPos + vector_scale( normal, 40 ), c[2] + 20 );
 	side = GetDvarFloat( #"bo1_rp_side" );
-	if ( side == 0 )
+	pos = undefined;
+	if ( side != 0 )
+		pos = bo1_rp_level_spot( wallPos, normal, along, out, side, c[2] + 20 );
+	else
 	{
-		// the side with more room along the wall, 30 units out from it
-		base = wallPos + vector_scale( normal, 30 );
-		l = BulletTrace( base, base + vector_scale( along, 200 ), false, undefined );
-		r = BulletTrace( base, base - vector_scale( along, 200 ), false, undefined );
-		side = 80;
-		if ( r["fraction"] > l["fraction"] )
-			side = -80;
+		// spots along the wall either side of the buy, nearest first: the first with a flat floor under the whole
+		// machine, level with the buy's floor and room for it (Kino's m14: the old spot was a stair step below the
+		// landing, whose edge then hid the machine's base)
+		mags = [];
+		mags[0] = 80;
+		mags[1] = 65;
+		mags[2] = 100;
+		mags[3] = 120;
+		mags[4] = 140;
+		mags[5] = 55;
+		offsets = [];
+		for ( i = 0; i < mags.size; i++ )
+		{
+			offsets[ offsets.size ] = mags[i];
+			offsets[ offsets.size ] = 0 - mags[i];
+		}
+		for ( i = 0; i < offsets.size && !IsDefined( pos ); i++ )
+		{
+			spot = bo1_rp_level_spot( wallPos, normal, along, out, offsets[i], c[2] + 20 );
+			if ( IsDefined( spot ) && IsDefined( refFloor ) && ( spot[2] - refFloor > 6 || refFloor - spot[2] > 6 ) )
+				spot = undefined;
+			if ( IsDefined( spot ) )
+			{
+				side = offsets[i];
+				pos = spot;
+			}
+		}
+		if ( !IsDefined( pos ) )
+		{
+			// nowhere flat: the old choice (the side with more room), raised to the highest floor under it
+			base = wallPos + vector_scale( normal, 30 );
+			l = BulletTrace( base, base + vector_scale( along, 200 ), false, undefined );
+			r = BulletTrace( base, base - vector_scale( along, 200 ), false, undefined );
+			side = 80;
+			if ( r["fraction"] > l["fraction"] )
+				side = -80;
+		}
 	}
-	pos = wallPos + vector_scale( normal, 22 + GetDvarFloat( #"bo1_rp_out" ) ) + vector_scale( along, side );
-	ground = BulletTrace( pos + ( 0, 0, 10 ), pos - ( 0, 0, 200 ), false, undefined );
-	pos = ground["position"];
+	if ( !IsDefined( pos ) )
+	{
+		pos = wallPos + vector_scale( normal, out ) + vector_scale( along, side );
+		pos = ( pos[0], pos[1], bo1_rp_footprint_top( pos, normal, along, c[2] + 20 ) );
+	}
+	refText = "none";
+	if ( IsDefined( refFloor ) )
+		refText = "" + refFloor;
+	logprint( "bo1_rp: spot " + side + " floor " + pos[2] + " (buy floor " + refText + ")\n" );
 	ang = VectorToAngles( normal );
 	yaw = ang[1] + 90 + GetDvarFloat( #"bo1_rp_yaw" ); // the vending models face their +y
 	pool = "";
@@ -542,11 +588,23 @@ bo1_rp_effects( pos, normal )
 	}
 }
 
-// Five's number stream as an aura round the machine: brief bursts at its sides and top in turn, about three a second (the
+// the numbers round the machine: the menu-style aura when this map can build it (above), else Five's number stream as
+// brief bursts at its sides and top in turn, about three a second (the
 // emitter is wall-sized: a burst emits for a fifth of a second, a few numbers that drift off the machine and fade)
 bo1_rp_numbers( machine, pos )
 {
 	machine endon( "death" );
+	if ( IsDefined( level._effect["bo1_rp_aura"] ) )
+	{
+		// one looping effect that keeps the area round the machine filled (the digits spawn, fade and drift on their
+		// own) for as long as its tag stays
+		aura = Spawn( "script_model", pos );
+		aura.angles = ( 0, machine.angles[1], 0 );
+		aura SetModel( "tag_origin" );
+		wait 0.1;
+		PlayFXOnTag( level._effect["bo1_rp_aura"], aura, "tag_origin" );
+		return;
+	}
 	if ( !IsDefined( level._effect["bo1_rp_numbers"] ) )
 		return;
 	fwd = AnglesToForward( ( 0, machine.angles[1] - 90, 0 ) ); // the machine's front (its model faces its +y)
@@ -659,8 +717,97 @@ bo1_rp_give( perk )
 }
 
 // test hook: +set bo1_rp_test 1 puts the first player in front of the machine, with points, and buys twice
+// the floor height under a point (a trace down from height top), or undefined
+bo1_rp_floor( p, top )
+{
+	tr = BulletTrace( ( p[0], p[1], top ), ( p[0], p[1], top - 300 ), false, undefined );
+	if ( tr["fraction"] >= 1 )
+		return undefined;
+	return tr["position"][2];
+}
+
+// the highest floor under the machine's footprint (its centre and four corners, ~30 units square)
+bo1_rp_footprint_top( pos, normal, along, top )
+{
+	best = undefined;
+	for ( i = 0; i < 5; i++ )
+	{
+		p = pos;
+		if ( i > 0 )
+		{
+			sx = 1;
+			sy = 1;
+			if ( i == 2 || i == 3 )
+				sx = -1;
+			if ( i == 3 || i == 4 )
+				sy = -1;
+			p = pos + vector_scale( along, 15 * sx ) + vector_scale( normal, 15 * sy );
+		}
+		z = bo1_rp_floor( p, top );
+		if ( IsDefined( z ) && ( !IsDefined( best ) || z > best ) )
+			best = z;
+	}
+	if ( !IsDefined( best ) )
+		return pos[2];
+	return best;
+}
+
+// a spot along the wall for the machine: its floor height when the floor under its whole footprint is flat (within
+// 3 units) and nothing stands in the way between it and the buy, else undefined
+bo1_rp_level_spot( wallPos, normal, along, out, side, top )
+{
+	pos = wallPos + vector_scale( normal, out ) + vector_scale( along, side );
+	lo = undefined;
+	hi = undefined;
+	for ( i = 0; i < 5; i++ )
+	{
+		p = pos;
+		if ( i > 0 )
+		{
+			sx = 1;
+			sy = 1;
+			if ( i == 2 || i == 3 )
+				sx = -1;
+			if ( i == 3 || i == 4 )
+				sy = -1;
+			p = pos + vector_scale( along, 15 * sx ) + vector_scale( normal, 15 * sy );
+		}
+		z = bo1_rp_floor( p, top );
+		if ( !IsDefined( z ) )
+			return undefined;
+		if ( !IsDefined( lo ) || z < lo )
+			lo = z;
+		if ( !IsDefined( hi ) || z > hi )
+			hi = z;
+	}
+	if ( hi - lo > 3 )
+		return undefined;
+	// room: clear from the buy's front to the spot at waist and head height, and nothing overhead
+	from = wallPos + vector_scale( normal, out );
+	for ( h = 30; h <= 70; h += 40 )
+	{
+		tr = BulletTrace( ( from[0], from[1], hi + h ), ( pos[0], pos[1], hi + h ) + vector_scale( along, 18 * sign_of( side ) ), false, undefined );
+		if ( tr["fraction"] < 1 )
+			return undefined;
+	}
+	tr = BulletTrace( ( pos[0], pos[1], hi + 4 ), ( pos[0], pos[1], hi + 100 ), false, undefined );
+	if ( tr["fraction"] < 1 )
+		return undefined;
+	return ( pos[0], pos[1], hi );
+}
+
+sign_of( v )
+{
+	if ( v < 0 )
+		return -1;
+	return 1;
+}
+
 bo1_rp_viewtest( pos, normal )
 {
+	// +set bo1_rp_testpower 1: the power on at once (to see the powered machine)
+	if ( GetDvarInt( #"bo1_rp_testpower" ) == 1 && IsDefined( level.flag ) && IsDefined( level.flag["power_on"] ) )
+		flag_set( "power_on" );
 	wait 8;
 	players = get_players();
 	if ( players.size == 0 )
