@@ -1051,6 +1051,9 @@ bo1_yt_init()
 		level thread bo1_yt_autoplay( autoplay );
 	if ( GetDvarInt( #"bo1_yt_boothtest" ) == 1 )
 		level thread bo1_yt_boothtest();
+	// test hook: +set bo1_yt_countdowntest 1 runs the booth countdown for the first player (its HUD)
+	if ( GetDvarInt( #"bo1_yt_countdowntest" ) == 1 )
+		level thread bo1_yt_countdowntest();
 	// test hook: +set bo1_yt_doorscan <spot> looks around the projection rooms from a teleport spot (finding the doors)
 	if ( GetDvarInt( #"bo1_yt_doorscan" ) > 0 )
 		level thread bo1_yt_doorscan( GetDvarInt( #"bo1_yt_doorscan" ) - 1 );
@@ -1146,6 +1149,14 @@ bo1_yt_buytest( trig )
 }
 
 // test hook: +set bo1_yt_boothtest 1 sends every player through the booth return, then reports where they are
+bo1_yt_countdowntest()
+{
+	wait 3;
+	players = get_players();
+	if ( players.size > 0 )
+		maps\zombie_theater_teleporter::bo1_yt_booth_player_loop( players[0] );
+}
+
 bo1_yt_boothtest()
 {
 	wait 35;
