@@ -92,14 +92,14 @@ std::string Layer(const char *name, int intervalMsec, int lifeBase, int lifeAmp,
              "\tsizeGraph0 %g { { 0 0.7 1 0.7 } { 0 1 1 1 } };\n"
              "\tsizeGraph1 %g { { 0 0.7 1 0.7 } { 0 1 1 1 } };\n"
              "\tcolorGraph { { 0 1 1 1 1 1 1 1 } { 0 1 1 1 1 1 1 1 } };\n"
-             // a smooth rise and fall over the digit's life (no blinking), peaks between %g and its full value
+             // a smooth rise and fall over the digit's life (no blinking), peaking at 60-100% of alphaPeak
              "\talphaGraph { { 0 0 0.15 %g 0.3 %g 0.5 %g 0.7 %g 0.85 %g 1 0 } "
              "{ 0 0 0.15 %g 0.3 %g 0.5 %g 0.7 %g 0.85 %g 1 0 } };\n"
              "\tsortOrder 5;\n"
              "\tbillboardSprite\n\t{\n%s\t};\n"
              "}\n",
              name, intervalMsec, lifeBase, lifeAmp, -halfBox, 2 * halfBox, -halfBox, 2 * halfBox, zLow, zHigh - zLow,
-             size, 2 * size, alphaPeak * 0.6f,
+             size, 2 * size,
              // curve 0: the dimmer pick
              alphaPeak * 0.6f * 0.3f, alphaPeak * 0.6f * 0.8f, alphaPeak * 0.6f, alphaPeak * 0.6f * 0.8f,
              alphaPeak * 0.6f * 0.3f,
