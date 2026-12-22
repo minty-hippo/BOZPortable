@@ -144,8 +144,8 @@ const FxEffectDef *BuildAura()
 
     std::string text = "iwfx 3\n\n";
     //           name     interval life         half  z low  z high size alpha
-    text += Layer("inner", 45, 1300, 1300, 30.0f, 2.0f, 100.0f, 1.1f, 0.85f, list);
-    text += Layer("outer", 110, 1600, 1000, 52.0f, 0.0f, 118.0f, 0.9f, 0.5f, list);
+    text += Layer("inner", 35, 1300, 1300, 30.0f, 2.0f, 100.0f, 2.6f, 1.0f, list);
+    text += Layer("outer", 90, 1600, 1000, 52.0f, 0.0f, 118.0f, 2.1f, 0.6f, list);
 
     FxEditorEffectDef *ed = new FxEditorEffectDef;
     memset(ed, 0, sizeof(*ed));
