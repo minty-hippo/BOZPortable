@@ -342,12 +342,31 @@ bo1_rp_spawn( key )
 		level.bo1_rp_machine = m;
 		m thread bo1_rp_effects( pos, normal );
 	}
+	// power: every map with the machine except Nacht (no power switch) sells only once the power is on
+	needsPower = GetDvar( #"mapname" ) != "zombie_cod5_prototype" && IsDefined( level.flag ) && IsDefined( level.flag["power_on"] );
 	use = Spawn( "trigger_radius_use", pos + ( 0, 0, 8 ), 0, 64, 96 );
 	use SetCursorHint( "HINT_NOICON" );
 	hint = "Hold ^3[{+activate}]^7 for a Random Perk [Cost: 3000]";
-	use SetHintString( hint );
+	// what a player who can't buy any more sees instead (each player gets the trigger that fits them)
+	full = Spawn( "trigger_radius_use", pos + ( 0, 0, 8 ), 0, 64, 96 );
+	full SetCursorHint( "HINT_NOICON" );
+	full SetHintString( "Perk limit reached: you can't buy any more perks" );
+	level.bo1_rp_full = full;
+	every = Spawn( "trigger_radius_use", pos + ( 0, 0, 8 ), 0, 64, 96 );
+	every SetCursorHint( "HINT_NOICON" );
+	every SetHintString( "You already have every perk" );
+	level thread bo1_rp_hints( use, full, every );
 	if ( GetDvarInt( #"bo1_rp_test" ) == 1 )
 		level thread bo1_rp_viewtest( pos, normal );
+	if ( needsPower )
+	{
+		use SetHintString( "You must turn on the power first!" );
+		flag_wait( "power_on" );
+	}
+	use SetHintString( hint );
+	level notify( "bo1_rp_powered" );
+	full thread bo1_rp_denied();
+	every thread bo1_rp_denied();
 	for (;;)
 	{
 		use waittill( "trigger", player );
@@ -358,7 +377,13 @@ bo1_rp_spawn( key )
 		if ( !IsDefined( player.num_perks ) )
 			player.num_perks = 0;
 		perks = bo1_perk_choices( player, level.bo1_rp_perks );
-		if ( perks.size == 0 || player.num_perks >= bo1_perklimit() || player.score < 3000 || IsDefined( player.bo1_rp_busy ) )
+		if ( perks.size == 0 || player.num_perks >= bo1_perklimit() )
+		{
+			player thread bo1_rp_disappointed();
+			wait 0.5;
+			continue;
+		}
+		if ( player.score < 3000 || IsDefined( player.bo1_rp_busy ) )
 		{
 			player PlaySound( "zmb_no_cha_ching" );
 			wait 0.5;
@@ -370,6 +395,65 @@ bo1_rp_spawn( key )
 		player thread bo1_rp_buy( perks[0], pos, normal );
 		wait 0.5;
 	}
+}
+
+// which of the machine's triggers each player sees: the purchase while they can still get a perk from it, else why
+// they can't (the perk limit, or every perk already)
+bo1_rp_hints( use, full, every )
+{
+	for (;;)
+	{
+		players = get_players();
+		for ( i = 0; i < players.size; i++ )
+		{
+			p = players[i];
+			if ( !IsDefined( p.num_perks ) )
+				p.num_perks = 0;
+			state = 0;
+			if ( p.num_perks >= bo1_perklimit() )
+				state = 1;
+			else if ( bo1_perk_choices( p, level.bo1_rp_perks ).size == 0 )
+				state = 2;
+			if ( !IsDefined( p.bo1_rp_state ) || p.bo1_rp_state != state )
+			{
+				p.bo1_rp_state = state;
+				use SetInvisibleToPlayer( p, state != 0 );
+				full SetInvisibleToPlayer( p, state != 1 );
+				every SetInvisibleToPlayer( p, state != 2 );
+			}
+		}
+		wait 0.5;
+	}
+}
+
+// a "can't buy" trigger used: the refusal and the character's disappointed line
+bo1_rp_denied()
+{
+	for (;;)
+	{
+		self waittill( "trigger", player );
+		if ( IsDefined( player ) && IsPlayer( player ) && player.sessionstate != "spectator" )
+			player thread bo1_rp_disappointed();
+		wait 0.5;
+	}
+}
+
+// the refusal sound and the character's disappointed line (their "this gun is junk" lines from the mystery box), at
+// most every few seconds
+bo1_rp_disappointed()
+{
+	self PlaySound( "zmb_no_cha_ching" );
+	if ( IsDefined( self.bo1_rp_sighed ) && GetTime() - self.bo1_rp_sighed < 6000 )
+		return;
+	self.bo1_rp_sighed = GetTime();
+	index = 0;
+	if ( IsDefined( self.entity_num ) )
+		index = self.entity_num % 4;
+	alias = "vox_plr_" + index + "_wpck_crappy_" + RandomInt( 5 );
+	wait 0.4;
+	if ( IsDefined( self ) && bo1_assetexists( "sound", alias ) )
+		self PlaySound( alias );
+	logprint( "bo1_rp: " + self.playername + " can't buy more perks (" + alias + ")\n" );
 }
 
 // the perks a player can be given: those they lack. Solo Quick Revive (an extra life) on a map without its machine
@@ -423,6 +507,8 @@ bo1_perk_give( perk, bought )
 bo1_rp_effects( pos, normal )
 {
 	self endon( "death" );
+	// dark until the power is on (bo1_rp_spawn says when; Nacht at once)
+	level waittill( "bo1_rp_powered" );
 	centre = pos + ( 0, 0, 44 ) + vector_scale( normal, 2 );
 	if ( IsDefined( level._effect["bo1_rp_portal"] ) )
 	{
@@ -439,7 +525,8 @@ bo1_rp_effects( pos, normal )
 	prev = undefined;
 	for ( c = 0;; c = ( c + 1 ) % level.bo1_rp_rainbow.size )
 	{
-		glow = Spawn( "script_model", pos + ( 0, 0, 82 ) + vector_scale( normal, 4 ) );
+		// behind the machine at its middle (between it and the wall): it lights the machine evenly from the back
+		glow = Spawn( "script_model", pos + ( 0, 0, 46 ) - vector_scale( normal, 12 ) );
 		glow.angles = VectorToAngles( normal );
 		glow SetModel( "tag_origin" );
 		wait 0.05;
@@ -452,17 +539,39 @@ bo1_rp_effects( pos, normal )
 	}
 }
 
-// Five's number stream in short puffs (its emitter is wall-sized: each puff is a few numbers drifting off the machine)
+// Five's number stream as an aura round the machine: short overlapping bursts at its sides and top, one every quarter
+// second (the emitter is wall-sized: each burst lives half a second, a few numbers drifting off the machine)
 bo1_rp_numbers( machine, pos )
 {
 	machine endon( "death" );
 	if ( !IsDefined( level._effect["bo1_rp_numbers"] ) )
 		return;
-	for (;;)
+	fwd = AnglesToForward( ( 0, machine.angles[1] - 90, 0 ) ); // the machine's front (its model faces its +y)
+	side = ( 0 - fwd[1], fwd[0], 0 );
+	for ( i = 0;; i++ )
 	{
-		wait RandomFloatRange( 3.0, 6.0 );
-		bo1_rp_number_puff( pos, 0.4 );
+		k = i % 4;
+		if ( k == 0 )
+			spot = pos + vector_scale( side, 20 ) + ( 0, 0, RandomFloatRange( 20, 80 ) );
+		else if ( k == 1 )
+			spot = pos - vector_scale( side, 20 ) + ( 0, 0, RandomFloatRange( 20, 80 ) );
+		else if ( k == 2 )
+			spot = pos + vector_scale( side, RandomFloatRange( -16, 16 ) ) + ( 0, 0, 92 );
+		else
+			spot = pos + vector_scale( side, RandomFloatRange( -18, 18 ) ) + vector_scale( fwd, 12 ) + ( 0, 0, RandomFloatRange( 10, 90 ) );
+		level thread bo1_rp_number_at( spot, 0.5 );
+		wait 0.25;
 	}
+}
+
+bo1_rp_number_at( spot, secs )
+{
+	puff = Spawn( "script_model", spot );
+	puff SetModel( "tag_origin" );
+	wait 0.05;
+	PlayFXOnTag( level._effect["bo1_rp_numbers"], puff, "tag_origin" );
+	wait secs;
+	puff Delete();
 }
 
 bo1_rp_number_puff( pos, secs )
@@ -579,6 +688,17 @@ bo1_rp_viewtest( pos, normal )
 		wait 3;
 	}
 	logprint( "bo1_rp_test: score " + p.score + " perks " + p.num_perks + "\n" );
+	// +set bo1_rp_testfull 1: in front of the machine at the perk limit (the "can't buy" prompt), then a use of it
+	if ( GetDvarInt( #"bo1_rp_testfull" ) == 1 )
+	{
+		p SetOrigin( pos + vector_scale( normal, 48 ) );
+		p SetPlayerAngles( VectorToAngles( ( pos + ( 0, 0, 30 ) ) - ( pos + vector_scale( normal, 48 ) + ( 0, 0, 60 ) ) ) );
+		wait 3;
+		logprint( "bo1_rp_test: at the machine, state " + p.bo1_rp_state + " limit " + bo1_perklimit() + "\n" );
+		if ( IsDefined( level.bo1_rp_full ) )
+			level.bo1_rp_full notify( "trigger", p );
+		wait 12;
+	}
 	// +set bo1_rp_testdown 1: down the player afterwards (solo Quick Revive's extra life should revive them)
 	if ( GetDvarInt( #"bo1_rp_testdown" ) == 1 )
 	{

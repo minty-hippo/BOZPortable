@@ -1389,13 +1389,13 @@ void MaxPlayersRow(int &r, bool editable)
 }
 // power-up options (host match options, saved): the perk bottle in the regular drops (a random perk, also ones without a
 // machine on the map) and a Pack-a-Punch power-up (maps with Pack-a-Punch). Game: maps/_zombiemode_powerups.gsc additions.
-bool GlobalOn(const char *key)
+bool GlobalOn(const char *key, const char *def = "0")
 {
-    return g_store.GetGlobal(key, "0") == "1";
+    return g_store.GetGlobal(key, def) == "1";
 }
-void ToggleRow(int &r, const char *label, const char *key, bool editable, const char *help)
+void ToggleRow(int &r, const char *label, const char *key, bool editable, const char *help, const char *def = "0")
 {
-    const bool on = GlobalOn(key);
+    const bool on = GlobalOn(key, def);
     const bool sel = g_inContent && g_rowSel == r;
     if ((Row(r, label, on ? "On" : "Off", editable, help) || (sel && (g_act.right || g_act.left))) && editable)
     {
@@ -1413,11 +1413,25 @@ void PowerupRows(int &r, bool editable)
               "Adds a Pack-a-Punch power-up to the drops: it upgrades the gun of whoever grabs it (maps with "
               "Pack-a-Punch).");
 }
+// the maps with the random perk machine (scr_mod_append.h bo1_rp_init: Nacht der Untoten and Kino der Toten)
+bool HasRandomPerkMachine(const std::string &map)
+{
+    return map == "zombie_cod5_prototype" || map == "zombie_theater";
+}
+void RandomPerkRow(int &r, const std::string &map, bool editable)
+{
+    if (HasRandomPerkMachine(map))
+        ToggleRow(r, "Random Perk Machine", "_randomperk", editable,
+                  "Nacht der Untoten and Kino der Toten: a glass machine that sells a random perk for 3000 points (any "
+                  "perk from the DLC maps). On Kino it needs the power.",
+                  "1");
+}
 void AddPowerupArgs(std::vector<std::string> &args)
 {
     args.insert(args.end(), { "+set", "bo1_pu_perkbottle", GlobalOn("_pu_perkbottle") ? "1" : "0", "+set", "bo1_pu_pap",
                               GlobalOn("_pu_pap") ? "1" : "0", "+set", "bo1_theater_youtube",
-                              (strcmp(g_maps[g_mapIdx].ff, "zombie_theater") == 0 && GlobalOn("_theater_yt")) ? "1" : "0" });
+                              (strcmp(g_maps[g_mapIdx].ff, "zombie_theater") == 0 && GlobalOn("_theater_yt")) ? "1" : "0",
+                              "+set", "bo1_randomperk", GlobalOn("_randomperk", "1") ? "1" : "0" });
 }
 
 // "Team Health Bars" (a player's own HUD option, saved): animated health bars for every player in the match
@@ -1892,6 +1906,7 @@ void DrawPlay()
         StartPointsRow(r, true);
         PerkLimitRow(r, true);
         PowerupRows(r, true);
+        RandomPerkRow(r, g_maps[g_mapIdx].ff, true);
         TeamHealthRow(r);
         if (strcmp(g_maps[g_mapIdx].ff, "zombie_theater") == 0)
             ToggleRow(r, "Theater YouTube Screen", "_theater_yt", true,
@@ -2197,6 +2212,7 @@ void DrawLobby()
             StartPointsRow(r, lobbyPhase);
             PerkLimitRow(r, lobbyPhase); // the host runs the match: its own setting applies
             PowerupRows(r, lobbyPhase);
+            RandomPerkRow(r, v.map, lobbyPhase);
             if (v.map == "zombie_theater")
                 ToggleRow(r, "Theater YouTube Screen", "_theater_yt", lobbyPhase,
                           "Kino der Toten: lets a player spend 5000 points to play a YouTube video with audio on the theater screen.");
