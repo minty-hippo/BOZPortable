@@ -1049,6 +1049,9 @@ bo1_yt_init()
 	level.bo1_yt_votes = [];
 	if ( autoplay != "" )
 		level thread bo1_yt_autoplay( autoplay );
+	// test hook: +set bo1_yt_viewscreen <distance> stands the first player in front of the screen, facing it
+	if ( GetDvarInt( #"bo1_yt_viewscreen" ) != 0 )
+		level thread bo1_yt_viewscreen( screen, GetDvarFloat( #"bo1_yt_viewscreen" ) );
 	if ( GetDvarInt( #"bo1_yt_boothtest" ) == 1 )
 		level thread bo1_yt_boothtest();
 	// test hook: +set bo1_yt_countdowntest 1 runs the booth countdown for the first player (its HUD)
@@ -1155,6 +1158,20 @@ bo1_yt_countdowntest()
 	players = get_players();
 	if ( players.size > 0 )
 		maps\zombie_theater_teleporter::bo1_yt_booth_player_loop( players[0] );
+}
+
+bo1_yt_viewscreen( screen, dist )
+{
+	wait 6;
+	p = get_players()[0];
+	p EnableInvulnerability();
+	p.ignoreme = true;
+	fwd = AnglesToForward( ( 0, screen.angles[1], 0 ) );
+	spot = screen.origin + vector_scale( fwd, dist );
+	ground = BulletTrace( spot + ( 0, 0, 100 ), spot - ( 0, 0, 1000 ), false, undefined );
+	p SetOrigin( ground["position"] );
+	p SetPlayerAngles( VectorToAngles( screen.origin - ( ground["position"] + ( 0, 0, 60 ) ) ) );
+	logprint( "bo1_yt_viewscreen: screen " + screen.origin + " angles " + screen.angles + " player " + p.origin + "\n" );
 }
 
 bo1_yt_boothtest()
