@@ -43,6 +43,7 @@ struct MenuState
 {
     bool open = false;
     unsigned int heldSince = 0;
+    bool padTap = false; // the current hold began on the d-pad
     bool kbHeld = false;
     int sel = -1;
     Option opts[16];
@@ -177,12 +178,12 @@ void Send(int lc, const Option &o)
     }
     if ( o.type == 96 )
     {
-        TheaterYT_AdjustVolume(0.20f);
+        TheaterYT_AdjustVolume(0.10f);
         return;
     }
     if ( o.type == 95 )
     {
-        TheaterYT_AdjustVolume(-0.20f);
+        TheaterYT_AdjustVolume(-0.10f);
         return;
     }
     if ( o.type == 94 )
@@ -231,10 +232,23 @@ void CG_BotMenu_Input(int lc, int padIdx, bool padActive)
         }
     }
     const bool padHeld = padActive && GPad_GetButton(padIdx, GPAD_DOWN) > 0.5f;
+    // while a video plays: d-pad up turns its volume up 10%, a tap of d-pad down turns it down 10% (holding d-pad down
+    // still opens this menu)
+    {
+        static bool s_upWas[MAX_LOCAL_CLIENTS];
+        const bool up = padActive && GPad_GetButton(padIdx, GPAD_UP) > 0.5f;
+        if ( up && !s_upWas[lc] && TheaterYT_IsPlaying() && !m.open )
+            TheaterYT_AdjustVolume(0.10f);
+        s_upWas[lc] = up;
+    }
     const bool kbHeld = lc == 0 && playerKeys[0].keys['b'].down && !(clientUIActives[0].keyCatchers & 0x11);
     const bool held = (BotsActive() || TheaterYT_IsPlaying() || TheaterYT_IsInBooth()) && (padHeld || kbHeld);
     if ( !held )
     {
+        // a d-pad down tap (released before the menu opened) while a video plays: its volume down 10%
+        if ( !m.open && m.heldSince && m.padTap && now - m.heldSince < 250 && TheaterYT_IsPlaying() )
+            TheaterYT_AdjustVolume(-0.10f);
+        m.padTap = false;
         if ( m.open && m.sel >= 0 && m.sel < m.count )
             Send(lc, m.opts[m.sel]);
         m.open = false;
@@ -243,7 +257,10 @@ void CG_BotMenu_Input(int lc, int padIdx, bool padActive)
         return;
     }
     if ( !m.heldSince )
+    {
         m.heldSince = now ? now : 1;
+        m.padTap = padHeld; // the hold started on the d-pad (not the keyboard's B)
+    }
     if ( !m.open )
     {
         if ( now - m.heldSince < 250 )

@@ -1673,7 +1673,16 @@ void Lin_OverlayRender(IDirect3DDevice9* device) {
             if (ImGui::Begin("##yt_time", nullptr,
                              ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoNav |
                                  ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoInputs)) {
-                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "%d:%02d  |  -%d:%02d", el / 60, el % 60, rem / 60, rem % 60);
+                // and its volume (d-pad up / down change it in 10% steps)
+                extern float TheaterYT_GetVolume();
+                extern bool TheaterYT_IsMuted();
+                char vol[16];
+                if (TheaterYT_IsMuted())
+                    snprintf(vol, sizeof(vol), "MUTED");
+                else
+                    snprintf(vol, sizeof(vol), "VOL %d%%", (int)(TheaterYT_GetVolume() * 100.0f + 0.5f));
+                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.28f, 1.0f), "%d:%02d  |  -%d:%02d  |  %s", el / 60, el % 60,
+                                   rem / 60, rem % 60, vol);
             }
             ImGui::End();
         }

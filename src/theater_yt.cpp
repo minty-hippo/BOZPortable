@@ -63,7 +63,7 @@ std::atomic<int> g_elapsedSec{ 0 };
 std::atomic<int> g_remainingSec{ 0 };
 std::atomic<bool> g_inBooth{ false };
 std::atomic<bool> g_userMuted{ false };
-std::atomic<float> g_userVolume{ 1.0f };
+std::atomic<float> g_userVolume{ 0.5f }; // the theater video starts at half volume
 std::atomic<bool> g_audioEverywhere{ false };
 std::atomic<bool> g_duckGameAudio{ false };
 
@@ -1301,7 +1301,8 @@ bool TheaterYT_IsMuted()
 
 void TheaterYT_AdjustVolume(float delta)
 {
-    const float v = std::clamp(g_userVolume.load() + delta, 0.0f, 1.0f);
+    // whole 10% steps (no drift from adding floats)
+    const float v = std::clamp(std::round((g_userVolume.load() + delta) * 10.0f) / 10.0f, 0.0f, 1.0f);
     g_userVolume = v;
     if (v > 0.0f && delta > 0.0f)
         g_userMuted = false;
