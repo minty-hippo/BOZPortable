@@ -2195,6 +2195,37 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
     g_vk.pushDescriptorSet(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_sgsr.layout, 0, 1, &w);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
+    if (::g_bo1SgsrDebug == 6)
+    {
+        // read back two pixels of the source and of what was drawn (logged 60 calls later)
+        static BufferAlloc rb;
+        static int calls;
+        if (!rb.buf)
+            CreateBuffer(64, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, rb);
+        if (rb.ptr && calls % 60 == 0)
+        {
+            const uint32_t *v = (const uint32_t *)rb.ptr;
+            if (calls)
+                Log("SGSR readback: src %08x %08x  dst %08x %08x", v[0], v[1], v[2], v[3]);
+            Barrier();
+            VkBufferImageCopy r[2] = {};
+            for (int i = 0; i < 2; ++i)
+            {
+                r[i].bufferOffset = i * 4;
+                r[i].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+                r[i].imageExtent = { 1, 1, 1 };
+            }
+            r[0].imageOffset = { (int32_t)src.w / 2, (int32_t)src.h / 2, 0 };
+            r[1].imageOffset = { (int32_t)src.w / 4, (int32_t)src.h / 4, 0 };
+            vkCmdCopyImageToBuffer(cb, src.image, VK_IMAGE_LAYOUT_GENERAL, rb.buf, 2, r);
+            r[0].bufferOffset = 8;
+            r[1].bufferOffset = 12;
+            r[0].imageOffset = { (int32_t)dst.w / 2, (int32_t)dst.h / 2, 0 };
+            r[1].imageOffset = { (int32_t)dst.w / 4, (int32_t)dst.h / 4, 0 };
+            vkCmdCopyImageToBuffer(cb, dst.image, VK_IMAGE_LAYOUT_GENERAL, rb.buf, 2, r);
+        }
+        ++calls;
+    }
     // the HUD's pass loads the back buffer next: on a tiler (Adreno) it read the old contents without this, and the
     // upscaled scene came out black under the HUD (StretchRect ends the same way)
     Barrier();
