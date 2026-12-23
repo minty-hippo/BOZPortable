@@ -498,7 +498,8 @@ elseif(UNIX)
             "${SRC_DIR}/vulkan/vk_draw.cpp"
             "${SRC_DIR}/vulkan/vk_shader.cpp"
             "${SRC_DIR}/vulkan/vk_d3d9.cpp"
-            "${SRC_DIR}/android/and_sys.cpp")
+            "${SRC_DIR}/android/and_sys.cpp"
+            "${SRC_DIR}/android/and_vk.cpp")
         target_link_libraries(BO1Zombies PUBLIC
             SDL3::SDL3 PkgConfig::VPX PkgConfig::FFMPEG unofficial::shaderc::shaderc Threads::Threads
             vulkan android log m dl)

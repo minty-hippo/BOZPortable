@@ -125,6 +125,17 @@ extern "C" HRESULT WINAPI Direct3DCreate9Ex(UINT, IDirect3D9Ex **out)
     return E_FAIL;
 }
 
+// the PIX event markers the engine sets (DXVK provides them elsewhere): nothing to mark here
+extern "C" int WINAPI D3DPERF_BeginEvent(D3DCOLOR, LPCWSTR)
+{
+    return 0;
+}
+
+extern "C" int WINAPI D3DPERF_EndEvent()
+{
+    return 0;
+}
+
 // backtrace() for the crash / hang reports (bionic's own arrives with API 33)
 namespace
 {
