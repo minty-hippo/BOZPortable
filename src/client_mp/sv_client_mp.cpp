@@ -1,3 +1,5 @@
+#include <portable/bo1_bottom.h>
+#include <string>
 #include <algorithm>
 #include <portable/bo1_diag.h>
 #include <game_sp/g_sp_client.h>
@@ -3586,6 +3588,38 @@ void __cdecl SV_BroadcastZombiesTeamHealth()
     hp[16] = 0;
     if ( strcmp(s_teamHp->current.string, hp) )
         Dvar_SetString(s_teamHp, hp);
+
+    // and their perks (bo1_teamperks): the perk icons each player's HUD shows (portable/bo1_bottom.h's letters),
+    // client 0-7 separated by commas, for a two-screen handheld's second screen
+    static dvar_s *s_teamPerks;
+    if ( !s_teamPerks )
+        s_teamPerks = (dvar_s *)Dvar_FindVar("bo1_teamperks");
+    if ( !s_teamPerks )
+        return;
+    std::string perks;
+    for ( int i = 0; i < limit; ++i )
+    {
+        if ( i )
+            perks += ',';
+        const client_t *cl = &svs.clients[i];
+        if ( cl->header.state != CS_ACTIVE || !cl->gentity || !cl->gentity->client )
+            continue;
+        const playerState_s *ps = &cl->gentity->client->ps;
+        for ( int pass = 0; pass < 2; ++pass )
+            for ( int e = 0; e < 31; ++e )
+            {
+                const hudelem_s &he = pass ? ps->hud.archival[e] : ps->hud.current[e];
+                if ( !he.type || !he.materialIndex || !he.color.a )
+                    continue;
+                char name[64];
+                SV_GetConfigstring(2580 + he.materialIndex, name, sizeof(name));
+                const char letter = BO1_BottomPerkLetter(name);
+                if ( letter && perks.find(letter, perks.rfind(',') == std::string::npos ? 0 : perks.rfind(',')) == std::string::npos )
+                    perks += letter;
+            }
+    }
+    if ( strcmp(s_teamPerks->current.string, perks.c_str()) )
+        Dvar_SetString(s_teamPerks, perks.c_str());
 }
 
 void __cdecl SV_MaintainZombiesCoopBots()

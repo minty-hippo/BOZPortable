@@ -237,6 +237,7 @@ void __cdecl SV_AddOperatorCommands()
         // window) and catch up
         _Dvar_RegisterInt("bo1_bot_leash", 1000, 300, 5000, 1u, "Zombies co-op bots: how far the players may get before the bots drop what they are doing and follow");
         _Dvar_RegisterString("bo1_teamhp", "", 0x4u, "Zombies team health for the HUD (sent to clients in the serverinfo)");
+        _Dvar_RegisterString("bo1_teamperks", "", 0x4u, "Zombies players' perks for a second screen (sent to clients in the serverinfo)");
         _Dvar_RegisterInt("bo1_8p_ghosts", 1, 0, 2, 0, "Zombies players 5-8: ghost look and voice (0 = off)");
         _Dvar_RegisterInt("bo1_theater_youtube", 0, 0, 1, 0, "Kino der Toten: enable 5000-pt YouTube theater screen playback");
         _Dvar_RegisterInt("bo1_startpoints", 500, 0, 1000000, 0, "Host: starting points for each player (retail 500)");

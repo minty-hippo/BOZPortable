@@ -4723,6 +4723,7 @@ void BottomPlayers(ImVec2 size)
         int hp = -1;
         bool downed = false, you = false, host = false, talking = false, muted = false, hasHp = false;
         int slot = 0, memberId = -1, pingMs = -1, extra = 0;
+        std::string perks;
     };
     std::vector<Row> rows;
     auto member = [&](const std::string &name) -> const net::Member * {
@@ -4741,6 +4742,7 @@ void BottomPlayers(ImVec2 size)
             r.downed = p.downed;
             r.you = p.you;
             r.slot = p.slot;
+            r.perks = p.perks;
             if (const net::Member *mm = member(p.name))
             {
                 r.talking = mm->talking || (mm->you && v.micTalking);
@@ -4794,6 +4796,35 @@ void BottomPlayers(ImVec2 size)
             name += " +" + std::to_string(r.extra);
         const float nameY = r.hasHp ? p0.y + rh * 0.12f : p0.y + (rh - 34.0f) * 0.5f;
         dl->AddText(g_bottomFontHead, 34.0f, ImVec2(p0.x + 62.0f, nameY), ImGui::GetColorU32(kText), name.c_str());
+        // perks: a badge in each perk's colour after the name
+        if (!r.perks.empty())
+        {
+            float px = p0.x + 62.0f + g_bottomFontHead->CalcTextSizeA(34.0f, FLT_MAX, 0.0f, name.c_str()).x + 16.0f;
+            const float bs = 34.0f;
+            for (char c : r.perks)
+            {
+                ImU32 col = IM_COL32(150, 150, 150, 255);
+                switch (c)
+                {
+                case 'J': col = IM_COL32(200, 40, 40, 255); break;   // Juggernog
+                case 'Q': col = IM_COL32(70, 150, 230, 255); break;  // Quick Revive
+                case 'S': col = IM_COL32(60, 170, 70, 255); break;   // Speed Cola
+                case 'D': col = IM_COL32(230, 170, 40, 255); break;  // Double Tap
+                case 'M': col = IM_COL32(240, 130, 30, 255); break;  // Stamin-Up
+                case 'P': col = IM_COL32(140, 60, 190, 255); break;  // PhD Flopper
+                case 'X': col = IM_COL32(40, 90, 60, 255); break;    // Deadshot
+                case 'K': col = IM_COL32(90, 160, 60, 255); break;   // Mule Kick
+                }
+                const ImVec2 b0(px, nameY + 1.0f), b1(px + bs, nameY + 1.0f + bs);
+                dl->AddRectFilled(b0, b1, col, 7.0f);
+                dl->AddRect(b0, b1, IM_COL32(255, 255, 255, 120), 7.0f, 0, 1.5f);
+                const char t[2] = { c, 0 };
+                const ImVec2 ts = g_bottomFontHead->CalcTextSizeA(24.0f, FLT_MAX, 0.0f, t);
+                dl->AddText(g_bottomFontHead, 24.0f, ImVec2(px + (bs - ts.x) * 0.5f, nameY + 1.0f + (bs - ts.y) * 0.5f),
+                            IM_COL32(255, 255, 255, 255), t);
+                px += bs + 6.0f;
+            }
+        }
         // the right side: mute button, tags
         float right = p1.x - 14.0f;
         if (r.memberId >= 0)
@@ -4933,6 +4964,7 @@ void BottomStart()
     if (screen)
     {
         g_bottomScreen = true;
+        BO1_BottomSetActive(true);
         Log("second screen: found; showing the launcher's view there");
         BO1And_CompanionShow(true);
     }

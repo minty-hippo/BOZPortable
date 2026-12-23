@@ -3,6 +3,8 @@
 
 #include <chrono>
 #include <deque>
+#include <atomic>
+#include <cstring>
 #include <mutex>
 
 namespace
@@ -73,4 +75,33 @@ bool BO1_BottomGetTeam(std::vector<BO1BottomPlayer> *team)
         return false;
     *team = g_team;
     return true;
+}
+
+char BO1_BottomPerkLetter(const char *m)
+{
+    if (!m || strncmp(m, "specialty_", 10) != 0 || !strstr(m, "_zombies"))
+        return 0;
+    static const struct
+    {
+        const char *part;
+        char letter;
+    } kPerks[] = { { "juggernaut", 'J' }, { "quickrevive", 'Q' }, { "fastreload", 'S' }, { "doubletap", 'D' },
+                   { "marathon", 'M' },   { "divetonuke", 'P' },  { "specialty_ads_", 'X' }, { "extraprimary", 'K' } };
+    for (const auto &p : kPerks)
+        if (strstr(m, p.part))
+            return p.letter;
+    return 0;
+}
+
+namespace
+{
+std::atomic<bool> g_active{ false };
+}
+void BO1_BottomSetActive(bool active)
+{
+    g_active = active;
+}
+bool BO1_BottomActive()
+{
+    return g_active;
 }

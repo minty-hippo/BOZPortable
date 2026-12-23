@@ -35,7 +35,15 @@ struct BO1BottomPlayer
     bool downed = false;
     int slot = 0;       // colour (the player's place: white, blue, yellow, green)
     bool you = false;
+    std::string perks; // perk letters (BO1_BottomPerkLetter): J Q S D M P X K
 };
 void BO1_BottomSetTeam(const std::vector<BO1BottomPlayer> &team);
 // the players, when the game published them within the last moment
 bool BO1_BottomGetTeam(std::vector<BO1BottomPlayer> *team);
+
+// a Zombies perk's HUD icon (its material name, "specialty_juggernaut_zombies") as a letter, 0 when it is not one:
+// J Juggernog, Q Quick Revive, S Speed Cola, D Double Tap, M Stamin-Up, P PhD Flopper, X Deadshot, K Mule Kick
+char BO1_BottomPerkLetter(const char *material);
+// the device shows the players on a second screen: the main HUD leaves out what is there (the perk icons)
+void BO1_BottomSetActive(bool active);
+bool BO1_BottomActive();

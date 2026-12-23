@@ -530,6 +530,18 @@ static void CG_PublishBottomTeam(int localClientNum)
         p.downed = info->needsRevive != 0;
         p.slot = CG_ZombiesPlayerSlot(ci) & 3;
         p.you = ci == cgameGlob->predictedPlayerState.clientNum;
+        {
+            // the host's bo1_teamperks: client numbers' perk letters, separated by commas
+            const char *info = CL_GetConfigString(0);
+            const char *all = info && *info ? Info_ValueForKey((char *)info, "bo1_teamperks") : "";
+            for ( int n = 0; all && *all && n < ci; ++n )
+            {
+                all = strchr(all, ',');
+                all = all ? all + 1 : nullptr;
+            }
+            if ( all )
+                p.perks.assign(all, strcspn(all, ","));
+        }
         team.push_back(p);
     }
     BO1_BottomSetTeam(team);

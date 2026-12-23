@@ -1,3 +1,4 @@
+#include <portable/bo1_bottom.h>
 #include "cg_hudelem.h"
 #include <stringed/stringed_hooks.h>
 #include <ui/ui_shared.h>
@@ -1931,6 +1932,9 @@ void __cdecl DrawHudElemMaterial(int localClientNum, const hudelem_s *elem, cg_h
     }
     if ( CG_ServerMaterialName(localClientNum, elem->materialIndex, materialName, 0x40u) )
     {
+        // a two-screen handheld shows each player's perks on the second screen: not here too
+        if ( BO1_BottomActive() && BO1_BottomPerkLetter(materialName) )
+            return;
         material = Material_RegisterHandle(materialName, 7);
         width = HudElemMaterialWidth(&scrPlaceView[localClientNum], elem, cghe);
         height = HudElemMaterialHeight(&scrPlaceView[localClientNum], elem, cghe);
