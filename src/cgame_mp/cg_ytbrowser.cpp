@@ -474,9 +474,11 @@ struct Painter
 {
     const ScreenPlacement *sp;
     Material *white;
+    // the whole browser larger, about the screen's centre (a handheld's small screen: as big as it can be)
+    float zoom = 1.0f;
     void Rect(float x, float y, float w, float h, const float *c) const
     {
-        UI_DrawHandlePic(sp, x, y, w, h, 2, 2, c, white);
+        UI_DrawHandlePic(sp, x * zoom, y * zoom, w * zoom, h * zoom, 2, 2, c, white);
     }
     void Frame(float x, float y, float w, float h, float t, const float *c) const
     {
@@ -485,12 +487,15 @@ struct Painter
         Rect(x, y, t, h, c);
         Rect(x + w - t, y, t, h, c);
     }
-    Font_s *FontFor(float scale) const { return UI_GetFontHandle(sp, 0, scale); }
-    float Width(const char *t, float scale) const { return (float)UI_TextWidth(t, 0, FontFor(scale), scale); }
+    Font_s *FontFor(float scale) const { return UI_GetFontHandle(sp, 0, scale * zoom); }
+    float Width(const char *t, float scale) const
+    {
+        return (float)UI_TextWidth(t, 0, FontFor(scale), scale * zoom) / zoom;
+    }
     // y is the text's baseline
     void Text(const char *t, float x, float y, float scale, const float *c) const
     {
-        UI_DrawText(sp, (char *)t, 0x7FFFFFFF, FontFor(scale), x, y, 2, 2, scale, c, 3);
+        UI_DrawText(sp, (char *)t, 0x7FFFFFFF, FontFor(scale), x * zoom, y * zoom, 2, 2, scale * zoom, c, 3);
     }
     // cut to maxW with "..." at the end
     std::string Fit(const std::string &s, float scale, float maxW) const
@@ -689,6 +694,9 @@ void CG_YTBrowser_Draw(int lc)
         return;
     Painter p{ &scrPlaceView[lc], Material_RegisterHandle("white", 7) };
     const float W = 500.0f, H = 372.0f;
+#ifdef __ANDROID__
+    p.zoom = std::min(632.0f / W, 472.0f / H); // a handheld's screen: the browser fills it (its text was too small)
+#endif
     const float x0 = -W * 0.5f, y0 = -H * 0.5f;
     const float pad = 12.0f;
     const unsigned int now = Sys_Milliseconds();
@@ -794,7 +802,7 @@ void CG_YTBrowser_Draw(int lc)
             const float thx = x0 + pad + 3.0f, thy = ry + 3.0f;
             p.Rect(thx, thy, tw, th, kBlack);
             {
-                float rx = thx, rY = thy, rw = tw, rh = th;
+                float rx = thx * p.zoom, rY = thy * p.zoom, rw = tw * p.zoom, rh = th * p.zoom;
                 ScrPlace_ApplyRect(p.sp, &rx, &rY, &rw, &rh, 2, 2);
                 TheaterYT_ThumbsAdd(r.id.c_str(), rx, rY, rw, rh);
             }

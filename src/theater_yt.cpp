@@ -140,8 +140,20 @@ HANDLE g_child = nullptr;
 pid_t g_child = 0;
 #endif
 
+#ifdef __ANDROID__
+// Android: no yt-dlp (it cannot run here); YouTube through Java (android/and_youtube.cpp, YouTube.java)
+std::string BO1And_YtSearch(const std::string &query, int max, bool *ok);
+std::string BO1And_YtProbe(const std::string &url, bool *ok);
+std::string BO1And_YtDownload(const std::string &url, const std::string &outPath, const std::string &tmpDir, bool *ok);
+bool BO1And_YtFetch(const std::string &url, const std::string &path);
+void BO1And_YtCancel();
+#endif
+
 void KillChild()
 {
+#ifdef __ANDROID__
+    BO1And_YtCancel();
+#endif
     std::lock_guard<std::mutex> lk(g_childMx);
 #if defined(_WIN32)
     if (g_child)
@@ -629,6 +641,43 @@ std::string ResolveStreamUrl(const std::string &url)
         Com_Printf(14, "TheaterYT: refused a URL that is not a plain YouTube link\n");
         return {};
     }
+#ifdef __ANDROID__
+    {
+        std::error_code aec;
+        const fs::path tmp = fs::temp_directory_path(aec);
+        const fs::path outPath = tmp / "boz_theater_video.mp4";
+        fs::remove(outPath, aec);
+        SetStatusText("Downloading YouTube video...");
+        bool ok = false;
+        const std::string r = BO1And_YtDownload(url, outPath.string(), tmp.string(), &ok);
+        if (g_stop || !ok)
+        {
+            if (!g_stop)
+                Com_Printf(14, "TheaterYT: the download failed (see logcat)\n");
+            return {};
+        }
+        if (r.rfind("SPLIT\n", 0) == 0)
+        {
+            const size_t a = r.find('\n', 6);
+            const std::string v = r.substr(6, a - 6), au = a == std::string::npos ? std::string() : r.substr(a + 1);
+            SetStatusText("Preparing YouTube video...");
+            const bool joined = RemuxVideoAudio(v, au, outPath);
+            fs::remove(v, aec);
+            fs::remove(au, aec);
+            if (!joined)
+            {
+                Com_Printf(14, "TheaterYT: joining the video and audio failed\n");
+                return {};
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_mx);
+            g_tempFile = outPath.string();
+        }
+        Com_Printf(14, "TheaterYT: downloaded (%llu KB)\n", (unsigned long long)(fs::file_size(outPath, aec) / 1024));
+        return outPath.string();
+    }
+#endif
     std::string ytdlp = FindOrFetchYtDlp();
     if (ytdlp.empty())
         return {};
@@ -1405,6 +1454,24 @@ void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle)
     if (!url || !*url)
         return;
     const std::string u(url);
+#ifdef __ANDROID__
+    if (TheaterYT_UrlAllowed(url))
+    {
+        bool ok = false;
+        const std::string out = BO1And_YtProbe(u, &ok);
+        const size_t nl = out.find('\n');
+        if (ok && nl != std::string::npos)
+        {
+            const int sec = atoi(out.c_str());
+            if (sec > 0 && sec < 86400)
+                outDurSec = sec;
+            const std::string t = TheaterYT_CleanText(out.substr(nl + 1));
+            if (!t.empty())
+                outTitle = t;
+        }
+    }
+    return;
+#endif
     if (TheaterYT_UrlAllowed(url))
     {
         const std::string ytdlp = FindOrFetchYtDlp();
@@ -1506,18 +1573,24 @@ bool TheaterYT_Search(const char *query, int maxResults, std::vector<TheaterYTRe
         err = "Type something to search for.";
         return false;
     }
+    maxResults = std::clamp(maxResults, 1, 30);
+    int rc = 1;
+#ifdef __ANDROID__
+    bool searched = false;
+    const std::string res = BO1And_YtSearch(q, maxResults, &searched);
+    rc = searched ? 0 : 1;
+#else
     const std::string ytdlp = FindOrFetchYtDlp();
     if (ytdlp.empty())
     {
         err = "yt-dlp could not be downloaded.";
         return false;
     }
-    maxResults = std::clamp(maxResults, 1, 30);
-    int rc = 1;
     const std::string res = RunCapture("\"" + ytdlp + "\" --no-update --no-warnings --flat-playlist --print "
                                        "\"%(id)s|||%(duration)s|||%(channel)s|||%(title)s\" -- \"ytsearch" +
                                            std::to_string(maxResults) + ":" + q + "\"",
                                        &rc, false);
+#endif
     size_t pos = 0;
     while (pos < res.size())
     {
@@ -1554,7 +1627,7 @@ bool TheaterYT_Search(const char *query, int maxResults, std::vector<TheaterYTRe
     }
     if (out.empty())
     {
-        err = rc == 0 ? "No videos found." : "The search failed (yt-dlp could not reach YouTube).";
+        err = rc == 0 ? "No videos found." : "The search failed (YouTube could not be reached).";
         if (rc != 0)
             Com_Printf(14, "TheaterYT: search failed: %.300s\n", res.c_str());
         return false;
@@ -1712,6 +1785,9 @@ void ThumbWorker()
         }
         const fs::path path = fs::temp_directory_path(ec) / ("boz_thumb_" + id + ".jpg");
         int rc = 1;
+#if defined(__ANDROID__)
+        rc = BO1And_YtFetch("https://i.ytimg.com/vi/" + id + "/mqdefault.jpg", path.string()) ? 0 : 1;
+#else
 #if defined(_WIN32)
         const char *curl = "curl.exe";
 #else
@@ -1720,6 +1796,7 @@ void ThumbWorker()
         RunCapture(std::string(curl) + " -fsSL --max-time 10 -o \"" + path.string() + "\" https://i.ytimg.com/vi/" + id +
                        "/mqdefault.jpg",
                    &rc, false);
+#endif
         std::vector<uint8_t> px;
         const bool ok = rc == 0 && DecodeImageBgra(path.string(), kThumbW, kThumbH, px);
         fs::remove(path, ec);

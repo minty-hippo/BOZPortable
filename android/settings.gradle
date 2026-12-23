@@ -9,6 +9,7 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url 'https://jitpack.io' } // NewPipeExtractor (the theater's YouTube)
     }
 }
 rootProject.name = "BOZportable"

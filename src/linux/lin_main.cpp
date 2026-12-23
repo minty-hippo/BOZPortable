@@ -318,6 +318,9 @@ int main(int argc, char** argv) {
         // launcher, which runs the game as a separate program elsewhere, is not on Android yet)
         const std::string dir = BO1And_GameDir();
         setenv("BO1_GAME_DIR", dir.c_str(), 1);
+        // temporary files (the theater's downloads, thumbnails) in the app's cache: Android has no /tmp
+        if (const char *cache = SDL_GetAndroidCachePath())
+            setenv("TMPDIR", cache, 1);
         chdir(dir.c_str());
         if (!BO1And_HasGameFiles(dir))
         {

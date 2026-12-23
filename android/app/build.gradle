@@ -86,4 +86,16 @@ android {
     lint {
         abortOnError false
     }
+
+    // NewPipeExtractor (the theater's YouTube) is Java 17 and uses java.nio APIs older Androids lack (minSdk < 33)
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        coreLibraryDesugaringEnabled true
+    }
+}
+
+dependencies {
+    implementation 'com.github.teamnewpipe:NewPipeExtractor:v0.27.1'
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.5'
 }
