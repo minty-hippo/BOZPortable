@@ -15,7 +15,8 @@ if (lp.exists()) lp.withInputStream { localProps.load(it) }
 
 def findVcpkg = {
     def candidates = [System.getenv('VCPKG_ROOT'), localProps.getProperty('vcpkg.dir'), 'C:/vcpkg', 'C:/src/vcpkg',
-                      System.getProperty('user.home') + '/vcpkg']
+                      System.getProperty('user.home') + '/vcpkg',
+                      'C:/Program Files/Microsoft Visual Studio/2022/Community/VC/vcpkg']
     for (c in candidates) {
         if (c && new File(c, 'scripts/buildsystems/vcpkg.cmake').exists()) return c.replace('\\', '/')
     }
@@ -23,10 +24,15 @@ def findVcpkg = {
 }
 def vcpkgRoot = findVcpkg()
 
+// the NDK this app builds with (AGP 9 has no android.ndkDirectory): <sdk>/ndk/<ndkVersion>
+def ndkVersionUsed = '27.2.12479018'
+def sdkDir = localProps.getProperty('sdk.dir') ?: System.getenv('ANDROID_HOME') ?: System.getenv('ANDROID_SDK_ROOT')
+def ndkDir = System.getenv('ANDROID_NDK_HOME') ?: (sdkDir ? new File(sdkDir, "ndk/${ndkVersionUsed}").absolutePath : null)
+
 android {
     namespace 'com.bozportable.game'
     compileSdk 35
-    ndkVersion '27.2.12479018'
+    ndkVersion ndkVersionUsed
 
     defaultConfig {
         applicationId 'com.bozportable.game'
@@ -40,9 +46,9 @@ android {
         externalNativeBuild {
             cmake {
                 def args = ['-DANDROID_STL=c++_shared', '-DANDROID_PLATFORM=android-29', '-DCMAKE_BUILD_TYPE=Release']
-                if (vcpkgRoot) {
+                if (vcpkgRoot && ndkDir) {
                     args += ["-DCMAKE_TOOLCHAIN_FILE=${vcpkgRoot}/scripts/buildsystems/vcpkg.cmake",
-                             "-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=${android.ndkDirectory.absolutePath.replace('\\', '/')}/build/cmake/android.toolchain.cmake",
+                             "-DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=${ndkDir.replace('\\', '/')}/build/cmake/android.toolchain.cmake",
                              '-DVCPKG_TARGET_TRIPLET=arm64-android',
                              "-DVCPKG_MANIFEST_DIR=${rootProject.projectDir.parentFile.absolutePath.replace('\\', '/')}"]
                 }

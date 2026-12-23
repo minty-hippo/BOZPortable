@@ -1,5 +1,5 @@
 // BOZportable for Android: the game (the same C++ as every other build, CMakeLists.txt at the top of the repo) as
 // libBO1Zombies.so in an app around SDL3's Android activity
 plugins {
-    id 'com.android.application' version '8.7.3' apply false
+    id 'com.android.application' version '9.5.3' apply false
 }

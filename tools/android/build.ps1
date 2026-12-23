@@ -62,10 +62,13 @@ $task = if ($Release) { "assembleRelease" } else { "assembleDebug" }
 $kind = if ($Release) { "release" } else { "debug" }
 Write-Host "== gradle $task (SDK $sdk, NDK $ndkVersion, vcpkg $vcpkg)" -ForegroundColor Cyan
 Push-Location $android
+# Gradle and Java print warnings on stderr: with "Stop", PowerShell would end the build on the first one when the
+# output is redirected. Gradle's exit code says whether it worked
+$ErrorActionPreference = "Continue"
 try {
     & .\gradlew.bat --no-daemon $task
     if ($LASTEXITCODE -ne 0) { throw "gradle $task failed ($LASTEXITCODE)" }
-} finally { Pop-Location }
+} finally { Pop-Location; $ErrorActionPreference = "Stop" }
 
 $apk = Get-ChildItem "$android\app\build\outputs\apk\$kind\*.apk" | Select-Object -First 1
 $out = Join-Path $repo "build\android"
