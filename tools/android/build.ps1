@@ -30,13 +30,27 @@ if ($missing.Count -gt 0) {
         throw "Missing $($missing -join ', '): in Android Studio, Settings > Languages & Frameworks > Android SDK > SDK Tools, tick 'Show Package Details' and install NDK $ndkVersion and CMake $cmakeVersion (and 'Android SDK Command-line Tools')."
     }
     Write-Host "== installing $($missing -join ', ')" -ForegroundColor Cyan
-    "y`ny`ny`ny`n" | & $sdkManager.FullName --sdk_root="$sdk" @missing | Out-Host
+    # through Windows' cmd.exe with each package quoted: sdkmanager is a batch file, and batch splits "ndk;27..." at
+    # the semicolon (and "cmd" on PATH can be another program, e.g. MSYS's)
+    $pkgs = ($missing | ForEach-Object { "`"$_`"" }) -join " "
+    & $env:ComSpec /c "`"$($sdkManager.FullName)`" --sdk_root=`"$sdk`" $pkgs" | Out-Host
 }
 $env:ANDROID_NDK_HOME = $ndk   # vcpkg's Android triplets
 
 # vcpkg (as build-win64.ps1 finds it)
 $vcpkg = @($env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, "C:\vcpkg", "C:\src\vcpkg", "$env:USERPROFILE\vcpkg") |
     Where-Object { $_ -and (Test-Path (Join-Path $_ "vcpkg.exe")) } | Select-Object -First 1
+if (-not $vcpkg) {   # Visual Studio's own vcpkg (on PATH in a developer shell), as build-win64.ps1 finds it
+    $vcpkgCmd = Get-Command "vcpkg" -ErrorAction SilentlyContinue
+    if ($vcpkgCmd) { $vcpkg = Split-Path $vcpkgCmd.Source -Parent }
+}
+if (-not $vcpkg) {   # or the one inside the Visual Studio installation (VC\vcpkg)
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $vs = & $vswhere -latest -property installationPath
+        if ($vs -and (Test-Path "$vs\VC\vcpkg\vcpkg.exe")) { $vcpkg = "$vs\VC\vcpkg" }
+    }
+}
 if (-not $vcpkg) { throw "No vcpkg: set VCPKG_ROOT (the Windows build's vcpkg)." }
 $env:VCPKG_ROOT = $vcpkg
 
