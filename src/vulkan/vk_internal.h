@@ -50,13 +50,35 @@
 
 #include "vk_shader.h"
 
-// a cheap clock for the draw profile (CPU ticks on x86, nanoseconds elsewhere)
+// a cheap clock for the draw profile (CPU ticks on x86, the virtual counter on ARM64, nanoseconds elsewhere). On the
+// Android handheld clock_gettime, called a few times per draw, was 13% of the render thread
 inline uint64_t ProfTicks()
 {
 #if defined(__x86_64__) || defined(_M_X64)
     return __rdtsc();
+#elif defined(__aarch64__)
+    uint64_t v;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
+    return v;
 #else
     return (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
+#endif
+}
+
+// nanoseconds for the frame stats, as cheaply as the system allows (ARM64: the virtual counter and its frequency)
+inline uint64_t ProfNs()
+{
+#if defined(__aarch64__)
+    static const uint64_t freq = [] {
+        uint64_t f;
+        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+        return f ? f : 1;
+    }();
+    const uint64_t t = ProfTicks();
+    return (uint64_t)((unsigned __int128)t * 1000000000u / freq);
+#else
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
 #endif
 }
 

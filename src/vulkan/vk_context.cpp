@@ -387,8 +387,16 @@ bool CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible,
     {
         // resizable BAR: buffers in VRAM the CPU writes directly; else system memory the GPU reads over PCIe
         const VkMemoryPropertyFlags coherent = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        ok = g_vk.hostVisibleVram ? MemAlloc(req, coherent | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, coherent, true, out.mem)
-                                  : MemAlloc(req, coherent, 0, true, out.mem);
+        // an integrated GPU (phones, handhelds: one memory for both): CPU-cached memory where there is some. Buffers
+        // are read back by the CPU (a renamed buffer keeps its old contents: a copy of the whole buffer), and reads of
+        // uncached memory are slow there - on Adreno that copy alone was 40% of the render thread
+        ok = false;
+        if (g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+            ok = MemAlloc(req, coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                          coherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, true, out.mem);
+        if (!ok)
+            ok = g_vk.hostVisibleVram ? MemAlloc(req, coherent | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, coherent, true, out.mem)
+                                      : MemAlloc(req, coherent, 0, true, out.mem);
     }
     else
         ok = MemAlloc(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, true, out.mem);
