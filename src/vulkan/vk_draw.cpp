@@ -15,6 +15,7 @@
 #include <filesystem>
 
 int g_bo1SgsrDebug; // r_sgsrDebug (RB_UpscaleScene): SGSR 1 test output
+uint64_t g_bo1SeqFrame = ~0ull; // r_sgsrDebug 5: the frame whose operations are logged
 #include <map>
 
 namespace bo1vk
@@ -1573,7 +1574,7 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
             vkCmdBindVertexBuffers(cb, st, 1, &vb->m_b.m_cur.buf, &off);
         }
     const UINT count = VertexCount(type, primCount);
-    if (g_vk.dumpGlsl && m_frame == 1200)
+    if ((g_vk.dumpGlsl ? m_frame == 1200 : m_frame == ::g_bo1SeqFrame))
     {
         char b[300];
         snprintf(b, sizeof(b), "draw rt %04x(%08x %ux%u s%u) ds %04x | zen %u fn %u zw %u | stride %u streams %x | blend %u cw %x | vs %05llu",
@@ -2124,6 +2125,15 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
             dst.w, dst.h, (int)dst.format, dst.samples);
     if (g_sgsr.failed || src.depth || dst.depth || src.samples != 1 || dst.samples != 1 || !CopySetup())
         return false;
+    if (::g_bo1SgsrDebug == 5 && ::g_bo1SeqFrame == ~0ull)
+        ::g_bo1SeqFrame = m_frame + 30;
+    if (m_frame == ::g_bo1SeqFrame)
+    {
+        char b[96];
+        snprintf(b, sizeof(b), "SGSR src %04x -> %04x", (unsigned)((uintptr_t)&src >> 4 & 0xFFFF),
+                 (unsigned)((uintptr_t)&dst >> 4 & 0xFFFF));
+        DbgSeq(b);
+    }
     if (::g_bo1SgsrDebug == 3) // the copy's own pipeline, bilinear
     {
         const RECT s = { 0, 0, (LONG)src.w, (LONG)src.h }, d = { 0, 0, (LONG)dst.w, (LONG)dst.h };
@@ -2174,7 +2184,7 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
     VkRect2D sc = { { 0, 0 }, { dst.w, dst.h } };
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
-    const float pcv[8] = { 0.0f, 0.0f, 1.0f, 1.0f, edgeSharpness, (float)(::g_bo1SgsrDebug == 4 ? 2 : ::g_bo1SgsrDebug), 0.0f, 0.0f };
+    const float pcv[8] = { 0.0f, 0.0f, 1.0f, 1.0f, edgeSharpness, (float)(::g_bo1SgsrDebug >= 4 ? 2 : ::g_bo1SgsrDebug), 0.0f, 0.0f };
     vkCmdPushConstants(cb, g_sgsr.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pcv);
     VkDescriptorImageInfo ii = { g_copy.linear, src.SampleView(false), VK_IMAGE_LAYOUT_GENERAL };
     VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };

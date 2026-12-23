@@ -1059,7 +1059,7 @@ void __cdecl R_RegisterDvars()
     _Dvar_RegisterInt("r_sgsr", 2, 0, 2, 1u,
                       "Native Vulkan renderer: the 3D scene at Render Resolution upscaled with Snapdragon Game Super "
                       "Resolution: 2 = SGSR 2 (temporal), 1 = SGSR 1 (spatial), 0 = a plain stretch");
-    _Dvar_RegisterInt("r_sgsrDebug", 0, 0, 4, 0, "SGSR 1 test output: 1 = the uv, 2 = the plain sample, 3 = the copy pipeline, 4 = the plain sample of the scene target");
+    _Dvar_RegisterInt("r_sgsrDebug", 0, 0, 5, 0, "SGSR 1 test output: 1 = the uv, 2 = the plain sample, 3 = the copy pipeline, 4 = the plain sample of the scene target");
     r_vk_xessTemporal = _Dvar_RegisterBool("r_vk_xessTemporal", 1, 1u,
                                            "XeSS on Vulkan (DXVK): build each frame from earlier ones (camera motion vectors, depth, "
                                            "sub-pixel jitter); 0: a single-frame upscale");
