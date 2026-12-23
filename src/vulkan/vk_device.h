@@ -99,6 +99,8 @@ class Device final : public IDirect3DDevice9
     HRESULT STDMETHODCALLTYPE UpdateTexture(IDirect3DBaseTexture9* pSourceTexture, IDirect3DBaseTexture9* pDestinationTexture) override;
     HRESULT STDMETHODCALLTYPE GetRenderTargetData(IDirect3DSurface9* pRenderTarget, IDirect3DSurface9* pDestSurface) override;
     HRESULT STDMETHODCALLTYPE GetFrontBufferData(UINT iSwapChain, IDirect3DSurface9* pDestSurface) override;
+    // Snapdragon GSR 1: src upscaled over all of dst (the scene upscale; vk_draw.cpp)
+    bool UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edgeSharpness);
     HRESULT STDMETHODCALLTYPE StretchRect(IDirect3DSurface9 *src_surface, const RECT *src_rect, IDirect3DSurface9 *dst_surface, const RECT *dst_rect, D3DTEXTUREFILTERTYPE filter) override;
     HRESULT STDMETHODCALLTYPE ColorFill(IDirect3DSurface9 *surface, const RECT *rect, D3DCOLOR color) override;
     HRESULT STDMETHODCALLTYPE CreateOffscreenPlainSurface(UINT Width, UINT Height, D3DFORMAT Format, D3DPOOL Pool, IDirect3DSurface9** ppSurface, HANDLE* pSharedHandle) override;
@@ -259,6 +261,9 @@ class Device final : public IDirect3DDevice9
     bool m_queryBegun = false;        // ... with a slot begun in the current rendering scope
     void ResolveDepthTo(Texture *dst);
     bool DrawDepthResolve(Image &src, Image &dst); // sample 0 of a multisampled depth buffer, by drawing it (vk_draw.cpp)
+    // Snapdragon Game Super Resolution 1 (spatial): src (whole) upscaled over all of dst, edges sharpened (vk_draw.cpp)
+    bool DrawSgsr(Image &src, Image &dst, float edgeSharpness);
+
     bool DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, uint32_t dstLevel, uint32_t dstLayer,
                   const RECT &d, bool linear);
     void ClearRect(Surface *s, const RECT *r, const float rgba[4]);

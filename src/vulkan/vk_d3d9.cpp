@@ -277,6 +277,12 @@ bool BO1Vk_Active()
     return s_active;
 }
 
+// Snapdragon GSR 1 from one surface over all of another (the scene upscale, RB_UpscaleScene); false: not done
+bool BO1Vk_UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edgeSharpness)
+{
+    return s_active && bo1vk::g_device && bo1vk::g_device->UpscaleSgsr(src, dst, edgeSharpness);
+}
+
 void BO1Vk_LeaveExclusive()
 {
     DEVLOCK;

@@ -361,15 +361,25 @@ static bool g_quitRequested = false;
 void __cdecl Sys_SetQuitRequested() { g_quitRequested = true; }
 bool __cdecl Sys_IsQuitRequested() { return g_quitRequested; }
 
+#ifdef __ANDROID__
+// a match the launcher started is over: back to the launcher (Com_Quit_f decides before its shutdown frees the dvars)
+static bool s_quitToLauncher;
+void Lin_NoteQuitTarget()
+{
+    extern bool g_bo1WasInGame;
+    extern bool __cdecl Dvar_GetBool(const char *dvarName);
+    s_quitToLauncher = g_bo1WasInGame && Dvar_GetBool("bo1_launcherchild");
+    std::fprintf(stderr, "[BO1Zombies] quitting: %s\n", s_quitToLauncher ? "back to the launcher" : "closing");
+}
+#endif
+
 void __cdecl Sys_Quit() {
 #ifdef __ANDROID__
     // a match the launcher started is over: back to the launcher, as on the other systems (there the launcher is a
     // process of its own that waits for the game). Here the app starts again, at its launcher.
     {
-        extern bool g_bo1WasInGame;
         extern bool BO1And_RestartToLauncher();
-        extern bool __cdecl Dvar_GetBool(const char *dvarName);
-        if (g_bo1WasInGame && Dvar_GetBool("bo1_launcherchild") && BO1And_RestartToLauncher())
+        if (s_quitToLauncher && BO1And_RestartToLauncher())
         {
             std::fprintf(stderr, "[BO1Zombies] match over: restarting at the launcher\n");
             // the restart activity ends this process; in case it is slow

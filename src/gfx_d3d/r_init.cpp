@@ -638,7 +638,11 @@ static bool s_borderlessWindow; // borderless: the game window is the borderless
 // Vulkan (DXVK): Render Resolution scales only the 3D scene (the HUD and menus stay at the full back buffer size)
 static bool R_RenderScaleIs3DOnly()
 {
+#ifdef __ANDROID__
+    return true; // the game's own Vulkan renderer: the scene upscaled (Snapdragon GSR), the HUD sharp at full size
+#else
     return R_DxvkActive();
+#endif
 }
 
 static float s_appliedRenderScale = -1.0f;

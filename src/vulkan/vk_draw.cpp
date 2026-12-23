@@ -1964,6 +1964,226 @@ bool Device::DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Snapdragon Game Super Resolution 1 (Qualcomm, BSD-3-Clause; github.com/SnapdragonStudios/snapdragon-gsr, v1
+// sgsr1_shader_mobile.frag, RGBA mode): a single-pass spatial upscaler made for mobile GPUs. A full-screen triangle
+// over the destination; each pixel takes the bilinear sample, and where the green channel shows an edge, a 12-tap
+// Lanczos-like filter sharpens it. The 3D scene at Render Resolution is upscaled with it (RB_UpscaleScene)
+namespace
+{
+struct SgsrPipes
+{
+    VkPipelineLayout layout = VK_NULL_HANDLE; // the copy's set, push constants for both stages (uv; sharpness)
+    VkShaderModule fs = VK_NULL_HANDLE;
+    std::unordered_map<uint64_t, VkPipeline> pipes; // by format
+    bool failed = false;
+};
+SgsrPipes g_sgsr;
+
+const char *kSgsrFs = R"(#version 450
+// Snapdragon Game Super Resolution 1 - Copyright (c) 2023-2025, Qualcomm Innovation Center, Inc. All rights reserved.
+// SPDX-License-Identifier: BSD-3-Clause (the sgsr1_shader_mobile.frag shader, RGBA mode, ported to Vulkan here)
+layout(set = 0, binding = 0) uniform sampler2D ps0;
+layout(push_constant) uniform P { layout(offset = 16) vec4 sharp; } pc; // x: edge sharpness (2.0 = Qualcomm's)
+layout(location = 0) in vec2 v_uv;
+layout(location = 0) out vec4 out_Target0;
+float fastLanczos2(float x)
+{
+    float wA = x - 4.0;
+    float wB = x * wA - wA;
+    wA *= wA;
+    return wB * wA;
+}
+vec2 weightY(float dx, float dy, float c, float std)
+{
+    float x = ((dx * dx) + (dy * dy)) * 0.55 + clamp(abs(c) * std, 0.0, 1.0);
+    float w = fastLanczos2(x);
+    return vec2(w, w * c);
+}
+void main()
+{
+    const int mode = 1;
+    const float edgeThreshold = 8.0 / 255.0;
+    float edgeSharpness = pc.sharp.x;
+    vec2 size = vec2(textureSize(ps0, 0));
+    vec4 ViewportInfo = vec4(1.0 / size, size);
+    vec4 color;
+    color.xyz = textureLod(ps0, v_uv, 0.0).xyz;
+    vec2 imgCoord = ((v_uv * ViewportInfo.zw) + vec2(-0.5, 0.5));
+    vec2 imgCoordPixel = floor(imgCoord);
+    vec2 coord = (imgCoordPixel * ViewportInfo.xy);
+    vec2 pl = (imgCoord + (-imgCoordPixel));
+    vec4 left = textureGather(ps0, coord, mode);
+    float edgeVote = abs(left.z - left.y) + abs(color[mode] - left.y) + abs(color[mode] - left.z);
+    if (edgeVote > edgeThreshold)
+    {
+        coord.x += ViewportInfo.x;
+        vec4 right = textureGather(ps0, coord + vec2(ViewportInfo.x, 0.0), mode);
+        vec4 upDown;
+        upDown.xy = textureGather(ps0, coord + vec2(0.0, -ViewportInfo.y), mode).wz;
+        upDown.zw = textureGather(ps0, coord + vec2(0.0, ViewportInfo.y), mode).yx;
+        float mean = (left.y + left.z + right.x + right.w) * 0.25;
+        left = left - vec4(mean);
+        right = right - vec4(mean);
+        upDown = upDown - vec4(mean);
+        color.w = color[mode] - mean;
+        float sum = (((((abs(left.x) + abs(left.y)) + abs(left.z)) + abs(left.w)) +
+                      (((abs(right.x) + abs(right.y)) + abs(right.z)) + abs(right.w))) +
+                     (((abs(upDown.x) + abs(upDown.y)) + abs(upDown.z)) + abs(upDown.w)));
+        float std = 2.181818 / sum;
+        vec2 aWY = weightY(pl.x, pl.y + 1.0, upDown.x, std);
+        aWY += weightY(pl.x - 1.0, pl.y + 1.0, upDown.y, std);
+        aWY += weightY(pl.x - 1.0, pl.y - 2.0, upDown.z, std);
+        aWY += weightY(pl.x, pl.y - 2.0, upDown.w, std);
+        aWY += weightY(pl.x + 1.0, pl.y - 1.0, left.x, std);
+        aWY += weightY(pl.x, pl.y - 1.0, left.y, std);
+        aWY += weightY(pl.x, pl.y, left.z, std);
+        aWY += weightY(pl.x + 1.0, pl.y, left.w, std);
+        aWY += weightY(pl.x - 1.0, pl.y - 1.0, right.x, std);
+        aWY += weightY(pl.x - 2.0, pl.y - 1.0, right.y, std);
+        aWY += weightY(pl.x - 2.0, pl.y, right.z, std);
+        aWY += weightY(pl.x - 1.0, pl.y, right.w, std);
+        float finalY = aWY.y / aWY.x;
+        float maxY = max(max(left.y, left.z), max(right.x, right.w));
+        float minY = min(min(left.y, left.z), min(right.x, right.w));
+        finalY = clamp(edgeSharpness * finalY, minY, maxY);
+        float deltaY = finalY - color.w;
+        deltaY = clamp(deltaY, -23.0 / 255.0, 23.0 / 255.0);
+        color.xyz = clamp(color.xyz + deltaY, 0.0, 1.0);
+    }
+    out_Target0 = vec4(color.xyz, 1.0);
+}
+)";
+
+VkPipeline SgsrPipe(VkFormat fmt)
+{
+    auto it = g_sgsr.pipes.find((uint64_t)fmt);
+    if (it != g_sgsr.pipes.end())
+        return it->second;
+    VkPipelineShaderStageCreateInfo st[2] = {};
+    st[0] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, g_copy.vs, "main" };
+    st[1] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_sgsr.fs, "main" };
+    VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+    vp.viewportCount = vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+    VkPipelineColorBlendAttachmentState ba = {};
+    ba.colorWriteMask = 0xF;
+    VkPipelineColorBlendStateCreateInfo bs = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+    bs.attachmentCount = 1;
+    bs.pAttachments = &ba;
+    const VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    dy.dynamicStateCount = 2;
+    dy.pDynamicStates = dyn;
+    VkPipelineRenderingCreateInfo rci = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
+    rci.colorAttachmentCount = 1;
+    rci.pColorAttachmentFormats = &fmt;
+    VkGraphicsPipelineCreateInfo gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    gi.pNext = &rci;
+    gi.stageCount = 2;
+    gi.pStages = st;
+    gi.pVertexInputState = &vi;
+    gi.pInputAssemblyState = &ia;
+    gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs;
+    gi.pMultisampleState = &ms;
+    gi.pDepthStencilState = &ds;
+    gi.pColorBlendState = &bs;
+    gi.pDynamicState = &dy;
+    gi.layout = g_sgsr.layout;
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pipelineCache, 1, &gi, nullptr, &p) != VK_SUCCESS)
+        p = VK_NULL_HANDLE;
+    g_sgsr.pipes[(uint64_t)fmt] = p;
+    return p;
+}
+} // namespace
+
+bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
+{
+    if (g_sgsr.failed || src.depth || dst.depth || src.samples != 1 || dst.samples != 1 || !CopySetup())
+        return false;
+    if (!g_sgsr.fs)
+    {
+        std::string err;
+        g_sgsr.fs = CompileModule(kSgsrFs, true, "bo1vk_sgsr1.frag", &err);
+        VkPushConstantRange pr = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32 };
+        VkPipelineLayoutCreateInfo pl = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &g_copy.setLayout;
+        pl.pushConstantRangeCount = 1;
+        pl.pPushConstantRanges = &pr;
+        if (!g_sgsr.fs || vkCreatePipelineLayout(g_vk.dev, &pl, nullptr, &g_sgsr.layout) != VK_SUCCESS)
+        {
+            Log("SGSR: the upscaler could not be made (%s): a plain stretch instead", err.c_str());
+            g_sgsr.failed = true;
+            return false;
+        }
+        Log("SGSR: Snapdragon Game Super Resolution 1 upscales the 3D scene");
+    }
+    const VkFormat fmt = dst.AttachFormat(false);
+    const VkPipeline pipe = SgsrPipe(fmt);
+    if (!pipe)
+    {
+        g_sgsr.failed = true;
+        return false;
+    }
+    EndPass();
+    VkCommandBuffer cb = MainCmd();
+    VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    ca.imageView = dst.AttachView(0, 0, false);
+    ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; // every pixel is written
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+    ri.renderArea = { { 0, 0 }, { dst.w, dst.h } };
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(cb, &ri);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    VkViewport vp = { 0.0f, 0.0f, (float)dst.w, (float)dst.h, 0.0f, 1.0f };
+    VkRect2D sc = { { 0, 0 }, { dst.w, dst.h } };
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &sc);
+    const float pcv[8] = { 0.0f, 0.0f, 1.0f, 1.0f, edgeSharpness, 0.0f, 0.0f, 0.0f };
+    vkCmdPushConstants(cb, g_sgsr.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pcv);
+    VkDescriptorImageInfo ii = { g_copy.linear, src.SampleView(false), VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    w.dstBinding = 0;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w.pImageInfo = &ii;
+    g_vk.pushDescriptorSet(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_sgsr.layout, 0, 1, &w);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdEndRendering(cb);
+    m_boundPipe = VK_NULL_HANDLE;
+    m_dynValid = false;
+    m_uboBound = m_texPushed = false;
+    m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
+    m_dirtyTex = 0xFFFFFu;
+    MarkUsed(&src);
+    MarkUsed(&dst);
+    return true;
+}
+
+bool Device::UpscaleSgsr(IDirect3DSurface9 *srcS, IDirect3DSurface9 *dstS, float edgeSharpness)
+{
+    DEVLOCK;
+    Surface *src = static_cast<Surface *>(srcS), *dst = static_cast<Surface *>(dstS);
+    if (!src || !dst || !src->m_img || !dst->m_img || src->m_level || dst->m_level || src->m_layer || dst->m_layer)
+        return false;
+    return DrawSgsr(*src->m_img, *dst->m_img, edgeSharpness);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // RESZ for a multisampled depth buffer, drawn: a full-screen triangle writes sample 0 as its depth. A rendering scope
 // with only a depth resolve in it (no draws) left the texture untouched on Adreno (tilers can skip such a scope), so
 // depth of field read nothing but "far" and blurred the whole screen when aiming down sights

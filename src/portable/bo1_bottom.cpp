@@ -88,7 +88,7 @@ char BO1_BottomPerkLetter(const char *m)
         const char *part;
         char letter;
     } kPerks[] = { { "juggernaut", 'J' }, { "quickrevive", 'Q' }, { "fastreload", 'S' }, { "doubletap", 'D' },
-                   { "marathon", 'M' },   { "divetonuke", 'P' },  { "specialty_ads_", 'X' }, { "extraprimary", 'K' } };
+                   { "marathon", 'M' },   { "divetonuke", 'P' },  { "specialty_ads_", 'X' }, { "extraprimary", 'K' }, { "three_guns", 'K' } };
     for (const auto &p : kPerks)
         if (strstr(m, p.part))
             return p.letter;
@@ -135,7 +135,7 @@ const char *BO1_BottomPerkMaterial(char letter)
     case 'M': return "specialty_marathon_zombies";
     case 'P': return "specialty_divetonuke_zombies";
     case 'X': return "specialty_ads_zombies";
-    case 'K': return "specialty_extraprimaryweapon_zombies";
+    case 'K': return "specialty_three_guns_zombies"; // Mule Kick's icon image (its material is ..._extraprimaryweapon_...)
     }
     return nullptr;
 }

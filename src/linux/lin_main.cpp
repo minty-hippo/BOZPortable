@@ -37,6 +37,9 @@ extern "C" void BO1Mac_YieldActivationToParent();
 // handed to the launcher (macOS 14+ lets only the active app pass it on), so its window comes back in front
 void BO1_HideGameWindow()
 {
+#ifdef __ANDROID__
+    return; // the activity would go to the background, and Android lets a background app start nothing (the restart)
+#endif
     if (!g_sdlWindow)
         return;
     // on the main thread; the caller ends the process soon after, so wait (briefly: never block on a busy main thread)

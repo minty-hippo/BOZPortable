@@ -845,6 +845,13 @@ void __cdecl    Com_Quit_f()
     int localClientNum; // [esp+0h] [ebp-4h]
 
     Com_Printf(0, "quitting...\n");
+#ifdef __ANDROID__
+    {
+        // whether to go back to the launcher, decided now: the shutdown below frees the dvars it depends on
+        extern void Lin_NoteQuitTarget();
+        Lin_NoteQuitTarget();
+    }
+#endif
     Sys_SetQuitRequested(); // L5: lets a render thread parked on a lost D3D device end the process (win_main.cpp)
     R_PopRemoteScreenUpdate();
     Com_SyncThreads();

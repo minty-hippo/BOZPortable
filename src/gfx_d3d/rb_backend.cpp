@@ -5850,6 +5850,18 @@ void RB_UpscaleScene()
                 return;
             }
 #endif
+#if defined(BO1Z_HAS_NATIVE_VK) && !defined(_WIN32)
+            // the game's own Vulkan renderer: Snapdragon Game Super Resolution 1 instead of a plain stretch
+            // (r_vk_sharpness 0..1: edge sharpness 1..3, Qualcomm's default 2 at 0.5)
+            extern bool BO1Vk_Active();
+            extern bool BO1Vk_UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edgeSharpness);
+            if ( BO1Vk_Active() && Dvar_GetBool("r_sgsr")
+                 && BO1Vk_UpscaleSgsr(s_sceneCopySurf, bb, 1.0f + 2.0f * (r_vk_sharpness ? r_vk_sharpness->current.value : 0.5f)) )
+            {
+                bb->Release();
+                return;
+            }
+#endif
             dx.device->StretchRect(s_sceneCopySurf, nullptr, bb, nullptr, D3DTEXF_LINEAR);
         }
     }

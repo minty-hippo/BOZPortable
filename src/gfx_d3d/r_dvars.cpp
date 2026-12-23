@@ -1056,6 +1056,9 @@ void __cdecl R_RegisterDvars()
     };
     r_vk_upscale = _Dvar_RegisterEnum("r_vk_upscale", r_vkUpscaleNames, 0, 1u, "Vulkan upscaling / Native AA mode");
     r_vk_sharpness = _Dvar_RegisterFloat("r_vk_sharpness", 0.5f, 0.0f, 1.0f, 1u, "Vulkan FSR/RCAS sharpening strength");
+    _Dvar_RegisterBool("r_sgsr", 1, 1u,
+                       "Native Vulkan renderer: the 3D scene at Render Resolution upscaled with Snapdragon Game Super "
+                       "Resolution (else a plain stretch)");
     r_vk_xessTemporal = _Dvar_RegisterBool("r_vk_xessTemporal", 1, 1u,
                                            "XeSS on Vulkan (DXVK): build each frame from earlier ones (camera motion vectors, depth, "
                                            "sub-pixel jitter); 0: a single-frame upscale");
