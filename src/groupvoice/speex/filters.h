@@ -33,6 +33,9 @@
 #ifndef FILTERS_H
 #define FILTERS_H
 
+/* BOZportable: Opus (linked statically with FFmpeg on Android) has its own comb_filter */
+#define comb_filter speex_comb_filter
+
 #include "misc.h"
 
 spx_word16_t compute_rms(const spx_sig_t *x, int len);
