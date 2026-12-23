@@ -12275,14 +12275,22 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     const int nRows = (int)tabRows.size();
     // anchored top left, compact, over the live game (no dimming: graphics changes show as they are made), in the
     // launcher's colours. Alignment 1 / 1: from the top-left of the safe area.
+    // a handheld's small screen (Android): the panel larger (rows, text and all), a few rows fewer
+#ifdef __ANDROID__
+    const float kZoom = 1.45f;
+    const int kMaxRows = 12;
+#else
+    const float kZoom = 1.0f;
     const int kMaxRows = 16;
-    const float panelW = 330.0f;
-    const float rowH = 15.0f;
-    const float textScale = 0.235f;
-    const float headerH = 54.0f;
-    const float panelH = headerH + (float)kMaxRows * rowH + 26.0f;
-    const float x0 = 10.0f;
-    const float y0 = 10.0f;
+#endif
+    auto S = [kZoom](float v) { return v * kZoom; };
+    const float panelW = S(330.0f);
+    const float rowH = S(15.0f);
+    const float textScale = S(0.235f);
+    const float headerH = S(54.0f);
+    const float panelH = headerH + (float)kMaxRows * rowH + S(26.0f);
+    const float x0 = S(10.0f);
+    const float y0 = S(10.0f);
     const int ha = 1, vt = 1;
     const float panelBg[4] = { 0.086f, 0.031f, 0.039f, 0.92f };   // launcher panel
     const float borderCol[4] = { 0.78f, 0.60f, 0.18f, 0.92f };    // launcher gold border
@@ -12292,22 +12300,22 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
     const float dimCol[4] = { 0.72f, 0.62f, 0.62f, 0.95f };
 
     UI_DrawHandlePic(scrPlace, x0, y0, panelW, panelH, ha, vt, panelBg, whiteMat);
-    UI_DrawHandlePic(scrPlace, x0, y0, panelW, 2.0f, ha, vt, borderCol, whiteMat);
-    UI_DrawText(scrPlace, (char *)"SETTINGS", 0x7FFFFFFF, hdrFont, x0 + 12.0f, y0 + 22.0f, ha, vt, 0.33f, goldCol, 3);
+    UI_DrawHandlePic(scrPlace, x0, y0, panelW, S(2.0f), ha, vt, borderCol, whiteMat);
+    UI_DrawText(scrPlace, (char *)"SETTINGS", 0x7FFFFFFF, hdrFont, x0 + S(12.0f), y0 + S(22.0f), ha, vt, S(0.33f), goldCol, 3);
 
     // tab strip: the selected tab gold, underlined
     {
-        float tx = x0 + 12.0f;
-        const float ty = y0 + 41.0f;
+        float tx = x0 + S(12.0f);
+        const float ty = y0 + S(41.0f);
         for ( int t = 0; t < (int)tabs.size(); ++t )
         {
             const float tw = (float)UI_TextWidth(tabs[t].name, 0, font, textScale);
             UI_DrawText(scrPlace, (char *)tabs[t].name, 0x7FFFFFFF, font, tx, ty, ha, vt, textScale, t == tab ? goldCol : dimCol, 3);
             if ( t == tab )
-                UI_DrawHandlePic(scrPlace, tx, ty + 3.0f, tw, 2.0f, ha, vt, borderCol, whiteMat);
-            tx += tw + 12.0f;
+                UI_DrawHandlePic(scrPlace, tx, ty + S(3.0f), tw, S(2.0f), ha, vt, borderCol, whiteMat);
+            tx += tw + S(12.0f);
         }
-        UI_DrawHandlePic(scrPlace, x0 + 8.0f, ty + 6.0f, panelW - 16.0f, 1.0f, ha, vt, dimCol, whiteMat);
+        UI_DrawHandlePic(scrPlace, x0 + S(8.0f), ty + S(6.0f), panelW - S(16.0f), S(1.0f), ha, vt, dimCol, whiteMat);
     }
 
     const int sel = std::clamp(s_nativePortableSel[localClientNum], 0, nRows - 1);
@@ -12329,23 +12337,23 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
             Com_sprintf(valBuf, sizeof(valBuf), "%s", rows[id].val);
             adjustable = id < 18 || (id >= 20 && id < 24) || id == 26;
         }
-        const float ry = y0 + headerH + 12.0f + (float)(i - first) * rowH;
+        const float ry = y0 + headerH + S(12.0f) + (float)(i - first) * rowH;
         if ( i == sel )
         {
-            UI_DrawHandlePic(scrPlace, x0 + 4.0f, ry - 11.5f, panelW - 8.0f, rowH - 1.0f, ha, vt, selBg, whiteMat);
-            UI_DrawHandlePic(scrPlace, x0 + 4.0f, ry - 11.5f, 2.0f, rowH - 1.0f, ha, vt, borderCol, whiteMat);
+            UI_DrawHandlePic(scrPlace, x0 + S(4.0f), ry - S(11.5f), panelW - S(8.0f), rowH - S(1.0f), ha, vt, selBg, whiteMat);
+            UI_DrawHandlePic(scrPlace, x0 + S(4.0f), ry - S(11.5f), S(2.0f), rowH - S(1.0f), ha, vt, borderCol, whiteMat);
         }
         const float *col = (i == sel) ? goldCol : (id == 19 && BO1_VideoPendingCount() ? goldCol : whiteCol);
-        UI_DrawText(scrPlace, (char *)label, 0x7FFFFFFF, font, x0 + 12.0f, ry, ha, vt, textScale, col, 3);
+        UI_DrawText(scrPlace, (char *)label, 0x7FFFFFFF, font, x0 + S(12.0f), ry, ha, vt, textScale, col, 3);
         const char *valStr = (i == sel && adjustable) ? va("< %s >", valBuf) : va("%s", valBuf);
         const float vw = (float)UI_TextWidth(valStr, 0, font, textScale);
-        UI_DrawText(scrPlace, (char *)valStr, 0x7FFFFFFF, font, x0 + panelW - 12.0f - vw, ry, ha, vt, textScale, i == sel ? goldCol : (id == 19 ? col : dimCol), 3);
+        UI_DrawText(scrPlace, (char *)valStr, 0x7FFFFFFF, font, x0 + panelW - S(12.0f) - vw, ry, ha, vt, textScale, i == sel ? goldCol : (id == 19 ? col : dimCol), 3);
     }
     if ( nRows > kMaxRows )
     {
         const char *more = va("%d / %d", sel + 1, nRows);
-        const float mw = (float)UI_TextWidth(more, 0, font, 0.2f);
-        UI_DrawText(scrPlace, (char *)more, 0x7FFFFFFF, font, x0 + panelW - 12.0f - mw, y0 + 22.0f, ha, vt, 0.2f, dimCol, 3);
+        const float mw = (float)UI_TextWidth(more, 0, font, S(0.2f));
+        UI_DrawText(scrPlace, (char *)more, 0x7FFFFFFF, font, x0 + panelW - S(12.0f) - mw, y0 + S(22.0f), ha, vt, S(0.2f), dimCol, 3);
     }
     const BO1PadStyle padStyleFooter = BO1Pad_Style();
     const char *apply = padStyleFooter == BO1PAD_STYLE_PLAYSTATION ? "Square" : (padStyleFooter == BO1PAD_STYLE_NINTENDO ? "Y" : "X");
@@ -12353,7 +12361,7 @@ void BO1_DrawNativePortableOptions(int localClientNum, UiContext *dc)
         ? "L1/R1 Tab   %s Apply Video   Circle Back   * needs Apply"
         : (padStyleFooter == BO1PAD_STYLE_NINTENDO ? "L/R Tab   %s Apply Video   A Back   * needs Apply"
                                                    : "LB/RB Tab   %s Apply Video   B Back   * needs Apply");
-    UI_DrawText(scrPlace, va(footer, apply), 0x7FFFFFFF, font, x0 + 12.0f, y0 + panelH - 8.0f, ha, vt, 0.19f, dimCol, 3);
+    UI_DrawText(scrPlace, va(footer, apply), 0x7FFFFFFF, font, x0 + S(12.0f), y0 + panelH - S(8.0f), ha, vt, S(0.19f), dimCol, 3);
 
     // a short notice ("Video settings applied.")
     if ( s_videoMessageUntil && (int)Sys_Milliseconds() < s_videoMessageUntil )
