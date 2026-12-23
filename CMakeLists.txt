@@ -356,6 +356,7 @@ elseif(UNIX)
         "${SRC_DIR}/theater_yt.cpp"
         "${SRC_DIR}/linux/lin_gamepad.cpp"
         "${SRC_DIR}/linux/lin_crash.cpp"
+        "${SRC_DIR}/linux/lin_sampleprof.cpp"
         "${SRC_DIR}/linux/lin_macos.cpp"
         "${SRC_DIR}/win32/win_gamepad.cpp"       # shared controller code (SDL3 backed), see lin_gamepad.cpp
         "${SRC_DIR}/win32/win_sdl_gamepad.cpp"

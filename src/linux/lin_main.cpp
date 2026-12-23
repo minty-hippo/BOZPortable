@@ -388,6 +388,12 @@ int main(int argc, char** argv) {
 #ifdef __ANDROID__
 bo1_start_game:
 #endif
+    {
+        // a sampling profiler started by a "profile_now" file in the game folder (lin_sampleprof.cpp)
+        extern void Lin_InstallSampleProfiler(const char *gameDir);
+        if (const char *gd = getenv("BO1_GAME_DIR"); gd && *gd)
+            Lin_InstallSampleProfiler(gd);
+    }
     g_startTicks = SDL_GetTicks();
     av_log_set_level(getenv("BO1_FFMPEG_LOG") ? AV_LOG_WARNING : AV_LOG_FATAL); // xWMA sound decoding is noisy
     Lin_InitInput();
