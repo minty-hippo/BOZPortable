@@ -44,6 +44,15 @@ extern "C" {
 void __cdecl Com_Printf(int channel, const char *fmt, ...);
 int __cdecl Dvar_GetInt(const char *dvarName);
 
+#ifdef __ANDROID__
+// Android: no yt-dlp (it cannot run here); YouTube through Java (android/and_youtube.cpp, YouTube.java)
+std::string BO1And_YtSearch(const std::string &query, int max, bool *ok);
+std::string BO1And_YtProbe(const std::string &url, bool *ok);
+std::string BO1And_YtDownload(const std::string &url, const std::string &outPath, const std::string &tmpDir, bool *ok);
+bool BO1And_YtFetch(const std::string &url, const std::string &path);
+void BO1And_YtCancel();
+#endif
+
 namespace fs = std::filesystem;
 
 namespace
@@ -138,15 +147,6 @@ std::mutex g_childMx;
 HANDLE g_child = nullptr;
 #else
 pid_t g_child = 0;
-#endif
-
-#ifdef __ANDROID__
-// Android: no yt-dlp (it cannot run here); YouTube through Java (android/and_youtube.cpp, YouTube.java)
-std::string BO1And_YtSearch(const std::string &query, int max, bool *ok);
-std::string BO1And_YtProbe(const std::string &url, bool *ok);
-std::string BO1And_YtDownload(const std::string &url, const std::string &outPath, const std::string &tmpDir, bool *ok);
-bool BO1And_YtFetch(const std::string &url, const std::string &path);
-void BO1And_YtCancel();
 #endif
 
 void KillChild()
