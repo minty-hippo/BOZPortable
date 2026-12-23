@@ -199,7 +199,13 @@ int g_rowSel;          // selected row in the right pane
 bool g_navScrollToSel = false; // only scroll to selected row on keyboard/controller navigation
 bool g_bgAnimating = false;   // the background numbers are on: ~30 fps rather than the idle rate
 bool g_animating = false;     // something on screen moves by itself this frame (the scrolling help text): no idle sleep
-bool g_modsOpen = false;       // collapsible Game Modifiers dropdown on Play / Lobby
+bool g_modsOpen = false;       // the Game Modifiers popup (Play / Lobby)
+bool g_modsLobby = false;      // ... opened from the Lobby (else Play)
+int g_modsSel = 0;             // its selected row
+int g_modsCount = 0;           // its rows (last frame)
+// popups drawn this frame: the page under them is drawn blurred and darkened (RenderFrame)
+std::vector<ImDrawList *> g_modalLists;
+void OpenModifiers(bool lobby);
 int g_rowCount;        // rows drawn last frame
 int g_settingsTab;
 float g_scale = 1.0f;
@@ -329,7 +335,12 @@ void UpdateScale()
     int w = 1280, h = 800;
     SDL_GetWindowSize(g_window, &w, &h);
     const float user = (float)atof(g_store.GetGlobal("_uiscale", "1").c_str());
+#ifdef __ANDROID__
+    // a handheld's screen is small and held close: bigger than its height alone would make it
+    const float autoScale = std::clamp((float)h / 680.0f, 0.75f, 3.0f);
+#else
     const float autoScale = std::clamp((float)h / 800.0f, 0.75f, 3.0f);
+#endif
     g_scale = std::clamp(autoScale * (user > 0.1f ? user : 1.0f), 0.6f, 4.0f);
     if (std::fabs(g_scale - g_appliedScale) < 0.001f)
         return;
@@ -2027,27 +2038,11 @@ void DrawPlay()
     }
     {
         const bool sel = g_inContent && g_rowSel == r;
-        if (Row(r, "Game Modifiers", g_modsOpen ? "Hide  [v]" : "Show  [>]", true,
-                "Match rules and power-up modifiers (Max Players, Perk Limit, Power-Ups, Team Health)."))
-            g_modsOpen = !g_modsOpen;
-        else if (sel && g_act.right && !g_modsOpen)
-            g_modsOpen = true;
-        else if (sel && g_act.left && g_modsOpen)
-            g_modsOpen = false;
+        if (Row(r, "Game Modifiers", "Open  [>]", true,
+                "Match rules and power-up modifiers (Max Players, Perk Limit, Power-Ups, Team Health).") ||
+            (sel && g_act.right))
+            OpenModifiers(false);
         ++r;
-    }
-    if (ExpandBegin("play_mods", g_modsOpen))
-    {
-        MaxPlayersRow(r, true);
-        StartPointsRow(r, true);
-        PerkLimitRow(r, true);
-        PowerupRows(r, true);
-        RandomPerkRow(r, g_maps[g_mapIdx].ff, true);
-        TeamHealthRow(r);
-        if (strcmp(g_maps[g_mapIdx].ff, "zombie_theater") == 0)
-            ToggleRow(r, "Theater YouTube Screen", "_theater_yt", true,
-                      "Kino der Toten: lets a player spend 5000 points to play a YouTube video with audio on the theater screen.");
-        ExpandEnd("play_mods");
     }
     ImGui::EndChild();
 
@@ -2332,30 +2327,11 @@ void DrawLobby()
     }
     {
         const bool sel = g_inContent && g_rowSel == r;
-        if (Row(r, "Game Modifiers", g_modsOpen ? "Hide  [v]" : "Show  [>]", true,
-                "Match rules and power-up modifiers (Max Players, Perk Limit, Power-Ups, Team Health)."))
-            g_modsOpen = !g_modsOpen;
-        else if (sel && g_act.right && !g_modsOpen)
-            g_modsOpen = true;
-        else if (sel && g_act.left && g_modsOpen)
-            g_modsOpen = false;
+        if (Row(r, "Game Modifiers", "Open  [>]", true,
+                "Match rules and power-up modifiers (Max Players, Perk Limit, Power-Ups, Team Health).") ||
+            (sel && g_act.right))
+            OpenModifiers(true);
         ++r;
-    }
-    if (ExpandBegin("lobby_mods", g_modsOpen))
-    {
-        if (host)
-        {
-            MaxPlayersRow(r, lobbyPhase);
-            StartPointsRow(r, lobbyPhase);
-            PerkLimitRow(r, lobbyPhase); // the host runs the match: its own setting applies
-            PowerupRows(r, lobbyPhase);
-            RandomPerkRow(r, v.map, lobbyPhase);
-            if (v.map == "zombie_theater")
-                ToggleRow(r, "Theater YouTube Screen", "_theater_yt", lobbyPhase,
-                          "Kino der Toten: lets a player spend 5000 points to play a YouTube video with audio on the theater screen.");
-        }
-        TeamHealthRow(r); // each player's own HUD
-        ExpandEnd("lobby_mods");
     }
     {
         // voice
@@ -3333,6 +3309,196 @@ void DrawQuit()
 
 // ---------------------------------------------------------------------------------------------------------------------
 // popups (drawn over everything; they take the input while open)
+// ---------------------------------------------------------------------------------------------------------------------
+// the Game Modifiers popup (Play / Lobby): the match rules in a window of their own over the darkened page
+void OpenModifiers(bool lobby)
+{
+    g_modsOpen = true;
+    g_modsLobby = lobby;
+    g_modsSel = 0;
+}
+
+void DrawModifiersPopup()
+{
+    if (!g_modsOpen)
+        return;
+    if (g_modsLobby && net::GetView().phase == net::Phase::Idle)
+    {
+        g_modsOpen = false; // left the lobby
+        return;
+    }
+    // another popup over this one (a list, the keyboard) has the input
+    const bool covered = g_list.open || g_kbd.open || g_confirm.open;
+    const Actions act = g_act;
+    if (covered)
+        g_act = Actions{};
+    if (g_act.up && g_modsCount > 0)
+        g_modsSel = (g_modsSel - 1 + g_modsCount) % g_modsCount;
+    if (g_act.down && g_modsCount > 0)
+        g_modsSel = (g_modsSel + 1) % g_modsCount;
+    ImGuiIO &io = ImGui::GetIO();
+    const float w = std::min(io.DisplaySize.x * 0.92f, 760.0f * g_scale);
+    // as tall as its rows (last frame's count), at most nine tenths of the screen (then its rows scroll)
+    const float rowsH = (float)std::max(g_modsCount, 4) * (34.0f * g_scale + ImGui::GetStyle().ItemSpacing.y);
+    const float h = std::min(io.DisplaySize.y * 0.9f, 76.0f * g_scale + rowsH);
+    ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - w) * 0.5f, (io.DisplaySize.y - h) * 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    if (!covered)
+        ImGui::SetNextWindowFocus();
+    ImGui::Begin("##mods", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
+    g_modalLists.push_back(ImGui::GetWindowDrawList());
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 wp = ImGui::GetWindowPos();
+    dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h), kPanelBg);
+    dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + 2.0f * g_scale), kBorder);
+    dl->AddRectFilled(ImVec2(wp.x, wp.y + h - 2.0f * g_scale), ImVec2(wp.x + w, wp.y + h), kBorder);
+    ImGui::SetCursorPos(ImVec2(16.0f * g_scale, 12.0f * g_scale));
+    ImGui::PushFont(g_fontHead, 0.0f);
+    ImGui::TextColored(kGold, "GAME MODIFIERS");
+    ImGui::PopFont();
+    const bool closeClicked = [&] {
+        const char *t = "Close  [B]";
+        const ImVec2 ts = ImGui::CalcTextSize(t);
+        ImGui::SetCursorPos(ImVec2(w - ts.x - 28.0f * g_scale, 10.0f * g_scale));
+        const bool hit = ImGui::InvisibleButton("##close", ImVec2(ts.x + 16.0f * g_scale, ts.y + 10.0f * g_scale));
+        const ImVec2 bp = ImGui::GetItemRectMin();
+        dl->AddText(ImVec2(bp.x + 8.0f * g_scale, bp.y + 5.0f * g_scale),
+                    ImGui::GetColorU32(ImGui::IsItemHovered() ? kGold : kDim), t);
+        return hit;
+    }();
+    ImGui::SetCursorPos(ImVec2(8.0f * g_scale, 52.0f * g_scale));
+    ImGui::BeginChild("modrows", ImVec2(w - 16.0f * g_scale, h - 60.0f * g_scale), 0, ImGuiWindowFlags_NoNav);
+    // the rows use the page's selection: this popup's own while it draws them
+    const int pageSel = g_rowSel;
+    const bool pageIn = g_inContent;
+    g_rowSel = g_modsSel;
+    g_inContent = !covered;
+    int r = 0;
+    if (g_modsLobby)
+    {
+        const net::View v = net::GetView();
+        const bool lobbyPhase = v.phase == net::Phase::Lobby;
+        if (v.isHost)
+        {
+            MaxPlayersRow(r, lobbyPhase);
+            StartPointsRow(r, lobbyPhase);
+            PerkLimitRow(r, lobbyPhase); // the host runs the match: its own setting applies
+            PowerupRows(r, lobbyPhase);
+            RandomPerkRow(r, v.map, lobbyPhase);
+            if (v.map == "zombie_theater")
+                ToggleRow(r, "Theater YouTube Screen", "_theater_yt", lobbyPhase,
+                          "Kino der Toten: lets a player spend 5000 points to play a YouTube video with audio on the theater screen.");
+        }
+        TeamHealthRow(r); // each player's own HUD
+    }
+    else
+    {
+        MaxPlayersRow(r, true);
+        StartPointsRow(r, true);
+        PerkLimitRow(r, true);
+        PowerupRows(r, true);
+        RandomPerkRow(r, g_maps[g_mapIdx].ff, true);
+        TeamHealthRow(r);
+        if (strcmp(g_maps[g_mapIdx].ff, "zombie_theater") == 0)
+            ToggleRow(r, "Theater YouTube Screen", "_theater_yt", true,
+                      "Kino der Toten: lets a player spend 5000 points to play a YouTube video with audio on the theater screen.");
+    }
+    g_modsCount = r;
+    g_modsSel = std::clamp(g_rowSel, 0, std::max(0, r - 1));
+    g_rowSel = pageSel;
+    g_inContent = pageIn;
+    ImGui::EndChild();
+    ImGui::End();
+    if (!covered && (g_act.back || closeClicked ||
+                     (ImGui::IsMouseClicked(0) && !ImGui::IsMouseHoveringRect(wp, ImVec2(wp.x + w, wp.y + h)))))
+        g_modsOpen = false;
+    g_act = act;
+}
+
+// the frame: with a popup open the page under it is drawn small and stretched back (blurred) and darkened, like
+// the game's pause menu, and the popups on top sharp
+void RenderLauncherFrame(ImDrawData *dd, ImVec2 fb)
+{
+    // the first popup's list and everything after it (its child windows, other popups, the foreground) are on top
+    int split = -1;
+    for (int i = 0; i < dd->CmdLists.Size && split < 0; ++i)
+        for (ImDrawList *m : g_modalLists)
+            if (dd->CmdLists[i] == m)
+            {
+                split = i;
+                break;
+            }
+    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
+    if (split < 0)
+    {
+        // Retina: ImGui works in points, the renderer in pixels (the SDL renderer backend leaves the scale to us)
+        SDL_SetRenderScale(g_renderer, fb.x, fb.y);
+        SDL_RenderClear(g_renderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(dd, g_renderer);
+        return;
+    }
+    ImDrawData page = *dd, top = *dd;
+    page.CmdLists.clear();
+    top.CmdLists.clear();
+    for (int i = 0; i < dd->CmdLists.Size; ++i)
+        (i < split ? page : top).CmdLists.push_back(dd->CmdLists[i]);
+    page.CmdListsCount = page.CmdLists.Size;
+    top.CmdListsCount = top.CmdLists.Size;
+    top.Textures = nullptr; // (brought up to date by the page's pass)
+    int ow = 0, oh = 0;
+    SDL_GetRenderOutputSize(g_renderer, &ow, &oh);
+    // two steps down (a quarter, then an eighth of the size) and stretched back with smooth filtering: a soft blur
+    static SDL_Texture *s_quarter, *s_eighth;
+    static int s_w, s_h, s_gen = -1;
+    if (ow != s_w || oh != s_h || s_gen != g_rendererGen || !s_quarter || !s_eighth)
+    {
+        if (s_gen == g_rendererGen)
+        {
+            if (s_quarter)
+                SDL_DestroyTexture(s_quarter);
+            if (s_eighth)
+                SDL_DestroyTexture(s_eighth);
+        }
+        s_quarter = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, std::max(1, ow / 4), std::max(1, oh / 4));
+        s_eighth = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, std::max(1, ow / 8), std::max(1, oh / 8));
+        if (s_quarter)
+            SDL_SetTextureScaleMode(s_quarter, SDL_SCALEMODE_LINEAR);
+        if (s_eighth)
+            SDL_SetTextureScaleMode(s_eighth, SDL_SCALEMODE_LINEAR);
+        s_w = ow;
+        s_h = oh;
+        s_gen = g_rendererGen;
+    }
+    if (s_quarter && s_eighth && SDL_SetRenderTarget(g_renderer, s_quarter))
+    {
+        SDL_SetRenderScale(g_renderer, fb.x * 0.25f, fb.y * 0.25f);
+        SDL_RenderClear(g_renderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(&page, g_renderer);
+        SDL_SetRenderTarget(g_renderer, s_eighth);
+        SDL_SetRenderScale(g_renderer, 1.0f, 1.0f);
+        SDL_RenderTexture(g_renderer, s_quarter, nullptr, nullptr);
+        SDL_SetRenderTarget(g_renderer, nullptr);
+        SDL_SetRenderScale(g_renderer, 1.0f, 1.0f);
+        SDL_RenderClear(g_renderer);
+        SDL_RenderTexture(g_renderer, s_eighth, nullptr, nullptr);
+    }
+    else
+    {
+        // no render targets: the page sharp, darkened only
+        SDL_SetRenderTarget(g_renderer, nullptr);
+        SDL_SetRenderScale(g_renderer, fb.x, fb.y);
+        SDL_RenderClear(g_renderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(&page, g_renderer);
+    }
+    SDL_SetRenderScale(g_renderer, 1.0f, 1.0f);
+    SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 150);
+    SDL_RenderFillRect(g_renderer, nullptr);
+    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
+    SDL_SetRenderScale(g_renderer, fb.x, fb.y);
+    ImGui_ImplSDLRenderer3_RenderDrawData(&top, g_renderer);
+}
+
 void DrawListPopup()
 {
     if (!g_list.open)
@@ -3350,6 +3516,7 @@ void DrawListPopup()
     ImGui::SetNextWindowSize(ImVec2(w, h));
     ImGui::SetNextWindowFocus();
     ImGui::Begin("##list", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
+    g_modalLists.push_back(ImGui::GetWindowDrawList());
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const ImVec2 wp = ImGui::GetWindowPos();
     dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h), kPanelBg);
@@ -3474,6 +3641,7 @@ void DrawKeyboardPopup()
     ImGui::SetNextWindowSize(ImVec2(w, h));
     ImGui::SetNextWindowFocus();
     ImGui::Begin("##kbd", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
+    g_modalLists.push_back(ImGui::GetWindowDrawList());
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const ImVec2 wp = ImGui::GetWindowPos();
     dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h), kPanelBg);
@@ -3569,6 +3737,7 @@ void DrawConfirmPopup()
     ImGui::SetNextWindowSize(ImVec2(w, h));
     ImGui::SetNextWindowFocus();
     ImGui::Begin("##confirm", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
+    g_modalLists.push_back(ImGui::GetWindowDrawList());
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const ImVec2 wp = ImGui::GetWindowPos();
     dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h), kPanelBg);
@@ -3619,6 +3788,7 @@ void DrawPrecompilePopup()
     ImGui::SetNextWindowSize(ImVec2(w, h));
     ImGui::SetNextWindowFocus();
     ImGui::Begin("##precompile", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
+    g_modalLists.push_back(ImGui::GetWindowDrawList());
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const ImVec2 wp = ImGui::GetWindowPos();
     dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h), kPanelBg);
@@ -3695,7 +3865,8 @@ void DrawPrecompilePopup()
 void DrawFrame()
 {
     ImGuiIO &io = ImGui::GetIO();
-    const bool popup = g_list.open || g_kbd.open || g_confirm.open || g_pc.open;
+    g_modalLists.clear();
+    const bool popup = g_list.open || g_kbd.open || g_confirm.open || g_pc.open || g_modsOpen;
     // keep popups' input from also driving the page under them
     Actions pageAct = g_act;
     if (popup)
@@ -3921,6 +4092,7 @@ void DrawFrame()
     // popups get the real input only if a popup was already open at the start of the frame, so a button
     // press that just opened a popup doesn't immediately confirm/cancel it on the same frame
     g_act = popup ? saved : Actions{};
+    DrawModifiersPopup();
     DrawConfirmPopup();
     DrawPrecompilePopup();
     DrawListPopup();
@@ -5037,6 +5209,8 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
             }
         }
 
+        if (g_selfTest && getenv("BO1_LAUNCHER_OPENMODS") && !g_modsOpen && g_screen == Screen::Play)
+            OpenModifiers(false); // self-test: the Game Modifiers popup over the Play screen
         UpdateScale();
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
@@ -5044,11 +5218,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         DrawFrame();
         DrawChildOverlay();
         ImGui::Render();
-        // Retina: ImGui works in points, the renderer in pixels (the SDL renderer backend leaves the scale to us)
-        SDL_SetRenderScale(g_renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
-        SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
-        SDL_RenderClear(g_renderer);
-        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g_renderer);
+        RenderLauncherFrame(ImGui::GetDrawData(), io.DisplayFramebufferScale);
 
         if (g_selfTest)
         {
