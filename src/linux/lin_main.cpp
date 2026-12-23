@@ -67,14 +67,14 @@ static void Lin_SignalHandler(int sig) {
 // clock_gettime) is called often enough by the render thread that it was ~10% of it on the Android handheld
 static uint64_t Lin_NowMs() {
 #if defined(__aarch64__)
-    static const uint64_t freq = [] {
+    static const uint64_t ticksPerMs = [] {
         uint64_t f;
         __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
-        return f ? f : 1;
+        return f >= 1000 ? f / 1000 : 1;
     }();
     uint64_t t;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
-    return (uint64_t)((unsigned __int128)t * 1000u / freq);
+    return t / ticksPerMs; // a plain 64-bit divide (one instruction)
 #else
     return SDL_GetTicks();
 #endif

@@ -69,13 +69,13 @@ inline uint64_t ProfTicks()
 inline uint64_t ProfNs()
 {
 #if defined(__aarch64__)
-    static const uint64_t freq = [] {
+    // a multiply, not a 128-bit divide (a library call: __udivmodti4 was 5% of the render thread)
+    static const double nsPerTick = [] {
         uint64_t f;
         __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
-        return f ? f : 1;
+        return 1e9 / (double)(f ? f : 1);
     }();
-    const uint64_t t = ProfTicks();
-    return (uint64_t)((unsigned __int128)t * 1000000000u / freq);
+    return (uint64_t)((double)ProfTicks() * nsPerTick);
 #else
     return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
                std::chrono::steady_clock::now().time_since_epoch()).count();
