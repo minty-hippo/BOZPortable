@@ -1794,11 +1794,61 @@ struct CopyPipes
 };
 CopyPipes g_copy;
 
+// a descriptor set for one draw of the copy / SGSR passes. These were push descriptors, but on Adreno a set pushed in
+// the middle of a frame (after the game's draws had bound their own sets) was ignored: the passes sampled nothing and
+// the upscaled scene came out black. Sets from a small pool, retired (like the texture pool) once the GPU is past them
+VkDescriptorSet OneOffSet(VkDescriptorSetLayout layout, const VkWriteDescriptorSet *writes, uint32_t n)
+{
+    static VkDescriptorPool s_pool;
+    static uint32_t s_used;
+    constexpr uint32_t kSets = 256;
+    if (!s_pool || s_used >= kSets)
+    {
+        if (s_pool)
+        {
+            const VkDescriptorPool old = s_pool;
+            DeferDestroy([old] { vkDestroyDescriptorPool(g_vk.dev, old, nullptr); }, g_recording.load());
+        }
+        VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets * 4 };
+        VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        pi.maxSets = kSets;
+        pi.poolSizeCount = 1;
+        pi.pPoolSizes = &ps;
+        s_pool = VK_NULL_HANDLE;
+        s_used = 0;
+        if (vkCreateDescriptorPool(g_vk.dev, &pi, nullptr, &s_pool) != VK_SUCCESS)
+            return VK_NULL_HANDLE;
+    }
+    VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    ai.descriptorPool = s_pool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &layout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (vkAllocateDescriptorSets(g_vk.dev, &ai, &set) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    ++s_used;
+    VkWriteDescriptorSet w[4];
+    for (uint32_t i = 0; i < n && i < 4; ++i)
+    {
+        w[i] = writes[i];
+        w[i].dstSet = set;
+    }
+    vkUpdateDescriptorSets(g_vk.dev, std::min(n, 4u), w, 0, nullptr);
+    return set;
+}
+
+void BindOneOff(VkCommandBuffer cb, VkPipelineLayout pl, VkDescriptorSetLayout sl, const VkWriteDescriptorSet *w, uint32_t n)
+{
+    const VkDescriptorSet set = OneOffSet(sl, w, n);
+    if (set)
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &set, 0, nullptr);
+}
+
 bool CopySetup()
 {
     if (g_copy.layout)
         return true;
-    if (g_copy.failed || !g_vk.pushDescriptorSet)
+    if (g_copy.failed)
         return false;
     static const char *kVs = R"(#version 450
 layout(push_constant) uniform P { vec4 uv; } pc; // the source rectangle: u0 v0 u1 v1
@@ -1827,7 +1877,6 @@ void main() { o = texture(src, v_uv); }
     }
     VkDescriptorSetLayoutBinding b = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
     VkDescriptorSetLayoutCreateInfo sl = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    sl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     sl.bindingCount = 1;
     sl.pBindings = &b;
     VkPushConstantRange pr = { VK_SHADER_STAGE_VERTEX_BIT, 0, 16 };
@@ -1952,7 +2001,7 @@ bool Device::DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, 
     w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w.pImageInfo = &ii;
-    g_vk.pushDescriptorSet(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_copy.layout, 0, 1, &w);
+    BindOneOff(cb, g_copy.layout, g_copy.setLayout, &w, 1);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
     // the device's draws bind their own pipeline and push their whole descriptor set again (and set their dynamic state:
@@ -2192,7 +2241,7 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
     w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w.pImageInfo = &ii;
-    g_vk.pushDescriptorSet(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_sgsr.layout, 0, 1, &w);
+    BindOneOff(cb, g_sgsr.layout, g_copy.setLayout, &w, 1);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
     if (::g_bo1SgsrDebug == 6)
@@ -2278,7 +2327,7 @@ namespace
 {
 struct Sgsr2Pipes
 {
-    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE; // three samplers, pushed
+    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE; // three samplers
     VkPipelineLayout layout = VK_NULL_HANDLE;         // + 128 bytes of push constants (the parameters)
     VkShaderModule vs = VK_NULL_HANDLE, convert = VK_NULL_HANDLE, upscale = VK_NULL_HANDLE;
     std::unordered_map<uint64_t, VkPipeline> pipes; // by pass and format
@@ -2560,7 +2609,6 @@ bool S2Setup()
     for (uint32_t i = 0; i < 3; ++i)
         b[i] = { i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
     VkDescriptorSetLayoutCreateInfo sl = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    sl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
     sl.bindingCount = 3;
     sl.pBindings = b;
     VkPushConstantRange pr = { VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128 };
@@ -2666,7 +2714,7 @@ bool Device::UpscaleSgsr2(IDirect3DSurface9 *colorS, IDirect3DBaseTexture9 *dept
             w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             w[i].pImageInfo = &imgs[i];
         }
-        g_vk.pushDescriptorSet(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_s2.layout, 0, nImgs, w);
+        BindOneOff(cb, g_s2.layout, g_s2.setLayout, w, nImgs);
         vkCmdDraw(cb, 3, 1, 0, 0);
         vkCmdEndRendering(cb);
     };
@@ -2825,7 +2873,7 @@ void main() { gl_FragDepth = texelFetch(src, ivec2(gl_FragCoord.xy), 0).r; }
     w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w.pImageInfo = &ii;
-    g_vk.pushDescriptorSet(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_copy.layout, 0, 1, &w);
+    BindOneOff(cb, g_copy.layout, g_copy.setLayout, &w, 1);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
     // as after DrawCopy: the device's next draw binds and pushes everything again
