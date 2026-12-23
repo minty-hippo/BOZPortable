@@ -153,3 +153,10 @@ namespace ImGui
     void MyFunction(const char* name, MyMatrix44* mtx);
 }
 */
+
+// BOZportable: one ImGui context per thread. The launcher keeps running on a thread of its own beside the game on
+// Android (companion mode), while the game's overlay has its own context on the game's thread: a shared current
+// context crashed both. Each thread sets its own (ImGui::SetCurrentContext / CreateContext).
+struct ImGuiContext;
+extern thread_local ImGuiContext* BO1_ImGuiCurrent;
+#define GImGui BO1_ImGuiCurrent

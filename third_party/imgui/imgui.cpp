@@ -1526,6 +1526,8 @@ static void             UpdateViewportsNewFrame();
 //   - Future development aims to make this context pointer explicit to all calls. Also read https://github.com/ocornut/imgui/issues/586
 //   - If you need a finite number of contexts, you may compile and use multiple instances of the ImGui code from a different namespace.
 // - DLL users: read comments above.
+// BOZportable: the current context per thread (imconfig.h)
+thread_local ImGuiContext* BO1_ImGuiCurrent = NULL;
 #ifndef GImGui
 ImGuiContext*   GImGui = NULL;
 #endif

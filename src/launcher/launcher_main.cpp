@@ -331,7 +331,8 @@ void UpdateScale()
     else
         SDL_GetWindowSize(g_window, &w, &h);
     const float user = (float)atof(g_store.GetGlobal("_uiscale", "1").c_str());
-    const float autoScale = std::clamp((float)h / 800.0f, 0.75f, 3.0f);
+    // the second screen is small and used by touch: bigger than its height alone would make it
+    const float autoScale = std::clamp((float)h / 800.0f * (g_companion ? 1.15f : 1.0f), 0.75f, 3.0f);
     g_scale = std::clamp(autoScale * (user > 0.1f ? user : 1.0f), 0.6f, 4.0f);
     if (std::fabs(g_scale - g_appliedScale) < 0.001f)
         return;
@@ -4282,6 +4283,7 @@ bool BO1_LauncherShouldRun(const char *cmd)
 namespace
 {
 SDL_Surface *g_canvas;  // the picture drawn (second screen's size)
+ImGuiContext *g_launcherCtx; // the launcher's ImGui context, current on the companion thread only
 
 // ends the renderer the picture is drawn with (its textures with it)
 void CompanionDropRenderer()
@@ -4374,6 +4376,7 @@ void CompanionTouchInput()
 
 void CompanionThread()
 {
+    ImGui::SetCurrentContext(g_launcherCtx);
     Log("companion: running beside the game");
     Uint64 lastFrame = 0, lastTick = SDL_GetTicks();
     for (;;)
@@ -4440,6 +4443,9 @@ void CompanionBegin()
     SDL_DestroyWindow(g_window);
     g_renderer = nullptr;
     g_window = nullptr;
+    // the context moves to the companion thread; this thread (the game's) has none until the overlay makes its own
+    g_launcherCtx = ImGui::GetCurrentContext();
+    ImGui::SetCurrentContext(nullptr);
     g_companion = true;
     g_childRunning = true; // the match is on (Discord status, the lobby's view; Play is refused)
     g_childPhase = ChildPhase::Playing;
