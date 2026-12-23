@@ -3357,6 +3357,13 @@ bool BO1_LauncherChildLeaving()
 #ifdef _WIN32
         TerminateProcess(GetCurrentProcess(), 0);
 #else
+#ifdef __ANDROID__
+        // Android: the launcher is this same app, so it starts again at its launcher (the restart activity waits for
+        // this process to end). Sys_Quit does the same for the other quits; this one never reached it
+        extern bool BO1And_RestartToLauncher();
+        if ( BO1And_RestartToLauncher() )
+            Sleep(300);
+#endif
         _exit(0);
 #endif
     }

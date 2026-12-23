@@ -145,7 +145,11 @@ bool BO1And_RestartToLauncher()
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
     if (!env)
         return false;
-    jclass cls = env->FindClass("com/bozportable/game/BozActivity");
+    // the activity's own class: FindClass sees only system classes on a thread Java did not start
+    jobject act = (jobject)SDL_GetAndroidActivity();
+    jclass cls = act ? env->GetObjectClass(act) : nullptr;
+    if (act)
+        env->DeleteLocalRef(act);
     if (!cls)
     {
         env->ExceptionClear();
