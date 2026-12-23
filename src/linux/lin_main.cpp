@@ -311,9 +311,11 @@ int main(int argc, char** argv) {
             return EXIT_SUCCESS;
         }
         static std::string s_fsb = dir;
+        // logfile 2: main/console_mp.log written as it goes (pulled with adb while the game runs; the port is young)
         static const char *s_argv[] = { "BOZportable", "+set", "fs_b", s_fsb.c_str(), "+set", "fs_h", s_fsb.c_str(),
-                                        "+set", "bo1_zombies", "1", "+set", "bo1_nolauncher", "1", nullptr };
-        argc = 13;
+                                        "+set", "bo1_zombies", "1", "+set", "bo1_nolauncher", "1",
+                                        "+set", "logfile", "2", nullptr };
+        argc = 16;
         argv = const_cast<char **>(s_argv);
     }
 #endif
