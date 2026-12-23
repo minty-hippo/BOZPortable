@@ -191,6 +191,12 @@ bool g_companion = false;
 // Android: the device has a second screen, where text is typed (its touch keyboard): no system keyboard, and the
 // text popup here shows only the text
 bool g_bottomScreen = false;
+// a handheld's small screen (Android): a narrower menu with bigger labels, a bigger START MATCH
+#ifdef __ANDROID__
+const bool kCompact = true;
+#else
+const bool kCompact = getenv("BO1_LAUNCHER_COMPACT") != nullptr; // (to preview the handheld layout elsewhere)
+#endif
 int g_rendererGen = 0;            // a new renderer: textures cached elsewhere are made again
 Screen g_screen = Screen::Play;
 bool g_inContent;      // focus is in the right pane (else the left menu)
@@ -1766,10 +1772,10 @@ bool BigRow(int index, const char *label, const char *note, bool enabled)
     ImVec2 p;
     float w;
     bool selected;
-    const float h = 48.0f * g_scale;
+    const float h = (kCompact ? 66.0f : 48.0f) * g_scale;
     const bool activated = RowFrame(index, h, enabled, p, w, selected);
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    const float fs = ImGui::GetStyle().FontSizeBase * 1.45f * g_scale;
+    const float fs = ImGui::GetStyle().FontSizeBase * (kCompact ? 2.0f : 1.45f) * g_scale;
     const ImU32 col = !enabled ? IM_COL32(150, 120, 60, 160) : selected ? IM_COL32(255, 222, 60, 255) : ImGui::GetColorU32(kGold);
     const float ty = p.y + (h - fs) * 0.5f;
     dl->AddText(g_fontHead, fs, ImVec2(p.x + 14.0f * g_scale + 1.0f, ty), col, label); // drawn twice: heavier
@@ -1988,7 +1994,7 @@ void DrawPlay()
     const float gap = 28.0f * g_scale;
     const float leftW = std::floor(areaW * 0.42f);
     const float rightW = areaW - leftW - gap;
-    const float startH = 52.0f * g_scale;
+    const float startH = (kCompact ? 72.0f : 52.0f) * g_scale;
     // the map picture gives way on a short screen: the rows above it (Map, Bots, Game Modifiers) keep their room
     const float picH = std::max(0.0f, std::min({ leftW * 9.0f / 16.0f, areaH * 0.44f, areaH - startH - 18.0f * g_scale - 132.0f * g_scale }));
     const float actionsH = std::max(80.0f * g_scale, areaH - picH - startH - 18.0f * g_scale);
@@ -2274,7 +2280,7 @@ void DrawLobby()
     const float gap = 28.0f * g_scale;
     const float leftW = std::floor(areaW * 0.42f);
     const float rightW = areaW - leftW - gap;
-    const float startH = 52.0f * g_scale;
+    const float startH = (kCompact ? 72.0f : 52.0f) * g_scale;
     // the map picture gives way on a short screen: the lobby's rows keep their room
     const float picW = leftW,
                 picH = std::max(0.0f, std::min({ leftW * 9.0f / 16.0f, areaH * 0.44f, areaH - startH - 18.0f * g_scale - 132.0f * g_scale }));
@@ -3992,7 +3998,7 @@ void DrawFrame()
     else
         g_bgAnimating = false;
     const float margin = 28.0f * g_scale;
-    const float menuW = 285.0f * g_scale;
+    const float menuW = (kCompact ? 200.0f : 285.0f) * g_scale;
 
     // title
     ImGui::SetCursorPos(ImVec2(margin, margin * 0.7f));
@@ -4006,7 +4012,7 @@ void DrawFrame()
     const float menuTop = margin * 0.7f + 96.0f * g_scale;
     for (int i = 0; i < kScreenCount; ++i)
     {
-        const float rh = 46.0f * g_scale;
+        const float rh = (kCompact ? 52.0f : 46.0f) * g_scale;
         const ImVec2 p(margin, menuTop + i * (rh + 4.0f * g_scale));
         ImGui::SetCursorScreenPos(p);
         ImGui::PushID(2000 + i);
@@ -4028,8 +4034,8 @@ void DrawFrame()
         }
         else if (hovered)
             bg->AddRectFilled(p, ImVec2(p.x + menuW, p.y + rh), kHoverBg);
-        const float fs = ImGui::GetStyle().FontSizeBase * 1.35f * g_scale;
-        bg->AddText(g_fontHead, fs, ImVec2(p.x + 18.0f * g_scale, p.y + (rh - fs) * 0.5f),
+        const float fs = ImGui::GetStyle().FontSizeBase * (kCompact ? 1.75f : 1.35f) * g_scale;
+        bg->AddText(g_fontHead, fs, ImVec2(p.x + (kCompact ? 14.0f : 18.0f) * g_scale, p.y + (rh - fs) * 0.5f),
                     ImGui::GetColorU32(sel ? kGold : kText), kScreenNames[i]);
     }
 
@@ -4046,6 +4052,7 @@ void DrawFrame()
                       ImGuiWindowFlags_NoNav);
     if (g_rowCount > 0)
         g_rowSel = std::clamp(g_rowSel, 0, g_rowCount - 1);
+    ImGui::PushTextWrapPos(0.0f); // the pages' text lines wrap at the pane's edge rather than run off it
     switch (g_screen)
     {
     case Screen::Play: DrawPlay(); break;
@@ -4056,6 +4063,7 @@ void DrawFrame()
     case Screen::Updates: DrawUpdates(); break;
     case Screen::Quit: DrawQuit(); break;
     }
+    ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, 10.0f * g_scale));
     ImGui::EndChild();
     ImGui::PopStyleVar();
