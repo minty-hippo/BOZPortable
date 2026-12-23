@@ -413,12 +413,14 @@ typedef struct _SYSTEMTIME {
 #endif
 
 #define __RADNT__ 1
+// the signal mask is never saved: macOS's and bionic's setjmp save it with a system call each time, and the script VM
+// sets a jump point for every thread it resumes (sigprocmask was ~1% of the Android render thread)
 #if defined(__APPLE__) // jmp_buf is int[] on macOS
-#define _setjmp(buf) setjmp(reinterpret_cast<int*>(buf))
-inline void Lin_LongJmp(void* buf, int val) { ::longjmp(reinterpret_cast<int*>(buf), val); }
+#define _setjmp(buf) ::_setjmp(reinterpret_cast<int*>(buf))
+inline void Lin_LongJmp(void* buf, int val) { ::_longjmp(reinterpret_cast<int*>(buf), val); }
 #elif defined(__ANDROID__) // bionic: jmp_buf is long[] (no glibc __jmp_buf_tag)
-#define _setjmp(buf) setjmp(reinterpret_cast<long*>(buf))
-inline void Lin_LongJmp(void* buf, int val) { ::longjmp(reinterpret_cast<long*>(buf), val); }
+#define _setjmp(buf) ::_setjmp(reinterpret_cast<long*>(buf))
+inline void Lin_LongJmp(void* buf, int val) { ::_longjmp(reinterpret_cast<long*>(buf), val); }
 #else
 #define _setjmp(buf) setjmp(reinterpret_cast<__jmp_buf_tag*>(buf))
 inline void Lin_LongJmp(void* buf, int val) { ::longjmp(reinterpret_cast<__jmp_buf_tag*>(buf), val); }

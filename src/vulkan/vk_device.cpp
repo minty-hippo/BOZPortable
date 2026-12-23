@@ -2544,7 +2544,8 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         m_submitNs = 0;
         m_drawNs = m_presentWaitNs = 0;
         m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
-        Log("frame %llu: pipeline choice reused for %llu draws", (unsigned long long)m_frame, (unsigned long long)m_fastHits);
+        Log("frame %llu: pipeline choice reused for %llu draws; device lock found held by another thread %llu times",
+            (unsigned long long)m_frame, (unsigned long long)m_fastHits, (unsigned long long)g_devMx.TakeContended());
         m_fastHits = 0;
         {
             uint64_t sum = 0;

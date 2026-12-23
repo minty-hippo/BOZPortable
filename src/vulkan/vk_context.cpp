@@ -37,7 +37,7 @@ uint64_t HashBytes(const void *data, size_t n, uint64_t h)
 }
 
 Context g_vk;
-std::recursive_mutex g_devMx;
+DevMutex g_devMx;
 std::mutex g_queueMx;
 std::atomic<bool> g_deviceLost{ false };
 

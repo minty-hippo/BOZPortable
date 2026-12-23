@@ -175,7 +175,64 @@ extern Context g_vk;
 
 // Direct3D 9 calls can come from more than one thread (the loading screen and video playback update textures while
 // the render thread draws): everything that records GPU work or changes shared state takes this lock
-extern std::recursive_mutex g_devMx;
+// a recursive lock as cheap as a plain one: the owner's nested locks are a counter, the rest a std::mutex (the
+// libc recursive mutex's unlock was ~5% of the Android render thread, a lock and unlock per Direct3D call)
+class DevMutex
+{
+  public:
+    void lock()
+    {
+        const uintptr_t self = Self();
+        if (m_owner.load(std::memory_order_relaxed) == self)
+        {
+            ++m_depth;
+            return;
+        }
+        if (!m_mx.try_lock())
+        {
+            m_contended.fetch_add(1, std::memory_order_relaxed);
+            m_mx.lock();
+        }
+        m_owner.store(self, std::memory_order_relaxed);
+        m_depth = 1;
+    }
+    bool try_lock()
+    {
+        const uintptr_t self = Self();
+        if (m_owner.load(std::memory_order_relaxed) == self)
+        {
+            ++m_depth;
+            return true;
+        }
+        if (!m_mx.try_lock())
+            return false;
+        m_owner.store(self, std::memory_order_relaxed);
+        m_depth = 1;
+        return true;
+    }
+    void unlock()
+    {
+        if (--m_depth == 0)
+        {
+            m_owner.store(0, std::memory_order_relaxed);
+            m_mx.unlock();
+        }
+    }
+    // times a thread found it held by another (frame stats)
+    uint64_t TakeContended() { return m_contended.exchange(0, std::memory_order_relaxed); }
+
+  private:
+    static uintptr_t Self()
+    {
+        static thread_local char t_id;
+        return (uintptr_t)&t_id;
+    }
+    std::mutex m_mx;
+    std::atomic<uintptr_t> m_owner{ 0 };
+    unsigned m_depth = 0;
+    std::atomic<uint64_t> m_contended{ 0 };
+};
+extern DevMutex g_devMx;
 // the queue: submissions (render thread, the upscaler through the interop lock) and presents (the presenter thread)
 extern std::mutex g_queueMx;
 // the GPU stopped (VK_ERROR_DEVICE_LOST): nothing waits for it any more, and Present ends the game with a message
@@ -184,7 +241,7 @@ extern std::atomic<bool> g_deviceLost;
 void NotePipelineBuilt(uint64_t vs, uint64_t ps);
 void LogRecentPipelines();
 void NoteDrawCrumb(); // the renderer's current material for the device-lost report (BO1Vk_SetDrawTag)
-#define DEVLOCK std::lock_guard<std::recursive_mutex> devLock_(::bo1vk::g_devMx)
+#define DEVLOCK std::lock_guard<::bo1vk::DevMutex> devLock_(::bo1vk::g_devMx)
 bool EnsureContext();
 
 // submissions: the number being recorded (first submission is 1), and the last one the GPU has finished
