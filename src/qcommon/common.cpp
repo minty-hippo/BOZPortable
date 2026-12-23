@@ -752,7 +752,7 @@ void Com_Error(errorParm_t code, const char *fmt, ...)
     {
         _vsnprintf(com_errorMessage, 0x1000u, fmt, va);
         com_errorMessage[4095] = 0;
-        printf(com_errorMessage);
+        printf("%s", com_errorMessage); // the message, not a format (a '%' in it would read stray arguments)
         Com_Printf(16, com_errorMessage);
         Com_PrintStackTrace();
     }

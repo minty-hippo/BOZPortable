@@ -332,6 +332,12 @@ template <typename A, typename B>
 inline auto max(A a, B b) { return a > b ? a : b; }
 #endif
 
+// sprintf_s(buf, fmt) with no arguments takes fmt as a format, as on Windows: not a -Wformat-security error (the NDK
+// makes it one by default)
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-security"
+#endif
 template <size_t N, typename... Args>
 inline int sprintf_s(char (&buf)[N], const char* fmt, Args... args) {
     return snprintf(buf, N, fmt, bo1_va(args)...);
@@ -340,6 +346,9 @@ template <typename... Args>
 inline int sprintf_s(char* buf, size_t sz, const char* fmt, Args... args) {
     return snprintf(buf, sz, fmt, bo1_va(args)...);
 }
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 #define _vsnwprintf_s(buf, sz, count, fmt, ap) vswprintf((buf), (sz), (fmt), (ap))
 #define _snwprintf_s(buf, sz, count, fmt, ...) swprintf((buf), (sz), (fmt), ##__VA_ARGS__)
 #define _time64(t) static_cast<long long>(time(nullptr))
