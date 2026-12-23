@@ -4312,6 +4312,8 @@ bool BO1_LauncherShouldRun(const char *cmd)
 // Companion mode: once the match starts the launcher's window closes (the game has the screen) and the launcher goes
 // on beside the game on that thread: its network (lobby, voice, online co-op's tunnel) and Discord status.
 #include "../android/and_companion.h"
+#include <ctime>
+#include <strings.h>
 
 namespace
 {
@@ -4453,15 +4455,52 @@ void BottomKeyboard(int asker, const std::string &title, const std::string &text
         BO1_BottomPushKey(asker, BO1_BOTTOMKEY_ENTER);
 }
 
-// the lobby's players and who is talking (or the match / launcher when there is no lobby)
+// the top strip: the time and the battery
+float BottomStatusBar(ImVec2 size)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const float h = 44.0f, m = size.x * 0.03f;
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(size.x, h), IM_COL32(0, 0, 0, 120));
+    char clock[16] = "";
+    {
+        const time_t t = time(nullptr);
+        struct tm lt;
+        if (localtime_r(&t, &lt))
+            strftime(clock, sizeof(clock), "%H:%M", &lt);
+    }
+    dl->AddText(g_bottomFontBody, 28.0f, ImVec2(m, (h - 28.0f) * 0.5f), ImGui::GetColorU32(kText), clock);
+    int pct = -1;
+    const SDL_PowerState ps = SDL_GetPowerInfo(nullptr, &pct);
+    if (pct >= 0)
+    {
+        const bool charging = ps == SDL_POWERSTATE_CHARGING || ps == SDL_POWERSTATE_CHARGED;
+        // a battery outline with its fill (red when low, green while charging)
+        const float bw = 44.0f, bh = 22.0f;
+        const ImVec2 b0(size.x - m - bw - 4.0f, (h - bh) * 0.5f), b1(b0.x + bw, b0.y + bh);
+        dl->AddRect(b0, b1, IM_COL32(230, 225, 225, 255), 3.0f, 0, 2.0f);
+        dl->AddRectFilled(ImVec2(b1.x, b0.y + bh * 0.3f), ImVec2(b1.x + 4.0f, b1.y - bh * 0.3f), IM_COL32(230, 225, 225, 255));
+        const ImU32 fill = charging ? IM_COL32(80, 220, 110, 255) : pct <= 15 ? IM_COL32(230, 60, 50, 255) : IM_COL32(230, 225, 225, 255);
+        dl->AddRectFilled(ImVec2(b0.x + 3.0f, b0.y + 3.0f), ImVec2(b0.x + 3.0f + (bw - 6.0f) * pct / 100.0f, b1.y - 3.0f), fill, 1.5f);
+        char t[16];
+        snprintf(t, sizeof(t), "%s%d%%", charging ? "+" : "", pct);
+        const ImVec2 ts = g_bottomFontBody->CalcTextSizeA(28.0f, FLT_MAX, 0.0f, t);
+        dl->AddText(g_bottomFontBody, 28.0f, ImVec2(b0.x - 12.0f - ts.x, (h - 28.0f) * 0.5f), ImGui::GetColorU32(kText), t);
+    }
+    return h;
+}
+
+// the players: in a match the game's (health, downed), with the lobby's voice (who is talking, mute); else the lobby
 void BottomPlayers(ImVec2 size)
 {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const float m = size.x * 0.03f;
+    float y = BottomStatusBar(size) + m * 0.6f;
     const net::View v = net::GetView();
     const bool lobby = v.phase != net::Phase::Idle && !v.members.empty();
-    std::string head = lobby ? (v.phase == net::Phase::InGame ? "In the match" : "Lobby") : g_companion ? "Solo match" : "BOZportable";
-    dl->AddText(g_bottomFontHead, 38.0f, ImVec2(m, m), ImGui::GetColorU32(kGold), head.c_str());
+    std::vector<BO1BottomPlayer> team;
+    const bool inMatch = BO1_BottomGetTeam(&team);
+    const std::string head = inMatch ? (lobby ? "Co-op match" : "Solo match") : lobby ? "Lobby" : "BOZportable";
+    dl->AddText(g_bottomFontHead, 36.0f, ImVec2(m, y), ImGui::GetColorU32(kGold), head.c_str());
     {
         std::string sub;
         if (g_companion && !g_childMap.empty())
@@ -4470,74 +4509,143 @@ void BottomPlayers(ImVec2 size)
             sub = MapLabel(v.map);
         if (lobby && !v.code.empty())
             sub += (sub.empty() ? "" : "   ") + std::string("Room ") + v.code;
-        dl->AddText(g_bottomFontBody, 26.0f, ImVec2(m, m + 46.0f), ImGui::GetColorU32(kDim), sub.c_str());
+        const ImVec2 hs = g_bottomFontHead->CalcTextSizeA(36.0f, FLT_MAX, 0.0f, head.c_str());
+        dl->AddText(g_bottomFontBody, 24.0f, ImVec2(m + hs.x + 18.0f, y + 8.0f), ImGui::GetColorU32(kDim), sub.c_str());
     }
     // your microphone
     {
         const bool mic = v.micTalking;
-        const ImVec2 c(size.x - m - 22.0f, m + 24.0f);
-        dl->AddCircleFilled(c, 16.0f, mic ? IM_COL32(80, 220, 110, 255) : IM_COL32(90, 70, 70, 255));
+        const ImVec2 c(size.x - m - 14.0f, y + 18.0f);
+        dl->AddCircleFilled(c, 12.0f, mic ? IM_COL32(80, 220, 110, 255) : IM_COL32(90, 70, 70, 255));
         const char *t = mic ? "Talking" : "Mic";
         const ImVec2 ts = g_bottomFontBody->CalcTextSizeA(24.0f, FLT_MAX, 0.0f, t);
-        dl->AddText(g_bottomFontBody, 24.0f, ImVec2(c.x - 28.0f - ts.x, c.y - ts.y * 0.5f), ImGui::GetColorU32(kText), t);
+        dl->AddText(g_bottomFontBody, 24.0f, ImVec2(c.x - 22.0f - ts.x, c.y - ts.y * 0.5f), ImGui::GetColorU32(kText), t);
     }
-    float y = m + 96.0f;
-    const float rowH = std::min(96.0f, (size.y - y - m) / 4.0f);
-    if (!lobby)
+    y += 52.0f;
+
+    // one row per player: colour chip, name, health bar (match), talking light and mute (lobby)
+    struct Row
     {
-        const std::string name = g_store.Active().name;
-        const int n = g_companion ? g_childLocal : 1;
-        for (int i = 0; i < n; ++i)
+        std::string name;
+        int hp = -1;
+        bool downed = false, you = false, host = false, talking = false, muted = false, hasHp = false;
+        int slot = 0, memberId = -1, pingMs = -1, extra = 0;
+    };
+    std::vector<Row> rows;
+    auto member = [&](const std::string &name) -> const net::Member * {
+        for (const net::Member &mm : v.members)
+            if (!mm.name.empty() && strcasecmp(mm.name.c_str(), name.c_str()) == 0)
+                return &mm;
+        return nullptr;
+    };
+    if (inMatch)
+        for (const BO1BottomPlayer &p : team)
         {
-            const std::string label = i == 0 ? name : "Player " + std::to_string(i + 1);
-            dl->AddRectFilled(ImVec2(m, y), ImVec2(size.x - m, y + rowH - 8.0f), IM_COL32(70, 18, 22, 200), 10.0f);
-            dl->AddText(g_bottomFontHead, 34.0f, ImVec2(m + 24.0f, y + (rowH - 8.0f - 34.0f) * 0.5f), ImGui::GetColorU32(kText),
-                        label.c_str());
-            y += rowH;
+            Row r;
+            r.name = p.name;
+            r.hp = p.hp;
+            r.hasHp = true;
+            r.downed = p.downed;
+            r.you = p.you;
+            r.slot = p.slot;
+            if (const net::Member *mm = member(p.name))
+            {
+                r.talking = mm->talking || (mm->you && v.micTalking);
+                r.muted = mm->muted;
+                r.host = mm->host;
+                r.memberId = mm->you ? -1 : mm->id;
+                r.pingMs = mm->you ? -1 : mm->pingMs;
+            }
+            rows.push_back(r);
         }
-        if (!g_companion)
-            dl->AddText(g_bottomFontBody, 24.0f, ImVec2(m, size.y - m - 30.0f), ImGui::GetColorU32(kDim),
-                        "Players in your lobby show here during a match.");
-        return;
-    }
-    for (const net::Member &mem : v.members)
+    else if (lobby)
+        for (const net::Member &mm : v.members)
+        {
+            Row r;
+            r.name = mm.name.empty() ? "Player" : mm.name;
+            r.you = mm.you;
+            r.host = mm.host;
+            r.talking = mm.talking || (mm.you && v.micTalking);
+            r.muted = mm.muted;
+            r.memberId = mm.you ? -1 : mm.id;
+            r.pingMs = mm.you ? -1 : mm.pingMs;
+            r.extra = mm.localPlayers - 1;
+            rows.push_back(r);
+        }
+    else
     {
-        if (y + rowH > size.y - m + 1.0f)
+        Row r;
+        r.name = g_store.Active().name;
+        r.you = true;
+        rows.push_back(r);
+    }
+    static const ImU32 kSlot[4] = { IM_COL32(255, 255, 255, 255), IM_COL32(125, 207, 237, 255), IM_COL32(245, 201, 79, 255),
+                                    IM_COL32(130, 237, 135, 255) };
+    const float rowH = std::min(110.0f, (size.y - y - m) / (float)std::max<size_t>(4, rows.size()));
+    const float pulse = 0.5f + 0.5f * sinf((float)SDL_GetTicks() * 0.008f);
+    for (const Row &r : rows)
+    {
+        if (y + rowH > size.y - m * 0.5f + 1.0f)
             break;
-        const ImVec2 p0(m, y), p1(size.x - m, y + rowH - 8.0f);
-        dl->AddRectFilled(p0, p1, mem.talking ? IM_COL32(40, 90, 50, 230) : IM_COL32(70, 18, 22, 200), 10.0f);
-        if (mem.talking)
+        const ImVec2 p0(m, y), p1(size.x - m, y + rowH - 10.0f);
+        const float rh = p1.y - p0.y;
+        dl->AddRectFilled(p0, p1, r.downed ? IM_COL32(110, 20, 20, (int)(150 + 80 * pulse)) : IM_COL32(70, 18, 22, 210), 10.0f);
+        if (r.talking)
             dl->AddRect(p0, p1, IM_COL32(80, 220, 110, 255), 10.0f, 0, 3.0f);
-        const float cy = (p0.y + p1.y) * 0.5f;
-        dl->AddCircleFilled(ImVec2(p0.x + 30.0f, cy), 13.0f,
-                            mem.talking ? IM_COL32(80, 220, 110, 255) : IM_COL32(110, 80, 80, 255));
-        std::string name = mem.name.empty() ? "Player" : mem.name;
-        if (mem.localPlayers > 1)
-            name += " +" + std::to_string(mem.localPlayers - 1);
-        dl->AddText(g_bottomFontHead, 34.0f, ImVec2(p0.x + 60.0f, cy - 17.0f), ImGui::GetColorU32(kText), name.c_str());
-        std::string tags;
-        if (mem.host)
-            tags += "Host  ";
-        if (mem.you)
-            tags += "You  ";
-        if (mem.pingMs >= 0 && !mem.you)
-            tags += std::to_string(mem.pingMs) + " ms";
-        const ImVec2 ts = g_bottomFontBody->CalcTextSizeA(24.0f, FLT_MAX, 0.0f, tags.c_str());
-        float tx = p1.x - 20.0f - ts.x;
-        // mute (others only)
-        if (!mem.you)
+        // colour chip (the player's place) and talking light
+        dl->AddRectFilled(ImVec2(p0.x + 10.0f, p0.y + 10.0f), ImVec2(p0.x + 18.0f, p1.y - 10.0f), kSlot[r.slot & 3], 3.0f);
+        dl->AddCircleFilled(ImVec2(p0.x + 40.0f, p0.y + rh * 0.5f), 10.0f,
+                            r.talking ? IM_COL32(80, 220, 110, 255) : IM_COL32(100, 75, 75, 255));
+        std::string name = r.name;
+        if (r.extra > 0)
+            name += " +" + std::to_string(r.extra);
+        const float nameY = r.hasHp ? p0.y + rh * 0.12f : p0.y + (rh - 34.0f) * 0.5f;
+        dl->AddText(g_bottomFontHead, 34.0f, ImVec2(p0.x + 62.0f, nameY), ImGui::GetColorU32(kText), name.c_str());
+        // the right side: mute button, tags
+        float right = p1.x - 14.0f;
+        if (r.memberId >= 0)
         {
-            const ImVec2 bs(120.0f, rowH - 28.0f);
-            const ImVec2 bp(p1.x - 14.0f - bs.x, cy - bs.y * 0.5f);
-            ImGui::PushID(mem.id);
-            if (BottomButton("##mute", mem.muted ? "Unmute" : "Mute", bp, bs, mem.muted))
-                net::SetMuted(mem.id, !mem.muted);
+            const ImVec2 bs(118.0f, std::min(56.0f, rh - 20.0f));
+            const ImVec2 bp(right - bs.x, p0.y + (rh - bs.y) * 0.5f);
+            ImGui::PushID(r.memberId);
+            if (BottomButton("##mute", r.muted ? "Unmute" : "Mute", bp, bs, r.muted))
+                net::SetMuted(r.memberId, !r.muted);
             ImGui::PopID();
-            tx = bp.x - 16.0f - ts.x;
+            right = bp.x - 14.0f;
         }
-        dl->AddText(g_bottomFontBody, 24.0f, ImVec2(tx, cy - ts.y * 0.5f), ImGui::GetColorU32(kDim), tags.c_str());
+        std::string tags;
+        if (r.host)
+            tags += "Host ";
+        if (r.you)
+            tags += "You ";
+        if (r.pingMs >= 0)
+            tags += std::to_string(r.pingMs) + "ms";
+        const ImVec2 ts = g_bottomFontBody->CalcTextSizeA(24.0f, FLT_MAX, 0.0f, tags.c_str());
+        dl->AddText(g_bottomFontBody, 24.0f, ImVec2(right - ts.x, nameY + 6.0f), ImGui::GetColorU32(kDim), tags.c_str());
+        // health
+        if (r.hasHp)
+        {
+            const ImVec2 h0(p0.x + 62.0f, p1.y - rh * 0.30f), h1(right, p1.y - rh * 0.14f);
+            dl->AddRectFilled(h0, h1, IM_COL32(30, 30, 30, 230), 4.0f);
+            if (r.downed)
+            {
+                dl->AddRectFilled(h0, h1, IM_COL32(220, 30, 30, (int)(120 + 120 * pulse)), 4.0f);
+                const char *t = "DOWN - needs a revive";
+                const ImVec2 dts = g_bottomFontBody->CalcTextSizeA(22.0f, FLT_MAX, 0.0f, t);
+                dl->AddText(g_bottomFontBody, 22.0f, ImVec2(h0.x + 8.0f, (h0.y + h1.y - dts.y) * 0.5f), IM_COL32(255, 255, 255, 255), t);
+            }
+            else if (r.hp >= 0)
+            {
+                const float f = std::clamp(r.hp / 100.0f, 0.0f, 1.0f);
+                const ImU32 col = f < 0.35f ? IM_COL32(235, 70, 50, 255) : kSlot[r.slot & 3];
+                dl->AddRectFilled(h0, ImVec2(h0.x + (h1.x - h0.x) * f, h1.y), col, 4.0f);
+            }
+        }
         y += rowH;
     }
+    if (!inMatch && !lobby)
+        dl->AddText(g_bottomFontBody, 24.0f, ImVec2(m, size.y - m - 28.0f), ImGui::GetColorU32(kDim),
+                    "Players, health and voice show here during a match.");
 }
 
 void BottomThread()
@@ -4575,7 +4683,7 @@ void BottomThread()
         std::string title, text;
         const bool keyboard = BO1_BottomTextWanted(&asker, &title, &text);
         // ~30 fps while touched or typing, ~8 fps otherwise (talking lights), on any change at once
-        const Uint64 interval = now - lastTouch < 1000 || keyboard ? 33 : 125;
+        const Uint64 interval = now - lastTouch < 1000 || keyboard ? 33 : 100;
         if (!touched && keyboard == wasKeyboard && now - lastFrame < interval)
         {
             SDL_Delay(8);

@@ -1,3 +1,5 @@
+#include <portable/bo1_bottom.h>
+#include <vector>
 #include <portable/bo1_diag.h>
 #include <portable/local_clients.h>
 #include <mutex>
@@ -507,6 +509,32 @@ float TeamHudDirAngle(const cg_s *cgameGlob, const float *pos)
 
 int __cdecl CG_ZombiesPlayerSlot(int clientNum); // cg_players_mp.cpp: the player's place among the players
 
+// the players for a two-screen handheld's second screen (portable/bo1_bottom.h): names, health, downed
+static void CG_PublishBottomTeam(int localClientNum)
+{
+    static int s_last;
+    const int now = Sys_Milliseconds();
+    if ( now - s_last < 150 && now >= s_last )
+        return;
+    s_last = now;
+    const cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+    std::vector<BO1BottomPlayer> team;
+    for ( int ci = 0; ci < 8; ++ci )
+    {
+        const clientInfo_t *info = &cgameGlob->bgs.clientinfo[ci];
+        if ( !info->infoValid )
+            continue;
+        BO1BottomPlayer p;
+        p.name = info->name;
+        p.hp = TeamHpPercent(ci);
+        p.downed = info->needsRevive != 0;
+        p.slot = CG_ZombiesPlayerSlot(ci) & 3;
+        p.you = ci == cgameGlob->predictedPlayerState.clientNum;
+        team.push_back(p);
+    }
+    BO1_BottomSetTeam(team);
+}
+
 static void CG_DrawZombiesTeamHud(int localClientNum)
 {
     cg_s *cgameGlob = CG_GetLocalClientGlobals(localClientNum);
@@ -834,6 +862,8 @@ void __cdecl CG_Draw2DInternal(int localClientNum)
                             CG_ScreenElectrified(localClientNum);
                         }
                     }
+                    if ( localClientNum == 0 && zombiemode && zombiemode->current.enabled )
+                        CG_PublishBottomTeam(localClientNum);
                     if ( !isScoreboardVisible && zombiemode && zombiemode->current.enabled )
                         CG_DrawZombiesTeamHud(localClientNum); // revive markers, teammate arrows, team health
                     if ( !isScoreboardVisible )

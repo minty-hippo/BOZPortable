@@ -3,6 +3,7 @@
 // so every frame it does (BO1_BottomWantText), and takes what was typed there (BO1_BottomTakeKey). Elsewhere nothing
 // draws the keyboard and the calls do nothing.
 #include <string>
+#include <vector>
 
 enum BO1BottomAsker
 {
@@ -25,3 +26,16 @@ bool BO1_BottomTextWanted(int *asker, std::string *title, std::string *text);
 void BO1_BottomPushKey(int asker, int key);
 // the next key typed for this asker (0 when none)
 int BO1_BottomTakeKey(int asker);
+
+// the match's players for the second screen (the game publishes them, a few times a second)
+struct BO1BottomPlayer
+{
+    std::string name;
+    int hp = -1;        // percent, -1 unknown
+    bool downed = false;
+    int slot = 0;       // colour (the player's place: white, blue, yellow, green)
+    bool you = false;
+};
+void BO1_BottomSetTeam(const std::vector<BO1BottomPlayer> &team);
+// the players, when the game published them within the last moment
+bool BO1_BottomGetTeam(std::vector<BO1BottomPlayer> *team);

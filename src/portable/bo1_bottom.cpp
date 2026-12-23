@@ -12,6 +12,8 @@ int g_asker;
 std::string g_title, g_text;
 std::chrono::steady_clock::time_point g_askedAt;
 std::deque<std::pair<int, int>> g_keys; // asker, key
+std::vector<BO1BottomPlayer> g_team;
+std::chrono::steady_clock::time_point g_teamAt;
 } // namespace
 
 void BO1_BottomWantText(int asker, const char *title, const std::string &text)
@@ -55,4 +57,20 @@ int BO1_BottomTakeKey(int asker)
     if (std::chrono::steady_clock::now() - g_askedAt > std::chrono::seconds(2))
         g_keys.clear();
     return 0;
+}
+
+void BO1_BottomSetTeam(const std::vector<BO1BottomPlayer> &team)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_team = team;
+    g_teamAt = std::chrono::steady_clock::now();
+}
+
+bool BO1_BottomGetTeam(std::vector<BO1BottomPlayer> *team)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (g_team.empty() || std::chrono::steady_clock::now() - g_teamAt > std::chrono::seconds(1))
+        return false;
+    *team = g_team;
+    return true;
 }
