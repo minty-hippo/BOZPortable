@@ -41,6 +41,9 @@ int __cdecl Com_LocalClient_GetControllerIndex(int localClientNum);
 void Com_Printf(int channel, const char *fmt, ...);
 void G_BO1_GotoMover_f(); // game_mp/g_misc_mp.cpp (test hook)
 
+#ifdef __ANDROID__
+void BO1And_Vibrate(int amplitude, int ms);
+#endif
 namespace
 {
 constexpr DWORD kNotConnected = ERROR_DEVICE_NOT_CONNECTED;
@@ -268,7 +271,6 @@ bool EnsureSdl()
 #ifdef __ANDROID__
 // Android handhelds: the built-in controls usually have neither motors nor a gyro of their own (the device has them):
 // the device's vibrator (BozActivity.vibrate, src/android/and_sys.cpp) and its gyro sensor stand in
-void BO1And_Vibrate(int amplitude, int ms);
 SDL_Sensor *s_devGyro;
 bool s_devGyroTried;
 SDL_Sensor *DeviceGyro()
