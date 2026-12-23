@@ -1,3 +1,4 @@
+#include "vk_sgsr2.h"
 // BOZportable native Vulkan renderer: the Direct3D 9 device.
 #pragma once
 
@@ -101,6 +102,9 @@ class Device final : public IDirect3DDevice9
     HRESULT STDMETHODCALLTYPE GetFrontBufferData(UINT iSwapChain, IDirect3DSurface9* pDestSurface) override;
     // Snapdragon GSR 1: src upscaled over all of dst (the scene upscale; vk_draw.cpp)
     bool UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edgeSharpness);
+    // Snapdragon GSR 2 (temporal): the scene's colour and depth (INTZ) upscaled over all of dst (vk_draw.cpp)
+    bool UpscaleSgsr2(IDirect3DSurface9 *color, IDirect3DBaseTexture9 *depth, IDirect3DSurface9 *dst,
+                      const ::BO1VkSgsr2Params &p);
     HRESULT STDMETHODCALLTYPE StretchRect(IDirect3DSurface9 *src_surface, const RECT *src_rect, IDirect3DSurface9 *dst_surface, const RECT *dst_rect, D3DTEXTUREFILTERTYPE filter) override;
     HRESULT STDMETHODCALLTYPE ColorFill(IDirect3DSurface9 *surface, const RECT *rect, D3DCOLOR color) override;
     HRESULT STDMETHODCALLTYPE CreateOffscreenPlainSurface(UINT Width, UINT Height, D3DFORMAT Format, D3DPOOL Pool, IDirect3DSurface9** ppSurface, HANDLE* pSharedHandle) override;

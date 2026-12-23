@@ -2,6 +2,7 @@
 // displays and modes; the device is ours), and the functions the engine calls.
 #include "vk_device.h"
 #include "vk_d3d9.h"
+#include "vk_sgsr2.h"
 
 #include <cstdio>
 #include <cstring>
@@ -281,6 +282,13 @@ bool BO1Vk_Active()
 bool BO1Vk_UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edgeSharpness)
 {
     return s_active && bo1vk::g_device && bo1vk::g_device->UpscaleSgsr(src, dst, edgeSharpness);
+}
+
+// Snapdragon GSR 2 (temporal): the scene's colour and depth over all of dst (RB_UpscaleScene); false: not done
+bool BO1Vk_UpscaleSgsr2(IDirect3DSurface9 *color, IDirect3DBaseTexture9 *depth, IDirect3DSurface9 *dst,
+                        const BO1VkSgsr2Params &p)
+{
+    return s_active && bo1vk::g_device && bo1vk::g_device->UpscaleSgsr2(color, depth, dst, p);
 }
 
 void BO1Vk_LeaveExclusive()

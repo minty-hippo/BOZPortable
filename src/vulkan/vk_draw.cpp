@@ -1,3 +1,4 @@
+#include "vk_sgsr2.h"
 // BOZportable native Vulkan renderer: draws. The Direct3D 9 state at each draw becomes a pipeline (shaders, vertex
 // layout, blend, target formats: everything else is dynamic state), push descriptors (constants, textures) and the
 // draw call. Shaders and pipelines the draw needs are built on worker threads; until they are ready the draw is
@@ -2181,6 +2182,443 @@ bool Device::UpscaleSgsr(IDirect3DSurface9 *srcS, IDirect3DSurface9 *dstS, float
     if (!src || !dst || !src->m_img || !dst->m_img || src->m_level || dst->m_level || src->m_layer || dst->m_layer)
         return false;
     return DrawSgsr(*src->m_img, *dst->m_img, edgeSharpness);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Snapdragon Game Super Resolution 2 (Qualcomm, BSD-3-Clause; github.com/SnapdragonStudios/snapdragon-gsr, v2
+// glsl_2_pass_fs): a temporal upscaler made for Adreno. The scene is drawn with a different sub-pixel jitter each frame
+// (r_scene.cpp R_ApplyUpscaleJitter); the Convert pass works out each pixel's camera motion from the scene's depth and
+// how far it may be trusted (depth clip); the Upscale pass blends a Lanczos upsample of this frame with last frame's
+// output moved along that motion. The output is kept (the history) and copied to the back buffer.
+namespace
+{
+struct Sgsr2Pipes
+{
+    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE; // three samplers, pushed
+    VkPipelineLayout layout = VK_NULL_HANDLE;         // + 128 bytes of push constants (the parameters)
+    VkShaderModule vs = VK_NULL_HANDLE, convert = VK_NULL_HANDLE, upscale = VK_NULL_HANDLE;
+    std::unordered_map<uint64_t, VkPipeline> pipes; // by pass and format
+    std::shared_ptr<Image> mdc, hist[2];           // motion / depth clip (render size); history (display size)
+    int cur = 0;
+    bool failed = false;
+};
+Sgsr2Pipes g_s2;
+
+const char *kS2Vs = R"(#version 450
+layout(location = 0) out vec2 texCoord;
+void main()
+{
+    vec2 t = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    texCoord = t;
+    gl_Position = vec4(t * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+#define BO1_S2_PARAMS R"(
+layout(push_constant) uniform Params
+{
+    mat4 clipToPrevClip;
+    vec2 renderSize;
+    vec2 outputSize;
+    vec2 renderSizeRcp;
+    vec2 outputSizeRcp;
+    vec2 jitterOffset;
+    vec2 scaleRatio;
+    vec2 extra;              // convert: the jitter in NDC; upscale: x = reset
+    float cameraFovAngleHor;
+    float minLerpContribution;
+} params;
+)"
+
+// Convert (after sgsr2_convert.fs; Copyright (c) 2024, Qualcomm Innovation Center, Inc., BSD-3-Clause): the depth
+// clip as Qualcomm's; the motion from the scene's depth and the camera, as the engine's depth has it (the viewmodel
+// squeezed into [0, 1/64], moving with the camera; the world in the rest)
+const char *kS2Convert = "#version 450\n" BO1_S2_PARAMS R"(
+layout(set = 0, binding = 0) uniform sampler2D InputDepth;
+layout(location = 0) in vec2 texCoord;
+layout(location = 0) out vec4 MotionDepthClipAlphaBuffer;
+void main()
+{
+    vec2 gatherCoord = texCoord - vec2(0.5) * params.renderSizeRcp;
+    vec4 btmLeft = textureGather(InputDepth, gatherCoord, 0);
+    vec2 v10 = vec2(params.renderSizeRcp.x * 2.0, 0.0);
+    vec4 btmRight = textureGather(InputDepth, (gatherCoord + v10), 0);
+    vec2 v12 = vec2(0.0, params.renderSizeRcp.y * 2.0);
+    vec4 topLeft = textureGather(InputDepth, (gatherCoord + v12), 0);
+    vec2 v14 = vec2(params.renderSizeRcp.x * 2.0, params.renderSizeRcp.y * 2.0);
+    vec4 topRight = textureGather(InputDepth, (gatherCoord + v14), 0);
+    float maxC = min(min(min(btmLeft.z, btmRight.w), topLeft.y), topRight.x);
+    float btmLeft4 = min(min(min(btmLeft.y, btmLeft.x), btmLeft.z), btmLeft.w);
+    float btmLeftMax9 = min(topLeft.x, min(min(maxC, btmLeft4), btmRight.x));
+    float depthclip = 0.0;
+    if (maxC < 1.0 - 1.0e-05)
+    {
+        float btmRight4 = min(min(min(btmRight.y, btmRight.x), btmRight.z), btmRight.w);
+        float topLeft4 = min(min(min(topLeft.y, topLeft.x), topLeft.z), topLeft.w);
+        float topRight4 = min(min(min(topRight.y, topRight.x), topRight.z), topRight.w);
+        float Wdepth = 0.0;
+        float Ksep = 1.37e-05;
+        float Kfov = params.cameraFovAngleHor;
+        float diagonal_length = length(params.renderSize);
+        float Ksep_Kfov_diagonal = Ksep * Kfov * diagonal_length;
+        float Depthsep = Ksep_Kfov_diagonal * (1.0 - maxC);
+        float EPSILON = 1.19e-07;
+        Wdepth += clamp((Depthsep / (abs(maxC - btmLeft4) + EPSILON)), 0.0, 1.0);
+        Wdepth += clamp((Depthsep / (abs(maxC - btmRight4) + EPSILON)), 0.0, 1.0);
+        Wdepth += clamp((Depthsep / (abs(maxC - topLeft4) + EPSILON)), 0.0, 1.0);
+        Wdepth += clamp((Depthsep / (abs(maxC - topRight4) + EPSILON)), 0.0, 1.0);
+        depthclip = clamp(1.0 - Wdepth * 0.25, 0.0, 1.0);
+    }
+    vec2 motion = vec2(0.0);
+    const float kViewmodelFar = 1.0 / 64.0;
+    float d = btmLeftMax9;
+    if (d > kViewmodelFar)
+    {
+        float z = (d - kViewmodelFar) * (64.0 / 63.0);
+        vec2 ndc = vec2(2.0 * texCoord.x - 1.0, 1.0 - 2.0 * texCoord.y);
+        vec4 prev = params.clipToPrevClip * vec4(ndc, z, 1.0);
+        if (prev.w > 1e-6)
+            motion = (ndc - params.extra) - prev.xy / prev.w;
+    }
+    else
+        depthclip = 1.0; // the viewmodel moves on its own (sway, recoil): no history for it (it would smear)
+    if (any(isnan(motion)) || any(isinf(motion)) || any(greaterThan(abs(motion), vec2(2.0))))
+        motion = vec2(0.0);
+    MotionDepthClipAlphaBuffer = vec4(motion, depthclip, 0.0);
+}
+)";
+
+// Upscale (sgsr2_upscale.fs, REQUEST_NDC_Y_UP; Copyright (c) 2024, Qualcomm Innovation Center, Inc., BSD-3-Clause)
+const char *kS2Upscale = "#version 450\n" BO1_S2_PARAMS R"(
+layout(set = 0, binding = 0) uniform sampler2D PrevOutput;
+layout(set = 0, binding = 1) uniform sampler2D MotionDepthClipAlphaBuffer;
+layout(set = 0, binding = 2) uniform sampler2D InputColor;
+layout(location = 0) in vec2 texCoord;
+layout(location = 0) out vec4 Output;
+float FastLanczos(float base)
+{
+    float y = base - 1.0;
+    float y2 = y * y;
+    float y_temp = 0.75 * y + y2;
+    return y_temp * y2;
+}
+vec3 Fetch(ivec2 p)
+{
+    return texelFetch(InputColor, clamp(p, ivec2(0), ivec2(params.renderSize) - 1), 0).xyz;
+}
+void Tap(vec3 samplecolor, vec2 baseoffset, float kernelbias2, float curvebias, inout vec4 Upsampledcw,
+         inout vec3 rectboxmin, inout vec3 rectboxmax, inout vec3 rectboxcenter, inout vec3 rectboxvar,
+         inout float rectboxweight)
+{
+    float baseoffset_dot = dot(baseoffset, baseoffset);
+    float base = clamp(baseoffset_dot * kernelbias2, 0.0, 1.0);
+    float weight = FastLanczos(base);
+    Upsampledcw += vec4(samplecolor * weight, weight);
+    float boxweight = exp(baseoffset_dot * curvebias);
+    rectboxmin = min(rectboxmin, samplecolor);
+    rectboxmax = max(rectboxmax, samplecolor);
+    vec3 wsample = samplecolor * boxweight;
+    rectboxcenter += wsample;
+    rectboxvar += (samplecolor * wsample);
+    rectboxweight += boxweight;
+}
+void main()
+{
+    float Biasmax_viewportXScale = params.scaleRatio.x;
+    float scalefactor = params.scaleRatio.y;
+    vec2 Hruv = texCoord;
+    vec2 Jitteruv;
+    Jitteruv.x = clamp(Hruv.x + (params.jitterOffset.x * params.renderSizeRcp.x), 0.0, 1.0);
+    Jitteruv.y = clamp(Hruv.y + (params.jitterOffset.y * params.renderSizeRcp.y), 0.0, 1.0);
+    ivec2 InputPos = ivec2(Jitteruv * params.renderSize);
+    vec3 mda = textureLod(MotionDepthClipAlphaBuffer, Jitteruv, 0.0).xyz;
+    vec2 Motion = mda.xy;
+    vec2 PrevUV;
+    PrevUV.x = clamp(-0.5 * Motion.x + Hruv.x, 0.0, 1.0);
+    PrevUV.y = clamp(0.5 * Motion.y + Hruv.y, 0.0, 1.0);
+    float depthfactor = mda.z;
+    vec3 HistoryColor = textureLod(PrevOutput, PrevUV, 0.0).xyz;
+    if (any(isnan(HistoryColor)) || any(isinf(HistoryColor)))
+        HistoryColor = vec3(0.0); // (a new history's memory is undefined)
+    vec4 Upsampledcw = vec4(0.0);
+    float biasmax = Biasmax_viewportXScale;
+    float biasmin = max(1.0, 0.3 + 0.3 * biasmax);
+    float biasfactor = 0.25 * depthfactor;
+    float kernelbias = mix(biasmax, biasmin, biasfactor);
+    float motion_viewport_len = length(Motion * params.outputSize);
+    float curvebias = mix(-2.0, -3.0, clamp(motion_viewport_len * 0.02, 0.0, 1.0));
+    vec3 rectboxcenter = vec3(0.0);
+    vec3 rectboxvar = vec3(0.0);
+    float rectboxweight = 0.0;
+    vec2 srcpos = vec2(InputPos) + vec2(0.5) - params.jitterOffset;
+    kernelbias *= 0.5;
+    float kernelbias2 = kernelbias * kernelbias;
+    vec2 srcpos_srcOutputPos = srcpos - Hruv * params.renderSize;
+    vec3 topMid = Fetch(InputPos + ivec2(0, 1));
+    vec3 rectboxmin = topMid, rectboxmax = topMid;
+    Tap(topMid, srcpos_srcOutputPos + vec2(0.0, 1.0), kernelbias2, curvebias, Upsampledcw, rectboxmin, rectboxmax,
+        rectboxcenter, rectboxvar, rectboxweight);
+    Tap(Fetch(InputPos + ivec2(1, 0)), srcpos_srcOutputPos + vec2(1.0, 0.0), kernelbias2, curvebias, Upsampledcw,
+        rectboxmin, rectboxmax, rectboxcenter, rectboxvar, rectboxweight);
+    Tap(Fetch(InputPos + ivec2(-1, 0)), srcpos_srcOutputPos + vec2(-1.0, 0.0), kernelbias2, curvebias, Upsampledcw,
+        rectboxmin, rectboxmax, rectboxcenter, rectboxvar, rectboxweight);
+    vec3 centerMid = Fetch(InputPos);
+    Tap(centerMid, srcpos_srcOutputPos, kernelbias2, curvebias, Upsampledcw, rectboxmin, rectboxmax,
+        rectboxcenter, rectboxvar, rectboxweight);
+    Tap(Fetch(InputPos + ivec2(0, -1)), srcpos_srcOutputPos + vec2(0.0, -1.0), kernelbias2, curvebias, Upsampledcw,
+        rectboxmin, rectboxmax, rectboxcenter, rectboxvar, rectboxweight);
+    rectboxweight = 1.0 / rectboxweight;
+    rectboxcenter *= rectboxweight;
+    rectboxvar *= rectboxweight;
+    rectboxvar = sqrt(abs(rectboxvar - rectboxcenter * rectboxcenter));
+    // (the Lanczos lobes are negative in part: a weight sum near zero would blow up, so the centre sample then)
+    Upsampledcw.xyz = Upsampledcw.w > 1e-3 ? Upsampledcw.xyz / Upsampledcw.w : centerMid;
+    Upsampledcw.xyz = clamp(Upsampledcw.xyz, rectboxmin - vec3(0.075), rectboxmax + vec3(0.075));
+    Upsampledcw.w = max(Upsampledcw.w, 0.0);
+    Upsampledcw.w = Upsampledcw.w * (1.0 / 3.0);
+    float baseupdate = 1.0 - depthfactor;
+    baseupdate = min(baseupdate, mix(baseupdate, Upsampledcw.w * 10.0, clamp(10.0 * motion_viewport_len, 0.0, 1.0)));
+    baseupdate = min(baseupdate, mix(baseupdate, Upsampledcw.w, clamp(motion_viewport_len * 0.05, 0.0, 1.0)));
+    float basealpha = baseupdate;
+    const float EPSILON = 1.192e-07;
+    float boxscale = max(depthfactor, clamp(motion_viewport_len * 0.05, 0.0, 1.0));
+    float boxsize = mix(scalefactor, 1.0, boxscale);
+    vec3 sboxvar = rectboxvar * boxsize;
+    vec3 boxmin = rectboxcenter - sboxvar;
+    vec3 boxmax = rectboxcenter + sboxvar;
+    rectboxmax = min(rectboxmax, boxmax);
+    rectboxmin = max(rectboxmin, boxmin);
+    vec3 clampedcolor = clamp(HistoryColor, rectboxmin, rectboxmax);
+    float startLerpValue = params.minLerpContribution;
+    if ((abs(mda.x) + abs(mda.y)) > 0.000001)
+        startLerpValue = 0.0;
+    float lerpcontribution = (any(greaterThan(rectboxmin, HistoryColor)) || any(greaterThan(HistoryColor, rectboxmax))) ? startLerpValue : 1.0;
+    HistoryColor = mix(clampedcolor, HistoryColor, clamp(lerpcontribution, 0.0, 1.0));
+    float basemin = min(basealpha, 0.1);
+    basealpha = mix(basemin, basealpha, clamp(lerpcontribution, 0.0, 1.0));
+    float alphasum = max(EPSILON, basealpha + Upsampledcw.w);
+    float alpha = clamp(Upsampledcw.w / alphasum + params.extra.x, 0.0, 1.0);
+    Upsampledcw.xyz = mix(HistoryColor, Upsampledcw.xyz, alpha);
+    // never a colour outside the displayable range, nor a NaN, into the history (it would spread frame by frame)
+    vec3 o = clamp(Upsampledcw.xyz, 0.0, 1.0);
+    if (any(isnan(o)))
+        o = centerMid;
+    Output = vec4(o, 1.0);
+}
+)";
+
+VkPipeline S2Pipe(int pass, VkFormat fmt)
+{
+    const uint64_t key = (uint64_t)fmt * 2 + (uint64_t)pass;
+    auto it = g_s2.pipes.find(key);
+    if (it != g_s2.pipes.end())
+        return it->second;
+    VkPipelineShaderStageCreateInfo st[2] = {};
+    st[0] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, g_s2.vs, "main" };
+    st[1] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
+              pass ? g_s2.upscale : g_s2.convert, "main" };
+    VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+    vp.viewportCount = vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+    VkPipelineColorBlendAttachmentState ba = {};
+    ba.colorWriteMask = 0xF;
+    VkPipelineColorBlendStateCreateInfo bs = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+    bs.attachmentCount = 1;
+    bs.pAttachments = &ba;
+    const VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    dy.dynamicStateCount = 2;
+    dy.pDynamicStates = dyn;
+    VkPipelineRenderingCreateInfo rci = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
+    rci.colorAttachmentCount = 1;
+    rci.pColorAttachmentFormats = &fmt;
+    VkGraphicsPipelineCreateInfo gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    gi.pNext = &rci;
+    gi.stageCount = 2;
+    gi.pStages = st;
+    gi.pVertexInputState = &vi;
+    gi.pInputAssemblyState = &ia;
+    gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs;
+    gi.pMultisampleState = &ms;
+    gi.pDepthStencilState = &ds;
+    gi.pColorBlendState = &bs;
+    gi.pDynamicState = &dy;
+    gi.layout = g_s2.layout;
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pipelineCache, 1, &gi, nullptr, &p) != VK_SUCCESS)
+        p = VK_NULL_HANDLE;
+    g_s2.pipes[key] = p;
+    return p;
+}
+
+bool S2Setup()
+{
+    if (g_s2.layout)
+        return true;
+    if (g_s2.failed || !CopySetup())
+        return false;
+    std::string err;
+    g_s2.vs = CompileModule(kS2Vs, false, "bo1vk_sgsr2.vert", &err);
+    if (g_s2.vs)
+        g_s2.convert = CompileModule(kS2Convert, true, "bo1vk_sgsr2_convert.frag", &err);
+    if (g_s2.convert)
+        g_s2.upscale = CompileModule(kS2Upscale, true, "bo1vk_sgsr2_upscale.frag", &err);
+    VkDescriptorSetLayoutBinding b[3];
+    for (uint32_t i = 0; i < 3; ++i)
+        b[i] = { i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+    VkDescriptorSetLayoutCreateInfo sl = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    sl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    sl.bindingCount = 3;
+    sl.pBindings = b;
+    VkPushConstantRange pr = { VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128 };
+    VkPipelineLayoutCreateInfo pl = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &g_s2.setLayout;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &pr;
+    if (!g_s2.upscale || vkCreateDescriptorSetLayout(g_vk.dev, &sl, nullptr, &g_s2.setLayout) != VK_SUCCESS ||
+        vkCreatePipelineLayout(g_vk.dev, &pl, nullptr, &g_s2.layout) != VK_SUCCESS)
+    {
+        Log("SGSR2: the upscaler could not be made (%s)", err.c_str());
+        g_s2.failed = true;
+        g_s2.layout = VK_NULL_HANDLE;
+        return false;
+    }
+    Log("SGSR2: Snapdragon Game Super Resolution 2 (temporal) upscales the 3D scene");
+    return true;
+}
+} // namespace
+
+bool Device::UpscaleSgsr2(IDirect3DSurface9 *colorS, IDirect3DBaseTexture9 *depthT, IDirect3DSurface9 *dstS,
+                          const BO1VkSgsr2Params &prm)
+{
+    DEVLOCK;
+    Surface *color = static_cast<Surface *>(colorS), *dst = static_cast<Surface *>(dstS);
+    Texture *depthTex = depthT ? static_cast<Texture *>(static_cast<IDirect3DTexture9 *>(depthT)) : nullptr;
+    if (!color || !dst || !depthTex || !color->m_img || !dst->m_img || !depthTex->m_img || !S2Setup())
+        return false;
+    Image &ci = *color->m_img, &di = *depthTex->m_img, &oi = *dst->m_img;
+    if (ci.samples != 1 || oi.samples != 1 || di.samples != 1 || di.w != ci.w || di.h != ci.h)
+        return false;
+    bool reset = prm.reset != 0;
+    if (!g_s2.mdc || g_s2.mdc->w != ci.w || g_s2.mdc->h != ci.h)
+    {
+        g_s2.mdc = CreateImage(D3DFMT_A16B16G16R16F, VK_IMAGE_VIEW_TYPE_2D, ci.w, ci.h, 1, 1, 1, true, false);
+        reset = true;
+    }
+    if (!g_s2.hist[0] || g_s2.hist[0]->w != oi.w || g_s2.hist[0]->h != oi.h)
+    {
+        for (auto &h : g_s2.hist)
+            h = CreateImage(D3DFMT_A16B16G16R16F, VK_IMAGE_VIEW_TYPE_2D, oi.w, oi.h, 1, 1, 1, true, false);
+        reset = true;
+    }
+    if (!g_s2.mdc || !g_s2.hist[0] || !g_s2.hist[1])
+        return false;
+    Image &mdc = *g_s2.mdc, &prev = *g_s2.hist[g_s2.cur ^ 1], &out = *g_s2.hist[g_s2.cur];
+    const VkPipeline convertPipe = S2Pipe(0, mdc.AttachFormat(false)), upscalePipe = S2Pipe(1, out.AttachFormat(false));
+    if (!convertPipe || !upscalePipe)
+    {
+        g_s2.failed = true;
+        return false;
+    }
+    struct
+    {
+        float toPrev[16];
+        float renderSize[2], outputSize[2], renderSizeRcp[2], outputSizeRcp[2], jitterOffset[2], scaleRatio[2], extra[2];
+        float fovH, minLerp;
+    } pc = {};
+    static_assert(sizeof(pc) == 128, "SGSR2 parameters: 128 bytes of push constants");
+    memcpy(pc.toPrev, prm.toPrev, sizeof(pc.toPrev));
+    pc.renderSize[0] = (float)ci.w;
+    pc.renderSize[1] = (float)ci.h;
+    pc.outputSize[0] = (float)oi.w;
+    pc.outputSize[1] = (float)oi.h;
+    pc.renderSizeRcp[0] = 1.0f / ci.w;
+    pc.renderSizeRcp[1] = 1.0f / ci.h;
+    pc.outputSizeRcp[0] = 1.0f / oi.w;
+    pc.outputSizeRcp[1] = 1.0f / oi.h;
+    pc.jitterOffset[0] = prm.jitterPx[0];
+    pc.jitterOffset[1] = prm.jitterPx[1];
+    pc.scaleRatio[0] = (float)oi.w / ci.w;
+    pc.scaleRatio[1] = std::min(20.0f, powf((float)(oi.w * oi.h) / (float)(ci.w * ci.h), 3.0f));
+    pc.fovH = prm.fovH;
+    pc.minLerp = prm.minLerp;
+    EndPass();
+    Barrier();
+    auto pass = [&](Image &target, VkPipeline pipe, const VkDescriptorImageInfo *imgs, uint32_t nImgs) {
+        VkCommandBuffer cb = MainCmd();
+        VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        ca.imageView = target.AttachView(0, 0, false);
+        ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+        ri.renderArea = { { 0, 0 }, { target.w, target.h } };
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments = &ca;
+        vkCmdBeginRendering(cb, &ri);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        VkViewport vp = { 0.0f, 0.0f, (float)target.w, (float)target.h, 0.0f, 1.0f };
+        VkRect2D sc = { { 0, 0 }, { target.w, target.h } };
+        vkCmdSetViewport(cb, 0, 1, &vp);
+        vkCmdSetScissor(cb, 0, 1, &sc);
+        vkCmdPushConstants(cb, g_s2.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+        VkWriteDescriptorSet w[3] = {};
+        for (uint32_t i = 0; i < nImgs; ++i)
+        {
+            w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+            w[i].dstBinding = i;
+            w[i].descriptorCount = 1;
+            w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w[i].pImageInfo = &imgs[i];
+        }
+        g_vk.pushDescriptorSet(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_s2.layout, 0, nImgs, w);
+        vkCmdDraw(cb, 3, 1, 0, 0);
+        vkCmdEndRendering(cb);
+    };
+    // Convert: motion and depth clip at render size
+    pc.extra[0] = prm.jitterNdc[0];
+    pc.extra[1] = prm.jitterNdc[1];
+    {
+        const VkDescriptorImageInfo imgs[1] = { { g_copy.nearest, di.SampleView(false), VK_IMAGE_LAYOUT_GENERAL } };
+        pass(mdc, convertPipe, imgs, 1);
+    }
+    Barrier();
+    // Upscale: this frame and the history into the new history
+    pc.extra[0] = reset ? 1.0f : 0.0f;
+    pc.extra[1] = 0.0f;
+    {
+        const VkDescriptorImageInfo imgs[3] = { { g_copy.linear, prev.SampleView(false), VK_IMAGE_LAYOUT_GENERAL },
+                                                { g_copy.nearest, mdc.SampleView(false), VK_IMAGE_LAYOUT_GENERAL },
+                                                { g_copy.nearest, ci.SampleView(false), VK_IMAGE_LAYOUT_GENERAL } };
+        pass(out, upscalePipe, imgs, 3);
+    }
+    Barrier();
+    m_boundPipe = VK_NULL_HANDLE;
+    m_dynValid = false;
+    m_uboBound = m_texPushed = false;
+    m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
+    m_dirtyTex = 0xFFFFFu;
+    MarkUsed(&ci);
+    MarkUsed(&di);
+    MarkUsed(&mdc);
+    MarkUsed(&prev);
+    MarkUsed(&out);
+    // the new history onto the back buffer
+    const RECT all = { 0, 0, (LONG)oi.w, (LONG)oi.h };
+    const bool ok = DrawCopy(out, 0, all, oi, 0, 0, all, false);
+    g_s2.cur ^= 1;
+    return ok;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

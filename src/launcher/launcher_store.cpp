@@ -251,9 +251,10 @@ const std::vector<Setting> &Settings()
         slider("r_renderScale", "Render Resolution", "Display", G, 0.5f, 1.0f, 0.01f, "pct", "1",
                "The 3D scene at this share of the screen's resolution, upscaled, with the HUD and menus sharp at full "
                "size. Lower is faster and saves battery.");
-        toggle("r_sgsr", "Snapdragon GSR Upscaler", "Display", G, "1",
-               "Upscales the 3D scene with Snapdragon Game Super Resolution (sharper edges than a plain stretch). Only "
-               "used below 100% Render Resolution.");
+        combo("r_sgsr", "Upscaler", "Display", G, { "2", "1", "0" },
+              { "Snapdragon GSR 2 (temporal)", "Snapdragon GSR 1 (spatial)", "Off (plain stretch)" }, "2", nullptr,
+              "Used below 100% Render Resolution. GSR 2 builds each frame from earlier ones too: smooth edges and more "
+              "detail. GSR 1 sharpens one frame's edges: a little faster.");
         slider("r_vk_sharpness", "Upscaler Sharpness", "Display", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.5");
 #elif defined(__APPLE__)
         slider("r_renderScale", "Render Resolution", "Display", G, 0.5f, 1.0f, 0.01f, "pct", "1",

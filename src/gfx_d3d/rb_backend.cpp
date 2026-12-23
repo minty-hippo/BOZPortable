@@ -5765,6 +5765,148 @@ static bool RB_TemporalUpscaleInput(R_DxvkTemporalInput &in)
 #include <metal/mtl_d3d9.h>
 #endif
 
+#if defined(BO1Z_HAS_NATIVE_VK) && !defined(_WIN32)
+#include <vulkan/vk_sgsr2.h>
+extern volatile bool g_bo1UpscaleTemporal; // r_scene.cpp: the scene drawn with a sub-pixel jitter each frame
+
+static void S2Mul44(const double *a, const double *b, double *out)
+{
+    for ( int r = 0; r < 4; ++r )
+        for ( int c = 0; c < 4; ++c )
+        {
+            double v = 0.0;
+            for ( int k = 0; k < 4; ++k )
+                v += a[r * 4 + k] * b[k * 4 + c];
+            out[r * 4 + c] = v;
+        }
+}
+
+static bool S2Inverse44(const double *m, double *out)
+{
+    double a[4][8];
+    for ( int r = 0; r < 4; ++r )
+        for ( int c = 0; c < 8; ++c )
+            a[r][c] = c < 4 ? m[r * 4 + c] : (c - 4 == r ? 1.0 : 0.0);
+    for ( int c = 0; c < 4; ++c )
+    {
+        int piv = c;
+        for ( int r = c + 1; r < 4; ++r )
+            if ( fabs(a[r][c]) > fabs(a[piv][c]) )
+                piv = r;
+        if ( fabs(a[piv][c]) < 1e-30 )
+            return false;
+        if ( piv != c )
+            for ( int k = 0; k < 8; ++k )
+                std::swap(a[c][k], a[piv][k]);
+        const double d = a[c][c];
+        for ( int k = 0; k < 8; ++k )
+            a[c][k] /= d;
+        for ( int r = 0; r < 4; ++r )
+            if ( r != c )
+            {
+                const double f = a[r][c];
+                for ( int k = 0; k < 8; ++k )
+                    a[r][k] -= f * a[c][k];
+            }
+    }
+    for ( int r = 0; r < 4; ++r )
+        for ( int c = 0; c < 4; ++c )
+            out[r * 4 + c] = a[r][c + 4];
+    return true;
+}
+
+// Snapdragon GSR 2 (temporal) on the game's own Vulkan renderer: the one full-screen view's camera and the scene's
+// depth (copied into the INTZ texture), the camera motion worked out as for XeSS on Windows (r_dxvk_upscale.cpp)
+static bool RB_UpscaleSgsr2(IDirect3DSurface9 *sceneCopy, IDirect3DSurface9 *bb, unsigned int sw, unsigned int sh)
+{
+    extern bool BO1Vk_UpscaleSgsr2(IDirect3DSurface9 *color, IDirect3DBaseTexture9 *depth, IDirect3DSurface9 *dst,
+                                   const BO1VkSgsr2Params &p);
+    static double s_prevVp[16];
+    static float s_prevOrigin[3];
+    static bool s_havePrev;
+    static int s_still;
+    const GfxViewInfo *view = nullptr;
+    if ( !dx.supportsIntZ || !gfxRenderTargets[R_RENDERTARGET_FLOAT_Z].image || !backEndData )
+        return false;
+    for ( unsigned int v = 0; v < backEndData->viewInfoCount; ++v )
+    {
+        const GfxViewInfo *vi = &backEndData->viewInfo[v];
+        if ( vi->isMissileCamera )
+            continue;
+        if ( view )
+            return false; // splitscreen: no temporal upscale
+        view = vi;
+    }
+    if ( !view || !view->isRenderingFullScreen )
+        return false;
+    IDirect3DSurface9 *sceneDepth = gfxRenderTargets[R_RENDERTARGET_SCENE].surface.depthStencil;
+    if ( !sceneDepth )
+        sceneDepth = gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].surface.depthStencil;
+    const GfxImage *floatZ = gfxRenderTargets[R_RENDERTARGET_FLOAT_Z].image;
+    if ( !sceneDepth || floatZ->width != sw || floatZ->height != sh )
+    {
+        static int s_warned;
+        if ( s_warned++ < 2 )
+            Com_Printf(8, "SGSR2: no scene-sized depth (float-z %ux%u, scene %ux%u): SGSR 1 instead\n", (unsigned)floatZ->width,
+                       (unsigned)floatZ->height, sw, sh);
+        return false;
+    }
+    {
+        IDirect3DSurface9 *oldDepth = nullptr;
+        dx.device->GetDepthStencilSurface(&oldDepth);
+        dx.device->SetDepthStencilSurface(sceneDepth);
+        R_ResolveIntZ_PC();
+        dx.device->SetDepthStencilSurface(oldDepth);
+        if ( oldDepth )
+            oldDepth->Release();
+    }
+    // this frame's camera (jittered and not) and last frame's
+    double vw[16], proj[16], projUnj[16], vpJit[16], vpUnj[16], invJit[16], toPrev[16];
+    for ( int i = 0; i < 16; ++i )
+    {
+        vw[i] = (&view->viewParms.viewMatrix.m[0][0])[i];
+        proj[i] = projUnj[i] = (&view->viewParms.projectionMatrix.m[0][0])[i];
+    }
+    projUnj[2 * 4 + 0] = projUnj[2 * 4 + 1] = 0.0;
+    S2Mul44(vw, proj, vpJit);
+    S2Mul44(vw, projUnj, vpUnj);
+    float origin[3];
+    for ( int c = 0; c < 3; ++c )
+        origin[c] = (float)-(vw[12] * vw[c * 4 + 0] + vw[13] * vw[c * 4 + 1] + vw[14] * vw[c * 4 + 2]);
+    const float dx0 = origin[0] - s_prevOrigin[0], dy0 = origin[1] - s_prevOrigin[1], dz0 = origin[2] - s_prevOrigin[2];
+    const bool cut = !s_havePrev || view->playerTeleported || dx0 * dx0 + dy0 * dy0 + dz0 * dz0 > 256.0f * 256.0f;
+    if ( !S2Inverse44(vpJit, invJit) )
+        return false;
+    S2Mul44(invJit, cut ? vpUnj : s_prevVp, toPrev);
+    double diff = 0.0;
+    for ( int i = 0; i < 16; ++i )
+        diff += fabs(vpUnj[i] - s_prevVp[i]);
+    s_still = (!cut && diff < 1e-5) ? s_still + 1 : 0;
+    memcpy(s_prevVp, vpUnj, sizeof(vpUnj));
+    memcpy(s_prevOrigin, origin, sizeof(origin));
+    s_havePrev = true;
+    BO1VkSgsr2Params p = {};
+    for ( int i = 0; i < 16; ++i )
+        p.toPrev[i] = (float)toPrev[i];
+    p.jitterNdc[0] = (float)proj[2 * 4 + 0];
+    p.jitterNdc[1] = (float)proj[2 * 4 + 1];
+    p.jitterPx[0] = p.jitterNdc[0] * 0.5f * (float)sw;
+    p.jitterPx[1] = -p.jitterNdc[1] * 0.5f * (float)sh;
+    p.fovH = proj[0] != 0.0 ? (float)(1.0 / proj[0]) : 1.0f;
+    p.minLerp = s_still > 5 ? 0.3f : 0.0f;
+    p.reset = cut ? 1 : 0;
+    // the jitter goes on (and starts) for the frames to come
+    g_bo1UpscaleTemporal = true;
+    if ( !BO1Vk_UpscaleSgsr2(sceneCopy, floatZ->texture.basemap, bb, p) )
+    {
+        g_bo1UpscaleTemporal = false;
+        s_havePrev = false;
+        return false;
+    }
+    return true;
+}
+#endif
+
 void RB_UpscaleScene()
 {
     const unsigned int sw = vidConfig.sceneWidth, sh = vidConfig.sceneHeight;
@@ -5851,11 +5993,19 @@ void RB_UpscaleScene()
             }
 #endif
 #if defined(BO1Z_HAS_NATIVE_VK) && !defined(_WIN32)
-            // the game's own Vulkan renderer: Snapdragon Game Super Resolution 1 instead of a plain stretch
-            // (r_vk_sharpness 0..1: edge sharpness 1..3, Qualcomm's default 2 at 0.5)
+            // the game's own Vulkan renderer: Snapdragon Game Super Resolution instead of a plain stretch. r_sgsr 2:
+            // SGSR 2 (temporal, from this frame and earlier ones); 1: SGSR 1 (spatial; r_vk_sharpness 0..1 is its edge
+            // sharpness 1..3, Qualcomm's default 2 at 0.5)
             extern bool BO1Vk_Active();
             extern bool BO1Vk_UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edgeSharpness);
-            if ( BO1Vk_Active() && Dvar_GetBool("r_sgsr")
+            const int sgsr = BO1Vk_Active() ? Dvar_GetInt("r_sgsr") : 0;
+            if ( sgsr == 2 && RB_UpscaleSgsr2(s_sceneCopySurf, bb, sw, sh) )
+            {
+                bb->Release();
+                return;
+            }
+            g_bo1UpscaleTemporal = false;
+            if ( sgsr >= 1
                  && BO1Vk_UpscaleSgsr(s_sceneCopySurf, bb, 1.0f + 2.0f * (r_vk_sharpness ? r_vk_sharpness->current.value : 0.5f)) )
             {
                 bb->Release();
