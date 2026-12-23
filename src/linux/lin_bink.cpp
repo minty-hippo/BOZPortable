@@ -89,7 +89,9 @@ struct BINK_FFMPEG {
     uint64_t         frameDurNs   = 33333333ULL;
 
     bool             hasRegisteredFB = false;
-    BINKFRAMEBUFFERS registeredFB{};
+    // the game's own frame-buffer set, as real Bink keeps it: the game sets the plane pointers in it before each
+    // BinkDoFrame (a copy taken at registration held no pointers, so decoded frames went nowhere: green movies)
+    BINKFRAMEBUFFERS* registeredFB = nullptr;
 
     // BINKFROMMEMORY: the movie is a rawfile in a fastfile; FFmpeg reads it through a custom AVIOContext
     AVIOContext*     memIo        = nullptr;
@@ -143,8 +145,8 @@ static void CopyPlane(uint8_t* dst, uint32_t dstPitch,
 static void UploadToRegisteredFrameBuffers(BINK_FFMPEG* b) {
     if (!b->hasRegisteredFB || !b->hasFrame) return;
 
-    int slot = b->registeredFB.FrameNum % std::max(1, b->registeredFB.TotalFrames);
-    BINKFRAMEPLANESET& dst = b->registeredFB.Frames[slot];
+    int slot = b->registeredFB->FrameNum % std::max(1, b->registeredFB->TotalFrames);
+    BINKFRAMEPLANESET& dst = b->registeredFB->Frames[slot];
 
     uint32_t w  = b->Width;
     uint32_t h  = b->Height;
@@ -313,7 +315,10 @@ HBINK BinkOpen(const char* name, uint32_t flags) {
 
     b->Width        = static_cast<uint32_t>(b->vidCtx->width);
     b->Height       = static_cast<uint32_t>(b->vidCtx->height);
-    b->Frames       = (vStream->nb_frames > 0) ? static_cast<uint32_t>(vStream->nb_frames) : 1;
+    // the frame count: FFmpeg's Bink demuxer gives it as the stream's duration (in frames), not nb_frames. With 1
+    // every movie went back to its start after each frame
+    b->Frames       = (vStream->nb_frames > 0) ? static_cast<uint32_t>(vStream->nb_frames)
+                    : (vStream->duration > 0) ? static_cast<uint32_t>(vStream->duration) : 1;
     b->FrameNum     = 1;
     b->LastFrameNum = 0;
 
@@ -375,8 +380,9 @@ int32_t BinkDoFrame(HBINK b) {
             BINK_TRACE("bink: frame %u decoded (%s %dx%d, line %d); frame buffers %s, slot %d, Y %p pitch %u\n", b->FrameNum,
                        av_get_pix_fmt_name((AVPixelFormat)b->vidFrame->format), b->vidFrame->width, b->vidFrame->height,
                        b->vidFrame->linesize[0], b->hasRegisteredFB ? "registered" : "NOT registered",
-                       b->registeredFB.FrameNum, b->registeredFB.Frames[0].YPlane.Buffer,
-                       b->registeredFB.Frames[0].YPlane.BufferPitch);
+                       b->registeredFB ? b->registeredFB->FrameNum : -1,
+                       b->registeredFB ? b->registeredFB->Frames[0].YPlane.Buffer : nullptr,
+                       b->registeredFB ? b->registeredFB->Frames[0].YPlane.BufferPitch : 0u);
         UploadToRegisteredFrameBuffers(b);
         return 0;
     }
@@ -403,8 +409,8 @@ int32_t BinkWait(HBINK b) {
 void BinkNextFrame(HBINK b) {
     if (!b) return;
     b->FrameNum++;
-    if (b->hasRegisteredFB && b->registeredFB.TotalFrames > 0) {
-        b->registeredFB.FrameNum = (b->registeredFB.FrameNum + 1) % b->registeredFB.TotalFrames;
+    if (b->hasRegisteredFB && b->registeredFB->TotalFrames > 0) {
+        b->registeredFB->FrameNum = (b->registeredFB->FrameNum + 1) % b->registeredFB->TotalFrames;
     }
 
     uint64_t now = SDL_GetTicksNS();
@@ -478,10 +484,10 @@ void BinkGetFrameBuffersInfo(HBINK b, void* fbsetRaw) {
 
 void BinkRegisterFrameBuffers(HBINK b, void* fbsetRaw) {
     if (!b || !fbsetRaw) return;
-    b->registeredFB    = *static_cast<const BINKFRAMEBUFFERS*>(fbsetRaw);
+    b->registeredFB    = static_cast<BINKFRAMEBUFFERS*>(fbsetRaw);
     b->hasRegisteredFB = true;
     // Until the first frame is decoded the planes hold zeros, which is bright green in YUV: start them black.
-    const BINKFRAMEBUFFERS& fb = b->registeredFB;
+    const BINKFRAMEBUFFERS& fb = *b->registeredFB;
     for (int i = 0; i < fb.TotalFrames && i < kBinkMaxFrameBuffers; ++i) {
         const BINKFRAMEPLANESET& f = fb.Frames[i];
         if (f.YPlane.Buffer)  memset(f.YPlane.Buffer, 0, (size_t)f.YPlane.BufferPitch * fb.YABufferHeight);
