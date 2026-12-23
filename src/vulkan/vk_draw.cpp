@@ -2197,6 +2197,26 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
     return true;
 }
 
+// a whole surface onto another, drawn rather than blitted: on Adreno a shader that samples an image filled by
+// vkCmdBlitImage read stale contents (an old frame), so the scene copy the SGSR upscalers sample is filled this way
+bool Device::CopyDrawn(IDirect3DSurface9 *srcS, IDirect3DSurface9 *dstS)
+{
+    DEVLOCK;
+    Surface *src = static_cast<Surface *>(srcS), *dst = static_cast<Surface *>(dstS);
+    if (!src || !dst || !src->m_img || !dst->m_img || src->m_level || dst->m_level || src->m_layer || dst->m_layer)
+        return false;
+    Image &si = *src->m_img, &di = *dst->m_img;
+    if (si.samples != 1 || di.samples != 1 || si.depth || di.depth)
+        return false;
+    EndPass();
+    Barrier();
+    const RECT s = { 0, 0, (LONG)si.w, (LONG)si.h }, d = { 0, 0, (LONG)di.w, (LONG)di.h };
+    const bool same = si.w == di.w && si.h == di.h;
+    const bool ok = DrawCopy(si, 0, s, di, 0, 0, d, !same);
+    Barrier();
+    return ok;
+}
+
 bool Device::UpscaleSgsr(IDirect3DSurface9 *srcS, IDirect3DSurface9 *dstS, float edgeSharpness)
 {
     DEVLOCK;

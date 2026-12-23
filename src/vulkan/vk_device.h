@@ -102,6 +102,7 @@ class Device final : public IDirect3DDevice9
     HRESULT STDMETHODCALLTYPE GetFrontBufferData(UINT iSwapChain, IDirect3DSurface9* pDestSurface) override;
     // Snapdragon GSR 1: src upscaled over all of dst (the scene upscale; vk_draw.cpp)
     bool UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edgeSharpness);
+    bool CopyDrawn(IDirect3DSurface9 *src, IDirect3DSurface9 *dst);
     // Snapdragon GSR 2 (temporal): the scene's colour and depth (INTZ) upscaled over all of dst (vk_draw.cpp)
     bool UpscaleSgsr2(IDirect3DSurface9 *color, IDirect3DBaseTexture9 *depth, IDirect3DSurface9 *dst,
                       const ::BO1VkSgsr2Params &p);
