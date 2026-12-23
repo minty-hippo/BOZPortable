@@ -95,6 +95,9 @@ static bool Lin_CreateWindowMain(const char* title, int width, int height, bool 
     if (fullscreen) {
         flags |= SDL_WINDOW_FULLSCREEN;
     }
+#ifdef __ANDROID__
+    flags |= SDL_WINDOW_FULLSCREEN; // Android: always the whole screen (immersive: no status or navigation bar)
+#endif
 
     if (width <= 0) width = 1280;
     if (height <= 0) height = 720;
@@ -118,6 +121,10 @@ static bool Lin_CreateWindowMain(const char* title, int width, int height, bool 
         return false;
     }
 
+#ifdef __ANDROID__
+    // text input stays on for a physical keyboard (console, chat), without Android's on-screen keyboard covering the game
+    SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+#endif
     SDL_StartTextInput(g_sdlWindow);
     return true;
 }

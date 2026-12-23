@@ -1835,6 +1835,10 @@ void __cdecl R_EnumDisplayModes(unsigned int adapterIndex)
             defaultResolutionIndex = resolutionIndex;
     }
     dx.resolutionNameTable[resolutionIndex] = 0;
+#ifdef __ANDROID__
+    // Android: the panel's own resolution (the largest mode; the window is always the full screen)
+    defaultResolutionIndex = resolutionCount - 1;
+#endif
 #ifdef __APPLE__
     // macOS: the modes are display pixels. Default to the largest that leaves room for the menu bar and
     // the Dock (Lin_CreateWindow sizes the window in points so its Retina drawable is exactly this size).
