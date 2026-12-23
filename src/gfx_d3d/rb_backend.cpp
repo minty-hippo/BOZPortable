@@ -5999,6 +5999,8 @@ void RB_UpscaleScene()
             extern bool BO1Vk_Active();
             extern bool BO1Vk_UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edgeSharpness);
             const int sgsr = BO1Vk_Active() ? Dvar_GetInt("r_sgsr") : 0;
+            extern int g_bo1SgsrDebug;
+            g_bo1SgsrDebug = Dvar_GetInt("r_sgsrDebug");
             if ( sgsr == 2 && RB_UpscaleSgsr2(s_sceneCopySurf, bb, sw, sh) )
             {
                 bb->Release();

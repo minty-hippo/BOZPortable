@@ -13,6 +13,8 @@
 #include <thread>
 #include <cstring>
 #include <filesystem>
+
+int g_bo1SgsrDebug; // r_sgsrDebug (RB_UpscaleScene): SGSR 1 test output
 #include <map>
 
 namespace bo1vk
@@ -2009,6 +2011,11 @@ void main()
     vec4 ViewportInfo = vec4(1.0 / size, size);
     vec4 color;
     color.xyz = textureLod(ps0, v_uv, 0.0).xyz;
+    if (pc.sharp.y > 0.5) // r_sgsrDebug 1: the triangle's uv; 2: the plain sample
+    {
+        out_Target0 = pc.sharp.y < 1.5 ? vec4(v_uv, 0.5, 1.0) : vec4(color.xyz, 1.0);
+        return;
+    }
     vec2 imgCoord = ((v_uv * ViewportInfo.zw) + vec2(-0.5, 0.5));
     vec2 imgCoordPixel = floor(imgCoord);
     vec2 coord = (imgCoordPixel * ViewportInfo.xy);
@@ -2109,8 +2116,20 @@ VkPipeline SgsrPipe(VkFormat fmt)
 
 bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
 {
+    static int s_info;
+    if (!s_info++)
+        Log("SGSR: %ux%u fmt %d x%u (swizzle %d %d %d %d) -> %ux%u fmt %d x%u", src.w, src.h, (int)src.format, src.samples,
+            (int)src.swizzle.r, (int)src.swizzle.g, (int)src.swizzle.b, (int)src.swizzle.a, dst.w, dst.h, (int)dst.format,
+            dst.samples);
     if (g_sgsr.failed || src.depth || dst.depth || src.samples != 1 || dst.samples != 1 || !CopySetup())
         return false;
+    if (::g_bo1SgsrDebug == 3) // the copy's own pipeline, bilinear
+    {
+        const RECT s = { 0, 0, (LONG)src.w, (LONG)src.h }, d = { 0, 0, (LONG)dst.w, (LONG)dst.h };
+        const bool ok = DrawCopy(src, 0, s, dst, 0, 0, d, true);
+        Barrier();
+        return ok;
+    }
     if (!g_sgsr.fs)
     {
         std::string err;
@@ -2154,7 +2173,7 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
     VkRect2D sc = { { 0, 0 }, { dst.w, dst.h } };
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
-    const float pcv[8] = { 0.0f, 0.0f, 1.0f, 1.0f, edgeSharpness, 0.0f, 0.0f, 0.0f };
+    const float pcv[8] = { 0.0f, 0.0f, 1.0f, 1.0f, edgeSharpness, (float)::g_bo1SgsrDebug, 0.0f, 0.0f };
     vkCmdPushConstants(cb, g_sgsr.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pcv);
     VkDescriptorImageInfo ii = { g_copy.linear, src.SampleView(false), VK_IMAGE_LAYOUT_GENERAL };
     VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
