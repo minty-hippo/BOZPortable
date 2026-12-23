@@ -85,6 +85,7 @@ struct LinEvent {
     std::condition_variable cv;
     bool                    manualReset = false;
     bool                    signaled    = false;
+    uint64_t                pulses      = 0; // PulseEvent: releases the threads waiting then, without staying signaled
 };
 
 static constexpr uint32_t kWaitObject0 = 0x00000000;
@@ -112,6 +113,22 @@ extern "C" int Lin_SetEvent(void* hEvent) {
     return 1;
 }
 
+// Windows' PulseEvent: the threads waiting at that moment go (all of them for a manual-reset event, one for an
+// auto-reset one) and the event is left unsignaled. As SetEvent (what compat.h had) a manual-reset event stayed
+// signaled, so every later timed wait returned at once: the job queue's idle workers never slept, two cores at 100%
+extern "C" int Lin_PulseEvent(void* hEvent) {
+    if (!hEvent) return 0;
+    auto* ev = static_cast<LinEvent*>(hEvent);
+    {
+        std::lock_guard<std::mutex> lock(ev->mtx);
+        ++ev->pulses;
+        ev->signaled = false;
+    }
+    if (ev->manualReset) ev->cv.notify_all();
+    else                 ev->cv.notify_one();
+    return 1;
+}
+
 extern "C" int Lin_ResetEvent(void* hEvent) {
     if (!hEvent) return 0;
     auto* ev = static_cast<LinEvent*>(hEvent);
@@ -125,7 +142,13 @@ extern "C" uint32_t Lin_WaitForSingleObject(void* hHandle, uint32_t dwMillisecon
     auto* ev = static_cast<LinEvent*>(hHandle);
     std::unique_lock<std::mutex> lock(ev->mtx);
 
-    auto pred = [&]() { return ev->signaled; };
+    const uint64_t pulsesAtStart = ev->pulses;
+    bool pulsed = false;
+    auto pred = [&]() {
+        if (ev->pulses != pulsesAtStart)
+            pulsed = true;
+        return ev->signaled || pulsed;
+    };
 
     if (dwMilliseconds == kInfinite) {
         ev->cv.wait(lock, pred);
@@ -137,7 +160,7 @@ extern "C" uint32_t Lin_WaitForSingleObject(void* hHandle, uint32_t dwMillisecon
         }
     }
 
-    if (!ev->manualReset) {
+    if (!ev->manualReset && !pulsed) {
         ev->signaled = false;
     }
     return kWaitObject0;

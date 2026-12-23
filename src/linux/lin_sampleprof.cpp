@@ -35,7 +35,9 @@ struct ThreadSamples
     std::atomic<int> count{ 0 };
     uintptr_t pc[kMaxSamples];
     uintptr_t lr[kMaxSamples];
+    uintptr_t game[kMaxSamples]; // the first return address in the game's own library (frame-pointer walk)
 };
+uintptr_t s_gameLo, s_gameHi; // the game library's code: driver / libc time is charged to the game function above it
 ThreadSamples *s_threads[8];
 std::atomic<int> s_threadCount{ 0 };
 
@@ -61,11 +63,37 @@ void OnSample(int, siginfo_t *, void *ctx)
 #if defined(__aarch64__)
     t.pc[i] = (uintptr_t)uc->uc_mcontext.pc;
     t.lr[i] = (uintptr_t)uc->uc_mcontext.regs[30];
+    // frame-pointer walk (x29) to the first frame in the game's library, when the sample is outside it
+    uintptr_t g = 0;
+    if (t.pc[i] >= s_gameLo && t.pc[i] < s_gameHi)
+        g = t.pc[i];
+    else if (t.lr[i] >= s_gameLo && t.lr[i] < s_gameHi)
+        g = t.lr[i];
+    else
+    {
+        uintptr_t fp = (uintptr_t)uc->uc_mcontext.regs[29];
+        const uintptr_t sp = (uintptr_t)uc->uc_mcontext.sp;
+        for (int depth = 0; depth < 24 && fp >= sp && fp < sp + (8u << 20) && !(fp & 7); ++depth)
+        {
+            const uintptr_t ret = ((const uintptr_t *)fp)[1];
+            const uintptr_t next = ((const uintptr_t *)fp)[0];
+            if (ret >= s_gameLo && ret < s_gameHi)
+            {
+                g = ret;
+                break;
+            }
+            if (next <= fp)
+                break;
+            fp = next;
+        }
+    }
+    t.game[i] = g;
 #elif defined(__x86_64__)
     t.pc[i] = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
     t.lr[i] = 0;
+    t.game[i] = 0;
 #else
-    t.pc[i] = t.lr[i] = 0;
+    t.pc[i] = t.lr[i] = t.game[i] = 0;
 #endif
     t.count.store(i + 1, std::memory_order_relaxed);
 }
@@ -174,6 +202,33 @@ void Report(const std::string &outPath, int seconds)
         for (auto &kv : byCaller)
             v.push_back({ kv.second, kv.first });
         std::sort(v.rbegin(), v.rend());
+        {
+            std::map<std::string, int> byGame;
+            for (int i = 0; i < cnt; ++i)
+                ++byGame[ts.game[i] ? Describe(ts.game[i], nullptr) : std::string("(outside the game's code)")];
+            std::vector<std::pair<int, std::string>> g;
+            for (auto &kv : byGame)
+                g.push_back({ kv.second, kv.first });
+            std::sort(g.rbegin(), g.rend());
+            fprintf(f, "-- by the game's own function (time in drivers / libc charged to the game function that called)\n");
+            for (size_t i = 0; i < g.size() && i < 40; ++i)
+                fprintf(f, "%6.2f%%  %s\n", 100.0 * g[i].first / std::max(1, cnt), g[i].second.c_str());
+            std::map<uintptr_t, int> byGamePc;
+            for (int i = 0; i < cnt; ++i)
+                if (ts.game[i] && ts.game[i] != ts.pc[i])
+                    ++byGamePc[ts.game[i]];
+            std::vector<std::pair<int, uintptr_t>> gp;
+            for (auto &kv : byGamePc)
+                gp.push_back({ kv.second, kv.first });
+            std::sort(gp.rbegin(), gp.rend());
+            fprintf(f, "-- game call sites into drivers / libc (return addresses)\n");
+            for (size_t i = 0; i < gp.size() && i < 30; ++i)
+            {
+                std::string where;
+                const std::string fn = Describe(gp[i].second, &where);
+                fprintf(f, "%6.2f%%  %s  %s\n", 100.0 * gp[i].first / std::max(1, cnt), where.c_str(), fn.c_str());
+            }
+        }
         fprintf(f, "-- by function <- caller (lr)\n");
         for (size_t i = 0; i < v.size() && i < 30; ++i)
             fprintf(f, "%6.2f%%  %s\n", 100.0 * v[i].first / std::max(1, cnt), v[i].second.c_str());
@@ -246,6 +301,29 @@ void Lin_InstallSampleProfiler(const char *gameDir)
 {
     if (!gameDir || !*gameDir)
         return;
+    {
+        // the game's library (the one holding this function): its address range from /proc/self/maps
+        Dl_info di{};
+        if (dladdr((void *)&Lin_InstallSampleProfiler, &di) && di.dli_fname)
+            if (FILE *m = fopen("/proc/self/maps", "r"))
+            {
+                char line[512];
+                while (fgets(line, sizeof(line), m))
+                {
+                    if (!strstr(line, di.dli_fname))
+                        continue;
+                    unsigned long lo = 0, hi = 0;
+                    if (sscanf(line, "%lx-%lx", &lo, &hi) == 2)
+                    {
+                        if (!s_gameLo || lo < s_gameLo)
+                            s_gameLo = lo;
+                        if (hi > s_gameHi)
+                            s_gameHi = hi;
+                    }
+                }
+                fclose(m);
+            }
+    }
     struct sigaction sa{};
     sa.sa_sigaction = OnSample;
     sa.sa_flags = SA_SIGINFO | SA_RESTART;

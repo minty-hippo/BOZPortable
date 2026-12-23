@@ -918,20 +918,47 @@ char __cdecl jqCanBatchExecute()
   return 1;
 }
 
+#if !defined(_WIN32)
+static thread_local long long jq_idleSince; // jqWorkerSleep: when this worker's queue went empty (0: busy)
+#endif
+
 bool __cdecl jqWorkerSleep()
 {
   volatile unsigned int Target; // [esp+0h] [ebp-4h] BYREF
 
+#if !defined(_WIN32)
+  // Linux / Android / macOS: kept awake, a worker still spins only briefly (~100 us) once the queue is empty, then
+  // waits for the event that queueing a batch pulses. Spinning the whole frame kept two cores at 100% on a handheld
+  // (heat, and the lock it polls slowed the threads queueing the work)
+  const long long nowUs = (long long)std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch()).count();
+  if ( !jq_idleSince )
+    jq_idleSince = nowUs;
+#endif
   while ( !jqPool.group.QueuedBatchCount )
   {
     if ( jqStopSignal )
       break;
     if ( jqKeepWorkersAwakeCount )
+    {
+#if !defined(_WIN32)
+      if ( nowUs - jq_idleSince > 100 )
+      {
+        _InterlockedExchangeAdd(&jqSleepingWorkersCount, 1u);
+        WaitForSingleObject(jqNewJobAdded, 1u);
+        _InterlockedExchangeAdd(&jqSleepingWorkersCount, 0xFFFFFFFF);
+      }
+#endif
       break;
+    }
     _InterlockedExchangeAdd(&jqSleepingWorkersCount, 1u);
     WaitForSingleObject(jqNewJobAdded, 1u);
     _InterlockedExchangeAdd(&jqSleepingWorkersCount, 0xFFFFFFFF);
   }
+#if !defined(_WIN32)
+  if ( jqPool.group.QueuedBatchCount )
+    jq_idleSince = 0; // work to do: the next idle stretch starts its spin afresh
+#endif
   SwitchToThread();
   Target = 0;
   InterlockedExchange(&Target, 0);
@@ -1665,6 +1692,9 @@ void __cdecl jqWorkerLoop(jqWorker *Worker, jqBatchGroup *GroupID, bool BreakWhe
             }
             CurBatch.ConditionalAddress = 0;
         LABEL_9:
+#if !defined(_WIN32)
+            jq_idleSince = 0; // busy: the next idle stretch spins briefly again before sleeping
+#endif
             {
                 PROF_SCOPED_RUNTIME_NAME(CurBatch.Module->Name); // ADD (worker batch visibility)
                 ret = CurBatch.Module->Code(&CurBatch);

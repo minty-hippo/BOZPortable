@@ -383,7 +383,8 @@ inline int QueryPerformanceFrequency(LARGE_INTEGER* lpFrequency) {
     if (lpFrequency) lpFrequency->QuadPart = 1000000000LL;
     return 1;
 }
-inline int PulseEvent(HANDLE hEvent) { return SetEvent(hEvent); }
+extern "C" int Lin_PulseEvent(void* hEvent); // lin_sys.cpp: Windows' semantics (not SetEvent's)
+inline int PulseEvent(HANDLE hEvent) { return Lin_PulseEvent(hEvent); }
 typedef unsigned int (__stdcall *LPTHREAD_START_ROUTINE)(void* lpThreadParameter);
 extern "C" void* Lin_CreateThreadEx(LPTHREAD_START_ROUTINE startAddr, void* param, uint32_t creationFlags, uint32_t* outThreadId);
 extern "C" uint32_t Lin_ResumeThread(void* hThread);
