@@ -15,6 +15,8 @@ std::string g_title, g_text;
 std::chrono::steady_clock::time_point g_askedAt;
 std::deque<std::pair<int, int>> g_keys; // asker, key
 std::vector<BO1BottomPlayer> g_team;
+BO1BottomTheater g_theater;
+std::chrono::steady_clock::time_point g_theaterAt;
 std::chrono::steady_clock::time_point g_teamAt;
 } // namespace
 
@@ -104,4 +106,36 @@ void BO1_BottomSetActive(bool active)
 bool BO1_BottomActive()
 {
     return g_active;
+}
+
+void BO1_BottomSetTheater(const BO1BottomTheater &t)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_theater = t;
+    g_theaterAt = std::chrono::steady_clock::now();
+}
+
+bool BO1_BottomGetTheater(BO1BottomTheater *t)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (std::chrono::steady_clock::now() - g_theaterAt > std::chrono::milliseconds(500))
+        return false;
+    *t = g_theater;
+    return true;
+}
+
+const char *BO1_BottomPerkMaterial(char letter)
+{
+    switch (letter)
+    {
+    case 'J': return "specialty_juggernaut_zombies";
+    case 'Q': return "specialty_quickrevive_zombies";
+    case 'S': return "specialty_fastreload_zombies";
+    case 'D': return "specialty_doubletap_zombies";
+    case 'M': return "specialty_marathon_zombies";
+    case 'P': return "specialty_divetonuke_zombies";
+    case 'X': return "specialty_ads_zombies";
+    case 'K': return "specialty_extraprimaryweapon_zombies";
+    }
+    return nullptr;
 }

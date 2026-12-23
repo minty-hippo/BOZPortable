@@ -4515,9 +4515,38 @@ SDL_Renderer *g_bottomRenderer;  // the software renderer drawing it
 ImGuiContext *g_bottomCtx;       // the second screen's ImGui context (current on its thread only)
 ImFont *g_bottomFontBody, *g_bottomFontHead;
 std::atomic<bool> g_bottomRunning{ false };
+std::map<char, SDL_Texture *> g_perkTex; // the perks' HUD icons on the second screen's renderer (null: not found)
+
+SDL_Texture *PerkIcon(char letter)
+{
+    auto it = g_perkTex.find(letter);
+    if (it != g_perkTex.end())
+        return it->second;
+    SDL_Texture *tex = nullptr;
+    const char *mat = BO1_BottomPerkMaterial(letter);
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+    if (mat && g_bottomRenderer && mapimage::ReadGameImage(g_store.gameDir, mat, w, h, rgba) && w > 0 && h > 0)
+    {
+        tex = SDL_CreateTexture(g_bottomRenderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+        if (tex)
+        {
+            SDL_UpdateTexture(tex, nullptr, rgba.data(), w * 4);
+            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        }
+    }
+    Log("second screen: perk icon %c (%s): %s", letter, mat ? mat : "?", tex ? "loaded" : "not found");
+    g_perkTex[letter] = tex;
+    return tex;
+}
 
 bool BottomMakeRenderer(int w, int h)
 {
+    for (auto &kv : g_perkTex)
+        if (kv.second)
+            SDL_DestroyTexture(kv.second);
+    g_perkTex.clear();
     if (g_bottomRenderer)
     {
         ImGui_ImplSDLRenderer3_Shutdown();
@@ -4682,6 +4711,65 @@ float BottomStatusBar(ImVec2 size)
     return h;
 }
 
+// the theater's "now playing" as a ticker: a tag, the title (and what is queued) scrolling, the time and a progress bar
+void BottomTicker(const BO1BottomTheater &t, ImVec2 p0, ImVec2 p1)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, p1, IM_COL32(8, 8, 10, 235));
+    dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + 2.0f), IM_COL32(217, 36, 28, 255));
+    const float h = p1.y - p0.y, m = 14.0f;
+    // tag
+    const char *tag = !t.status.empty() ? "THEATER" : "NOW PLAYING";
+    const ImVec2 ts = g_bottomFontHead->CalcTextSizeA(22.0f, FLT_MAX, 0.0f, tag);
+    const ImVec2 t0(p0.x + m, p0.y + 10.0f), t1(t0.x + ts.x + 16.0f, t0.y + 30.0f);
+    dl->AddRectFilled(t0, t1, IM_COL32(217, 36, 28, 255), 4.0f);
+    dl->AddText(g_bottomFontHead, 22.0f, ImVec2(t0.x + 8.0f, t0.y + (30.0f - ts.y) * 0.5f), IM_COL32(255, 255, 255, 255), tag);
+    // time and volume on the right
+    std::string right;
+    if (t.status.empty() && t.playing)
+    {
+        char b[48];
+        const int total = t.elapsed + t.remaining;
+        snprintf(b, sizeof(b), "%d:%02d / %d:%02d", t.elapsed / 60, t.elapsed % 60, total / 60, total % 60);
+        right = b;
+        if (!t.volume.empty())
+            right += "   " + t.volume;
+    }
+    const ImVec2 rs = g_bottomFontBody->CalcTextSizeA(24.0f, FLT_MAX, 0.0f, right.c_str());
+    const float rx = p1.x - m - rs.x;
+    dl->AddText(g_bottomFontBody, 24.0f, ImVec2(rx, t0.y + (30.0f - rs.y) * 0.5f), ImGui::GetColorU32(kDim), right.c_str());
+    // the scrolling line between them
+    std::string line = !t.status.empty() ? t.status : t.title;
+    if (!t.queued.empty())
+        line += "      Queued: " + t.queued;
+    const float lx0 = t1.x + 14.0f, lx1 = rx - 18.0f;
+    const float fs = 28.0f;
+    const float lw = g_bottomFontBody->CalcTextSizeA(fs, FLT_MAX, 0.0f, line.c_str()).x;
+    const float ly = t0.y + (30.0f - fs) * 0.5f;
+    dl->PushClipRect(ImVec2(lx0, p0.y), ImVec2(lx1, p1.y), true);
+    if (lw <= lx1 - lx0)
+        dl->AddText(g_bottomFontBody, fs, ImVec2(lx0, ly), ImGui::GetColorU32(kText), line.c_str());
+    else
+    {
+        // a continuous scroll, the line followed by a gap and itself again
+        const float gap = 80.0f, cycle = lw + gap;
+        const float shift = std::fmod((float)SDL_GetTicks() * 0.06f, cycle);
+        dl->AddText(g_bottomFontBody, fs, ImVec2(lx0 - shift, ly), ImGui::GetColorU32(kText), line.c_str());
+        dl->AddText(g_bottomFontBody, fs, ImVec2(lx0 - shift + cycle, ly), ImGui::GetColorU32(kText), line.c_str());
+    }
+    dl->PopClipRect();
+    // progress
+    if (t.status.empty() && t.playing)
+    {
+        const int total = t.elapsed + t.remaining;
+        const float frac = total > 0 ? std::min(1.0f, (float)t.elapsed / (float)total) : 0.0f;
+        const ImVec2 b0(p0.x + m, p1.y - 16.0f), b1(p1.x - m, p1.y - 10.0f);
+        dl->AddRectFilled(b0, b1, IM_COL32(64, 64, 70, 255), 3.0f);
+        dl->AddRectFilled(b0, ImVec2(b0.x + (b1.x - b0.x) * frac, b1.y), IM_COL32(217, 36, 28, 255), 3.0f);
+    }
+    (void)h;
+}
+
 // the players: in a match the game's (health, downed), with the lobby's voice (who is talking, mute); else the lobby
 void BottomPlayers(ImVec2 size)
 {
@@ -4776,11 +4864,18 @@ void BottomPlayers(ImVec2 size)
     }
     static const ImU32 kSlot[4] = { IM_COL32(255, 255, 255, 255), IM_COL32(125, 207, 237, 255), IM_COL32(245, 201, 79, 255),
                                     IM_COL32(130, 237, 135, 255) };
-    const float rowH = std::min(110.0f, (size.y - y - m) / (float)std::max<size_t>(4, rows.size()));
+    // the theater's ticker along the bottom
+    BO1BottomTheater theater;
+    const bool ticker = BO1_BottomGetTheater(&theater);
+    const float tickerH = ticker ? 70.0f : 0.0f;
+    const float bottomY = size.y - tickerH;
+    if (ticker)
+        BottomTicker(theater, ImVec2(0.0f, bottomY), ImVec2(size.x, size.y));
+    const float rowH = std::min(110.0f, (bottomY - y - m) / (float)std::max<size_t>(4, rows.size()));
     const float pulse = 0.5f + 0.5f * sinf((float)SDL_GetTicks() * 0.008f);
     for (const Row &r : rows)
     {
-        if (y + rowH > size.y - m * 0.5f + 1.0f)
+        if (y + rowH > bottomY - m * 0.5f + 1.0f)
             break;
         const ImVec2 p0(m, y), p1(size.x - m, y + rowH - 10.0f);
         const float rh = p1.y - p0.y;
@@ -4816,6 +4911,14 @@ void BottomPlayers(ImVec2 size)
                 case 'K': col = IM_COL32(90, 160, 60, 255); break;   // Mule Kick
                 }
                 const ImVec2 b0(px, nameY + 1.0f), b1(px + bs, nameY + 1.0f + bs);
+                if (SDL_Texture *icon = PerkIcon(c))
+                {
+                    // the perk's own HUD icon
+                    dl->AddImage(ImTextureRef((ImTextureID)(intptr_t)icon), ImVec2(b0.x - 2.0f, b0.y - 2.0f),
+                                 ImVec2(b1.x + 2.0f, b1.y + 2.0f));
+                    px += bs + 8.0f;
+                    continue;
+                }
                 dl->AddRectFilled(b0, b1, col, 7.0f);
                 dl->AddRect(b0, b1, IM_COL32(255, 255, 255, 120), 7.0f, 0, 1.5f);
                 const char t[2] = { c, 0 };
@@ -4867,7 +4970,7 @@ void BottomPlayers(ImVec2 size)
         }
         y += rowH;
     }
-    if (!inMatch && !lobby)
+    if (!inMatch && !lobby && !ticker)
         dl->AddText(g_bottomFontBody, 24.0f, ImVec2(m, size.y - m - 28.0f), ImGui::GetColorU32(kDim),
                     "Players, health and voice show here during a match.");
 }
@@ -4907,7 +5010,8 @@ void BottomThread()
         std::string title, text;
         const bool keyboard = BO1_BottomTextWanted(&asker, &title, &text);
         // ~30 fps while touched or typing, ~8 fps otherwise (talking lights), on any change at once
-        const Uint64 interval = now - lastTouch < 1000 || keyboard ? 33 : 100;
+        BO1BottomTheater th;
+        const Uint64 interval = now - lastTouch < 1000 || keyboard || BO1_BottomGetTheater(&th) ? 33 : 100;
         if (!touched && keyboard == wasKeyboard && now - lastFrame < interval)
         {
             SDL_Delay(8);

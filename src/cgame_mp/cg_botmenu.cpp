@@ -1,3 +1,4 @@
+#include <portable/bo1_bottom.h>
 // BOZportable: orders for the Zombies co-op bots.
 //
 // Hold D-pad down (or B on the keyboard) for a radial menu; point the right stick at an order (keyboard: 1-7) and
@@ -382,6 +383,25 @@ void CG_TheaterYT_DrawHud(int lc)
     const bool playing = TheaterYT_IsPlaying();
     if ( !hasStatus && !hasQueued && !playing )
         return;
+    {
+        // a two-screen handheld: the second screen's ticker shows this (portable/bo1_bottom.h), not the HUD
+        BO1BottomTheater t;
+        t.status = hasStatus ? status : "";
+        t.queued = hasQueued ? queued : "";
+        t.playing = playing;
+        const char *title = TheaterYT_Title();
+        t.title = (title && *title) ? title : "YouTube Video";
+        TheaterYT_GetTimes(t.elapsed, t.remaining);
+        char vol[16];
+        if ( TheaterYT_IsMuted() )
+            Com_sprintf(vol, sizeof(vol), "MUTED");
+        else
+            Com_sprintf(vol, sizeof(vol), "VOL %d%%", (int)(TheaterYT_GetVolume() * 100.0f + 0.5f));
+        t.volume = vol;
+        BO1_BottomSetTheater(t);
+        if ( BO1_BottomActive() )
+            return;
+    }
     const ScreenPlacement *scrPlace = &scrPlaceView[lc];
     Material *white = Material_RegisterHandle("white", 7);
     const float bg[4] = { 0.04f, 0.04f, 0.05f, 0.80f };

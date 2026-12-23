@@ -47,3 +47,18 @@ char BO1_BottomPerkLetter(const char *material);
 // the device shows the players on a second screen: the main HUD leaves out what is there (the perk icons)
 void BO1_BottomSetActive(bool active);
 bool BO1_BottomActive();
+
+// the Kino theater's "now playing" for the second screen's ticker (the game publishes it each frame it shows)
+struct BO1BottomTheater
+{
+    std::string status;  // downloading / waiting text (instead of playing)
+    std::string title;
+    int elapsed = 0, remaining = 0;
+    bool playing = false;
+    std::string volume;  // "VOL 50%" / "MUTED"
+    std::string queued;
+};
+void BO1_BottomSetTheater(const BO1BottomTheater &t);
+bool BO1_BottomGetTheater(BO1BottomTheater *t);
+// a perk letter's HUD icon (material name), for the second screen's badges
+const char *BO1_BottomPerkMaterial(char letter);
