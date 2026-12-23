@@ -286,8 +286,10 @@ elseif(UNIX)
         FetchContent_Declare(SDL3 GIT_REPOSITORY https://github.com/libsdl-org/SDL.git GIT_TAG release-3.4.20
                              GIT_SHALLOW TRUE)
         FetchContent_MakeAvailable(SDL3)
+        # DXVK-Native's headers: its own (include/native/windows) and the Direct3D ones, a submodule
+        # (include/native/directx, mingw-directx-headers); the NDK has the Vulkan headers
         FetchContent_Declare(dxvk_headers GIT_REPOSITORY https://github.com/doitsujin/dxvk.git GIT_TAG v2.6.1
-                             GIT_SHALLOW TRUE GIT_SUBMODULES "" SOURCE_SUBDIR no-build)
+                             GIT_SHALLOW TRUE GIT_SUBMODULES "include/native/directx" SOURCE_SUBDIR no-build)
         FetchContent_MakeAvailable(dxvk_headers)
         set(DXVK_ROOT "${dxvk_headers_SOURCE_DIR}")
         # a Windows host: vcpkg's own pkgconf, never one from an MSYS2 / devkitPro on PATH (it turns C:\... into \...)
