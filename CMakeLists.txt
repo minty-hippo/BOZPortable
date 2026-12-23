@@ -385,6 +385,11 @@ elseif(UNIX)
         $<$<BOOL:${APPLE}>:BO1Z_MACOS>
     )
     if(BO1Z_ARM64)
+        # plain char is signed on x86 (and on Apple's ARM64), unsigned on Linux / Android ARM64: the engine relies on it
+        # being signed (font glyph offsets, network message decoding...)
+        if(NOT APPLE)
+            target_compile_options(BO1Zombies PRIVATE -fsigned-char)
+        endif()
         # sse2neon (x86 SSE intrinsics on ARM NEON): tools/macos/build_local.sh puts it in third_party/sse2neon; builds
         # that don't run it (Android through Gradle / Android Studio) download the same release into the build folder
         set(BO1Z_SSE2NEON_TAG v1.9.1)   # as tools/macos/build_local.sh
