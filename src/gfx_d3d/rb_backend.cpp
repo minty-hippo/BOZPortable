@@ -5976,18 +5976,7 @@ void RB_UpscaleScene()
                    sceneSurf == bb ? "in the back buffer" : "separate", s_sceneCopySurf ? "made" : "NOT made");
     if ( s_sceneCopySurf )
     {
-#if defined(BO1Z_HAS_NATIVE_VK) && !defined(_WIN32)
-        // the game's own Vulkan renderer with an SGSR upscaler: the copy is drawn (on Adreno a shader sampling an
-        // image that a blit filled read an old frame, and the upscaled scene came out black)
-        extern bool BO1Vk_Active();
-        extern bool BO1Vk_CopyDrawn(IDirect3DSurface9 *src, IDirect3DSurface9 *dst);
-        const bool drawnCopy = !srcRect && BO1Vk_Active() && Dvar_GetInt("r_sgsr") >= 1
-                               && BO1Vk_CopyDrawn(sceneSurf, s_sceneCopySurf);
-        const HRESULT copyHr = drawnCopy ? D3D_OK
-                                         : dx.device->StretchRect(sceneSurf, srcRect, s_sceneCopySurf, nullptr, D3DTEXF_NONE);
-#else
         const HRESULT copyHr = dx.device->StretchRect(sceneSurf, srcRect, s_sceneCopySurf, nullptr, D3DTEXF_NONE);
-#endif
         if ( FAILED(copyHr) && s_logged < 4 )
         {
             ++s_logged;
@@ -6010,8 +5999,6 @@ void RB_UpscaleScene()
             extern bool BO1Vk_Active();
             extern bool BO1Vk_UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edgeSharpness);
             const int sgsr = BO1Vk_Active() ? Dvar_GetInt("r_sgsr") : 0;
-            extern int g_bo1SgsrDebug;
-            g_bo1SgsrDebug = Dvar_GetInt("r_sgsrDebug");
             if ( sgsr == 2 && RB_UpscaleSgsr2(s_sceneCopySurf, bb, sw, sh) )
             {
                 bb->Release();
@@ -6019,7 +6006,7 @@ void RB_UpscaleScene()
             }
             g_bo1UpscaleTemporal = false;
             if ( sgsr >= 1
-                 && BO1Vk_UpscaleSgsr(g_bo1SgsrDebug == 4 ? sceneSurf : s_sceneCopySurf, bb, 1.0f + 2.0f * (r_vk_sharpness ? r_vk_sharpness->current.value : 0.5f)) )
+                 && BO1Vk_UpscaleSgsr(s_sceneCopySurf, bb, 1.0f + 2.0f * (r_vk_sharpness ? r_vk_sharpness->current.value : 0.5f)) )
             {
                 bb->Release();
                 return;

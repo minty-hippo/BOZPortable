@@ -13,9 +13,6 @@
 #include <thread>
 #include <cstring>
 #include <filesystem>
-
-int g_bo1SgsrDebug; // r_sgsrDebug (RB_UpscaleScene): SGSR 1 test output
-uint64_t g_bo1SeqFrame = ~0ull; // r_sgsrDebug 5: the frame whose operations are logged
 #include <map>
 
 namespace bo1vk
@@ -1574,7 +1571,7 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
             vkCmdBindVertexBuffers(cb, st, 1, &vb->m_b.m_cur.buf, &off);
         }
     const UINT count = VertexCount(type, primCount);
-    if ((g_vk.dumpGlsl ? m_frame == 1200 : m_frame == ::g_bo1SeqFrame))
+    if (g_vk.dumpGlsl && m_frame == 1200)
     {
         char b[300];
         snprintf(b, sizeof(b), "draw rt %04x(%08x %ux%u s%u) ds %04x | zen %u fn %u zw %u | stride %u streams %x | blend %u cw %x | vs %05llu",
@@ -2061,11 +2058,6 @@ void main()
     vec4 ViewportInfo = vec4(1.0 / size, size);
     vec4 color;
     color.xyz = textureLod(ps0, v_uv, 0.0).xyz;
-    if (pc.sharp.y > 0.5) // r_sgsrDebug 1: the triangle's uv; 2: the plain sample
-    {
-        out_Target0 = pc.sharp.y < 1.5 ? vec4(v_uv, 0.5, 1.0) : vec4(color.xyz, 1.0);
-        return;
-    }
     vec2 imgCoord = ((v_uv * ViewportInfo.zw) + vec2(-0.5, 0.5));
     vec2 imgCoordPixel = floor(imgCoord);
     vec2 coord = (imgCoordPixel * ViewportInfo.xy);
@@ -2166,30 +2158,8 @@ VkPipeline SgsrPipe(VkFormat fmt)
 
 bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
 {
-    static int s_info;
-    if (!s_info++)
-        Log("SGSR: %ux%u fmt %d x%u levels %u usage %x image %p view %p (swizzle %d %d %d %d) -> %ux%u fmt %d x%u", src.w,
-            src.h, (int)src.format, src.samples, src.levels, (unsigned)src.usage, (void *)src.image,
-            (void *)src.SampleView(false), (int)src.swizzle.r, (int)src.swizzle.g, (int)src.swizzle.b, (int)src.swizzle.a,
-            dst.w, dst.h, (int)dst.format, dst.samples);
     if (g_sgsr.failed || src.depth || dst.depth || src.samples != 1 || dst.samples != 1 || !CopySetup())
         return false;
-    if (::g_bo1SgsrDebug == 5 && ::g_bo1SeqFrame == ~0ull)
-        ::g_bo1SeqFrame = m_frame + 30;
-    if (m_frame == ::g_bo1SeqFrame)
-    {
-        char b[96];
-        snprintf(b, sizeof(b), "SGSR src %04x -> %04x", (unsigned)((uintptr_t)&src >> 4 & 0xFFFF),
-                 (unsigned)((uintptr_t)&dst >> 4 & 0xFFFF));
-        DbgSeq(b);
-    }
-    if (::g_bo1SgsrDebug == 3) // the copy's own pipeline, bilinear
-    {
-        const RECT s = { 0, 0, (LONG)src.w, (LONG)src.h }, d = { 0, 0, (LONG)dst.w, (LONG)dst.h };
-        const bool ok = DrawCopy(src, 0, s, dst, 0, 0, d, true);
-        Barrier();
-        return ok;
-    }
     if (!g_sgsr.fs)
     {
         std::string err;
@@ -2233,7 +2203,7 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
     VkRect2D sc = { { 0, 0 }, { dst.w, dst.h } };
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
-    const float pcv[8] = { 0.0f, 0.0f, 1.0f, 1.0f, edgeSharpness, (float)(::g_bo1SgsrDebug >= 4 ? 2 : ::g_bo1SgsrDebug), 0.0f, 0.0f };
+    const float pcv[8] = { 0.0f, 0.0f, 1.0f, 1.0f, edgeSharpness, 0.0f, 0.0f, 0.0f };
     vkCmdPushConstants(cb, g_sgsr.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pcv);
     VkDescriptorImageInfo ii = { g_copy.linear, src.SampleView(false), VK_IMAGE_LAYOUT_GENERAL };
     VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
@@ -2244,39 +2214,7 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
     BindOneOff(cb, g_sgsr.layout, g_copy.setLayout, &w, 1);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
-    if (::g_bo1SgsrDebug == 6)
-    {
-        // read back two pixels of the source and of what was drawn (logged 60 calls later)
-        static BufferAlloc rb;
-        static int calls;
-        if (!rb.buf)
-            CreateBuffer(64, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, rb);
-        if (rb.ptr && calls % 60 == 0)
-        {
-            const uint32_t *v = (const uint32_t *)rb.ptr;
-            if (calls)
-                Log("SGSR readback: src %08x %08x  dst %08x %08x", v[0], v[1], v[2], v[3]);
-            Barrier();
-            VkBufferImageCopy r[2] = {};
-            for (int i = 0; i < 2; ++i)
-            {
-                r[i].bufferOffset = i * 4;
-                r[i].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-                r[i].imageExtent = { 1, 1, 1 };
-            }
-            r[0].imageOffset = { (int32_t)src.w / 2, (int32_t)src.h / 2, 0 };
-            r[1].imageOffset = { (int32_t)src.w / 4, (int32_t)src.h / 4, 0 };
-            vkCmdCopyImageToBuffer(cb, src.image, VK_IMAGE_LAYOUT_GENERAL, rb.buf, 2, r);
-            r[0].bufferOffset = 8;
-            r[1].bufferOffset = 12;
-            r[0].imageOffset = { (int32_t)dst.w / 2, (int32_t)dst.h / 2, 0 };
-            r[1].imageOffset = { (int32_t)dst.w / 4, (int32_t)dst.h / 4, 0 };
-            vkCmdCopyImageToBuffer(cb, dst.image, VK_IMAGE_LAYOUT_GENERAL, rb.buf, 2, r);
-        }
-        ++calls;
-    }
-    // the HUD's pass loads the back buffer next: on a tiler (Adreno) it read the old contents without this, and the
-    // upscaled scene came out black under the HUD (StretchRect ends the same way)
+    // what follows (the HUD's pass loads the back buffer) sees the upscaled scene, as after StretchRect
     Barrier();
     m_boundPipe = VK_NULL_HANDLE;
     m_dynValid = false;
@@ -2286,26 +2224,6 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
     MarkUsed(&src);
     MarkUsed(&dst);
     return true;
-}
-
-// a whole surface onto another, drawn rather than blitted: on Adreno a shader that samples an image filled by
-// vkCmdBlitImage read stale contents (an old frame), so the scene copy the SGSR upscalers sample is filled this way
-bool Device::CopyDrawn(IDirect3DSurface9 *srcS, IDirect3DSurface9 *dstS)
-{
-    DEVLOCK;
-    Surface *src = static_cast<Surface *>(srcS), *dst = static_cast<Surface *>(dstS);
-    if (!src || !dst || !src->m_img || !dst->m_img || src->m_level || dst->m_level || src->m_layer || dst->m_layer)
-        return false;
-    Image &si = *src->m_img, &di = *dst->m_img;
-    if (si.samples != 1 || di.samples != 1 || si.depth || di.depth)
-        return false;
-    EndPass();
-    Barrier();
-    const RECT s = { 0, 0, (LONG)si.w, (LONG)si.h }, d = { 0, 0, (LONG)di.w, (LONG)di.h };
-    const bool same = si.w == di.w && si.h == di.h;
-    const bool ok = DrawCopy(si, 0, s, di, 0, 0, d, !same);
-    Barrier();
-    return ok;
 }
 
 bool Device::UpscaleSgsr(IDirect3DSurface9 *srcS, IDirect3DSurface9 *dstS, float edgeSharpness)
@@ -2749,7 +2667,7 @@ bool Device::UpscaleSgsr2(IDirect3DSurface9 *colorS, IDirect3DBaseTexture9 *dept
     // the new history onto the back buffer
     const RECT all = { 0, 0, (LONG)oi.w, (LONG)oi.h };
     const bool ok = DrawCopy(out, 0, all, oi, 0, 0, all, false);
-    Barrier(); // as in DrawSgsr: the HUD's pass loads the back buffer next
+    Barrier(); // as in DrawSgsr
     g_s2.cur ^= 1;
     return ok;
 }

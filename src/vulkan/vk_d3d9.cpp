@@ -278,12 +278,6 @@ bool BO1Vk_Active()
     return s_active;
 }
 
-// a whole surface onto another with a draw (the scene copy the SGSR upscalers sample; RB_UpscaleScene); false: not done
-bool BO1Vk_CopyDrawn(IDirect3DSurface9 *src, IDirect3DSurface9 *dst)
-{
-    return s_active && bo1vk::g_device && bo1vk::g_device->CopyDrawn(src, dst);
-}
-
 // Snapdragon GSR 1 from one surface over all of another (the scene upscale, RB_UpscaleScene); false: not done
 bool BO1Vk_UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edgeSharpness)
 {

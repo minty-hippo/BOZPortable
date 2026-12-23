@@ -9,9 +9,6 @@
 
 void Sys_Error(char *error, ...); // win_main.cpp: the game's fatal error box
 
-extern int g_bo1SgsrDebug;
-extern uint64_t g_bo1SeqFrame; // r_sgsrDebug 5: the frame whose operations are logged
-
 namespace bo1vk
 {
 // the swap chain is the window's way round on a display mounted sideways (CreateSwapchain): the compositor turns it
@@ -1782,7 +1779,7 @@ static void ColorFromD3D(D3DCOLOR c, float rgba[4])
 HRESULT STDMETHODCALLTYPE Device::Clear(DWORD count, const D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
 {
     DEVLOCK;
-    if ((g_vk.dumpGlsl ? m_frame == 1200 : m_frame == ::g_bo1SeqFrame))
+    if (g_vk.dumpGlsl && m_frame == 1200)
     {
         char b[160];
         snprintf(b, sizeof(b), "Clear flags %x color %08x z %g rt %04x ds %04x rects %u", (unsigned)flags, (unsigned)color, z,
@@ -1965,7 +1962,7 @@ HRESULT STDMETHODCALLTYPE Device::StretchRect(IDirect3DSurface9 *srcS, const REC
     RECT s = sr ? *sr : RECT{ 0, 0, (LONG)src->m_w, (LONG)src->m_h };
     RECT d = dr ? *dr : RECT{ 0, 0, (LONG)dst->m_w, (LONG)dst->m_h };
     Image &si = *src->m_img, &di = *dst->m_img;
-    if ((g_vk.dumpGlsl ? m_frame == 1200 : m_frame == ::g_bo1SeqFrame))
+    if (g_vk.dumpGlsl && m_frame == 1200)
     {
         char b[200];
         snprintf(b, sizeof(b), "StretchRect %04x(%08x %ux%u s%u) -> %04x(%08x %ux%u s%u) src %ld,%ld,%ld,%ld dst %ld,%ld,%ld,%ld",
@@ -2339,7 +2336,7 @@ void Device::DestroySwapchain()
 HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
     DEVLOCK;
-    if ((g_vk.dumpGlsl ? m_frame == 1200 : m_frame == ::g_bo1SeqFrame))
+    if (g_vk.dumpGlsl && m_frame == 1200)
     {
         char b[80];
         snprintf(b, sizeof(b), "Present backbuffer %04x",
