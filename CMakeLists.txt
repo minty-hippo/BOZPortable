@@ -290,6 +290,12 @@ elseif(UNIX)
                              GIT_SHALLOW TRUE GIT_SUBMODULES "" SOURCE_SUBDIR no-build)
         FetchContent_MakeAvailable(dxvk_headers)
         set(DXVK_ROOT "${dxvk_headers_SOURCE_DIR}")
+        # a Windows host: vcpkg's own pkgconf, never one from an MSYS2 / devkitPro on PATH (it turns C:\... into \...)
+        if(CMAKE_HOST_WIN32 AND DEFINED VCPKG_INSTALLED_DIR
+           AND EXISTS "${VCPKG_INSTALLED_DIR}/${VCPKG_HOST_TRIPLET}/tools/pkgconf/pkgconf.exe")
+            set(PKG_CONFIG_EXECUTABLE "${VCPKG_INSTALLED_DIR}/${VCPKG_HOST_TRIPLET}/tools/pkgconf/pkgconf.exe"
+                CACHE FILEPATH "pkg-config" FORCE)
+        endif()
         find_package(FFMPEG REQUIRED)            # vcpkg's FindFFMPEG wrapper
         find_package(unofficial-libvpx CONFIG REQUIRED)
         find_package(unofficial-shaderc CONFIG REQUIRED)
