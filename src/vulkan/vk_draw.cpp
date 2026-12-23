@@ -2165,6 +2165,9 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
     g_vk.pushDescriptorSet(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_sgsr.layout, 0, 1, &w);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
+    // the HUD's pass loads the back buffer next: on a tiler (Adreno) it read the old contents without this, and the
+    // upscaled scene came out black under the HUD (StretchRect ends the same way)
+    Barrier();
     m_boundPipe = VK_NULL_HANDLE;
     m_dynValid = false;
     m_uboBound = m_texPushed = false;
@@ -2617,6 +2620,7 @@ bool Device::UpscaleSgsr2(IDirect3DSurface9 *colorS, IDirect3DBaseTexture9 *dept
     // the new history onto the back buffer
     const RECT all = { 0, 0, (LONG)oi.w, (LONG)oi.h };
     const bool ok = DrawCopy(out, 0, all, oi, 0, 0, all, false);
+    Barrier(); // as in DrawSgsr: the HUD's pass loads the back buffer next
     g_s2.cur ^= 1;
     return ok;
 }
