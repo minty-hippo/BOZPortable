@@ -11,6 +11,9 @@ void Sys_Error(char *error, ...); // win_main.cpp: the game's fatal error box
 
 namespace bo1vk
 {
+// the swap chain is the window's way round on a display mounted sideways (CreateSwapchain): the compositor turns it
+static bool s_compositorRotates;
+
 // ---------------------------------------------------------------------------------------------------------------------
 class SwapChain : public Unknown<IDirect3DSwapChain9>
 {
@@ -2139,6 +2142,25 @@ bool Device::CreateSwapchain()
     VkExtent2D ext = caps.currentExtent;
     if (ext.width == UINT32_MAX)
         ext = { m_pp.BackBufferWidth, m_pp.BackBufferHeight };
+    // a display mounted sideways (Android handhelds and phones: a portrait panel running a landscape game) reports its
+    // size the panel's way round with a 90 / 270 degree transform. The swap chain stays the window's way round
+    // (identity) and the display hardware turns it, rather than the frames being drawn turned
+    VkSurfaceTransformFlagBitsKHR preTransform = caps.currentTransform;
+    s_compositorRotates = false;
+    if ((caps.currentTransform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR)) &&
+        (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR))
+    {
+        std::swap(ext.width, ext.height);
+        preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        s_compositorRotates = true;
+        static bool s_said;
+        if (!s_said)
+        {
+            s_said = true;
+            Log("display turned %d degrees: the compositor rotates the %ux%u swap chain",
+                (caps.currentTransform & VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) ? 90 : 270, ext.width, ext.height);
+        }
+    }
     if (!ext.width || !ext.height)
         return false; // minimised
     uint32_t nf = 0;
@@ -2227,7 +2249,7 @@ bool Device::CreateSwapchain()
     // driver on a slower copy path for presentation
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ci.preTransform = caps.currentTransform;
+    ci.preTransform = preTransform;
     // opaque where the surface offers it; Android surfaces may offer only "inherit" (the window says)
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
@@ -2663,7 +2685,8 @@ void Device::PresenterLoop()
                 r = VK_ERROR_OUT_OF_DATE_KHR;
         }
         m_presentNsAcc += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - p0).count();
-        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
+        // (suboptimal is Android saying the compositor turns the frames: chosen above, not a reason to remake it)
+        if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && !s_compositorRotates))
             m_presentOutOfDate = true;
         if (r == VK_ERROR_DEVICE_LOST)
             g_deviceLost = true;
