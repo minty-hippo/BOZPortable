@@ -180,6 +180,7 @@ std::string DiscordAppId();
 SDL_Window *g_window;
 SDL_Renderer *g_renderer;
 bool g_running = true;
+std::vector<std::string> g_handoffArgs; // Android: the game's arguments once Play is pressed (StartGame)
 Screen g_screen = Screen::Play;
 bool g_inContent;      // focus is in the right pane (else the left menu)
 int g_menuSel;
@@ -751,6 +752,14 @@ bool StartGame(const std::vector<std::string> &matchArgs)
         fs::remove(fs::path(g_store.launcherDir) / "handoff.txt", ec);
         fs::remove(fs::path(g_store.launcherDir) / "round.txt", ec);
     }
+#ifdef __ANDROID__
+    // Android: one process, no child. The launcher closes and the same process starts the game with these arguments
+    // (BO1_LauncherTakeHandoff, read by lin_main after BO1_LauncherMain returns)
+    g_handoffArgs = args;
+    g_running = false;
+    Log("hand-off: the launcher closes and the game starts in this process");
+    return true;
+#endif
     g_childMap.clear();
     g_childLocal = 1;
     for (size_t i = 0; i + 1 < args.size(); ++i)
@@ -4215,6 +4224,15 @@ void SyncNet()
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Android: the game arguments the launcher's Play left (StartGame), for lin_main to start the game with
+bool BO1_LauncherTakeHandoff(std::vector<std::string> &out)
+{
+    if (g_handoffArgs.empty())
+        return false;
+    out.swap(g_handoffArgs);
+    return true;
+}
+
 bool BO1_LauncherShouldRun(const char *cmd)
 {
     const std::string c = Lower(cmd ? cmd : "");

@@ -150,6 +150,11 @@ class D3D9 final : public Unknown<IDirect3D9>
             *quality = 1;
         if (ms <= D3DMULTISAMPLE_NONMASKABLE)
             return D3D_OK;
+#ifdef __ANDROID__
+        // not yet: with a multisampled depth buffer, depth of field read no depth on Adreno (aiming down sights blurred
+        // the whole screen). The game falls back to no anti-aliasing
+        return D3DERR_NOTAVAILABLE;
+#endif
         const VkSampleCountFlags ok = g_vk.props.limits.framebufferColorSampleCounts & g_vk.props.limits.framebufferDepthSampleCounts;
         return (ms == 2 || ms == 4 || ms == 8 || ms == 16) && (ok & (VkSampleCountFlags)ms) ? D3D_OK : D3DERR_NOTAVAILABLE;
     }

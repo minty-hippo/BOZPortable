@@ -311,11 +311,10 @@ int main(int argc, char** argv) {
             return EXIT_SUCCESS;
         }
         static std::string s_fsb = dir;
-        // logfile 2: main/console_mp.log written as it goes (pulled with adb while the game runs; the port is young)
+        // the launcher opens first (it hands the game its arguments when Play is pressed: see below)
         static const char *s_argv[] = { "BOZportable", "+set", "fs_b", s_fsb.c_str(), "+set", "fs_h", s_fsb.c_str(),
-                                        "+set", "bo1_zombies", "1", "+set", "bo1_nolauncher", "1",
-                                        "+set", "logfile", "2", nullptr };
-        argc = 16;
+                                        "+set", "bo1_zombies", "1", nullptr };
+        argc = 10;
         argv = const_cast<char **>(s_argv);
     }
 #endif
@@ -357,6 +356,23 @@ int main(int argc, char** argv) {
             while (dir.size() > 1 && dir.back() == '/')
                 dir.pop_back();
             const int code = BO1_LauncherMain(exePath, dir.c_str());
+#ifdef __ANDROID__
+            // Android: no second process. Play left the game's arguments: this process starts the game with them
+            extern bool BO1_LauncherTakeHandoff(std::vector<std::string> &out);
+            static std::vector<std::string> s_handoff;
+            static std::vector<char *> s_handoffArgv;
+            if (BO1_LauncherTakeHandoff(s_handoff))
+            {
+                s_handoff.insert(s_handoff.end(), { "+set", "logfile", "2" }); // read with adb while the port is young
+                s_handoffArgv.push_back(argv[0]);
+                for (std::string &a : s_handoff)
+                    s_handoffArgv.push_back(a.data());
+                s_handoffArgv.push_back(nullptr);
+                argc = (int)s_handoffArgv.size() - 1;
+                argv = s_handoffArgv.data();
+                goto bo1_start_game;
+            }
+#endif
             // skip the engine's static destructors (never meant to run: the game always ends with Com_Quit / _exit);
             // running them from a launcher exit aborted in a global's destructor
             fflush(nullptr);
@@ -369,6 +385,9 @@ int main(int argc, char** argv) {
 #endif
     }
 
+#ifdef __ANDROID__
+bo1_start_game:
+#endif
     g_startTicks = SDL_GetTicks();
     av_log_set_level(getenv("BO1_FFMPEG_LOG") ? AV_LOG_WARNING : AV_LOG_FATAL); // xWMA sound decoding is noisy
     Lin_InitInput();
