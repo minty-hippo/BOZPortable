@@ -36,6 +36,9 @@ if ($missing.Count -gt 0) {
     & $env:ComSpec /c "`"$($sdkManager.FullName)`" --sdk_root=`"$sdk`" $pkgs" | Out-Host
 }
 $env:ANDROID_NDK_HOME = $ndk   # vcpkg's Android triplets
+# the SDK's CMake (and its Ninja) first on PATH: vcpkg runs "cmake" from PATH, and an MSYS / devkitPro cmake there turns
+# Windows paths into "C;/..." (vcpkg then fails detecting the host compiler)
+$env:PATH = "$sdk\cmake\$cmakeVersion\bin;" + $env:PATH
 
 # vcpkg (as build-win64.ps1 finds it)
 $vcpkg = @($env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, "C:\vcpkg", "C:\src\vcpkg", "$env:USERPROFILE\vcpkg") |
