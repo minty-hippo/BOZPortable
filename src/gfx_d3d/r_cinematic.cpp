@@ -161,6 +161,18 @@ void __cdecl Unlock_Bink_textures2(IDirect3DDevice9 *d3d_device, BINKTEXTURESET 
     _D3DLOCKED_RECT lr; // [esp+28h] [ebp-8h] BYREF
 
     bp_src = &set_textures->bink_buffers.Frames[set_textures->bink_buffers.FrameNum];
+    {
+        static int s_trace = 2; // (Android showed green movies: is this reached, and with what)
+        if (s_trace > 0)
+        {
+            --s_trace;
+            Com_Printf(16, "cinematic: textures updated from frame buffer %d (Y %p, %dx%d, first bytes %d %d)\n",
+                       set_textures->bink_buffers.FrameNum, bp_src->YPlane.Buffer,
+                       set_textures->bink_buffers.YABufferWidth, set_textures->bink_buffers.YABufferHeight,
+                       bp_src->YPlane.Buffer ? ((unsigned char *)bp_src->YPlane.Buffer)[0] : -1,
+                       bp_src->YPlane.Buffer ? ((unsigned char *)bp_src->YPlane.Buffer)[set_textures->bink_buffers.YABufferWidth * 100 + 300] : -1);
+        }
+    }
     set_textures->tex_draw.Ytexture->LockRect(0, &lr, 0, 0x2000u);
     srcWidth = set_textures->bink_buffers.YABufferWidth;
     srcHeight = set_textures->bink_buffers.YABufferHeight;

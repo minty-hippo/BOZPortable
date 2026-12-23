@@ -10,11 +10,17 @@
 #include <vector>
 #include <algorithm>
 
+void Com_Printf(int channel, const char *fmt, ...);
+// one-time trace of the movie path (Android showed green movies: where does it stop?)
+static int g_binkTrace = 6;
+#define BINK_TRACE(...) do { if (g_binkTrace > 0) { --g_binkTrace; Com_Printf(16, __VA_ARGS__); } } while (0)
+
 extern "C" {
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/avutil.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/channel_layout.h>
 #include <libswscale/swscale.h>
 #include <libswresample/swresample.h>
@@ -346,6 +352,8 @@ HBINK BinkOpen(const char* name, uint32_t flags) {
         }
     }
 
+    BINK_TRACE("bink: opened %s: %ux%u %s, %u frames\n", (flags & 0x04000000u) ? "(memory)" : resolved.c_str(), b->Width,
+               b->Height, av_get_pix_fmt_name(b->vidCtx->pix_fmt) ? av_get_pix_fmt_name(b->vidCtx->pix_fmt) : "?", b->Frames);
     b->pkt         = av_packet_alloc();
     b->vidFrame    = av_frame_alloc();
     b->audFrame    = av_frame_alloc();
@@ -363,9 +371,17 @@ int32_t BinkDoFrame(HBINK b) {
     if (!b || b->paused) return 0;
     if (DecodeNextVideoFrame(b)) {
         b->LastFrameNum = b->FrameNum;
+        if (b->FrameNum <= 2)
+            BINK_TRACE("bink: frame %u decoded (%s %dx%d, line %d); frame buffers %s, slot %d, Y %p pitch %u\n", b->FrameNum,
+                       av_get_pix_fmt_name((AVPixelFormat)b->vidFrame->format), b->vidFrame->width, b->vidFrame->height,
+                       b->vidFrame->linesize[0], b->hasRegisteredFB ? "registered" : "NOT registered",
+                       b->registeredFB.FrameNum, b->registeredFB.Frames[0].YPlane.Buffer,
+                       b->registeredFB.Frames[0].YPlane.BufferPitch);
         UploadToRegisteredFrameBuffers(b);
         return 0;
     }
+    if (b->FrameNum <= 2)
+        BINK_TRACE("bink: frame %u did not decode (eof %d)\n", b->FrameNum, (int)b->eof);
     return 0;
 }
 
