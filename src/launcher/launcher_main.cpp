@@ -188,6 +188,9 @@ std::vector<std::string> g_handoffArgs; // Android: the game's arguments once Pl
 // Android: the launcher keeps running beside the game (same process) once the match starts, on its own thread:
 // its network (online co-op's tunnel, the lobby), Discord status, and, on a second screen, the launcher itself
 bool g_companion = false;
+// Android: the device has a second screen, where text is typed (its touch keyboard): no system keyboard, and the
+// text popup here shows only the text
+bool g_bottomScreen = false;
 int g_rendererGen = 0;            // a new renderer: textures cached elsewhere are made again
 Screen g_screen = Screen::Play;
 bool g_inContent;      // focus is in the right pane (else the left menu)
@@ -695,7 +698,8 @@ void OpenKeyboard(const std::string &title, const std::string &initial, std::fun
     g_kbd.text = initial;
     g_kbd.row = g_kbd.col = 0;
     g_kbd.onDone = std::move(done);
-    SDL_StartTextInput(g_window);
+    if (!g_bottomScreen)
+        SDL_StartTextInput(g_window);
 }
 
 void OpenConfirm(const std::string &text, std::function<void()> yes)
@@ -3465,7 +3469,7 @@ void DrawKeyboardPopup()
     ImGuiIO &io = ImGui::GetIO();
     const float key = 44.0f * g_scale, gap = 6.0f * g_scale;
     const float w = cols * key + (cols - 1) * gap + 32.0f * g_scale;
-    const float h = 120.0f * g_scale + (rows + 1) * (key + gap);
+    const float h = g_bottomScreen ? 140.0f * g_scale : 120.0f * g_scale + (rows + 1) * (key + gap);
     ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - w) * 0.5f, (io.DisplaySize.y - h) * 0.5f));
     ImGui::SetNextWindowSize(ImVec2(w, h));
     ImGui::SetNextWindowFocus();
@@ -3486,6 +3490,13 @@ void DrawKeyboardPopup()
     const std::string shown = g_kbd.text + (caret ? "|" : " ");
     dl->AddText(ImVec2(f0.x + 10.0f * g_scale, f0.y + (40.0f * g_scale - ImGui::GetFontSize()) * 0.5f),
                 ImGui::GetColorU32(kText), shown.c_str());
+    if (g_bottomScreen)
+    {
+        // typed on the second screen's keyboard (the controller's Y space, X delete, Start done, B cancel still work)
+        dl->AddText(ImVec2(f0.x, f1.y + 12.0f * g_scale), ImGui::GetColorU32(kDim), "Type on the bottom screen");
+        ImGui::End();
+        return;
+    }
     // keys
     const float gx = wp.x + 16.0f * g_scale, gy = f1.y + 14.0f * g_scale;
     for (int rr = 0; rr <= rows; ++rr)
@@ -4620,6 +4631,7 @@ void BottomStart()
     ImGui::SetCurrentContext(mainCtx);
     if (screen)
     {
+        g_bottomScreen = true;
         Log("second screen: found; showing the launcher's view there");
         BO1And_CompanionShow(true);
     }
