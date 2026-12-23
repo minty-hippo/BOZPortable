@@ -1345,6 +1345,15 @@ static void R_RetireBackends()
     if ( rev && rev->current.integer < 1 )
         Dvar_SetIntByName("r_backendRev", 1);
 #endif
+#ifdef __ANDROID__
+    // configs saved before the mobile defaults: the depth prepass off (see r_dvars.cpp)
+    const dvar_s *mrev = Dvar_FindVar("r_mobileRev");
+    if ( mrev && mrev->current.integer < 1 )
+    {
+        Dvar_SetBoolByName("r_depthPrepass", false);
+        Dvar_SetIntByName("r_mobileRev", 1);
+    }
+#endif
 }
 
 void R_InitGraphicsApi()

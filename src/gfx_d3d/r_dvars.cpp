@@ -1426,7 +1426,14 @@ void __cdecl R_RegisterDvars()
                              1,
                              0x20u,
                              "Allocate a float z buffer (required for effects such as floatz, dof, and laser light)");
+#ifdef __ANDROID__
+    // tiled mobile GPUs (Adreno, Mali) skip hidden pixels by themselves: the prepass only draws the opaque world twice,
+    // ~45% of the draws on the render thread in Kino
+    r_depthPrepass = _Dvar_RegisterBool("r_depthPrepass", 0, 1u, "Enable depth prepass (usually improves performance)");
+    _Dvar_RegisterInt("r_mobileRev", 0, 0, 100, 1u, "Internal: mobile renderer settings revision");
+#else
     r_depthPrepass = _Dvar_RegisterBool("r_depthPrepass", 1, 1u, "Enable depth prepass (usually improves performance)");
+#endif
     r_highLodDist = _Dvar_RegisterFloat(
                                         "r_highLodDist",
                                         -1.0,
