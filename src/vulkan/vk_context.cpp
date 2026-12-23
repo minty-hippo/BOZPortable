@@ -16,6 +16,12 @@ void Com_Printf(int channel, const char *fmt, ...);
 void BO1And_VkLoadDevice(VkDevice dev); // android/and_vk.cpp
 #endif
 
+#if defined(__x86_64__) || defined(_M_X64)
+bool g_vkDrawProf = true;
+#else
+bool g_vkDrawProf = false;
+#endif
+
 namespace bo1vk
 {
 void Log(const char *fmt, ...)
@@ -38,6 +44,7 @@ uint64_t HashBytes(const void *data, size_t n, uint64_t h)
 
 Context g_vk;
 DevMutex g_devMx;
+
 std::mutex g_queueMx;
 std::atomic<bool> g_deviceLost{ false };
 
@@ -1089,6 +1096,18 @@ bool EnsureContext()
     Log("device: %s (Vulkan %u.%u.%u, driver %08x)%s%s", g_vk.deviceName, VK_API_VERSION_MAJOR(g_vk.props.apiVersion),
         VK_API_VERSION_MINOR(g_vk.props.apiVersion), VK_API_VERSION_PATCH(g_vk.props.apiVersion), g_vk.props.driverVersion,
         g_vk.d24s8 ? "" : ", depth as D32S8", g_vk.hostVisibleVram ? ", resizable BAR" : "");
+    {
+        // what a clock read costs here (the draw profile reads it ten times a draw)
+        const auto c0 = std::chrono::steady_clock::now();
+        uint64_t sink = 0;
+        for (int i = 0; i < 100000; ++i)
+            sink += RawTicks();
+        const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - c0).count() / 100000.0;
+        const char *env = getenv("BO1_VK_DRAWPROF");
+        if (env && *env)
+            g_vkDrawProf = *env != '0';
+        Log("clock read: %.1f ns; per-draw timing %s%s", ns, g_vkDrawProf ? "on" : "off", sink == 1 ? " " : "");
+    }
     return true;
 }
 } // namespace bo1vk

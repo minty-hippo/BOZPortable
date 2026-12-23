@@ -2547,6 +2547,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         Log("frame %llu: pipeline choice reused for %llu draws; device lock found held by another thread %llu times",
             (unsigned long long)m_frame, (unsigned long long)m_fastHits, (unsigned long long)g_devMx.TakeContended());
         m_fastHits = 0;
+        if (g_vkDrawProf)
         {
             uint64_t sum = 0;
             for (int k = 0; k < 6; ++k)

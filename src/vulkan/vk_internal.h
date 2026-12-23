@@ -50,10 +50,29 @@
 
 #include "vk_shader.h"
 
-// a cheap clock for the draw profile (CPU ticks on x86, the virtual counter on ARM64, nanoseconds elsewhere). On the
-// Android handheld clock_gettime, called a few times per draw, was 13% of the render thread
+// the per-draw timing of the frame stats (ten clock reads a draw): on by default on x86 (rdtsc is a few cycles), off
+// on ARM (the counter read can be slow there) unless BO1_VK_DRAWPROF=1
+extern bool g_vkDrawProf;
+
+// a raw clock (CPU ticks on x86, the virtual counter on ARM64, nanoseconds elsewhere)
+inline uint64_t RawTicks()
+{
+#if defined(__x86_64__) || defined(_M_X64)
+    return __rdtsc();
+#elif defined(__aarch64__)
+    uint64_t v;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
+    return v;
+#else
+    return (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
+#endif
+}
+
+// the clock of the draw profile: 0 when it is off
 inline uint64_t ProfTicks()
 {
+    if (!g_vkDrawProf)
+        return 0;
 #if defined(__x86_64__) || defined(_M_X64)
     return __rdtsc();
 #elif defined(__aarch64__)
@@ -75,7 +94,7 @@ inline uint64_t ProfNs()
         __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
         return 1e9 / (double)(f ? f : 1);
     }();
-    return (uint64_t)((double)ProfTicks() * nsPerTick);
+    return (uint64_t)((double)RawTicks() * nsPerTick);
 #else
     return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
                std::chrono::steady_clock::now().time_since_epoch()).count();

@@ -1068,11 +1068,11 @@ HRESULT Device::Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bo
     // frame stats: the CPU time draws take here (the outermost call: fixed function draws call in again)
     const bool outer = m_drawDepth++ == 0;
     NoteDrawCrumb();
-    const uint64_t t0 = outer ? ProfNs() : 0;
+    const uint64_t t0 = outer && g_vkDrawProf ? ProfNs() : 0;
     const HRESULT hr = DrawImpl(type, startVertex, primCount, indexed, baseVertex, startIndex, upStride, upVerts,
                                 upVertCount, upIndices, upIndexFormat);
     --m_drawDepth;
-    if (outer)
+    if (outer && g_vkDrawProf)
         m_drawNs += ProfNs() - t0;
     return hr;
 }
