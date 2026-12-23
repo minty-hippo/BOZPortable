@@ -63,11 +63,28 @@ static void Lin_SignalHandler(int sig) {
     g_quitRequested = true;
 }
 
+// milliseconds since the first call. ARM64 reads the CPU's virtual counter: the system clock (SDL_GetTicks ->
+// clock_gettime) is called often enough by the render thread that it was ~10% of it on the Android handheld
+static uint64_t Lin_NowMs() {
+#if defined(__aarch64__)
+    static const uint64_t freq = [] {
+        uint64_t f;
+        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+        return f ? f : 1;
+    }();
+    uint64_t t;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    return (uint64_t)((unsigned __int128)t * 1000u / freq);
+#else
+    return SDL_GetTicks();
+#endif
+}
+
 int Sys_Milliseconds() {
     if (g_startTicks == 0) {
-        g_startTicks = SDL_GetTicks();
+        g_startTicks = Lin_NowMs();
     }
-    return static_cast<int>(SDL_GetTicks() - g_startTicks);
+    return static_cast<int>(Lin_NowMs() - g_startTicks);
 }
 
 static bool Lin_CreateWindowMain(const char* title, int width, int height, bool fullscreen);
@@ -394,7 +411,7 @@ bo1_start_game:
         if (const char *gd = getenv("BO1_GAME_DIR"); gd && *gd)
             Lin_InstallSampleProfiler(gd);
     }
-    g_startTicks = SDL_GetTicks();
+    g_startTicks = Lin_NowMs();
     av_log_set_level(getenv("BO1_FFMPEG_LOG") ? AV_LOG_WARNING : AV_LOG_FATAL); // xWMA sound decoding is noisy
     Lin_InitInput();
 
