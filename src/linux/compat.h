@@ -354,9 +354,11 @@ inline int sprintf_s(char* buf, size_t sz, const char* fmt, Args... args) {
 #define _time64(t) static_cast<long long>(time(nullptr))
 inline struct tm* _gmtime64(const long long* t) { time_t tt = t ? static_cast<time_t>(*t) : 0; return gmtime(&tt); }
 inline struct tm* _localtime64(const long long* t) { time_t tt = t ? static_cast<time_t>(*t) : 0; return localtime(&tt); }
+// at most what the number needs, as Windows' _itoa writes: 12 bytes ("-2147483648" and the 0) in decimal, 9 in hex.
+// Callers size their buffers for that (16 bytes is common): a declared 32 was an overflow to Android's FORTIFY
 inline char* _itoa(int val, char* buf, int radix) {
-    if (radix == 16) snprintf(buf, 32, "%x", val);
-    else snprintf(buf, 32, "%d", val);
+    if (radix == 16) snprintf(buf, 12, "%x", val);
+    else snprintf(buf, 12, "%d", val);
     return buf;
 }
 
