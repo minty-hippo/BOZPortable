@@ -1930,9 +1930,9 @@ void Device::ResolveDepthTo(Texture *dst)
         c.extent = { src.w, src.h, 1 };
         vkCmdCopyImage(cb, src.image, VK_IMAGE_LAYOUT_GENERAL, di.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     }
-    else
+    else if (!DrawDepthResolve(src, di))
     {
-        // a pass that only resolves: sample 0 of the multisampled depth into the texture
+        // (fallback) a pass that only resolves: sample 0 of the multisampled depth into the texture
         VkRenderingAttachmentInfo depth = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
         depth.imageView = src.AttachView(0, 0, false);
         depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;

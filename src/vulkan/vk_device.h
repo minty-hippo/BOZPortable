@@ -258,6 +258,7 @@ class Device final : public IDirect3DDevice9
     Query *m_query = nullptr;         // the occlusion query between its begin and end
     bool m_queryBegun = false;        // ... with a slot begun in the current rendering scope
     void ResolveDepthTo(Texture *dst);
+    bool DrawDepthResolve(Image &src, Image &dst); // sample 0 of a multisampled depth buffer, by drawing it (vk_draw.cpp)
     bool DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, uint32_t dstLevel, uint32_t dstLayer,
                   const RECT &d, bool linear);
     void ClearRect(Surface *s, const RECT *r, const float rgba[4]);

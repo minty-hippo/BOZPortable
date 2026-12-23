@@ -1962,4 +1962,135 @@ bool Device::DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, 
     MarkUsed(&dst);
     return true;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// RESZ for a multisampled depth buffer, drawn: a full-screen triangle writes sample 0 as its depth. A rendering scope
+// with only a depth resolve in it (no draws) left the texture untouched on Adreno (tilers can skip such a scope), so
+// depth of field read nothing but "far" and blurred the whole screen when aiming down sights
+namespace
+{
+struct DepthResolvePipes
+{
+    VkShaderModule fs = VK_NULL_HANDLE;
+    std::unordered_map<uint64_t, VkPipeline> pipes; // by depth format
+    bool failed = false;
+};
+DepthResolvePipes g_dres;
+
+VkPipeline DepthResolvePipe(VkFormat fmt, bool stencil)
+{
+    const uint64_t key = (uint64_t)fmt;
+    auto it = g_dres.pipes.find(key);
+    if (it != g_dres.pipes.end())
+        return it->second;
+    VkPipelineShaderStageCreateInfo st[2] = {};
+    st[0] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, g_copy.vs, "main" };
+    st[1] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_dres.fs, "main" };
+    VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+    vp.viewportCount = vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = VK_TRUE;
+    ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    VkPipelineColorBlendStateCreateInfo bs = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+    const VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    dy.dynamicStateCount = 2;
+    dy.pDynamicStates = dyn;
+    VkPipelineRenderingCreateInfo rci = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
+    rci.depthAttachmentFormat = fmt;
+    rci.stencilAttachmentFormat = stencil ? fmt : VK_FORMAT_UNDEFINED;
+    VkGraphicsPipelineCreateInfo gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    gi.pNext = &rci;
+    gi.stageCount = 2;
+    gi.pStages = st;
+    gi.pVertexInputState = &vi;
+    gi.pInputAssemblyState = &ia;
+    gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs;
+    gi.pMultisampleState = &ms;
+    gi.pDepthStencilState = &ds;
+    gi.pColorBlendState = &bs;
+    gi.pDynamicState = &dy;
+    gi.layout = g_copy.layout;
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pipelineCache, 1, &gi, nullptr, &p) != VK_SUCCESS)
+        p = VK_NULL_HANDLE;
+    g_dres.pipes[key] = p;
+    return p;
+}
+} // namespace
+
+bool Device::DrawDepthResolve(Image &src, Image &dst)
+{
+    if (!src.depth || !dst.depth || src.samples < 2 || dst.samples != 1 || src.w != dst.w || src.h != dst.h ||
+        g_dres.failed || !CopySetup())
+        return false;
+    if (!g_dres.fs)
+    {
+        static const char *kFs = R"(#version 450
+layout(set = 0, binding = 0) uniform sampler2DMS src;
+void main() { gl_FragDepth = texelFetch(src, ivec2(gl_FragCoord.xy), 0).r; }
+)";
+        std::string err;
+        g_dres.fs = CompileModule(kFs, true, "bo1vk_depth_resolve.frag", &err);
+        if (!g_dres.fs)
+        {
+            Log("depth resolve shader: %s", err.c_str());
+            g_dres.failed = true;
+            return false;
+        }
+    }
+    const VkPipeline pipe = DepthResolvePipe(dst.format, dst.stencil);
+    if (!pipe)
+    {
+        g_dres.failed = true;
+        return false;
+    }
+    EndPass();
+    VkCommandBuffer cb = MainCmd();
+    VkRenderingAttachmentInfo da = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    da.imageView = dst.AttachView(0, 0, false);
+    da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; // every pixel is written
+    da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+    ri.renderArea = { { 0, 0 }, { dst.w, dst.h } };
+    ri.layerCount = 1;
+    ri.pDepthAttachment = &da;
+    if (dst.stencil)
+        ri.pStencilAttachment = &da;
+    vkCmdBeginRendering(cb, &ri);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    const VkViewport vp = { 0.0f, 0.0f, (float)dst.w, (float)dst.h, 0.0f, 1.0f };
+    const VkRect2D sc = { { 0, 0 }, { dst.w, dst.h } };
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &sc);
+    const float uv[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    vkCmdPushConstants(cb, g_copy.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 16, uv);
+    VkDescriptorImageInfo ii = { g_copy.nearest, src.SampleView(false), VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    w.dstBinding = 0;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w.pImageInfo = &ii;
+    g_vk.pushDescriptorSet(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_copy.layout, 0, 1, &w);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdEndRendering(cb);
+    // as after DrawCopy: the device's next draw binds and pushes everything again
+    m_boundPipe = VK_NULL_HANDLE;
+    m_dynValid = false;
+    m_uboBound = m_texPushed = false;
+    m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
+    m_dirtyTex = 0xFFFFFu;
+    return true;
+}
 } // namespace bo1vk
