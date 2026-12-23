@@ -2228,7 +2228,16 @@ bool Device::CreateSwapchain()
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = caps.currentTransform;
+    // opaque where the surface offers it; Android surfaces may offer only "inherit" (the window says)
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
+        for (VkCompositeAlphaFlagBitsKHR a : { VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+                                               VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR })
+            if (caps.supportedCompositeAlpha & a)
+            {
+                ci.compositeAlpha = a;
+                break;
+            }
     ci.presentMode = mode;
     ci.clipped = VK_TRUE;
     ci.oldSwapchain = m_swapchain;

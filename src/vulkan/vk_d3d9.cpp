@@ -6,8 +6,53 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef __ANDROID__
+#include <SDL3/SDL_video.h>
+#include <utility>
+#include <vector>
+#endif
+
 namespace bo1vk
 {
+#ifdef __ANDROID__
+// Android has no Direct3D 9 of its own (Windows' or DXVK's) to ask about the display: the modes come from SDL. The
+// panel's mode, landscape (the activity only runs landscape), then the usual smaller ones down to the engine's 800x600
+static const std::vector<D3DDISPLAYMODE> &AndroidModes()
+{
+    static std::vector<D3DDISPLAYMODE> modes;
+    if (!modes.empty())
+        return modes;
+    int w = 1280, h = 720;
+    UINT hz = 60;
+    if (const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay()))
+    {
+        w = dm->w;
+        h = dm->h;
+        if (dm->refresh_rate > 1.0f)
+            hz = (UINT)(dm->refresh_rate + 0.5f);
+    }
+    if (h > w)
+        std::swap(w, h);
+    auto add = [&](int mw, int mh) {
+        if (mw < 800 || mh < 600 || mw > w || mh > h)
+            return;
+        for (const D3DDISPLAYMODE &m : modes)
+            if ((int)m.Width == mw && (int)m.Height == mh)
+                return;
+        modes.push_back({ (UINT)mw, (UINT)mh, hz, D3DFMT_X8R8G8B8 });
+    };
+    add(w, h);
+    static const int common[][2] = { { 2560, 1440 }, { 1920, 1200 }, { 1920, 1080 }, { 1680, 1050 }, { 1600, 900 },
+                                     { 1440, 900 },  { 1366, 768 },  { 1280, 800 },  { 1280, 720 },  { 1024, 768 },
+                                     { 800, 600 } };
+    for (const auto &c : common)
+        add(c[0], c[1]);
+    if (modes.empty()) // a panel under 800x600: the engine's minimum, scaled down to the screen when presented
+        modes.push_back({ 800, 600, hz, D3DFMT_X8R8G8B8 });
+    return modes;
+}
+#endif
+
 class D3D9 final : public Unknown<IDirect3D9>
 {
   public:
@@ -33,14 +78,36 @@ class D3D9 final : public Unknown<IDirect3D9>
     }
     UINT STDMETHODCALLTYPE GetAdapterModeCount(UINT adapter, D3DFORMAT f) override
     {
+#ifdef __ANDROID__
+        if (!m_real)
+            return adapter == 0 ? (UINT)AndroidModes().size() : 0;
+#endif
         return m_real ? m_real->GetAdapterModeCount(adapter, f) : 0;
     }
     HRESULT STDMETHODCALLTYPE EnumAdapterModes(UINT adapter, D3DFORMAT f, UINT mode, D3DDISPLAYMODE *m) override
     {
+#ifdef __ANDROID__
+        if (!m_real)
+        {
+            if (adapter != 0 || !m || mode >= AndroidModes().size())
+                return D3DERR_INVALIDCALL;
+            *m = AndroidModes()[mode];
+            return D3D_OK;
+        }
+#endif
         return m_real ? m_real->EnumAdapterModes(adapter, f, mode, m) : D3DERR_INVALIDCALL;
     }
     HRESULT STDMETHODCALLTYPE GetAdapterDisplayMode(UINT adapter, D3DDISPLAYMODE *m) override
     {
+#ifdef __ANDROID__
+        if (!m_real)
+        {
+            if (adapter != 0 || !m)
+                return D3DERR_INVALIDCALL;
+            *m = AndroidModes()[0]; // the panel's own
+            return D3D_OK;
+        }
+#endif
         return m_real ? m_real->GetAdapterDisplayMode(adapter, m) : D3DERR_INVALIDCALL;
     }
     HRESULT STDMETHODCALLTYPE CheckDeviceType(UINT adapter, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, BOOL) override
