@@ -424,6 +424,15 @@ void DestroyBuffer(BufferAlloc &b)
 // submissions and deferred destruction
 uint64_t PollCompleted()
 {
+    // asking the driver is a kernel call on some systems (an ioctl on Adreno: buffer locks asking for every lock were
+    // 46% of the render thread there): ask at most every 200 us, else the last answer (older is safe: lower, so
+    // buffers are renamed rather than overwritten)
+    static std::atomic<uint64_t> s_lastAsk{ 0 };
+    const uint64_t now = ProfNs();
+    const uint64_t last = s_lastAsk.load(std::memory_order_relaxed);
+    if (now - last < 200000ull && now >= last)
+        return g_completed.load();
+    s_lastAsk.store(now, std::memory_order_relaxed);
     uint64_t v = 0;
     if (g_vk.timeline && vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &v) == VK_SUCCESS)
     {
@@ -469,7 +478,13 @@ void WaitCompleted(uint64_t value)
     }
     g_statWaitNs += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
     ++g_statWaits;
-    PollCompleted();
+    // waited for it: done (no need to ask the driver)
+    if (!g_deviceLost)
+    {
+        uint64_t cur = g_completed.load();
+        while (value > cur && !g_completed.compare_exchange_weak(cur, value))
+            ;
+    }
 }
 
 struct Deferred
