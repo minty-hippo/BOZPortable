@@ -2118,9 +2118,10 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
 {
     static int s_info;
     if (!s_info++)
-        Log("SGSR: %ux%u fmt %d x%u (swizzle %d %d %d %d) -> %ux%u fmt %d x%u", src.w, src.h, (int)src.format, src.samples,
-            (int)src.swizzle.r, (int)src.swizzle.g, (int)src.swizzle.b, (int)src.swizzle.a, dst.w, dst.h, (int)dst.format,
-            dst.samples);
+        Log("SGSR: %ux%u fmt %d x%u levels %u usage %x image %p view %p (swizzle %d %d %d %d) -> %ux%u fmt %d x%u", src.w,
+            src.h, (int)src.format, src.samples, src.levels, (unsigned)src.usage, (void *)src.image,
+            (void *)src.SampleView(false), (int)src.swizzle.r, (int)src.swizzle.g, (int)src.swizzle.b, (int)src.swizzle.a,
+            dst.w, dst.h, (int)dst.format, dst.samples);
     if (g_sgsr.failed || src.depth || dst.depth || src.samples != 1 || dst.samples != 1 || !CopySetup())
         return false;
     if (::g_bo1SgsrDebug == 3) // the copy's own pipeline, bilinear
@@ -2173,7 +2174,7 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
     VkRect2D sc = { { 0, 0 }, { dst.w, dst.h } };
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
-    const float pcv[8] = { 0.0f, 0.0f, 1.0f, 1.0f, edgeSharpness, (float)::g_bo1SgsrDebug, 0.0f, 0.0f };
+    const float pcv[8] = { 0.0f, 0.0f, 1.0f, 1.0f, edgeSharpness, (float)(::g_bo1SgsrDebug == 4 ? 2 : ::g_bo1SgsrDebug), 0.0f, 0.0f };
     vkCmdPushConstants(cb, g_sgsr.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pcv);
     VkDescriptorImageInfo ii = { g_copy.linear, src.SampleView(false), VK_IMAGE_LAYOUT_GENERAL };
     VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };

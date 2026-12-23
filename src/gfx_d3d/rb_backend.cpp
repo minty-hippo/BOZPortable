@@ -6019,7 +6019,7 @@ void RB_UpscaleScene()
             }
             g_bo1UpscaleTemporal = false;
             if ( sgsr >= 1
-                 && BO1Vk_UpscaleSgsr(s_sceneCopySurf, bb, 1.0f + 2.0f * (r_vk_sharpness ? r_vk_sharpness->current.value : 0.5f)) )
+                 && BO1Vk_UpscaleSgsr(g_bo1SgsrDebug == 4 ? sceneSurf : s_sceneCopySurf, bb, 1.0f + 2.0f * (r_vk_sharpness ? r_vk_sharpness->current.value : 0.5f)) )
             {
                 bb->Release();
                 return;
