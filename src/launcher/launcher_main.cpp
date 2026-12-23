@@ -16,9 +16,11 @@
 #include "launcher_numbers.h"
 #include <future>
 #include <thread>
+#include <atomic>
 #include <cfloat>
 #include <portable/bo1_import.h>
 #include <portable/bo1_opus.h>
+#include <portable/bo1_bottom.h>
 #include <mutex>
 
 #include <SDL3/SDL.h>
@@ -186,7 +188,6 @@ std::vector<std::string> g_handoffArgs; // Android: the game's arguments once Pl
 // Android: the launcher keeps running beside the game (same process) once the match starts, on its own thread:
 // its network (online co-op's tunnel, the lobby), Discord status, and, on a second screen, the launcher itself
 bool g_companion = false;
-int g_canvasW = 0, g_canvasH = 0; // the second screen's picture size (companion mode)
 int g_rendererGen = 0;            // a new renderer: textures cached elsewhere are made again
 Screen g_screen = Screen::Play;
 bool g_inContent;      // focus is in the right pane (else the left menu)
@@ -323,16 +324,9 @@ void ApplyTheme()
 void UpdateScale()
 {
     int w = 1280, h = 800;
-    if (g_companion)
-    {
-        w = g_canvasW;
-        h = g_canvasH;
-    }
-    else
-        SDL_GetWindowSize(g_window, &w, &h);
+    SDL_GetWindowSize(g_window, &w, &h);
     const float user = (float)atof(g_store.GetGlobal("_uiscale", "1").c_str());
-    // the second screen is small and used by touch: bigger than its height alone would make it
-    const float autoScale = std::clamp((float)h / 800.0f * (g_companion ? 1.15f : 1.0f), 0.75f, 3.0f);
+    const float autoScale = std::clamp((float)h / 800.0f, 0.75f, 3.0f);
     g_scale = std::clamp(autoScale * (user > 0.1f ? user : 1.0f), 0.6f, 4.0f);
     if (std::fabs(g_scale - g_appliedScale) < 0.001f)
         return;
@@ -3434,6 +3428,29 @@ void DrawKeyboardPopup()
         del();
     if (g_act.y)
         type(' ');
+    // a two-screen handheld: typed on the second screen's keyboard too (the case rules as for the keys here)
+    BO1_BottomWantText(BO1_BOTTOM_LAUNCHER, g_kbd.title.c_str(), g_kbd.text);
+    for (int k; (k = BO1_BottomTakeKey(BO1_BOTTOM_LAUNCHER)) != 0;)
+    {
+        if (k == BO1_BOTTOMKEY_BACKSPACE)
+            del();
+        else if (k == BO1_BOTTOMKEY_ENTER)
+            g_act.start = true;
+        else if (k == BO1_BOTTOMKEY_CANCEL)
+            g_act.back = true;
+        else if (k == BO1_BOTTOMKEY_PASTE)
+        {
+            if (char *clip = SDL_GetClipboardText())
+            {
+                for (const char *c = clip; *c; ++c)
+                    if ((unsigned char)*c >= 32 && (unsigned char)*c < 127)
+                        type(*c);
+                SDL_free(clip);
+            }
+        }
+        else if (k >= 32 && k < 127)
+            type(g_kbd.caseMode == 1 ? (char)toupper(k) : g_kbd.caseMode == 2 ? (char)tolower(k) : (char)k);
+    }
     if (g_act.start)
     {
         finish(true);
@@ -4274,165 +4291,346 @@ bool BO1_LauncherShouldRun(const char *cmd)
 
 #ifdef __ANDROID__
 // ---------------------------------------------------------------------------------------------------------------------
-// Android companion mode: once the match starts the launcher's window closes (the game has the screen), and the
-// launcher goes on on a thread of its own beside the game: its network (lobby, online co-op's tunnel), Discord
-// status, and, when the device has a second screen, the launcher itself there, drawn by SDL's software renderer into
-// a picture that and_companion.cpp copies to that screen, used by touch. The controller stays with the game.
+// Android: the second screen (two-screen handhelds; a phone with a display attached), and companion mode.
+//
+// The second screen shows a small launcher view of its own, on a thread of its own with its own ImGui context: a
+// touch keyboard while something wants text (the launcher's name popup, the theater's YouTube search), else the
+// lobby's players and who is talking. It is drawn by SDL's software renderer into a picture that and_companion.cpp
+// copies to that screen (the GPU is the game's), and used by touch. The controller stays with the game.
+//
+// Companion mode: once the match starts the launcher's window closes (the game has the screen) and the launcher goes
+// on beside the game on that thread: its network (lobby, voice, online co-op's tunnel) and Discord status.
 #include "../android/and_companion.h"
 
 namespace
 {
-SDL_Surface *g_canvas;  // the picture drawn (second screen's size)
-ImGuiContext *g_launcherCtx; // the launcher's ImGui context, current on the companion thread only
+SDL_Surface *g_canvas;           // the second screen's picture
+SDL_Renderer *g_bottomRenderer;  // the software renderer drawing it
+ImGuiContext *g_bottomCtx;       // the second screen's ImGui context (current on its thread only)
+ImFont *g_bottomFontBody, *g_bottomFontHead;
+std::atomic<bool> g_bottomRunning{ false };
 
-// ends the renderer the picture is drawn with (its textures with it)
-void CompanionDropRenderer()
+bool BottomMakeRenderer(int w, int h)
 {
-    if (!g_renderer)
-        return;
-    bo1l::mapimage::DropTextures();
-    bo1l::numbers::DropTextures();
-    ++g_rendererGen;
-    ImGui_ImplSDLRenderer3_Shutdown();
-    SDL_DestroyRenderer(g_renderer);
-    g_renderer = nullptr;
+    if (g_bottomRenderer)
+    {
+        ImGui_ImplSDLRenderer3_Shutdown();
+        SDL_DestroyRenderer(g_bottomRenderer);
+        g_bottomRenderer = nullptr;
+    }
     if (g_canvas)
         SDL_DestroySurface(g_canvas);
-    g_canvas = nullptr;
-}
-
-// a picture of the second screen's size and a software renderer drawing into it
-bool CompanionMakeRenderer(int w, int h)
-{
-    CompanionDropRenderer();
     g_canvas = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
     if (!g_canvas)
         return false;
-    g_renderer = SDL_CreateSoftwareRenderer(g_canvas);
-    if (!g_renderer)
-    {
-        SDL_DestroySurface(g_canvas);
-        g_canvas = nullptr;
+    g_bottomRenderer = SDL_CreateSoftwareRenderer(g_canvas);
+    if (!g_bottomRenderer)
         return false;
-    }
-    ImGui_ImplSDLRenderer3_Init(g_renderer);
-    g_canvasW = w;
-    g_canvasH = h;
-    g_appliedScale = -1.0f; // the sizes follow the new screen
-    Log("companion: drawing the launcher at %dx%d on the second screen", w, h);
+    ImGui_ImplSDLRenderer3_Init(g_bottomRenderer);
+    Log("second screen: %dx%d", w, h);
     return true;
 }
 
-// one finger works the launcher as a mouse; a drag scrolls (and is not a click)
-void CompanionTouchInput()
+// one finger works the second screen as a mouse
+void BottomTouchInput(bool *touched)
 {
-    static float s_downX, s_downY, s_lastY;
-    static bool s_down, s_dragging;
     ImGuiIO &io = ImGui::GetIO();
     BO1And_CompanionTouch t;
     while (BO1And_CompanionPopTouch(&t))
     {
-        g_lastInputAt = SDL_GetTicks();
+        *touched = true;
         io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+        io.AddMousePosEvent(t.x, t.y);
         if (t.action == 0)
-        {
-            s_down = true;
-            s_dragging = false;
-            s_downX = t.x;
-            s_downY = s_lastY = t.y;
-            io.AddMousePosEvent(t.x, t.y);
             io.AddMouseButtonEvent(0, true);
-        }
-        else if (t.action == 2 && s_down)
+        else if (t.action == 1)
+            io.AddMouseButtonEvent(0, false);
+        else if (t.action == 3)
         {
-            if (!s_dragging && std::fabs(t.y - s_downY) + std::fabs(t.x - s_downX) > 18.0f * g_scale)
-            {
-                // a drag: let go of the press away from any control (no click), then scroll under the finger
-                s_dragging = true;
-                io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
-                io.AddMouseButtonEvent(0, false);
-            }
-            if (s_dragging)
-            {
-                io.AddMousePosEvent(t.x, t.y);
-                io.AddMouseWheelEvent(0.0f, (t.y - s_lastY) / (ImGui::GetFontSize() * 2.0f));
-                s_lastY = t.y;
-            }
-            else
-                io.AddMousePosEvent(t.x, t.y);
-        }
-        else if (t.action == 1 || t.action == 3)
-        {
-            if (s_down && !s_dragging)
-            {
-                if (t.action == 3)
-                    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
-                io.AddMouseButtonEvent(0, false);
-            }
-            s_down = s_dragging = false;
+            io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+            io.AddMouseButtonEvent(0, false);
         }
     }
 }
 
-void CompanionThread()
+// a touch button: a rounded panel with its label; true when tapped
+bool BottomButton(const char *id, const char *label, ImVec2 pos, ImVec2 size, bool lit = false, ImFont *font = nullptr)
 {
-    ImGui::SetCurrentContext(g_launcherCtx);
-    Log("companion: running beside the game");
-    Uint64 lastFrame = 0, lastTick = SDL_GetTicks();
+    ImGui::SetCursorScreenPos(pos);
+    const bool hit = ImGui::InvisibleButton(id, size);
+    const bool held = ImGui::IsItemActive();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 p1(pos.x + size.x, pos.y + size.y);
+    const ImU32 bg = held ? IM_COL32(191, 140, 31, 220) : lit ? IM_COL32(120, 32, 36, 235) : IM_COL32(70, 18, 22, 235);
+    dl->AddRectFilled(pos, p1, bg, 8.0f);
+    dl->AddRect(pos, p1, IM_COL32(199, 153, 46, held ? 255 : 90), 8.0f, 0, 1.5f);
+    ImFont *f = font ? font : g_bottomFontBody;
+    const float fs = std::min(size.y * 0.46f, 34.0f);
+    const ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0.0f, label);
+    dl->AddText(f, fs, ImVec2(pos.x + (size.x - ts.x) * 0.5f, pos.y + (size.y - ts.y) * 0.5f), IM_COL32(245, 240, 240, 255),
+                label);
+    return hit;
+}
+
+// the touch keyboard, for whoever wants text now
+void BottomKeyboard(int asker, const std::string &title, const std::string &text, ImVec2 size)
+{
+    static bool s_shift, s_symbols;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const float m = size.x * 0.02f;
+    // title and the text so far
+    dl->AddText(g_bottomFontHead, 30.0f, ImVec2(m, m), ImGui::GetColorU32(kGold), title.c_str());
+    const float fieldY = m + 42.0f, fieldH = 64.0f;
+    dl->AddRectFilled(ImVec2(m, fieldY), ImVec2(size.x - m, fieldY + fieldH), IM_COL32(255, 255, 255, 22), 8.0f);
+    {
+        const bool caret = (SDL_GetTicks() / 500) % 2 == 0;
+        std::string shown = text + (caret ? "|" : " ");
+        const float fs = 34.0f, maxW = size.x - 4 * m;
+        while (shown.size() > 1 && g_bottomFontBody->CalcTextSizeA(fs, FLT_MAX, 0.0f, shown.c_str()).x > maxW)
+            shown.erase(0, 1); // a long line shows its end (where the typing is)
+        dl->AddText(g_bottomFontBody, fs, ImVec2(2 * m, fieldY + (fieldH - fs) * 0.5f), ImGui::GetColorU32(kText),
+                    shown.c_str());
+    }
+    static const char *kLetters[4] = { "1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.?" };
+    static const char *kSymbols[4] = { "1234567890", "/:-_=&%#@+", "()[]!\"*;$~", "<>{}|\\^,.?" };
+    const char *const *rows = s_symbols ? kSymbols : kLetters;
+    const float top = fieldY + fieldH + m, gap = size.x * 0.008f;
+    const float keyW = (size.x - 2 * m - 9 * gap) / 10.0f;
+    const float keyH = (size.y - top - m - 4 * gap) / 5.0f;
+    int sent = 0;
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 10; ++c)
+        {
+            char ch = rows[r][c];
+            if (!s_symbols && s_shift && ch >= 'a' && ch <= 'z')
+                ch = (char)toupper(ch);
+            const char label[2] = { ch, 0 };
+            char id[16];
+            snprintf(id, sizeof(id), "##k%d_%d", r, c);
+            ImGui::PushID(id);
+            if (BottomButton(id, label, ImVec2(m + c * (keyW + gap), top + r * (keyH + gap)), ImVec2(keyW, keyH)))
+            {
+                BO1_BottomPushKey(asker, (unsigned char)ch);
+                if (s_shift)
+                    s_shift = false;
+                ++sent;
+            }
+            ImGui::PopID();
+        }
+    // bottom row: Shift, symbols, Space, Paste, Delete, Cancel, Enter (widths in keys)
+    const float y = top + 4 * (keyH + gap);
+    float x = m;
+    auto key = [&](const char *id, const char *label, float keys, bool lit = false) {
+        const float w = keys * keyW + (keys - 1) * gap;
+        const bool hit = BottomButton(id, label, ImVec2(x, y), ImVec2(w, keyH), lit);
+        x += w + gap;
+        return hit;
+    };
+    if (key("##shift", "Shift", 1.0f, s_shift))
+        s_shift = !s_shift;
+    if (key("##sym", s_symbols ? "abc" : "#+=", 1.0f, s_symbols))
+        s_symbols = !s_symbols;
+    if (key("##space", "Space", 3.0f))
+        BO1_BottomPushKey(asker, ' ');
+    if (key("##paste", "Paste", 1.0f))
+        BO1_BottomPushKey(asker, BO1_BOTTOMKEY_PASTE);
+    if (key("##del", "Del", 1.0f))
+        BO1_BottomPushKey(asker, BO1_BOTTOMKEY_BACKSPACE);
+    if (key("##cancel", "Cancel", 1.0f))
+        BO1_BottomPushKey(asker, BO1_BOTTOMKEY_CANCEL);
+    if (key("##enter", asker == BO1_BOTTOM_GAME ? "Search" : "Done", 2.0f, true))
+        BO1_BottomPushKey(asker, BO1_BOTTOMKEY_ENTER);
+}
+
+// the lobby's players and who is talking (or the match / launcher when there is no lobby)
+void BottomPlayers(ImVec2 size)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const float m = size.x * 0.03f;
+    const net::View v = net::GetView();
+    const bool lobby = v.phase != net::Phase::Idle && !v.members.empty();
+    std::string head = lobby ? (v.phase == net::Phase::InGame ? "In the match" : "Lobby") : g_companion ? "Solo match" : "BOZportable";
+    dl->AddText(g_bottomFontHead, 38.0f, ImVec2(m, m), ImGui::GetColorU32(kGold), head.c_str());
+    {
+        std::string sub;
+        if (g_companion && !g_childMap.empty())
+            sub = MapLabel(g_childMap);
+        else if (lobby && !v.map.empty())
+            sub = MapLabel(v.map);
+        if (lobby && !v.code.empty())
+            sub += (sub.empty() ? "" : "   ") + std::string("Room ") + v.code;
+        dl->AddText(g_bottomFontBody, 26.0f, ImVec2(m, m + 46.0f), ImGui::GetColorU32(kDim), sub.c_str());
+    }
+    // your microphone
+    {
+        const bool mic = v.micTalking;
+        const ImVec2 c(size.x - m - 22.0f, m + 24.0f);
+        dl->AddCircleFilled(c, 16.0f, mic ? IM_COL32(80, 220, 110, 255) : IM_COL32(90, 70, 70, 255));
+        const char *t = mic ? "Talking" : "Mic";
+        const ImVec2 ts = g_bottomFontBody->CalcTextSizeA(24.0f, FLT_MAX, 0.0f, t);
+        dl->AddText(g_bottomFontBody, 24.0f, ImVec2(c.x - 28.0f - ts.x, c.y - ts.y * 0.5f), ImGui::GetColorU32(kText), t);
+    }
+    float y = m + 96.0f;
+    const float rowH = std::min(96.0f, (size.y - y - m) / 4.0f);
+    if (!lobby)
+    {
+        const std::string name = g_store.Active().name;
+        const int n = g_companion ? g_childLocal : 1;
+        for (int i = 0; i < n; ++i)
+        {
+            const std::string label = i == 0 ? name : "Player " + std::to_string(i + 1);
+            dl->AddRectFilled(ImVec2(m, y), ImVec2(size.x - m, y + rowH - 8.0f), IM_COL32(70, 18, 22, 200), 10.0f);
+            dl->AddText(g_bottomFontHead, 34.0f, ImVec2(m + 24.0f, y + (rowH - 8.0f - 34.0f) * 0.5f), ImGui::GetColorU32(kText),
+                        label.c_str());
+            y += rowH;
+        }
+        if (!g_companion)
+            dl->AddText(g_bottomFontBody, 24.0f, ImVec2(m, size.y - m - 30.0f), ImGui::GetColorU32(kDim),
+                        "Players in your lobby show here during a match.");
+        return;
+    }
+    for (const net::Member &mem : v.members)
+    {
+        if (y + rowH > size.y - m + 1.0f)
+            break;
+        const ImVec2 p0(m, y), p1(size.x - m, y + rowH - 8.0f);
+        dl->AddRectFilled(p0, p1, mem.talking ? IM_COL32(40, 90, 50, 230) : IM_COL32(70, 18, 22, 200), 10.0f);
+        if (mem.talking)
+            dl->AddRect(p0, p1, IM_COL32(80, 220, 110, 255), 10.0f, 0, 3.0f);
+        const float cy = (p0.y + p1.y) * 0.5f;
+        dl->AddCircleFilled(ImVec2(p0.x + 30.0f, cy), 13.0f,
+                            mem.talking ? IM_COL32(80, 220, 110, 255) : IM_COL32(110, 80, 80, 255));
+        std::string name = mem.name.empty() ? "Player" : mem.name;
+        if (mem.localPlayers > 1)
+            name += " +" + std::to_string(mem.localPlayers - 1);
+        dl->AddText(g_bottomFontHead, 34.0f, ImVec2(p0.x + 60.0f, cy - 17.0f), ImGui::GetColorU32(kText), name.c_str());
+        std::string tags;
+        if (mem.host)
+            tags += "Host  ";
+        if (mem.you)
+            tags += "You  ";
+        if (mem.pingMs >= 0 && !mem.you)
+            tags += std::to_string(mem.pingMs) + " ms";
+        const ImVec2 ts = g_bottomFontBody->CalcTextSizeA(24.0f, FLT_MAX, 0.0f, tags.c_str());
+        float tx = p1.x - 20.0f - ts.x;
+        // mute (others only)
+        if (!mem.you)
+        {
+            const ImVec2 bs(120.0f, rowH - 28.0f);
+            const ImVec2 bp(p1.x - 14.0f - bs.x, cy - bs.y * 0.5f);
+            ImGui::PushID(mem.id);
+            if (BottomButton("##mute", mem.muted ? "Unmute" : "Mute", bp, bs, mem.muted))
+                net::SetMuted(mem.id, !mem.muted);
+            ImGui::PopID();
+            tx = bp.x - 16.0f - ts.x;
+        }
+        dl->AddText(g_bottomFontBody, 24.0f, ImVec2(tx, cy - ts.y * 0.5f), ImGui::GetColorU32(kDim), tags.c_str());
+        y += rowH;
+    }
+}
+
+void BottomThread()
+{
+    ImGui::SetCurrentContext(g_bottomCtx);
+    Log("second screen: running");
+    Uint64 lastFrame = 0, lastTick = SDL_GetTicks(), lastTouch = 0;
+    bool wasKeyboard = false;
     for (;;)
     {
-        SyncNet();
-        DiscordTick();
-        g_act = Actions{};
+        if (g_companion)
+        {
+            // after the match starts the launcher's network and Discord status are ticked here
+            SyncNet();
+            DiscordTick();
+        }
         int w = 0, h = 0;
         if (!BO1And_CompanionSize(&w, &h))
         {
-            // no second screen (or not yet): the network and Discord only
             SDL_Delay(100);
             continue;
         }
-        if (!g_renderer || w != g_canvasW || h != g_canvasH)
-            if (!CompanionMakeRenderer(w, h))
+        if (!g_bottomRenderer || !g_canvas || w != g_canvas->w || h != g_canvas->h)
+            if (!BottomMakeRenderer(w, h))
             {
                 SDL_Delay(500);
                 continue;
             }
-        CompanionTouchInput();
-        // frames: ~30 fps just after a touch, ~15 fps while something moves (the background numbers), else 4 fps
+        bool touched = false;
+        BottomTouchInput(&touched);
         const Uint64 now = SDL_GetTicks();
-        const Uint64 interval = now - g_lastInputAt < 1500 || ImGui::GetIO().MouseDown[0] ? 33
-                                : (g_animating || g_bgAnimating)                    ? 66
-                                                                                    : 250;
-        if (now - lastFrame < interval)
+        if (touched)
+            lastTouch = now;
+        int asker = 0;
+        std::string title, text;
+        const bool keyboard = BO1_BottomTextWanted(&asker, &title, &text);
+        // ~30 fps while touched or typing, ~8 fps otherwise (talking lights), on any change at once
+        const Uint64 interval = now - lastTouch < 1000 || keyboard ? 33 : 125;
+        if (!touched && keyboard == wasKeyboard && now - lastFrame < interval)
         {
-            SDL_Delay(10);
+            SDL_Delay(8);
             continue;
         }
+        wasKeyboard = keyboard;
         lastFrame = now;
         ImGuiIO &io = ImGui::GetIO();
-        io.DisplaySize = ImVec2((float)g_canvasW, (float)g_canvasH);
+        io.DisplaySize = ImVec2((float)w, (float)h);
         io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
         io.DeltaTime = std::max(0.001f, (float)(now - lastTick) / 1000.0f);
         lastTick = now;
-        g_animating = false;
-        UpdateScale();
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui::NewFrame();
-        DrawFrame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("##bottom", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove |
+                                              ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilledMultiColor(ImVec2(0, 0), io.DisplaySize, IM_COL32(34, 10, 13, 255), IM_COL32(20, 6, 8, 255),
+                                    IM_COL32(10, 3, 4, 255), IM_COL32(26, 8, 10, 255));
+        if (keyboard)
+            BottomKeyboard(asker, title, text, io.DisplaySize);
+        else
+            BottomPlayers(io.DisplaySize);
+        ImGui::End();
         ImGui::Render();
-        SDL_SetRenderScale(g_renderer, 1.0f, 1.0f);
-        SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
-        SDL_RenderClear(g_renderer);
-        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g_renderer);
-        SDL_RenderPresent(g_renderer);
+        SDL_SetRenderDrawColor(g_bottomRenderer, 0, 0, 0, 255);
+        SDL_RenderClear(g_bottomRenderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g_bottomRenderer);
+        SDL_RenderPresent(g_bottomRenderer);
         BO1And_CompanionPresent(g_canvas->pixels, g_canvas->pitch, g_canvas->w, g_canvas->h);
     }
+}
+
+// at the launcher's start (main thread): the second screen, when there is one, with its own ImGui context
+void BottomStart()
+{
+    if (g_bottomRunning)
+        return;
+    const bool screen = BO1And_CompanionAvailable();
+    ImGuiContext *mainCtx = ImGui::GetCurrentContext();
+    ImFont *body = g_fontBody, *head = g_fontHead;
+    g_bottomCtx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(g_bottomCtx);
+    ImGui::GetIO().IniFilename = nullptr;
+    ApplyTheme();
+    LoadFonts();
+    g_bottomFontBody = g_fontBody ? g_fontBody : ImGui::GetFont();
+    g_bottomFontHead = g_fontHead ? g_fontHead : g_bottomFontBody;
+    g_fontBody = body;
+    g_fontHead = head;
+    ImGui::SetCurrentContext(mainCtx);
+    if (screen)
+    {
+        Log("second screen: found; showing the launcher's view there");
+        BO1And_CompanionShow(true);
+    }
+    g_bottomRunning = true;
+    std::thread(BottomThread).detach();
 }
 
 void CompanionBegin()
 {
     g_store.Save();
-    // the window and its renderer go (the game has the screen); the ImGui context and everything else stay
+    // the window and its renderer go (the game has the screen); the second screen's thread goes on
     bo1l::mapimage::DropTextures();
     bo1l::numbers::DropTextures();
     ++g_rendererGen;
@@ -4443,20 +4641,14 @@ void CompanionBegin()
     SDL_DestroyWindow(g_window);
     g_renderer = nullptr;
     g_window = nullptr;
-    // the context moves to the companion thread; this thread (the game's) has none until the overlay makes its own
-    g_launcherCtx = ImGui::GetCurrentContext();
+    // the launcher's own context is done with; the game's thread has none until its overlay makes one
+    ImGui::DestroyContext(ImGui::GetCurrentContext());
     ImGui::SetCurrentContext(nullptr);
-    g_companion = true;
-    g_childRunning = true; // the match is on (Discord status, the lobby's view; Play is refused)
     g_childPhase = ChildPhase::Playing;
     g_childStarted = SDL_GetTicks();
-    g_running = true;
-    if (BO1And_CompanionAvailable())
-    {
-        Log("companion: a second screen: the launcher goes there");
-        BO1And_CompanionShow(true);
-    }
-    std::thread(CompanionThread).detach();
+    g_childRunning = true; // the match is on (Discord status, the lobby's view)
+    g_companion = true;    // the second screen's thread ticks the network and Discord from now on
+    BottomStart();         // (started at the launcher's start; the network ticking needs it on any device)
 }
 } // namespace
 #endif
@@ -4553,6 +4745,9 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     LoadFonts();
     ImGui_ImplSDL3_InitForSDLRenderer(g_window, g_renderer);
     ImGui_ImplSDLRenderer3_Init(g_renderer);
+#ifdef __ANDROID__
+    BottomStart(); // the second screen's view (keyboard, players), when the device has one
+#endif
 
     ScanMaps(gameDir);
     ScanDisplays();

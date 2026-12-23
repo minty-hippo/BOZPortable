@@ -28,6 +28,7 @@
 #include <gfx_d3d/r_material.h>
 #include <universal/dvar.h>
 #include "../theater_yt.h"
+#include <portable/bo1_bottom.h>
 
 #include <algorithm>
 #include <atomic>
@@ -617,6 +618,30 @@ void CG_YTBrowser_Input(int lc, int padIdx, bool padActive)
     if (!s_b.open)
         return;
     PickUp();
+    // a two-screen handheld: the search line is typed on the second screen's keyboard (launcher_main.cpp)
+    if (s_b.open)
+    {
+        BO1_BottomWantText(BO1_BOTTOM_GAME, "YouTube: search, or paste a link", s_b.query);
+        for (int k; s_b.open && (k = BO1_BottomTakeKey(BO1_BOTTOM_GAME)) != 0;)
+        {
+            s_b.usingPad = false;
+            if (k == BO1_BOTTOMKEY_BACKSPACE)
+                Backspace();
+            else if (k == BO1_BOTTOMKEY_PASTE)
+                Paste();
+            else if (k == BO1_BOTTOMKEY_CANCEL)
+                Cancel();
+            else if (k == BO1_BOTTOMKEY_ENTER)
+            {
+                if (!Trim(s_b.query).empty() && (s_b.results.empty() || Trim(s_b.query) != s_b.searchedQuery))
+                    StartSearch(s_b.query);
+                else
+                    PlaySelected();
+            }
+            else if (k >= 32 && k < 127)
+                TypeChar((char)k);
+        }
+    }
     if (!s_b.open || !padActive)
         return;
     const unsigned int now = Sys_Milliseconds();

@@ -1,0 +1,58 @@
+// the second screen's keyboard: what wants text, and the keys typed for it (bo1_bottom.h)
+#include "bo1_bottom.h"
+
+#include <chrono>
+#include <deque>
+#include <mutex>
+
+namespace
+{
+std::mutex g_mx;
+int g_asker;
+std::string g_title, g_text;
+std::chrono::steady_clock::time_point g_askedAt;
+std::deque<std::pair<int, int>> g_keys; // asker, key
+} // namespace
+
+void BO1_BottomWantText(int asker, const char *title, const std::string &text)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_asker = asker;
+    g_title = title ? title : "";
+    g_text = text;
+    g_askedAt = std::chrono::steady_clock::now();
+}
+
+bool BO1_BottomTextWanted(int *asker, std::string *title, std::string *text)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (!g_asker || std::chrono::steady_clock::now() - g_askedAt > std::chrono::milliseconds(400))
+        return false;
+    *asker = g_asker;
+    *title = g_title;
+    *text = g_text;
+    return true;
+}
+
+void BO1_BottomPushKey(int asker, int key)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (g_keys.size() < 256)
+        g_keys.push_back({ asker, key });
+}
+
+int BO1_BottomTakeKey(int asker)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    for (auto it = g_keys.begin(); it != g_keys.end(); ++it)
+        if (it->first == asker)
+        {
+            const int k = it->second;
+            g_keys.erase(it);
+            return k;
+        }
+    // keys for someone who no longer asks are dropped once a moment has passed
+    if (std::chrono::steady_clock::now() - g_askedAt > std::chrono::seconds(2))
+        g_keys.clear();
+    return 0;
+}
