@@ -335,12 +335,7 @@ void UpdateScale()
     int w = 1280, h = 800;
     SDL_GetWindowSize(g_window, &w, &h);
     const float user = (float)atof(g_store.GetGlobal("_uiscale", "1").c_str());
-#ifdef __ANDROID__
-    // a handheld's screen is small and held close: bigger than its height alone would make it
-    const float autoScale = std::clamp((float)h / 680.0f, 0.75f, 3.0f);
-#else
     const float autoScale = std::clamp((float)h / 800.0f, 0.75f, 3.0f);
-#endif
     g_scale = std::clamp(autoScale * (user > 0.1f ? user : 1.0f), 0.6f, 4.0f);
     if (std::fabs(g_scale - g_appliedScale) < 0.001f)
         return;
@@ -384,10 +379,14 @@ void LoadFonts()
 #else
     g_fontBody = LoadFirstFont({ "/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf",
                                  "/System/Library/Fonts/Helvetica.ttc",
-                                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" });
+                                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                                 // Android (without these ImGui's small bitmap font, scaled up, filled the screen)
+                                 "/system/fonts/RobotoStatic-Regular.ttf", "/system/fonts/Roboto-Regular.ttf",
+                                 "/system/fonts/DroidSans.ttf" });
     g_fontHead = LoadFirstFont({ "/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf",
                                  "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-                                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" });
+                                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                                 "/system/fonts/DroidSans-Bold.ttf" });
 #endif
     if (!g_fontBody)
         g_fontBody = io.Fonts->AddFontDefault();
@@ -1815,6 +1814,8 @@ void DrawMapPicture(ImVec2 p0, ImVec2 p1, const std::string &map)
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const float round = 8.0f * g_scale;
     const float picH = p1.y - p0.y;
+    if (picH < 40.0f * g_scale)
+        return; // no room (a short screen)
     if (SDL_Texture *tex = mapimage::Get(g_renderer, map))
     {
         // fill the frame without stretching: crop the picture's middle to the frame's shape
@@ -1987,8 +1988,9 @@ void DrawPlay()
     const float gap = 28.0f * g_scale;
     const float leftW = std::floor(areaW * 0.42f);
     const float rightW = areaW - leftW - gap;
-    const float picH = std::min(leftW * 9.0f / 16.0f, areaH * 0.44f);
     const float startH = 52.0f * g_scale;
+    // the map picture gives way on a short screen: the rows above it (Map, Bots, Game Modifiers) keep their room
+    const float picH = std::max(0.0f, std::min({ leftW * 9.0f / 16.0f, areaH * 0.44f, areaH - startH - 18.0f * g_scale - 132.0f * g_scale }));
     const float actionsH = std::max(80.0f * g_scale, areaH - picH - startH - 18.0f * g_scale);
     const ImGuiWindowFlags childFlags = ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar;
 
@@ -2272,8 +2274,10 @@ void DrawLobby()
     const float gap = 28.0f * g_scale;
     const float leftW = std::floor(areaW * 0.42f);
     const float rightW = areaW - leftW - gap;
-    const float picW = leftW, picH = std::min(leftW * 9.0f / 16.0f, areaH * 0.44f);
     const float startH = 52.0f * g_scale;
+    // the map picture gives way on a short screen: the lobby's rows keep their room
+    const float picW = leftW,
+                picH = std::max(0.0f, std::min({ leftW * 9.0f / 16.0f, areaH * 0.44f, areaH - startH - 18.0f * g_scale - 132.0f * g_scale }));
     const float actionsH = std::max(80.0f * g_scale, areaH - picH - startH - 18.0f * g_scale);
     const ImGuiWindowFlags childFlags = ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar;
 
