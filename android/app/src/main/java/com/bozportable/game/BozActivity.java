@@ -39,6 +39,19 @@ public class BozActivity extends SDLActivity {
         }
     }
 
+    /**
+     * Back to the launcher after a match: RestartActivity (a process of its own) starts BOZportable again once this
+     * process has ended. The caller ends this process right after.
+     */
+    public static void restartToLauncher() {
+        if (mSingleton == null)
+            return;
+        Intent i = new Intent(mSingleton, RestartActivity.class);
+        i.putExtra(RestartActivity.EXTRA_PID, android.os.Process.myPid());
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        mSingleton.startActivity(i);
+    }
+
     /** The shared storage's top folder (usually /storage/emulated/0). */
     public static String sharedStoragePath() {
         return Environment.getExternalStorageDirectory().getAbsolutePath();

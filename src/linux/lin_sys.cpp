@@ -362,6 +362,21 @@ void __cdecl Sys_SetQuitRequested() { g_quitRequested = true; }
 bool __cdecl Sys_IsQuitRequested() { return g_quitRequested; }
 
 void __cdecl Sys_Quit() {
+#ifdef __ANDROID__
+    // a match the launcher started is over: back to the launcher, as on the other systems (there the launcher is a
+    // process of its own that waits for the game). Here the app starts again, at its launcher.
+    {
+        extern bool g_bo1WasInGame;
+        extern bool BO1And_RestartToLauncher();
+        extern bool __cdecl Dvar_GetBool(const char *dvarName);
+        if (g_bo1WasInGame && Dvar_GetBool("bo1_launcherchild") && BO1And_RestartToLauncher())
+        {
+            std::fprintf(stderr, "[BO1Zombies] match over: restarting at the launcher\n");
+            // the restart activity ends this process; in case it is slow
+            SDL_Delay(3000);
+        }
+    }
+#endif
     std::_Exit(0);
 }
 

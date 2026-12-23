@@ -113,6 +113,30 @@ void BO1And_RequestAllFilesAccess()
     env->DeleteLocalRef(cls);
 }
 
+// back to the launcher after a match: BozActivity.restartToLauncher starts the app again in a new process (the game
+// runs once per process); the caller ends this one
+bool BO1And_RestartToLauncher()
+{
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    if (!env)
+        return false;
+    jclass cls = env->FindClass("com/bozportable/game/BozActivity");
+    if (!cls)
+    {
+        env->ExceptionClear();
+        return false;
+    }
+    bool ok = false;
+    if (jmethodID m = env->GetStaticMethodID(cls, "restartToLauncher", "()V"))
+    {
+        env->CallStaticVoidMethod(cls, m);
+        ok = !env->ExceptionCheck();
+    }
+    env->ExceptionClear();
+    env->DeleteLocalRef(cls);
+    return ok;
+}
+
 extern "C" IDirect3D9 *WINAPI Direct3DCreate9(UINT)
 {
     return nullptr;
