@@ -11784,6 +11784,10 @@ const char *const kStickLayouts[] = { "thumbstick_default", "thumbstick_southpaw
 const char *const kPicmip[] = { "0", "1", "2", "3", nullptr, "Extra", "High", "Normal", "Low" };
 const char *const kAa[] = { "1", "2", "4", "8", nullptr, "Off", "2x", "4x", "8x" };
 const char *const kAniso[] = { "1", "2", "4", "8", "16", nullptr, "Off", "2x", "4x", "8x", "16x" };
+// Android: Snapdragon Game Super Resolution (r_sgsr) and the quality modes (render resolution presets)
+const char *const kSgsr[] = { "2", "1", "0", nullptr, "Snapdragon GSR 2", "Snapdragon GSR 1", "Off" };
+const char *const kUpQuality[] = { "1", "0.77", "0.67", "0.59", "0.5", nullptr,
+                                   "Native (100%)", "Ultra Quality (77%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)" };
 const PortGeneric kGeneric[] = {
     { 100, "Texture Quality", "r_picmip", PK_LIST, 0, 0, 0, kPicmip, "set r_picmip_manual 1\nset r_picmip_bump $v\nset r_picmip_spec $v\n", true },
     { 101, "Anisotropic Filtering", "r_texFilterAnisoMax", PK_LIST, 0, 0, 0, kAniso, nullptr, false },
@@ -11801,6 +11805,9 @@ const PortGeneric kGeneric[] = {
     { 121, "Aspect Ratio", "r_aspectRatio", PK_ENUM, 0, 0, 0, nullptr, nullptr, true },
     { 122, "Refresh Rate", "r_displayRefresh", PK_ENUM, 0, 0, 0, nullptr, nullptr, true },
     { 125, "Render Resolution", "r_renderScale", PK_FLOAT, 0.5f, 1.0f, 0.05f, nullptr, nullptr, true },
+    { 126, "Upscaler", "r_sgsr", PK_LIST, 0, 0, 0, kSgsr, nullptr, false },
+    { 127, "Upscaler Sharpness", "r_vk_sharpness", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
+    { 128, "Upscaler Quality", "r_renderScale", PK_LIST, 0, 0, 0, kUpQuality, nullptr, true },
     { 130, "Master Volume", "snd_menu_master", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
     { 131, "Music Volume", "snd_menu_music", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
     { 132, "Effects Volume", "snd_menu_sfx", PK_FLOAT, 0.0f, 1.0f, 0.05f, nullptr, nullptr, false },
@@ -11837,6 +11844,9 @@ const std::vector<PortTab> &PortTabs(int localClientNum)
     tabs.push_back({ "Graphics", std::move(gfxRows) });
 #if defined(_WIN32)
     tabs.push_back({ "Display", { 20, 120, 21, 121, 122, 7, 22, 110, 1, 2, 125, 5, 123, 124, 19 } });
+#elif defined(__ANDROID__)
+    // the upscaler: its quality mode (a render resolution), the fine-tuning slider, the upscaler, its sharpness
+    tabs.push_back({ "Display", { 20, 120, 21, 121, 122, 7, 22, 110, 128, 125, 126, 127, 123, 124, 19 } });
 #else
     tabs.push_back({ "Display", { 20, 120, 21, 121, 122, 7, 22, 110, 123, 124, 19 } });
 #endif
