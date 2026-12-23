@@ -102,6 +102,30 @@ public class BozActivity extends SDLActivity {
         });
     }
 
+    /**
+     * The device's own vibration motor (handhelds whose built-in controls have no motors of their own): amplitude
+     * 1-255 for ms milliseconds; 0 stops it.
+     */
+    public static void vibrate(int amplitude, int ms) {
+        if (mSingleton == null)
+            return;
+        android.os.Vibrator v;
+        if (Build.VERSION.SDK_INT >= 31) {
+            android.os.VibratorManager vm = (android.os.VibratorManager) mSingleton.getSystemService(android.content.Context.VIBRATOR_MANAGER_SERVICE);
+            v = vm != null ? vm.getDefaultVibrator() : null;
+        } else {
+            v = (android.os.Vibrator) mSingleton.getSystemService(android.content.Context.VIBRATOR_SERVICE);
+        }
+        if (v == null || !v.hasVibrator())
+            return;
+        if (amplitude <= 0 || ms <= 0) {
+            v.cancel();
+            return;
+        }
+        int amp = v.hasAmplitudeControl() ? Math.max(1, Math.min(255, amplitude)) : android.os.VibrationEffect.DEFAULT_AMPLITUDE;
+        v.vibrate(android.os.VibrationEffect.createOneShot(ms, amp));
+    }
+
     /** The shared storage's top folder (usually /storage/emulated/0). */
     public static String sharedStoragePath() {
         return Environment.getExternalStorageDirectory().getAbsolutePath();

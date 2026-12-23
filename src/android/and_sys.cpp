@@ -113,6 +113,31 @@ void BO1And_RequestAllFilesAccess()
     env->DeleteLocalRef(cls);
 }
 
+// the device's vibration motor (BozActivity.vibrate): amplitude 1-255 for ms; 0 stops it. Only sent when it changes
+void BO1And_Vibrate(int amplitude, int ms)
+{
+    static int s_lastAmp = -1;
+    static Uint64 s_lastMs;
+    const Uint64 now = SDL_GetTicks();
+    if (amplitude == s_lastAmp && (amplitude == 0 || now - s_lastMs < 200))
+        return;
+    s_lastAmp = amplitude;
+    s_lastMs = now;
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    if (!env)
+        return;
+    jclass cls = env->FindClass("com/bozportable/game/BozActivity");
+    if (!cls)
+    {
+        env->ExceptionClear();
+        return;
+    }
+    if (jmethodID m = env->GetStaticMethodID(cls, "vibrate", "(II)V"))
+        env->CallStaticVoidMethod(cls, m, (jint)amplitude, (jint)ms);
+    env->ExceptionClear();
+    env->DeleteLocalRef(cls);
+}
+
 // back to the launcher after a match: BozActivity.restartToLauncher starts the app again in a new process (the game
 // runs once per process); the caller ends this one
 bool BO1And_RestartToLauncher()

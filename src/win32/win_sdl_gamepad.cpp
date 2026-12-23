@@ -265,6 +265,34 @@ bool EnsureSdl()
     return s_sdlReady;
 }
 
+#ifdef __ANDROID__
+// Android handhelds: the built-in controls usually have neither motors nor a gyro of their own (the device has them):
+// the device's vibrator (BozActivity.vibrate, src/android/and_sys.cpp) and its gyro sensor stand in
+void BO1And_Vibrate(int amplitude, int ms);
+SDL_Sensor *s_devGyro;
+bool s_devGyroTried;
+SDL_Sensor *DeviceGyro()
+{
+    if (s_devGyroTried)
+        return s_devGyro;
+    s_devGyroTried = true;
+    if (!SDL_InitSubSystem(SDL_INIT_SENSOR))
+        return nullptr;
+    int n = 0;
+    SDL_SensorID *ids = SDL_GetSensors(&n);
+    for (int i = 0; i < n && !s_devGyro; ++i)
+        if (SDL_GetSensorTypeForID(ids[i]) == SDL_SENSOR_GYRO)
+            s_devGyro = SDL_OpenSensor(ids[i]);
+    SDL_free(ids);
+    Com_Printf(14, "[pad] device gyro: %s\n", s_devGyro ? SDL_GetSensorName(s_devGyro) : "none");
+    return s_devGyro;
+}
+bool PadHasRumble(SDL_Gamepad *pad)
+{
+    return SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+}
+#endif
+
 void ApplyPadLook(SDL_Gamepad *pad)
 {
     s_ledR = s_ledG = s_ledB = 1; // force the next light bar update through
@@ -272,6 +300,12 @@ void ApplyPadLook(SDL_Gamepad *pad)
     SDL_SetGamepadPlayerIndex(pad, s_cur);
     s_fx[s_cur].pad = pad;
     s_hasGyro = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true);
+#ifdef __ANDROID__
+    if (!s_hasGyro && DeviceGyro())
+        s_hasGyro = true; // the device's own
+    Com_Printf(14, "[pad] %s: rumble %s, gyro %s\n", SDL_GetGamepadName(pad), PadHasRumble(pad) ? "pad" : "device",
+               SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) ? "pad" : s_devGyro ? "device" : "none");
+#endif
     s_gyroLastNs = 0;
     s_gyroYaw = s_gyroPitch = 0.0f;
 }
@@ -310,7 +344,16 @@ void UpdateFeedback(SDL_Gamepad *pad)
     const Uint16 outHigh = static_cast<Uint16>(std::clamp(high * strength, 0.0f, 1.0f) * 65535.0f);
     if (outLow != s_sentLow || outHigh != s_sentHigh || ((outLow || outHigh) && now - s_sentMs > 150))
     {
+#ifdef __ANDROID__
+        if (!PadHasRumble(pad))
+        {
+            // the device's vibrator: one motor, the stronger of the two; re-armed while it lasts
+            BO1And_Vibrate(std::max(outLow, outHigh) / 257, (outLow || outHigh) ? 300 : 0);
+        }
+        const bool ok = PadHasRumble(pad) ? SDL_RumbleGamepad(pad, outLow, outHigh, (outLow || outHigh) ? 300 : 0) : true;
+#else
         const bool ok = SDL_RumbleGamepad(pad, outLow, outHigh, (outLow || outHigh) ? 300 : 0);
+#endif
         static Uint64 s_logMs;
         if (DvarOn("gpad_fxdebug", false) && (outLow || outHigh) && now - s_logMs > 1000)
         {
@@ -362,6 +405,36 @@ void UpdateGyro(SDL_Gamepad *pad)
     if (dt > 0.1f)
         dt = 0.1f; // a hitch: don't turn a stale rate into a big snap
     float rate[3] = {};
+#ifdef __ANDROID__
+    if (!SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && s_devGyro)
+    {
+        // the device's gyro, in its natural orientation's frame (X right, Y up, Z out of the screen): turned into the
+        // held screen's frame. A handheld held landscape whose screen is natively portrait (or the other way)
+        // reads its axes swapped. gpad_gyro_axes: 0 by the screen's orientation, 1-4 a fixed quarter turn
+        float d[3] = {};
+        SDL_UpdateSensors();
+        if (!SDL_GetSensorData(s_devGyro, d, 3))
+            return;
+        int quarter = DvarInt("gpad_gyro_axes", 0);
+        if (quarter <= 0)
+        {
+            const SDL_DisplayOrientation natural = SDL_GetNaturalDisplayOrientation(SDL_GetPrimaryDisplay());
+            const SDL_DisplayOrientation now = SDL_GetCurrentDisplayOrientation(SDL_GetPrimaryDisplay());
+            const bool natPortrait = natural == SDL_ORIENTATION_PORTRAIT || natural == SDL_ORIENTATION_PORTRAIT_FLIPPED;
+            const bool nowLandscape = now == SDL_ORIENTATION_LANDSCAPE || now == SDL_ORIENTATION_LANDSCAPE_FLIPPED;
+            quarter = natPortrait && nowLandscape ? (now == SDL_ORIENTATION_LANDSCAPE ? 2 : 4) : 1;
+        }
+        switch (quarter)
+        {
+        case 2: rate[0] = -d[1]; rate[1] = d[0]; break;  // a quarter turn
+        case 3: rate[0] = -d[0]; rate[1] = -d[1]; break; // upside down
+        case 4: rate[0] = d[1]; rate[1] = -d[0]; break;  // the other quarter turn
+        default: rate[0] = d[0]; rate[1] = d[1]; break;
+        }
+        rate[2] = d[2];
+    }
+    else
+#endif
     if (!SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, rate, 3))
         return;
     constexpr float kRadToDeg = 57.29578f;
