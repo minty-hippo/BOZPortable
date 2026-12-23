@@ -12,6 +12,10 @@
 
 void Com_Printf(int channel, const char *fmt, ...);
 
+#ifdef __ANDROID__
+void BO1And_VkLoadDevice(VkDevice dev); // android/and_vk.cpp
+#endif
+
 namespace bo1vk
 {
 void Log(const char *fmt, ...)
@@ -971,8 +975,7 @@ bool EnsureContext()
         return false;
     }
 #ifdef __ANDROID__
-    extern void BO1And_VkLoadDevice(VkDevice dev); // android/and_vk.cpp: the 1.2 / 1.3 calls Android doesn't export
-    BO1And_VkLoadDevice(g_vk.dev);
+    ::BO1And_VkLoadDevice(g_vk.dev); // android/and_vk.cpp: the 1.2 / 1.3 calls Android doesn't export
 #endif
     vkGetDeviceQueue(g_vk.dev, g_vk.queueFamily, 0, &g_vk.queue);
     g_vk.presentQueue = g_vk.queue;
