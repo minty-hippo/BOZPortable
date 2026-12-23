@@ -293,8 +293,10 @@ SDL_Texture *Get(SDL_Renderer *renderer, const std::string &mapFf)
             SDL_UpdateTexture(p.texture, nullptr, p.rgba.data(), p.w * 4);
             SDL_SetTextureScaleMode(p.texture, SDL_SCALEMODE_LINEAR);
         }
+#ifndef __ANDROID__ // (Android keeps the pixels: the textures are made again for the second screen's renderer)
         p.rgba.clear();
         p.rgba.shrink_to_fit();
+#endif
     }
     return p.texture;
 }
@@ -309,5 +311,16 @@ void Shutdown()
         if (kv.second.texture)
             SDL_DestroyTexture(kv.second.texture);
     g_pictures.clear();
+}
+
+void DropTextures()
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    for (auto &kv : g_pictures)
+    {
+        if (kv.second.texture)
+            SDL_DestroyTexture(kv.second.texture);
+        kv.second.texture = nullptr;
+    }
 }
 } // namespace bo1l::mapimage

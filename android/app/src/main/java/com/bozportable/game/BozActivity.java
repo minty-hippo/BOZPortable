@@ -52,6 +52,56 @@ public class BozActivity extends SDLActivity {
         mSingleton.startActivity(i);
     }
 
+    // the launcher on a second screen during a match (CompanionPresentation; and_companion.cpp)
+    static native void nativeCompanionSurface(android.view.Surface surface, int width, int height);
+    static native void nativeCompanionTouch(int action, float x, float y);
+    private static CompanionPresentation sCompanion;
+
+    private static android.view.Display companionDisplay() {
+        if (mSingleton == null)
+            return null;
+        android.hardware.display.DisplayManager dm =
+            (android.hardware.display.DisplayManager) mSingleton.getSystemService(android.content.Context.DISPLAY_SERVICE);
+        if (dm == null)
+            return null;
+        android.view.Display[] ds = dm.getDisplays(android.hardware.display.DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
+        int ours = mSingleton.getWindowManager().getDefaultDisplay().getDisplayId();
+        for (android.view.Display d : ds)
+            if (d.getDisplayId() != ours)
+                return d;
+        return null;
+    }
+
+    /** Whether there is a second screen for the launcher during a match. */
+    public static boolean hasCompanionDisplay() {
+        return companionDisplay() != null;
+    }
+
+    /** Shows (or hides) the launcher on the second screen. */
+    public static void showCompanion(final boolean show) {
+        if (mSingleton == null)
+            return;
+        mSingleton.runOnUiThread(() -> {
+            if (!show) {
+                if (sCompanion != null)
+                    sCompanion.dismiss();
+                sCompanion = null;
+                return;
+            }
+            if (sCompanion != null)
+                return;
+            android.view.Display d = companionDisplay();
+            if (d == null)
+                return;
+            try {
+                sCompanion = new CompanionPresentation(mSingleton, d);
+                sCompanion.show();
+            } catch (Exception e) {
+                sCompanion = null;
+            }
+        });
+    }
+
     /** The shared storage's top folder (usually /storage/emulated/0). */
     public static String sharedStoragePath() {
         return Environment.getExternalStorageDirectory().getAbsolutePath();

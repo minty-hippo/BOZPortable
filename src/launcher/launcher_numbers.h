@@ -15,4 +15,6 @@ void Start(const std::string &gameDir);
 // steps the effect to now and draws it over [min, max] of the draw list; false while the texture isn't there
 bool Draw(SDL_Renderer *renderer, ImDrawList *dl, const ImVec2 &min, const ImVec2 &max, float scale);
 void Shutdown();
+// the renderer is going away (Android: the launcher moves to the second screen): its texture is made again later
+void DropTextures();
 } // namespace bo1l::numbers

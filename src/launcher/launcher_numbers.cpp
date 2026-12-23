@@ -246,8 +246,10 @@ bool Draw(SDL_Renderer *renderer, ImDrawList *dl, const ImVec2 &min, const ImVec
         SDL_UpdateTexture(g_tex, nullptr, g_rgba.data(), g_w * 4);
         SDL_SetTextureScaleMode(g_tex, SDL_SCALEMODE_LINEAR);
         SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_ADD);
+#ifndef __ANDROID__ // (Android keeps the pixels: the texture is made again for the second screen's renderer)
         g_rgba.clear();
         g_rgba.shrink_to_fit();
+#endif
     }
 
     // step the effect
@@ -357,6 +359,13 @@ bool Draw(SDL_Renderer *renderer, ImDrawList *dl, const ImVec2 &min, const ImVec
     dl->PopTexture();
     dl->PopClipRect();
     return true;
+}
+
+void DropTextures()
+{
+    if (g_tex)
+        SDL_DestroyTexture(g_tex);
+    g_tex = nullptr;
 }
 
 void Shutdown()

@@ -15,6 +15,8 @@
 #include "launcher_music.h"
 #include "launcher_numbers.h"
 #include <future>
+#include <thread>
+#include <cfloat>
 #include <portable/bo1_import.h>
 #include <portable/bo1_opus.h>
 #include <mutex>
@@ -181,6 +183,11 @@ SDL_Window *g_window;
 SDL_Renderer *g_renderer;
 bool g_running = true;
 std::vector<std::string> g_handoffArgs; // Android: the game's arguments once Play is pressed (StartGame)
+// Android: the launcher keeps running beside the game (same process) once the match starts, on its own thread:
+// its network (online co-op's tunnel, the lobby), Discord status, and, on a second screen, the launcher itself
+bool g_companion = false;
+int g_canvasW = 0, g_canvasH = 0; // the second screen's picture size (companion mode)
+int g_rendererGen = 0;            // a new renderer: textures cached elsewhere are made again
 Screen g_screen = Screen::Play;
 bool g_inContent;      // focus is in the right pane (else the left menu)
 int g_menuSel;
@@ -316,7 +323,13 @@ void ApplyTheme()
 void UpdateScale()
 {
     int w = 1280, h = 800;
-    SDL_GetWindowSize(g_window, &w, &h);
+    if (g_companion)
+    {
+        w = g_canvasW;
+        h = g_canvasH;
+    }
+    else
+        SDL_GetWindowSize(g_window, &w, &h);
     const float user = (float)atof(g_store.GetGlobal("_uiscale", "1").c_str());
     const float autoScale = std::clamp((float)h / 800.0f, 0.75f, 3.0f);
     g_scale = std::clamp(autoScale * (user > 0.1f ? user : 1.0f), 0.6f, 4.0f);
@@ -717,6 +730,11 @@ void ReacquirePads();
 
 bool StartGame(const std::vector<std::string> &matchArgs)
 {
+    if (g_companion)
+    {
+        SetStatus("A match is running (the launcher comes back when it ends).", 6000);
+        return false;
+    }
     if (!g_haveCoreFiles)
     {
         SetStatus("Import the game files first (GAME FILES).", 8000);
@@ -752,14 +770,6 @@ bool StartGame(const std::vector<std::string> &matchArgs)
         fs::remove(fs::path(g_store.launcherDir) / "handoff.txt", ec);
         fs::remove(fs::path(g_store.launcherDir) / "round.txt", ec);
     }
-#ifdef __ANDROID__
-    // Android: one process, no child. The launcher closes and the same process starts the game with these arguments
-    // (BO1_LauncherTakeHandoff, read by lin_main after BO1_LauncherMain returns)
-    g_handoffArgs = args;
-    g_running = false;
-    Log("hand-off: the launcher closes and the game starts in this process");
-    return true;
-#endif
     g_childMap.clear();
     g_childLocal = 1;
     for (size_t i = 0; i + 1 < args.size(); ++i)
@@ -769,6 +779,15 @@ bool StartGame(const std::vector<std::string> &matchArgs)
         else if (args[i] == "bo1_splitplayers" && i >= 1 && args[i - 1] == "+set")
             g_childLocal = std::max(1, atoi(args[i + 1].c_str()));
     }
+#ifdef __ANDROID__
+    // Android: one process, no child. The launcher's window closes and the same process starts the game with these
+    // arguments (BO1_LauncherTakeHandoff, read by lin_main after BO1_LauncherMain returns); the launcher goes on beside
+    // it (companion mode)
+    g_handoffArgs = args;
+    g_running = false;
+    Log("hand-off: the launcher closes and the game starts in this process");
+    return true;
+#endif
 #if defined(_WIN32)
     // "allowdupe" first: a second copy of the game (a lobby member on the same PC) skips the single-instance check
     std::string cmd = QuoteArg(g_exePath) + " allowdupe " + line;
@@ -957,7 +976,7 @@ void ChildHandoffTick()
 
 void DrawChildOverlay()
 {
-    if (!g_childRunning)
+    if (!g_childRunning || g_companion)
         return;
     ImGuiIO &io = ImGui::GetIO();
     ImDrawList *dl = ImGui::GetForegroundDrawList();
@@ -2611,6 +2630,13 @@ void ShortcutRows(int &r)
     static int s_icon = 0;
     static int s_previewIcon = -1;
     static SDL_Texture *s_preview = nullptr;
+    static int s_previewGen = 0;
+    if (s_previewGen != g_rendererGen)
+    {
+        s_previewGen = g_rendererGen; // the old renderer took its textures with it
+        s_preview = nullptr;
+        s_previewIcon = -1;
+    }
     struct Pic
     {
         int w = 0, h = 0;
@@ -4245,6 +4271,190 @@ bool BO1_LauncherShouldRun(const char *cmd)
     return true;
 }
 
+#ifdef __ANDROID__
+// ---------------------------------------------------------------------------------------------------------------------
+// Android companion mode: once the match starts the launcher's window closes (the game has the screen), and the
+// launcher goes on on a thread of its own beside the game: its network (lobby, online co-op's tunnel), Discord
+// status, and, when the device has a second screen, the launcher itself there, drawn by SDL's software renderer into
+// a picture that and_companion.cpp copies to that screen, used by touch. The controller stays with the game.
+#include "../android/and_companion.h"
+
+namespace
+{
+SDL_Surface *g_canvas;  // the picture drawn (second screen's size)
+
+// ends the renderer the picture is drawn with (its textures with it)
+void CompanionDropRenderer()
+{
+    if (!g_renderer)
+        return;
+    bo1l::mapimage::DropTextures();
+    bo1l::numbers::DropTextures();
+    ++g_rendererGen;
+    ImGui_ImplSDLRenderer3_Shutdown();
+    SDL_DestroyRenderer(g_renderer);
+    g_renderer = nullptr;
+    if (g_canvas)
+        SDL_DestroySurface(g_canvas);
+    g_canvas = nullptr;
+}
+
+// a picture of the second screen's size and a software renderer drawing into it
+bool CompanionMakeRenderer(int w, int h)
+{
+    CompanionDropRenderer();
+    g_canvas = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+    if (!g_canvas)
+        return false;
+    g_renderer = SDL_CreateSoftwareRenderer(g_canvas);
+    if (!g_renderer)
+    {
+        SDL_DestroySurface(g_canvas);
+        g_canvas = nullptr;
+        return false;
+    }
+    ImGui_ImplSDLRenderer3_Init(g_renderer);
+    g_canvasW = w;
+    g_canvasH = h;
+    g_appliedScale = -1.0f; // the sizes follow the new screen
+    Log("companion: drawing the launcher at %dx%d on the second screen", w, h);
+    return true;
+}
+
+// one finger works the launcher as a mouse; a drag scrolls (and is not a click)
+void CompanionTouchInput()
+{
+    static float s_downX, s_downY, s_lastY;
+    static bool s_down, s_dragging;
+    ImGuiIO &io = ImGui::GetIO();
+    BO1And_CompanionTouch t;
+    while (BO1And_CompanionPopTouch(&t))
+    {
+        g_lastInputAt = SDL_GetTicks();
+        io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+        if (t.action == 0)
+        {
+            s_down = true;
+            s_dragging = false;
+            s_downX = t.x;
+            s_downY = s_lastY = t.y;
+            io.AddMousePosEvent(t.x, t.y);
+            io.AddMouseButtonEvent(0, true);
+        }
+        else if (t.action == 2 && s_down)
+        {
+            if (!s_dragging && std::fabs(t.y - s_downY) + std::fabs(t.x - s_downX) > 18.0f * g_scale)
+            {
+                // a drag: let go of the press away from any control (no click), then scroll under the finger
+                s_dragging = true;
+                io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+                io.AddMouseButtonEvent(0, false);
+            }
+            if (s_dragging)
+            {
+                io.AddMousePosEvent(t.x, t.y);
+                io.AddMouseWheelEvent(0.0f, (t.y - s_lastY) / (ImGui::GetFontSize() * 2.0f));
+                s_lastY = t.y;
+            }
+            else
+                io.AddMousePosEvent(t.x, t.y);
+        }
+        else if (t.action == 1 || t.action == 3)
+        {
+            if (s_down && !s_dragging)
+            {
+                if (t.action == 3)
+                    io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+                io.AddMouseButtonEvent(0, false);
+            }
+            s_down = s_dragging = false;
+        }
+    }
+}
+
+void CompanionThread()
+{
+    Log("companion: running beside the game");
+    Uint64 lastFrame = 0, lastTick = SDL_GetTicks();
+    for (;;)
+    {
+        SyncNet();
+        DiscordTick();
+        g_act = Actions{};
+        int w = 0, h = 0;
+        if (!BO1And_CompanionSize(&w, &h))
+        {
+            // no second screen (or not yet): the network and Discord only
+            SDL_Delay(100);
+            continue;
+        }
+        if (!g_renderer || w != g_canvasW || h != g_canvasH)
+            if (!CompanionMakeRenderer(w, h))
+            {
+                SDL_Delay(500);
+                continue;
+            }
+        CompanionTouchInput();
+        // frames: ~30 fps just after a touch, ~15 fps while something moves (the background numbers), else 4 fps
+        const Uint64 now = SDL_GetTicks();
+        const Uint64 interval = now - g_lastInputAt < 1500 || ImGui::GetIO().MouseDown[0] ? 33
+                                : (g_animating || g_bgAnimating)                    ? 66
+                                                                                    : 250;
+        if (now - lastFrame < interval)
+        {
+            SDL_Delay(10);
+            continue;
+        }
+        lastFrame = now;
+        ImGuiIO &io = ImGui::GetIO();
+        io.DisplaySize = ImVec2((float)g_canvasW, (float)g_canvasH);
+        io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+        io.DeltaTime = std::max(0.001f, (float)(now - lastTick) / 1000.0f);
+        lastTick = now;
+        g_animating = false;
+        UpdateScale();
+        ImGui_ImplSDLRenderer3_NewFrame();
+        ImGui::NewFrame();
+        DrawFrame();
+        ImGui::Render();
+        SDL_SetRenderScale(g_renderer, 1.0f, 1.0f);
+        SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
+        SDL_RenderClear(g_renderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g_renderer);
+        SDL_RenderPresent(g_renderer);
+        BO1And_CompanionPresent(g_canvas->pixels, g_canvas->pitch, g_canvas->w, g_canvas->h);
+    }
+}
+
+void CompanionBegin()
+{
+    g_store.Save();
+    // the window and its renderer go (the game has the screen); the ImGui context and everything else stay
+    bo1l::mapimage::DropTextures();
+    bo1l::numbers::DropTextures();
+    ++g_rendererGen;
+    ReleasePads();
+    ImGui_ImplSDLRenderer3_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
+    SDL_DestroyRenderer(g_renderer);
+    SDL_DestroyWindow(g_window);
+    g_renderer = nullptr;
+    g_window = nullptr;
+    g_companion = true;
+    g_childRunning = true; // the match is on (Discord status, the lobby's view; Play is refused)
+    g_childPhase = ChildPhase::Playing;
+    g_childStarted = SDL_GetTicks();
+    g_running = true;
+    if (BO1And_CompanionAvailable())
+    {
+        Log("companion: a second screen: the launcher goes there");
+        BO1And_CompanionShow(true);
+    }
+    std::thread(CompanionThread).detach();
+}
+} // namespace
+#endif
+
 int BO1_LauncherMain(const char *exePath, const char *gameDir)
 {
     g_exePath = exePath;
@@ -4704,6 +4914,14 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         SDL_RenderPresent(g_renderer);
     }
 
+#ifdef __ANDROID__
+    if (!g_handoffArgs.empty())
+    {
+        // the game starts in this process: the launcher's window goes, the launcher itself stays (companion mode)
+        CompanionBegin();
+        return 0;
+    }
+#endif
     KillGame();
     discord::Shutdown();
     Music_Shutdown();
