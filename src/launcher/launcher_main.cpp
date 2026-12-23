@@ -4300,7 +4300,11 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         ww = std::min(ww, std::max(640, usable.w - 32));
         wh = std::min(wh, std::max(480, usable.h - 56));
     }
-    g_window = SDL_CreateWindow("Black Ops Zombies Portable", ww, wh, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    SDL_WindowFlags winFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#ifdef __ANDROID__
+    winFlags |= SDL_WINDOW_FULLSCREEN; // the whole screen (immersive: no status or navigation bar), as the game
+#endif
+    g_window = SDL_CreateWindow("Black Ops Zombies Portable", ww, wh, winFlags);
     if (!g_window)
     {
         Log("SDL_CreateWindow failed: %s", SDL_GetError());
