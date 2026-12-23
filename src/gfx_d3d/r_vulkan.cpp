@@ -627,7 +627,9 @@ void main() {
 
 bool R_Vk_IsEnabled()
 {
-    return r_backend && r_backend->current.integer == 1;
+    // the D3D9 + Vulkan presenter mode (r_backend vulkan) is retired: R_RetireBackends turns it into native. This file
+    // still holds the GLSL compiler the upscalers use (R_Vk_CompileComputeGLSL)
+    return false;
 }
 
 bool R_Vk_IsInitialized()

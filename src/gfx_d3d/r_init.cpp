@@ -1326,11 +1326,35 @@ void __cdecl R_Init()
     }
 }
 
+// The renderer choices players see are Vulkan (native) and Direct3D 9. The D3D9 + Vulkan presenter mode is retired
+// (native runs XeSS / FSR itself): a saved "vulkan" becomes native. A saved DXVK choice from the old menus becomes native
+// once; DXVK stays reachable from the console (r_backend dxvk) and as native's automatic fallback.
+// Windows only: elsewhere the menus never offered these, and Mac / Linux read "DXVK active" from r_backend itself
+static void R_RetireBackends()
+{
+#if defined(_WIN32) && !defined(BO1Z_METAL)
+    if ( !r_backend )
+        return;
+    const dvar_s *rev = Dvar_FindVar("r_backendRev");
+    const int be = r_backend->current.integer;
+    if ( be == 1 || ( be == 2 && rev && rev->current.integer < 1 ) )
+    {
+        Com_Printf(8, "r_backend %s: now the native Vulkan renderer\n", be == 1 ? "vulkan (retired)" : "dxvk (from the old menu)");
+        Dvar_SetIntByName("r_backend", 3);
+    }
+    if ( rev && rev->current.integer < 1 )
+        Dvar_SetIntByName("r_backendRev", 1);
+#endif
+}
+
 void R_InitGraphicsApi()
 {
     GfxWindowParms wndParms; // [esp+4h] [ebp-28h] BYREF
 
     iassert((dx.device != NULL) == (dx.d3d9 != NULL));
+
+    if ( !dx.device )
+        R_RetireBackends();
 
     if ( dx.device )
     {

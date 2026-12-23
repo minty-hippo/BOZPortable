@@ -1018,14 +1018,18 @@ void __cdecl R_RegisterDvars()
                             1,
                             0x21u,
                             "Enable v-sync before drawing the next frame to avoid 'tearing' artifacts.");
-    // d3d9: Windows' Direct3D 9. vulkan: Direct3D 9 with its frames copied to a Vulkan presenter (XeSS / FSR).
-    // dxvk: the whole renderer on Vulkan (DXVK's Direct3D 9, dxvk\d3d9.dll in the game folder).
+    // d3d9: Windows' Direct3D 9. vulkan: retired (was Direct3D 9 with its frames copied to a Vulkan presenter for
+    // XeSS / FSR; native runs the upscalers now): read as native, see R_RetireBackends.
+    // dxvk: the whole renderer on Vulkan (DXVK's Direct3D 9, dxvk\d3d9.dll in the game folder); console only now, and
+    // the automatic fallback when native can't start.
     // native: Direct3D 9 implemented on Vulkan in the game itself (src/vulkan; no DXVK), shaders and pipelines built in
     // the background and kept on disk
     static const char *r_backendNames[] = { "d3d9", "vulkan", "dxvk", "native", NULL };
     // default: native (the game's own Vulkan renderer); with an upscaler selected, dxvk (which runs XeSS / FSR); either
     // falls back to the next (dxvk, then d3d9) when the GPU can't run it
     r_backend = _Dvar_RegisterEnum("r_backend", r_backendNames, 3, 1u, "Graphics backend (d3d9, vulkan, dxvk or native)");
+    // which renderer-choice changes a saved r_backend has been through (R_RetireBackends); 1: DXVK left the menus
+    _Dvar_RegisterInt("r_backendRev", 0, 0, 100, 1u, "Internal: renderer settings revision");
     r_gpuDevice = _Dvar_RegisterString("r_gpuDevice", "auto", 0x21u, "Preferred graphics device name (auto, or substring of GPU name).");
     // BOZportable: the game's drawing resolution as a fraction of the borderless window (the monitor). Everything is
     // drawn at the lower resolution and stretched to the window (the Vulkan path upscales it with XeSS / FSR), so the

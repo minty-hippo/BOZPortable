@@ -181,11 +181,12 @@ const std::vector<Setting> &Settings()
               { "Custom", "Low", "Medium", "High", "Ultra" }, "", nullptr,
               "Sets the options below at once; change any of them afterwards to fine-tune.");
 #if defined(_WIN32)
-        combo("r_backend", "Renderer", "Graphics", G, { "3", "2", "1", "0" },
-              { "Vulkan (Native)", "Vulkan (DXVK)", "D3D9 + Vulkan Upscalers", "Direct3D 9" }, "3", nullptr,
-              "Vulkan (Native): the game's own Vulkan renderer, no translation layer, the fastest, with XeSS / FSR; "
-              "shaders build in the background so gameplay doesn't stall. Vulkan (DXVK): Direct3D 9 translated to Vulkan. "
-              "Direct3D 9: Windows' own.");
+        // DXVK is console only (r_backend dxvk) and the automatic fallback; the D3D9 + Vulkan presenter mode is retired
+        combo("r_backend", "Renderer", "Graphics", G, { "native", "d3d9" }, { "Vulkan", "Direct3D 9" }, "native",
+              nullptr,
+              "Vulkan: the game's own Vulkan renderer, the fastest, with XeSS / FSR; shaders build in the background so "
+              "gameplay doesn't stall. If your GPU can't run it the game falls back by itself. Direct3D 9: Windows' "
+              "own, for troubleshooting.");
         combo("r_gpuDevice", "Graphics Device", "Graphics", G, {}, {}, "auto", nullptr,
               "Choose which GPU to use on systems with both integrated (iGPU) and dedicated (dGPU) graphics.");
 #endif
@@ -208,9 +209,9 @@ const std::vector<Setting> &Settings()
                "late) instead of the game pausing for each one. A small bar at the bottom left shows the progress.");
 #else
         toggle("r_asyncShaders", "Compile Shaders in Background", "Graphics", G, "1",
-               "Vulkan (DXVK) renderer: shaders the game has not compiled yet are built while you keep playing (a few "
-               "things appear a moment late) instead of the game pausing for each one. A small bar at the bottom left "
-               "shows the progress. Needs the DXVK the game builds itself (Python and the Vulkan SDK installed).");
+               "Vulkan renderer: shaders the game has not compiled yet are built while you keep playing (a few things "
+               "appear a moment late) instead of the game pausing for each one. A small bar at the bottom left shows "
+               "the progress.");
 #endif
 
         // ---- Display (r_mode and r_monitor values are filled from the system at run time)
@@ -242,9 +243,9 @@ const std::vector<Setting> &Settings()
               "Native AA: full resolution with the upscaler's anti-aliasing. The others draw fewer pixels for more "
               "frames per second.");
         slider("r_renderScale", "Render Resolution", "Display", G, 0.5f, 1.0f, 0.01f, "pct", "1",
-               "Vulkan (DXVK): the 3D scene at this share of the resolution, upscaled, with the HUD and menus sharp at "
-               "full size (any display mode). Other renderers, Borderless Window: the whole frame at this share of the "
-               "monitor (50% of 4K is 1080p).");
+               "Vulkan: the 3D scene at this share of the resolution, upscaled, with the HUD and menus sharp at full "
+               "size (any display mode). Direct3D 9, Borderless Window: the whole frame at this share of the monitor "
+               "(50% of 4K is 1080p).");
         slider("r_vk_sharpness", "Upscaler Sharpness", "Display", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.5");
 #elif defined(__APPLE__)
         slider("r_renderScale", "Render Resolution", "Display", G, 0.5f, 1.0f, 0.01f, "pct", "1",
@@ -391,6 +392,20 @@ void Store::Load(const std::string &dir)
         if (be == "2" || be.empty())
             SetGlobal("r_backend", "3");
         SetGlobal("_rendererDefault", "native");
+    }
+    // the Renderer choice is Vulkan or Direct3D 9, saved by name. Once: DXVK (left the menus) becomes Vulkan; from then on
+    // a DXVK the player sets from the game's console is kept. Always: the retired D3D9 + Vulkan presenter becomes Vulkan
+    {
+        std::string be = Lower(GetGlobal("r_backend", "native"));
+        const bool once = GetGlobal("_rendererTwo", "") != "1";
+        if (be == "3" || be == "1" || be == "vulkan" || be.empty() || (once && (be == "2" || be == "dxvk")))
+            be = "native";
+        else if (be == "0")
+            be = "d3d9";
+        else if (be == "2")
+            be = "dxvk";
+        SetGlobal("r_backend", be);
+        SetGlobal("_rendererTwo", "1");
     }
 #endif
     activeProfile = 0;
