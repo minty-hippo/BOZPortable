@@ -377,8 +377,23 @@ elseif(UNIX)
         $<$<BOOL:${APPLE}>:BO1Z_MACOS>
     )
     if(BO1Z_ARM64)
-        target_include_directories(BO1Zombies BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sse2neon"
-            "${SRC_DIR}/linux/arm64shim")
+        # sse2neon (x86 SSE intrinsics on ARM NEON): tools/macos/build_local.sh puts it in third_party/sse2neon; builds
+        # that don't run it (Android through Gradle / Android Studio) download the same release into the build folder
+        set(BO1Z_SSE2NEON_TAG v1.9.1)   # as tools/macos/build_local.sh
+        set(BO1Z_SSE2NEON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sse2neon")
+        if(NOT EXISTS "${BO1Z_SSE2NEON_DIR}/sse2neon.h")
+            set(BO1Z_SSE2NEON_DIR "${CMAKE_BINARY_DIR}/sse2neon")
+            if(NOT EXISTS "${BO1Z_SSE2NEON_DIR}/sse2neon.h")
+                file(DOWNLOAD "https://raw.githubusercontent.com/DLTcollab/sse2neon/${BO1Z_SSE2NEON_TAG}/sse2neon.h"
+                     "${BO1Z_SSE2NEON_DIR}/sse2neon.h" STATUS _s2n_status TLS_VERIFY ON)
+                list(GET _s2n_status 0 _s2n_code)
+                if(NOT _s2n_code EQUAL 0)
+                    file(REMOVE "${BO1Z_SSE2NEON_DIR}/sse2neon.h")
+                    message(FATAL_ERROR "sse2neon ${BO1Z_SSE2NEON_TAG}: download failed (${_s2n_status})")
+                endif()
+            endif()
+        endif()
+        target_include_directories(BO1Zombies BEFORE PUBLIC "${BO1Z_SSE2NEON_DIR}" "${SRC_DIR}/linux/arm64shim")
     endif()
 
     if(APPLE)

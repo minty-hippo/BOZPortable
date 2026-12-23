@@ -404,6 +404,9 @@ typedef struct _SYSTEMTIME {
 #if defined(__APPLE__) // jmp_buf is int[] on macOS
 #define _setjmp(buf) setjmp(reinterpret_cast<int*>(buf))
 inline void Lin_LongJmp(void* buf, int val) { ::longjmp(reinterpret_cast<int*>(buf), val); }
+#elif defined(__ANDROID__) // bionic: jmp_buf is long[] (no glibc __jmp_buf_tag)
+#define _setjmp(buf) setjmp(reinterpret_cast<long*>(buf))
+inline void Lin_LongJmp(void* buf, int val) { ::longjmp(reinterpret_cast<long*>(buf), val); }
 #else
 #define _setjmp(buf) setjmp(reinterpret_cast<__jmp_buf_tag*>(buf))
 inline void Lin_LongJmp(void* buf, int val) { ::longjmp(reinterpret_cast<__jmp_buf_tag*>(buf), val); }
