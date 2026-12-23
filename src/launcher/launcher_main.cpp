@@ -3451,40 +3451,57 @@ void RenderLauncherFrame(ImDrawData *dd, ImVec2 fb)
     top.Textures = nullptr; // (brought up to date by the page's pass)
     int ow = 0, oh = 0;
     SDL_GetRenderOutputSize(g_renderer, &ow, &oh);
-    // two steps down (a quarter, then an eighth of the size) and stretched back with smooth filtering: a soft blur
-    static SDL_Texture *s_quarter, *s_eighth;
+    // the page at a quarter of the size, blurred there (a few passes averaging four offset copies, a near-gaussian),
+    // then stretched back with smooth filtering. (Only shrinking and stretching it looked blocky.)
+    static SDL_Texture *s_tex[2];
     static int s_w, s_h, s_gen = -1;
-    if (ow != s_w || oh != s_h || s_gen != g_rendererGen || !s_quarter || !s_eighth)
+    const int tw = std::max(1, ow / 4), th = std::max(1, oh / 4);
+    if (tw != s_w || th != s_h || s_gen != g_rendererGen || !s_tex[0] || !s_tex[1])
     {
-        if (s_gen == g_rendererGen)
+        for (SDL_Texture *&t : s_tex)
         {
-            if (s_quarter)
-                SDL_DestroyTexture(s_quarter);
-            if (s_eighth)
-                SDL_DestroyTexture(s_eighth);
+            if (t && s_gen == g_rendererGen)
+                SDL_DestroyTexture(t);
+            t = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, tw, th);
+            if (t)
+                SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
         }
-        s_quarter = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, std::max(1, ow / 4), std::max(1, oh / 4));
-        s_eighth = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, std::max(1, ow / 8), std::max(1, oh / 8));
-        if (s_quarter)
-            SDL_SetTextureScaleMode(s_quarter, SDL_SCALEMODE_LINEAR);
-        if (s_eighth)
-            SDL_SetTextureScaleMode(s_eighth, SDL_SCALEMODE_LINEAR);
-        s_w = ow;
-        s_h = oh;
+        s_w = tw;
+        s_h = th;
         s_gen = g_rendererGen;
     }
-    if (s_quarter && s_eighth && SDL_SetRenderTarget(g_renderer, s_quarter))
+    if (s_tex[0] && s_tex[1] && SDL_SetRenderTarget(g_renderer, s_tex[0]))
     {
         SDL_SetRenderScale(g_renderer, fb.x * 0.25f, fb.y * 0.25f);
         SDL_RenderClear(g_renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(&page, g_renderer);
-        SDL_SetRenderTarget(g_renderer, s_eighth);
         SDL_SetRenderScale(g_renderer, 1.0f, 1.0f);
-        SDL_RenderTexture(g_renderer, s_quarter, nullptr, nullptr);
+        // passes: four offset copies averaged (the first replaces, the k-th blends in at 1/k), offset by a growing
+        // distance
+        static const float kStep[] = { 0.5f, 1.5f, 2.5f, 1.0f };
+        int cur = 0;
+        for (float d : kStep)
+        {
+            SDL_Texture *src = s_tex[cur], *dst = s_tex[cur ^ 1];
+            SDL_SetRenderTarget(g_renderer, dst);
+            const float off[4][2] = { { -d, -d }, { d, -d }, { -d, d }, { d, d } };
+            for (int k = 0; k < 4; ++k)
+            {
+                SDL_SetTextureBlendMode(src, k == 0 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
+                SDL_SetTextureAlphaModFloat(src, 1.0f / (float)(k + 1));
+                const SDL_FRect r = { off[k][0], off[k][1], (float)tw, (float)th };
+                SDL_RenderTexture(g_renderer, src, nullptr, &r);
+            }
+            SDL_SetTextureAlphaModFloat(src, 1.0f);
+            SDL_SetTextureBlendMode(src, SDL_BLENDMODE_BLEND);
+            cur ^= 1;
+        }
         SDL_SetRenderTarget(g_renderer, nullptr);
-        SDL_SetRenderScale(g_renderer, 1.0f, 1.0f);
+        SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
         SDL_RenderClear(g_renderer);
-        SDL_RenderTexture(g_renderer, s_eighth, nullptr, nullptr);
+        SDL_SetTextureBlendMode(s_tex[cur], SDL_BLENDMODE_NONE);
+        SDL_RenderTexture(g_renderer, s_tex[cur], nullptr, nullptr);
+        SDL_SetTextureBlendMode(s_tex[cur], SDL_BLENDMODE_BLEND);
     }
     else
     {
