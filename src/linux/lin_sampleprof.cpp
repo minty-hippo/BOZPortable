@@ -27,6 +27,7 @@
 namespace
 {
 constexpr int kMaxSamples = 1 << 16;
+constexpr int kChain = 6;
 struct ThreadSamples
 {
     pid_t tid = 0;
@@ -36,6 +37,7 @@ struct ThreadSamples
     uintptr_t pc[kMaxSamples];
     uintptr_t lr[kMaxSamples];
     uintptr_t game[kMaxSamples]; // the first return address in the game's own library (frame-pointer walk)
+    uintptr_t chain[kMaxSamples][kChain]; // lr, then the return addresses of the frame records (stacks outside the game)
 };
 uintptr_t s_gameLo, s_gameHi; // the game library's code: driver / libc time is charged to the game function above it
 ThreadSamples *s_threads[8];
@@ -88,12 +90,35 @@ void OnSample(int, siginfo_t *, void *ctx)
         }
     }
     t.game[i] = g;
+    {
+        t.chain[i][0] = t.lr[i];
+        uintptr_t fp = (uintptr_t)uc->uc_mcontext.regs[29];
+        const uintptr_t sp = (uintptr_t)uc->uc_mcontext.sp;
+        int k = 1;
+        for (; k < kChain && fp >= sp && fp < sp + (8u << 20) && !(fp & 7); ++k)
+        {
+            t.chain[i][k] = ((const uintptr_t *)fp)[1];
+            const uintptr_t next = ((const uintptr_t *)fp)[0];
+            if (next <= fp)
+            {
+                ++k;
+                break;
+            }
+            fp = next;
+        }
+        for (; k < kChain; ++k)
+            t.chain[i][k] = 0;
+    }
 #elif defined(__x86_64__)
     t.pc[i] = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
     t.lr[i] = 0;
     t.game[i] = 0;
+    for (int k = 0; k < kChain; ++k)
+        t.chain[i][k] = 0;
 #else
     t.pc[i] = t.lr[i] = t.game[i] = 0;
+    for (int k = 0; k < kChain; ++k)
+        t.chain[i][k] = 0;
 #endif
     t.count.store(i + 1, std::memory_order_relaxed);
 }
@@ -232,6 +257,31 @@ void Report(const std::string &outPath, int seconds)
         fprintf(f, "-- by function <- caller (lr)\n");
         for (size_t i = 0; i < v.size() && i < 30; ++i)
             fprintf(f, "%6.2f%%  %s\n", 100.0 * v[i].first / std::max(1, cnt), v[i].second.c_str());
+        // stacks of the time outside the game's code (drivers, libc, the kernel's doors): pc <- lr <- frame records
+        {
+            std::map<std::string, int> stacks;
+            for (int i = 0; i < cnt; ++i)
+            {
+                if (ts.pc[i] >= s_gameLo && ts.pc[i] < s_gameHi)
+                    continue;
+                std::string key, w;
+                const std::string fn = Describe(ts.pc[i], &w);
+                key = fn + " [" + w + "]";
+                for (int k = 0; k < kChain && ts.chain[i][k]; ++k)
+                {
+                    const std::string f2 = Describe(ts.chain[i][k], &w);
+                    key += "\n        <- " + f2 + " [" + w + "]";
+                }
+                ++stacks[key];
+            }
+            std::vector<std::pair<int, std::string>> sv;
+            for (auto &kv : stacks)
+                sv.push_back({ kv.second, kv.first });
+            std::sort(sv.rbegin(), sv.rend());
+            fprintf(f, "-- stacks outside the game's code\n");
+            for (size_t i = 0; i < sv.size() && i < 25; ++i)
+                fprintf(f, "%6.2f%%  %s\n", 100.0 * sv[i].first / std::max(1, cnt), sv[i].second.c_str());
+        }
         // the hottest exact addresses, as library offsets (llvm-symbolizer --obj=<unstripped lib> 0x...)
         std::vector<std::pair<int, uintptr_t>> pcs;
         for (auto &kv : byPc)
