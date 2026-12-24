@@ -759,6 +759,14 @@ void StartScript(const char *name)
         {
             if (!strcmp(name, "soda"))
                 s_body.SpawnSoda(s_in, s_world, 'J');
+            if (!strcmp(name, "magshow"))
+            {
+                // (a test: look down a little at the hands, and back up after)
+                Cbuf_AddText(0, "+lookdown\n");
+                Later(8, "-lookdown\n");
+                Later(330, "+lookup\n");
+                Later(338, "-lookup\n");
+            }
             if (!strcmp(name, "drop"))
             {
                 // (a test: look down at the floor in front, where the gun lands, and back up at the end)
