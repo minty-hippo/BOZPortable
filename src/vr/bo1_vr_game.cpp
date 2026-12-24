@@ -231,6 +231,7 @@ void ReadGame(int localClientNum)
     }
     s_in.weaponCount = n > 0 ? n : 1;
     s_in.clipAmmo = ps->weapon ? BG_GetAmmoInClip(ps, ps->weapon) : 0;
+    s_in.grenades = ps->offHandIndex > 0 ? BG_WeaponAmmo(ps, ps->offHandIndex) : 0;
 }
 
 // a perk the player just got (the host's bo1_teamperks, as the second screen reads it)
@@ -902,6 +903,9 @@ bool BodyFrame(int localClientNum, float dt)
     if (HandsDvar()->current.integer == 3 && s_script < 0)
     {
         static int s_wait;
+        // (a test: the game gives no grenades at the start; with cheats on, two)
+        if (s_wait == 0 && s_in.grenades <= 0)
+            Cbuf_AddText(localClientNum, "give frag_grenade_zm\n");
         if (++s_wait == 180)
             StartScript("grenade");
     }

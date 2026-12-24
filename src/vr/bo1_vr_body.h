@@ -61,6 +61,7 @@ struct BodyInput
     GunType gunType[3] = { GunType::Pistol, GunType::Pistol, GunType::Pistol };
     int activeSlot = 0;
     int clipAmmo = 8;
+    int grenades = 2; // the game's frag grenades left (the chest pouch is empty without)
 };
 
 enum class ItemKind : uint8_t

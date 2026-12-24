@@ -443,7 +443,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                         if (items[holstered].data != in.activeSlot)
                             Push(out, BodyEventType::SelectSlot, h, items[holstered].data);
                     }
-                    else if (at == ZoneChest)
+                    else if (at == ZoneChest && in.grenades > 0)
                     {
                         hs.item = NewItem(ItemKind::Grenade, 0);
                         items[hs.item].where = 1;
