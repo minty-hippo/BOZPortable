@@ -1142,8 +1142,8 @@ bool BodyFrame(int localClientNum, float dt)
         ++s_t;
         if (s_t == 30)
         {
-            ListModels("mag");
-            ListModels("clip");
+            for (const char *n : { "mag", "clip", "ammo", "bullet", "shell", "box", "round", "cartridge", "battery", "can" })
+                ListModels(n);
         }
         if (s_t == 60)
         {
