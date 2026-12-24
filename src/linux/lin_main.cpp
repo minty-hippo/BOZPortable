@@ -24,6 +24,9 @@ bool BO1And_HasGameFiles(const std::string &dir);
 #include <unistd.h>
 
 extern void Com_Init(char* commandLine);
+#if defined(BO1Z_HAS_OPENXR)
+#include "vr/bo1_xr.h"
+#endif
 extern void Com_Frame();
 extern void Com_Quit_f();
 
@@ -464,6 +467,15 @@ bo1_start_game:
     }
 
     Com_Init(cmdline.data());
+#if defined(BO1Z_HAS_OPENXR)
+    {
+        // VR groundwork: what the headset's OpenXR runtime offers (a "vr_probe" file in the game folder, BO1_VR_PROBE=1)
+        const char *gd = getenv("BO1_GAME_DIR");
+        const std::string dir = gd && *gd ? gd : ".";
+        if (bo1xr::ProbeWanted(dir.c_str()))
+            bo1xr::Probe(dir.c_str());
+    }
+#endif
 
     while (!g_quitRequested) {
         extern void Lin_HangHeartbeat();

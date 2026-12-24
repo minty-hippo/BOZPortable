@@ -554,6 +554,10 @@ elseif(UNIX)
                 "${SRC_DIR}/vulkan/vk_shader.cpp"
                 "${SRC_DIR}/vulkan/vk_d3d9.cpp")
             target_link_libraries(BO1Zombies PUBLIC Vulkan::Vulkan PkgConfig::SHADERC)
+            # VR (OpenXR): the Khronos headers in third_party/openxr; the device's own loader is loaded at run time
+            target_compile_definitions(BO1Zombies PUBLIC BO1Z_HAS_OPENXR=1)
+            target_include_directories(BO1Zombies PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/openxr/include")
+            target_sources(BO1Zombies PRIVATE "${SRC_DIR}/vr/bo1_xr.cpp")
         else()
             message(STATUS "BO1Zombies: native Vulkan renderer off (needs libvulkan-dev and libshaderc-dev)")
         endif()
