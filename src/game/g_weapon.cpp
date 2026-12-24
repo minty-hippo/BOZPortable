@@ -688,7 +688,7 @@ void G_VrFire(gentity_s *ent, int weapon, float pitch, float yaw)
     ps->viewangles[2] = savedAngles[2];
     BG_AddAmmoToClip(ps, BG_ClipForWeapon(w), -1);
     static int s_logged;
-    if ( s_logged++ < 6 )
+    if ( s_logged++ < 6 || s_logged % 50 == 0 )
         Com_Printf(0, "bo1_vrfire: client %d fired %s (pitch %.1f yaw %.1f), %d left\n", ent->s.number,
                    BG_WeaponName(w), pitch, yaw, BG_GetAmmoInClip(ps, w));
 }

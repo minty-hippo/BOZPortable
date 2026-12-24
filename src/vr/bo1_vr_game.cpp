@@ -971,7 +971,14 @@ void Apply(int localClientNum)
                 FX_PlayOrientedEffect(localClientNum, wd->viewFlashEffect, cg->time, wp, axis);
             }
         }
-        const bool gameGun = e.slot == s_in.activeSlot && !e.dwLeft; // the game's weapon in use fires as usual
+        // the game's weapon in use fires as usual, once the game has it up; until then (just drawn, being put away,
+        // mid-reload) its shots go through the server like any other gun's, so a shot is never lost
+        const bool inUse = e.slot == s_in.activeSlot && !e.dwLeft;
+        const playerState_s *eps = &cg->predictedPlayerState;
+        const int st = (int)eps->weaponstate;
+        const bool gameReady = st == WEAPON_READY || st == WEAPON_FIRING || st == WEAPON_CONT_FIRE_IN ||
+                               st == WEAPON_CONT_FIRE_LOOP || st == WEAPON_CONT_FIRE_OUT;
+        const bool gameGun = inUse && e.slot >= 0 && e.slot < 3 && (int)eps->weapon == s_slotWeapon[e.slot] && gameReady;
         const int weapon = e.slot >= 0 && e.slot < 3 ? (e.dwLeft ? s_slotLeftWeapon[e.slot] : s_slotWeapon[e.slot]) : 0;
         switch (e.type)
         {
@@ -993,7 +1000,7 @@ void Apply(int localClientNum)
             }
             break;
         case BodyEventType::FireRelease:
-            if (gameGun)
+            if (inUse)
                 Later(1, "-attack\n");
             s_offFire[e.hand].held = false;
             break;
@@ -1232,8 +1239,11 @@ void HudLabels(int localClientNum, std::vector<HudLabel> &out)
         ToWorld(p, l.pos);
         const WeaponVariantDef *vd = BG_GetWeaponVariantDef(w);
         const char *name = vd && vd->szDisplayName ? SEH_StringEd_GetString((char *)(const char *)vd->szDisplayName) : nullptr;
-        snprintf(l.name, sizeof(l.name), "%s",
-                 name && *name ? name : vd && vd->szInternalName ? (const char *)vd->szInternalName : "?");
+        // a dual-wield weapon's guns told apart by hand
+        const bool pair = s_slotLeftWeapon[v.data] > 0;
+        snprintf(l.name, sizeof(l.name), "%s%s",
+                 name && *name ? name : vd && vd->szInternalName ? (const char *)vd->szInternalName : "?",
+                 pair ? (v.dwLeft ? " (L)" : " (R)") : "");
         const int clip = BG_GetAmmoInClip(ps, w), reserve = BG_GetAmmoNotInClip(ps, w);
         const char *state = v.open ? "  OPEN" : !v.magIn ? "  NO MAG" : (!v.chambered && clip > 0) ? "  RACK" : "";
         snprintf(l.ammo, sizeof(l.ammo), "%d / %d%s", clip, reserve, state);
