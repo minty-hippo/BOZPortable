@@ -1,3 +1,4 @@
+#include <vr/bo1_vr.h>
 #include <portable/local_clients.h>
 #include "cg_weapons.h"
 #include <portable/bo1_padfx.h>
@@ -188,6 +189,9 @@ bool __cdecl CG_UICheckWeapLockAttackDirect(int localClientNum)
 {
     return (CG_GetLocalClientGlobals(localClientNum)->predictedPlayerState.weapLockFlags & 8) != 0;
 }
+
+// VR: the gun this frame is placed by the gun hand (bo1_vr_game.cpp)
+static bool s_vrGun;
 
 void __cdecl CG_ResetWeaponAnimTrees(int localClientNum, const playerState_s *ps, int newPlayerstate)
 {
@@ -2435,7 +2439,7 @@ void __cdecl CG_AddPlayerWeapon(
                     viewModelInfo->viewModelDObj,
                     &cgameGlob->viewModelPose,
                     0x3FFu,
-                    0x400003u,
+                    s_vrGun ? 0x400001u : 0x400003u, // VR: the gun is in the world, depth-tested (no depth hack)
                     lightingOrigin,
                     0.0,
                     0.0,
@@ -3796,6 +3800,18 @@ void __cdecl CG_AddViewWeapon(int localClientNum)
             CG_SaveWeaponState(&ws, cgameGlob);
             CG_SP_FeelTraceWeapon(localClientNum, &ws); // p1 TEST SWITCH bo1_feeltrace (headless client only)
             CG_SP_FeelTraceView(localClientNum, placement.base.origin, localGunAngles); // p1 c29 TEST SWITCH bo1_viewtrace
+            // VR: the hands' frame (holsters, gestures), and the gun where the gun hand holds it
+            s_vrGun = false;
+            if ( bo1vr::BodyFrame(localClientNum, cgameGlob->frametime * 0.001f) )
+            {
+                float vrOrigin[3], vrAxis[3][3];
+                if ( bo1vr::WeaponPlacement(cgameGlob->refdef.vieworg, cgameGlob->refdef.viewaxis, vrOrigin, vrAxis) )
+                {
+                    Vec3Copy(vrOrigin, placement.base.origin);
+                    AxisToQuat(vrAxis, placement.base.quat);
+                    s_vrGun = true;
+                }
+            }
             CG_AddPlayerWeapon(localClientNum, &placement, ps, &cgameGlob->predictedPlayerEntity, drawgun);
             return;
         }

@@ -67,6 +67,12 @@ bool FoveationFor(int eye, float &cx, float &cy, float &inner, float &outer);
 // eye tracking (OpenXR's eye gaze, later): where an eye looks, as tangents (x right, y up) from its view's centre
 void SetGaze(bool valid, float tanX, float tanY);
 
+// the body and hands (bo1_vr_game.cpp): one frame of the holsters and gestures (their commands go to the game); false
+// without hands (no headset, no vr_previewHands)
+bool BodyFrame(int localClientNum, float dt);
+// the gun's place this frame, from the gun hand: the game's gun model's origin and axes
+bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], float origin[3], float axis[3][3]);
+
 // math, shared with the body / weapon code (and tested by tools/vr_math_test.cpp)
 void RotateByQuat(const float q[4], const float v[3], float out[3]);
 // a vector in OpenXR's head frame (metres) to the game's world (inches), given the game's view axes
