@@ -412,6 +412,11 @@ class Device final : public IDirect3DDevice9
         bool depthOnly = false;
     };
     std::unordered_map<const void *, TargetDraws> m_profTargets;
+    struct KindDraws
+    {
+        uint64_t draws = 0, prims = 0;
+    };
+    std::unordered_map<uint64_t, KindDraws> m_profKinds; // by target size, stride, streams, UP: what the draws are
     bool m_dynValid = false;
     uint64_t m_fastHits = 0;
     std::unordered_map<uint64_t, std::unique_ptr<Layout>> m_layouts;

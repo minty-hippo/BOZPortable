@@ -2732,6 +2732,21 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
                 }
                 Log("frame %llu: draws per frame by target:%s", (unsigned long long)m_frame, l.c_str());
                 m_profTargets.clear();
+                std::vector<std::pair<uint64_t, KindDraws>> k(m_profKinds.begin(), m_profKinds.end());
+                std::sort(k.begin(), k.end(), [](const auto &a, const auto &b) { return a.second.draws > b.second.draws; });
+                std::string kl;
+                for (size_t i = 0; i < k.size() && i < 10; ++i)
+                {
+                    const uint64_t c = k[i].first;
+                    char b[120];
+                    snprintf(b, sizeof(b), " %.0f@%ux%u stride %u streams %x%s%s (%.0f tris);", k[i].second.draws / 300.0,
+                             (unsigned)(c >> 52 & 0xFFF), (unsigned)(c >> 40 & 0xFFF), (unsigned)(c >> 32 & 0xFF),
+                             (unsigned)(c >> 24 & 0xFF), (c >> 16 & 1) ? " UP" : "", (c >> 17 & 1) ? " idx" : "",
+                             (double)k[i].second.prims / (double)std::max<uint64_t>(1, k[i].second.draws));
+                    kl += b;
+                }
+                Log("frame %llu: draws per frame by kind:%s", (unsigned long long)m_frame, kl.c_str());
+                m_profKinds.clear();
             }
             m_profDraws = m_profPushes = m_profWrites = 0;
         }

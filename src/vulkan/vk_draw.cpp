@@ -1770,6 +1770,16 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
     if (g_vkDrawProf)
     {
         const void *key = m_rt[0] ? (const void *)m_rt[0]->m_img.get() : m_depth ? (const void *)m_depth->m_img.get() : nullptr;
+        {
+            const uint32_t tw = m_rt[0] ? m_rt[0]->m_w : m_depth ? m_depth->m_w : 0;
+            const uint32_t th = m_rt[0] ? m_rt[0]->m_h : m_depth ? m_depth->m_h : 0;
+            const uint32_t stride = upVerts ? upStride : m_streams[0].stride;
+            const uint64_t kind = (uint64_t)(tw & 0xFFF) << 52 | (uint64_t)(th & 0xFFF) << 40 | (uint64_t)(stride & 0xFF) << 32 |
+                                  (uint64_t)(le->streamsUsed & 0xFF) << 24 | (upVerts ? 1u << 16 : 0u) | (indexed ? 1u << 17 : 0u);
+            KindDraws &k = m_profKinds[kind];
+            ++k.draws;
+            k.prims += primCount;
+        }
         TargetDraws &t = m_profTargets[key];
         if (!t.draws++)
         {
