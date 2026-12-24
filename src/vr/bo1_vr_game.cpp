@@ -392,6 +392,8 @@ public:
         {
             Prop &p = it->second;
             ++p.age;
+            if (p.age == 45)
+                Com_Printf(8, "[vr] prop %d after 0.75 s: at %.0f %.0f %.0f\n", it->first, p.pos[0], p.pos[1], p.pos[2]);
             if (p.physId)
             {
                 Sys_EnterCriticalSection(CRITSECT_PHYSICS);
@@ -491,6 +493,7 @@ const std::vector<Script> &Scripts()
             { 2, 0, Src::Lift, 30, 0, 0, false },                 // let go moving: thrown
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "drop", {
+            { 16, 1, Src::Rest, 0, 1, 0, false },                 // (looking down)
             { 4, 1, Src::Lift, 10, 1, 0, false },                 // tossed forward
             { 2, 1, Src::Lift, 10, 0, 0, false },                 // the gun hand opens: the gun flies
             { 90, 1, Src::Rest, 0, 0, 0, false },
@@ -521,6 +524,7 @@ const std::vector<Script> &Scripts()
     return s;
 }
 
+void Later(int frames, const char *cmd);
 int s_script = -1, s_step, s_stepFrame;
 float s_stepFrom[2][3];
 
@@ -532,6 +536,14 @@ void StartScript(const char *name)
         {
             if (!strcmp(name, "soda"))
                 s_body.SpawnSoda(s_in, s_world, 'J');
+            if (!strcmp(name, "drop"))
+            {
+                // (a test: look down at the floor in front, where the gun lands, and back up at the end)
+                Cbuf_AddText(0, "+lookdown\n");
+                Later(14, "-lookdown\n");
+                Later(200, "+lookup\n");
+                Later(214, "-lookup\n");
+            }
             s_script = i;
             s_step = s_stepFrame = 0;
             Com_Printf(8, "[vr] gesture: %s\n", name);

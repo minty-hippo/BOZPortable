@@ -651,8 +651,8 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         }
         hs.bWas = hi.buttonB;
 
-        // a swing: melee (an empty hand or one with a gun, not working anything, not at a holster)
-        if ((hs.item < 0 || items[hs.item].kind == ItemKind::Gun) && hs.onSlide == -1 && !hs.onPin && at < 0 &&
+        // a swing of an empty hand: melee (not working anything, not at a holster; a swing holding something is a toss)
+        if (hs.item < 0 && hs.onSlide == -1 && !hs.onPin && at < 0 &&
             hs.meleeCooldown <= 0.0f && Len(hi.vel) > cfg.meleeSpeed && was == hs.squeezing)
         {
             hs.meleeCooldown = 0.6f;
