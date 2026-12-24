@@ -1130,6 +1130,15 @@ bool EnsureContext()
         const char *env = getenv("BO1_VK_DRAWPROF");
         if (env && *env)
             g_vkDrawProf = *env != '0';
+#if !defined(_WIN32)
+        // or a "vk_drawprof" file in the game folder (Android, where there is no environment to set)
+        if (const char *gd = getenv("BO1_GAME_DIR"); gd && *gd && !(env && *env))
+            if (FILE *f = fopen((std::string(gd) + "/vk_drawprof").c_str(), "rb"))
+            {
+                fclose(f);
+                g_vkDrawProf = true;
+            }
+#endif
         Log("clock read: %.1f ns; per-draw timing %s%s", ns, g_vkDrawProf ? "on" : "off", sink == 1 ? " " : "");
     }
     return true;
