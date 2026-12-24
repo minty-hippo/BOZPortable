@@ -1310,6 +1310,14 @@ void __cdecl ClientCommand(int clientNum)
             {
                 G_GivePlayerWeapon(&ent->client->ps, w, 0, 0);
                 Add_Ammo(ent, w, 0, 998, 1);
+                const WeaponDef *gd = BG_GetWeaponDef(w);
+                if ( gd && gd->bDualWield && gd->dualWieldWeaponIndex ) // and the left gun's clip
+                {
+                    const WeaponVariantDef *lv = BG_GetWeaponVariantDef(gd->dualWieldWeaponIndex);
+                    const int add = lv ? lv->iClipSize - BG_GetAmmoInClip(&ent->client->ps, gd->dualWieldWeaponIndex) : 0;
+                    if ( add > 0 )
+                        BG_AddAmmoToClip(&ent->client->ps, BG_ClipForWeapon(gd->dualWieldWeaponIndex), add);
+                }
                 Com_Printf(0, "bo1_vrtestgive: %s\n", name);
             }
             return;
