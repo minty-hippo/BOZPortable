@@ -6023,19 +6023,11 @@ void RB_UpscaleScene()
 static IDirect3DSurface9 *s_vrEyeSurf[2];
 static D3DSURFACE_DESC s_vrEyeDesc;
 
-// where a view's finished picture is: the frame buffer, or (drawn at a lower resolution, upscaled once all the views are
-// done) the scene target
+// where a view's finished picture is: the scene target (the frame buffer itself when they are shared; else upscaled
+// or copied to it once all the views are done; the back buffer then still holds the last frame, HUD and all)
 static IDirect3DSurface9 *RB_VrViewOutput()
 {
-    const bool scaled = vidConfig.sceneWidth && vidConfig.sceneWidth < vidConfig.displayWidth;
-    if ( scaled )
-        return gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color;
-    // the swap chain's back buffer, as RB_UpscaleScene writes it (the reference is the swap chain's: released now)
-    IDirect3DSurface9 *bb = nullptr;
-    if ( FAILED(dx.device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb )
-        return gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].surface.color;
-    bb->Release();
-    return bb;
+    return gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color;
 }
 
 static bool RB_VrCopyEyeOut(int eye)
