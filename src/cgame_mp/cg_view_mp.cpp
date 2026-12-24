@@ -1,3 +1,4 @@
+#include <vr/bo1_vr.h>
 #include <portable/local_clients.h>
 #include <portable/bo1_padfx.h>
 #include <cgame_mp/cg_anim_commands.h>
@@ -2367,6 +2368,8 @@ void __cdecl CG_CalcViewValues(int localClientNum)
             cgameGlob->refdefViewAngles[0] = ps->viewangles[0];
             v10[1] = v11[1];
             v10[2] = v11[2];
+            // VR: the player's angles are the gun's (vr_aimFromGun); the view is the head, back from them
+            bo1vr::HeadFromAim(cgameGlob->refdefViewAngles);
             switch (camMode)
             {
             case CAM_VEHICLE:

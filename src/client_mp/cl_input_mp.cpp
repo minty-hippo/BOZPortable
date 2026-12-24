@@ -1,3 +1,4 @@
+#include <vr/bo1_vr.h>
 #include <portable/bo1_diag.h>
 #include <portable/local_clients.h>
 #include "cl_input_mp.h"
@@ -1603,6 +1604,15 @@ void __cdecl CL_FinishMove(int localClientNum, usercmd_s *cmd)
         cmd->angles[i] = (unsigned __int16)(int)(float)((float)(LocalClientGlobals->viewangles[i]
                                                                                                                     + LocalClientGlobals->cgameKickAngles[i])
                                                                                                     * 182.04445);
+    {
+        // VR: the player aims where the gun points; the view (the head) stays the client's own angles
+        float head[3], aim[3];
+        for ( i = 0; i < 3; ++i )
+            head[i] = LocalClientGlobals->viewangles[i] + LocalClientGlobals->cgameKickAngles[i];
+        if ( bo1vr::GunAimAngles(head, aim) )
+            for ( i = 0; i < 3; ++i )
+                cmd->angles[i] = (unsigned __int16)(int)(float)(aim[i] * 182.04445f);
+    }
     for ( j = 0; j < 2; ++j )
         cmd->button_bits.array[j] |= LocalClientGlobals->cgameExtraButton_bits.array[j];
     if ( BO1_SplitDiag() && cmd->button_bits.testBit(0) )

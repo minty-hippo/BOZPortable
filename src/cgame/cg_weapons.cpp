@@ -2413,6 +2413,8 @@ void __cdecl CG_AddPlayerWeapon(
             CG_UpdateViewModelPose(viewModelInfo->viewModelDObj, localClientNum);
             CG_UpdateViewModelMinigun(cgameGlob, viewModelInfo->viewModelDObj, weapDef, cent);
             CG_UpdateViewModelStackCounter(cgameGlob, ps, viewModelInfo->viewModelDObj, weapDef);
+            if ( s_vrGun )
+                bo1vr::UpdateViewModelBones((DObj *)viewModelInfo->viewModelDObj.get()); // VR: the slide where the hand holds it
             isInGuidedMissile = CG_IsInGuidedMissile(ps);
             if ( bDrawGun && !isInGuidedMissile )
             {

@@ -7,6 +7,7 @@
 #pragma once
 
 struct refdef_s;
+struct DObj;
 
 namespace bo1vr
 {
@@ -73,6 +74,12 @@ bool BodyFrame(int localClientNum, float dt);
 // the gun's place this frame, from the gun hand: the game's gun model's origin and axes
 // hide: the gun in use is in no hand (holstered or dropped): the game's gun model isn't drawn
 bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], float origin[3], float axis[3][3], bool *hide);
+// shots go where the gun in use points (vr_aimFromGun): the user command's angles from the head's (the client's view
+// angles), and the view (the head) back from the player's angles. false: as the game does it
+bool GunAimAngles(const float head[3], float out[3]);
+bool HeadFromAim(float angles[3]);
+// the game's gun model's moving parts (the slide / bolt / pump) where the other hand holds them
+void UpdateViewModelBones(DObj *obj);
 // the renderer (each view): the things in the world (dropped, flying to a hand) and held (but the gun in use)
 void AddPropDrawSurfs();
 

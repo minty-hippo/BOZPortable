@@ -21,6 +21,9 @@
 #include <bgame/bg_mantle.h>
 #include <cgame/cg_weapons.h>
 #include <cgame_mp/cg_local_mp.h>
+#include <EffectsCore/fx_system.h>
+#include <bgame/bg_weapons_ammo.h>
+#include <universal/com_math_anglevectors.h>
 #include <database/db_registry.h>
 #include <gfx_d3d/r_dpvs.h>
 #include <gfx_d3d/r_gfx.h>
@@ -31,6 +34,9 @@
 #include <universal/dvar.h>
 #include <win32/win_common.h>
 #include <xanim/xmodel.h>
+#include <xanim/dobj.h>
+#include <xanim/dobj_utils.h>
+#include <clientscript/cscr_stringlist.h>
 
 #include <cmath>
 #include <cstdio>
@@ -60,6 +66,9 @@ Body s_body;
 BodyInput s_in;
 BodyOutput s_out;
 bool s_have;
+// the gun in use relative to the head: its forward / left / up, each as (forward, left, up) of the head
+float s_aimRel[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+bool s_aimValid;
 
 // this frame's game view (the head in the world): the mapping between the tracking space and the world
 float s_viewOrg[3], s_viewAxis[3][3];
@@ -84,6 +93,25 @@ const dvar_s *GunOffsetDvar()
         d = _Dvar_RegisterVec3("vr_gunOffset", 0.0f, 0.0f, 0.0f, -50.0f, 50.0f, 1u,
                                "VR: from the hand's grip to where the game's gun model is placed (inches: forward, left, "
                                "up, in the gun's frame)");
+    return d;
+}
+
+const dvar_s *AimDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_aimFromGun", true, 1u,
+                               "VR: shots go where the gun points (the view stays the head's); 0: where the head looks");
+    return d;
+}
+
+const dvar_s *PreviewGunYawDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_previewGunYaw", 0.0f, -45.0f, 45.0f, 0,
+                                "vr_previewHands: the simulated gun hand turned this many degrees (left +), to see shots "
+                                "follow the gun and not the view");
     return d;
 }
 
@@ -279,6 +307,15 @@ const XModel *GrenadeModel()
     return s_m;
 }
 
+// a gun held in a hand: its first-person (high-detail) model, without the arms; the world model if it has none
+const XModel *HeldGunModel(int slot)
+{
+    const WeaponDef *d = slot >= 0 && slot < 3 && s_slotWeapon[slot] > 0 ? BG_GetWeaponDef(s_slotWeapon[slot]) : nullptr;
+    if (d && d->gunXModel && d->gunXModel[0])
+        return (const XModel *)d->gunXModel[0];
+    return d && d->worldModel && d->worldModel[0] ? (const XModel *)d->worldModel[0] : nullptr;
+}
+
 const XModel *ModelFor(ItemKind kind, int data)
 {
     const int slot = data >= 0 && data < 3 ? data : 0;
@@ -286,6 +323,7 @@ const XModel *ModelFor(ItemKind kind, int data)
     switch (kind)
     {
     case ItemKind::Gun: return d && d->worldModel && d->worldModel[0] ? (const XModel *)d->worldModel[0] : nullptr;
+    case ItemKind::Pin: return nullptr;
     case ItemKind::Magazine: return d ? (const XModel *)d->worldClipModel : nullptr;
     case ItemKind::Grenade: return GrenadeModel();
     case ItemKind::Soda: return SodaModel(data);
@@ -594,11 +632,13 @@ void Simulate()
     }
     if (s_script < 0)
     {
+        const float yaw = PreviewGunYawDvar()->current.value * 3.14159265f / 180.0f;
         for (int h = 0; h < 2; ++h)
         {
             memcpy(in.hand[h].grip.pos, rest[h], sizeof(rest[h]));
-            in.hand[h].grip.rot[0] = in.hand[h].grip.rot[1] = in.hand[h].grip.rot[2] = 0.0f;
-            in.hand[h].grip.rot[3] = 1.0f;
+            in.hand[h].grip.rot[0] = in.hand[h].grip.rot[2] = 0.0f;
+            in.hand[h].grip.rot[1] = sinf(yaw * 0.5f);
+            in.hand[h].grip.rot[3] = cosf(yaw * 0.5f);
             in.hand[h].trigger = 0.0f;
             // a hand keeps its grip on what it holds (letting go would drop it)
             in.hand[h].squeeze = s_body.HeldItem(h) >= 0 ? 1.0f : 0.0f;
@@ -719,8 +759,40 @@ void Apply(int localClientNum)
         }
         else
             ++i;
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     for (const BodyEvent &e : s_out.events)
     {
+        // a gun's effects the game's own gun model doesn't make here: a live round out of the port (racking), and for
+        // the left-handed gun (drawn without the game's animated model) the flash and the empty case
+        const WeaponDef *wd = e.slot >= 0 && e.slot < 3 && s_slotWeapon[e.slot] > 0 ? BG_GetWeaponDef(s_slotWeapon[e.slot]) : nullptr;
+        const int gunHand = e.type == BodyEventType::RoundEjected ? 1 - e.hand : e.hand;
+        if (wd && (e.type == BodyEventType::RoundEjected || (e.type == BodyEventType::Fire && e.hand == 0)) &&
+            s_out.hands[gunHand].item >= 0 && s_out.hands[gunHand].kind == ItemKind::Gun)
+        {
+            const Pose &g = s_out.hands[gunHand].pose;
+            const GunProfile &gp = GetGunProfile(s_in.gunType[e.slot]);
+            float port[3], axis[3][3], wp[3];
+            GunPoint(g, gunHand == 0, gp.port, port);
+            ToWorld(port, wp);
+            RotToWorldAxes(g.rot, axis);
+            // the case flies out to the right (left for a left hand), up and back
+            float ej[3][3];
+            for (int i = 0; i < 3; ++i)
+            {
+                ej[0][i] = axis[1][i] * (gunHand == 0 ? 1.0f : -1.0f);
+                ej[2][i] = axis[2][i];
+                ej[1][i] = axis[0][i];
+            }
+            if (wd->viewShellEjectEffect)
+                FX_PlayOrientedEffect(localClientNum, wd->viewShellEjectEffect, cg->time, wp, ej);
+            if (e.type == BodyEventType::Fire && wd->viewFlashEffect)
+            {
+                float muzzle[3], local[3] = { 0.0f, gp.port[1], gp.foregrip[2] - 0.15f };
+                GunPoint(g, true, local, muzzle);
+                ToWorld(muzzle, wp);
+                FX_PlayOrientedEffect(localClientNum, wd->viewFlashEffect, cg->time, wp, axis);
+            }
+        }
         switch (e.type)
         {
         case BodyEventType::Fire: Cbuf_AddText(localClientNum, "+attack\n"); break;
@@ -746,6 +818,13 @@ void Apply(int localClientNum)
             CL_AddReliableCommand(localClientNum, cmd);
             Cbuf_AddText(localClientNum, "+frag\n");
             Later(20, "-frag\n");
+            {
+                const playerState_s *ps = &cg->predictedPlayerState;
+                const WeaponVariantDef *ov = ps->offHandIndex > 0 ? BG_GetWeaponVariantDef(ps->offHandIndex) : nullptr;
+                Com_Printf(8, "[vr] throw: offhand %d (%s), %d left, weapon state %d\n", ps->offHandIndex,
+                           ov && ov->szInternalName ? (const char *)ov->szInternalName : "none",
+                           ps->offHandIndex > 0 ? BG_WeaponAmmo(ps, ps->offHandIndex) : 0, (int)ps->weaponstate);
+            }
             break;
         }
         case BodyEventType::Melee:
@@ -782,8 +861,18 @@ void BuildDrawList()
     for (int h = 0; h < 2; ++h)
     {
         const HandView &v = s_out.hands[h];
-        if (v.item >= 0 && h != s_out.gunHandForActive)
-            add(ModelFor(v.kind, v.data), v.pose);
+        // the gun in use in the right hand is the game's own animated model (with the arms); any other gun held, the
+        // left-handed one in use too, is its high-detail model alone (the game's model is right-handed)
+        if (v.item >= 0 && !(h == 1 && h == s_out.gunHandForActive))
+        {
+            Pose p = v.pose;
+            if (v.kind == ItemKind::Gun)
+            {
+                add(HeldGunModel(v.data), p);
+            }
+            else
+                add(ModelFor(v.kind, v.data), p);
+        }
     }
     for (const PulledItem &p : s_out.pulling)
         add(ModelFor(p.kind, p.data), p.pose);
@@ -832,7 +921,89 @@ bool BodyFrame(int localClientNum, float dt)
     s_body.Update(s_in, s_world, s_out);
     Apply(localClientNum);
     BuildDrawList();
+    // the gun in use relative to the head (shots go where it points: cl_input_mp.cpp, cg_view_mp.cpp)
+    s_aimValid = false;
+    if (s_out.gunHandForActive >= 0)
+    {
+        const Pose &g = s_out.hands[s_out.gunHandForActive].pose;
+        static const float kBasis[3][3] = { { 0, 0, -1 }, { -1, 0, 0 }, { 0, 1, 0 } };
+        for (int a = 0; a < 3; ++a)
+        {
+            float v[3], r[3];
+            RotateByQuat(g.rot, kBasis[a], v);
+            InvRot(s_in.head.rot, v, r);
+            s_aimRel[a][0] = -r[2];
+            s_aimRel[a][1] = -r[0];
+            s_aimRel[a][2] = r[1];
+        }
+        s_aimValid = true;
+    }
     s_have = true;
+    return true;
+}
+
+void UpdateViewModelBones(DObj *obj)
+{
+    if (!s_have || !obj || s_out.gunHandForActive != 1)
+        return;
+    const HandView &v = s_out.hands[1];
+    const int slot = v.data >= 0 && v.data < 3 ? v.data : 0;
+    const GunProfile &gp = GetGunProfile(s_in.gunType[slot]);
+    // the slide / bolt / pump: as far back as the other hand holds it, or locked back while empty (a pistol's)
+    float back = v.slideBack;
+    if (!s_out.chambered && s_in.gunType[slot] == GunType::Pistol)
+        back = 1.0f;
+    if (back <= 0.0f || gp.slideTravel <= 0.0f)
+        return;
+    static const char *const kBones[] = { "j_slide", "tag_slide", "j_bolt", "j_pump", "j_charging_handle",
+                                          "j_charginghandle", "j_cocking_handle" };
+    for (const char *name : kBones)
+    {
+        const unsigned str = SL_FindString(name, SCRIPTINSTANCE_CLIENT);
+        unsigned char bone = 254;
+        if (!str || !DObjGetBoneIndex(obj, str, &bone, -1))
+            continue;
+        static std::string s_logged;
+        if (s_logged != name)
+        {
+            s_logged = name;
+            Com_Printf(8, "[vr] the gun's moving part: %s\n", name);
+        }
+        int partBits[5];
+        DObjGetHierarchyBits(obj, bone, partBits);
+        const float trans[3] = { -back * gp.slideTravel * kIn, 0.0f, 0.0f };
+        const float angles[3] = { 0.0f, 0.0f, 0.0f };
+        DObjSetLocalTag(obj, partBits, bone, trans, angles);
+        return;
+    }
+}
+
+bool GunAimAngles(const float head[3], float out[3])
+{
+    if (!s_have || !s_aimValid || !AimDvar()->current.enabled)
+        return false;
+    float h[3][3], g[3][3];
+    AnglesToAxis(head, h);
+    for (int a = 0; a < 3; ++a)
+        for (int i = 0; i < 3; ++i)
+            g[a][i] = s_aimRel[a][0] * h[0][i] + s_aimRel[a][1] * h[1][i] + s_aimRel[a][2] * h[2][i];
+    AxisToAngles(g, out);
+    static int s_n;
+    if (++s_n % 400 == 1)
+        Com_Printf(8, "[vr] aim: head %.1f %.1f, gun %.1f %.1f\n", head[0], head[1], out[0], out[1]);
+    return true;
+}
+
+bool HeadFromAim(float angles[3])
+{
+    if (!s_have || !s_aimValid || !AimDvar()->current.enabled)
+        return false;
+    float g[3][3], h[3][3];
+    AnglesToAxis(angles, g);
+    for (int b = 0; b < 3; ++b)
+        for (int i = 0; i < 3; ++i)
+            h[b][i] = s_aimRel[0][b] * g[0][i] + s_aimRel[1][b] * g[1][i] + s_aimRel[2][b] * g[2][i];
+    AxisToAngles(h, angles);
     return true;
 }
 
@@ -843,9 +1014,9 @@ bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], floa
     *hide = false;
     if (!s_have)
         return false;
-    if (s_out.gunHandForActive < 0)
+    if (s_out.gunHandForActive != 1)
     {
-        *hide = true; // the gun in use is in no hand (holstered, dropped)
+        *hide = true; // in no hand (holstered, dropped), or in the left (drawn as its model alone: BuildDrawList)
         return false;
     }
     const Pose &w = s_out.hands[s_out.gunHandForActive].pose;
