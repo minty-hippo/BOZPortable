@@ -284,6 +284,10 @@ class Device final : public IDirect3DDevice9
     VkFormat m_scFormat = VK_FORMAT_B8G8R8A8_UNORM;
     VkPresentModeKHR m_scMode = VK_PRESENT_MODE_FIFO_KHR;
     bool m_scDirty = true;
+    // the window's surface went away (Android: the app was put in the background, the screen slept): the swap chain
+    // and the surface are made again on the window's new surface (ResetSurface)
+    std::atomic<bool> m_surfaceLost{ false };
+    uint32_t m_surfaceGen = 0;
     // exclusive full screen (Windowed = FALSE): the display mode is changed as Direct3D 9 does, put back on
     // Alt+Tab / Reset to windowed / the device's end
     void ApplyDisplayMode();
@@ -333,6 +337,7 @@ class Device final : public IDirect3DDevice9
     std::shared_ptr<Image> m_presentResolve; // a multisampled back buffer's single-sample copy (kept between frames)
     bool CreateSwapchain();
     void DestroySwapchain();
+    void ResetSurface();
 
     // draws
     HRESULT Draw(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount, bool indexed, INT baseVertex, UINT startIndex,

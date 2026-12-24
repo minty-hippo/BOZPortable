@@ -3,6 +3,7 @@
 #include "vk_device.h"
 
 #include <chrono>
+#include <thread>
 
 #include <algorithm>
 #include <cstring>
@@ -196,6 +197,9 @@ Device::~Device()
     m_dummy3D.reset();
     m_dummyDepth.reset();
     DestroySwapchain();
+    if (m_surface)
+        vkDestroySurfaceKHR(g_vk.instance, m_surface, nullptr);
+    m_surface = VK_NULL_HANDLE;
     RunDeferred(true);
     for (auto &b : m_batches)
         vkDestroyCommandPool(g_vk.dev, b.pool, nullptr);
@@ -2104,8 +2108,60 @@ HRESULT STDMETHODCALLTYPE Device::GetFrontBufferData(UINT, IDirect3DSurface9 *ds
 
 // ---------------------------------------------------------------------------------------------------------------------
 // swap chain and present
+
+#if defined(__ANDROID__)
+// Android takes the window's surface away when the app goes to the background (the screen sleeps, another app opens)
+// and makes a new one when it comes back. Frames aren't presented in between, and the swap chain and the Vulkan
+// surface are made again afterwards: the old ones keep failing ("dequeueBuffer failed: No such device"), and the
+// game's screen stayed black after waking the device
+static std::atomic<bool> s_appHidden{ false };
+static std::atomic<uint32_t> s_surfaceGen{ 0 };
+
+static bool SDLCALL AppLifecycleWatch(void *, SDL_Event *e)
+{
+    switch (e->type)
+    {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+    case SDL_EVENT_DID_ENTER_BACKGROUND:
+        s_appHidden = true;
+        break;
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
+        s_surfaceGen.fetch_add(1);
+        s_appHidden = false;
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+
+static void WatchAppLifecycle()
+{
+    static bool s_added;
+    if (!s_added)
+    {
+        s_added = true;
+        SDL_AddEventWatch(AppLifecycleWatch, nullptr);
+    }
+}
+#endif
+
+// the swap chain and the window's surface made again (the old surface is gone or no longer presents)
+void Device::ResetSurface()
+{
+    DestroySwapchain();
+    if (m_surface)
+        vkDestroySurfaceKHR(g_vk.instance, m_surface, nullptr);
+    m_surface = VK_NULL_HANDLE;
+    m_scDirty = true;
+    Log("window surface lost: making the surface and the swap chain again");
+}
+
 bool Device::CreateSwapchain()
 {
+#if defined(__ANDROID__)
+    WatchAppLifecycle();
+#endif
     if (!m_surface)
     {
 #if defined(_WIN32)
@@ -2364,6 +2420,25 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     }
     if ((m_frame & 15) == 0)
         FullscreenFocusCheck();
+#if defined(__ANDROID__)
+    if (s_appHidden.load())
+    {
+        // in the background: no surface to present to. The frame's work still goes to the GPU; the game isn't held up
+        // spinning frames meanwhile
+        Flush(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        return D3D_OK;
+    }
+    if (m_surfaceGen != s_surfaceGen.load())
+    {
+        const bool first = m_surfaceGen == 0 && !m_swapchain;
+        m_surfaceGen = s_surfaceGen.load();
+        if (!first)
+            m_surfaceLost = true;
+    }
+#endif
+    if (m_surfaceLost.exchange(false))
+        ResetSurface();
     if (m_presentOutOfDate.exchange(false))
         m_scDirty = true;
     if (m_scDirty || !m_swapchain)
@@ -2399,6 +2474,8 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
     {
+        if (r == VK_ERROR_SURFACE_LOST_KHR)
+            m_surfaceLost = true;
         Flush(false);
         return D3D_OK;
     }
@@ -2692,6 +2769,8 @@ void Device::PresenterLoop()
             m_presentOutOfDate = true;
         if (r == VK_ERROR_DEVICE_LOST)
             g_deviceLost = true;
+        if (r == VK_ERROR_SURFACE_LOST_KHR)
+            m_surfaceLost = true;
         {
             std::lock_guard<std::mutex> lk(m_pmx);
             --m_ppending;
