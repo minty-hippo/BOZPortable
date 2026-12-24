@@ -267,6 +267,25 @@ std::vector<fs::path> CandidateInstalls()
         roots.push_back(fs::path(home) / "Library/Application Support/Steam/steamapps/common");
         roots.push_back(fs::path(home) / ".steam/steam/steamapps/common");
         roots.push_back(fs::path(home) / ".local/share/Steam/steamapps/common");
+#if defined(__linux__) && !defined(__ANDROID__)
+        // native Steam's other library folders (SteamOS: a microSD card under /run/media/...), where Steam for Linux
+        // (on a Steam Deck or Steam Frame too) installs the Windows game for Proton
+        for (const char *steamDir : { ".local/share/Steam", ".steam/steam" })
+        {
+            std::ifstream vdf(fs::path(home) / steamDir / "steamapps" / "libraryfolders.vdf");
+            std::string line;
+            while (std::getline(vdf, line))
+            {
+                const size_t key = line.find("\"path\"");
+                if (key == std::string::npos)
+                    continue;
+                const size_t a = line.find('"', key + 6);
+                const size_t b = a == std::string::npos ? a : line.find('"', a + 1);
+                if (b != std::string::npos)
+                    roots.push_back(fs::path(line.substr(a + 1, b - a - 1)) / "steamapps" / "common");
+            }
+        }
+#endif
         // Black Ops is a Windows game: on a Mac it is usually installed in a Wine bottle (CrossOver, Whisky, Wineskin /
         // Kegworks wrappers, Porting Kit, a plain Wine prefix), with Steam for Windows or from the disc
         for (const fs::path &driveC : WineDrives(fs::path(home)))
