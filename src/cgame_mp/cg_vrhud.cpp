@@ -45,12 +45,17 @@ void CG_VrHud_Draw(int lc)
                            cg->refdef.vieworg[1], cg->refdef.vieworg[2]);
             if (!on)
                 continue;
+            // a gun just out of view (held low, as at rest): its label kept at the edge nearest it, dimmed
+            const bool pinned = u < 0.08f || u > 0.92f || v < 0.08f || v > 0.9f;
+            u = u < 0.08f ? 0.08f : u > 0.92f ? 0.92f : u;
+            v = v < 0.08f ? 0.08f : v > 0.9f ? 0.9f : v;
             // the eye's half of the 640 x 480 screen
             const float cx = (eye * 0.5f + u * 0.5f) * 640.0f, cy = v * 480.0f;
             const float wn = (float)UI_TextWidth(l.name, 0, fName, scaleName);
             const float wa = (float)UI_TextWidth(l.ammo, 0, fAmmo, scaleAmmo);
             const float w = (wn > wa ? wn : wa) + 8.0f;
-            UI_DrawHandlePic(sp, cx - w * 0.5f, cy - 26.0f, w, 28.0f, 2, 2, kBack, white);
+            const float back[4] = { kBack[0], kBack[1], kBack[2], pinned ? kBack[3] * 0.6f : kBack[3] };
+            UI_DrawHandlePic(sp, cx - w * 0.5f, cy - 26.0f, w, 28.0f, 2, 2, back, white);
             UI_DrawText(sp, (char *)l.name, 0x7FFFFFFF, fName, cx - wn * 0.5f, cy - 15.0f, 2, 2, scaleName, kName, 3);
             UI_DrawText(sp, (char *)l.ammo, 0x7FFFFFFF, fAmmo, cx - wa * 0.5f, cy - 1.0f, 2, 2, scaleAmmo,
                         l.low ? kLow : kAmmo, 3);

@@ -353,6 +353,32 @@ int main()
         CHECK(Count(r.out, BodyEventType::Fire) == 1 && !Find(r.out, BodyEventType::Fire)->dwLeft);
     }
     {
+        // a weapon traded for another in the same slot: the old gun is gone from the hand, the new one in its place;
+        // a weapon sold (an empty slot): its gun gone
+        Rig r;
+        r.in.weaponCount = 2;
+        r.in.slotId[0] = 11;
+        r.in.slotId[1] = 22;
+        r.Step();
+        const int old = r.body.HeldItem(1);
+        CHECK(old >= 0 && r.body.items[old].data == 0);
+        r.in.slotId[0] = 33; // the gun in use replaced (a wall buy, the box)
+        r.Step();
+        CHECK(r.body.items[old].where == 0);
+        CHECK(r.body.HeldItem(1) >= 0 && r.body.HeldItem(1) != old && r.body.items[r.body.HeldItem(1)].data == 0);
+        auto gunFor = [&](int slot) {
+            for (int i = 0; i < (int)r.body.items.size(); ++i)
+                if (r.body.items[i].kind == ItemKind::Gun && r.body.items[i].data == slot && r.body.items[i].where != 0)
+                    return i;
+            return -1;
+        };
+        const int other = gunFor(1);
+        CHECK(other >= 0 && r.body.items[other].where == 2);
+        r.in.slotEmpty[1] = true;
+        r.Step();
+        CHECK(gunFor(1) < 0);
+    }
+    {
         // a bolt action: the bolt worked after every shot
         Rig r;
         r.in.gunType[0] = GunType::BoltSniper;

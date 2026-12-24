@@ -222,23 +222,39 @@ void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out,
     Push(out, BodyEventType::ItemDropped, hand, item, hi.vel);
 }
 
-void Body::SyncGuns(const BodyInput &in, BodyOutput &out)
+void Body::SyncGuns(const BodyInput &in, World &world, BodyOutput &out)
 {
+    // a gun no longer the game's (its slot now another weapon, or none): gone from the hand, holster or floor
+    auto drop = [&](int g) {
+        if (items[g].where == 1)
+            m_hand[items[g].hand].item = -1;
+        if (items[g].where == 3)
+            world.Remove(g);
+        items[g].where = 0;
+    };
+    for (int s = 0; s < 3; ++s)
+        if (in.slotId[s] != m_lastSlotId[s])
+        {
+            for (int left = 0; left < 2; ++left)
+            {
+                const int g = GunForSlot(s, left != 0);
+                if (g >= 0)
+                    drop(g);
+            }
+            m_lastSlotId[s] = in.slotId[s];
+            m_lastSlotClip[s] = m_lastDualClip[s] = -1;
+        }
     // the game's weapons: one gun per slot (two for a dual-wield weapon: its left gun is kept at the left hip); a new
     // one in use goes to the hand that held the old one (that one to its holster), its left gun to the other hand
     for (int s = 0; s < 3; ++s)
         for (int left = 0; left < 2; ++left)
         {
             const int g = GunForSlot(s, left != 0);
-            const bool wanted = s < in.weaponCount && (!left || in.dual[s]);
+            const bool wanted = s < in.weaponCount && !in.slotEmpty[s] && (!left || in.dual[s]);
             if (!wanted)
             {
                 if (g >= 0)
-                {
-                    if (items[g].where == 1)
-                        m_hand[items[g].hand].item = -1;
-                    items[g].where = 0;
-                }
+                    drop(g);
                 continue;
             }
             if (g >= 0)
@@ -346,7 +362,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
     for (int z = 0; z < ZoneCount; ++z)
         ZonePoint(in.head, (Zone)z, zone[z]);
 
-    SyncGuns(in, out);
+    SyncGuns(in, world, out);
 
     for (int h = 0; h < 2; ++h)
     {

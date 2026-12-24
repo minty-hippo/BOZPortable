@@ -82,6 +82,10 @@ struct BodyInput
     int clipSize[3] = { 8, 8, 8 };
     bool dual[3] = { false, false, false };
     int dualClip[3] = { 0, 0, 0 };
+    // which weapon each slot is (any id; a slot whose id changes gets a new gun: the old one is gone), and slots
+    // with no weapon (one sold or traded away) among the first weaponCount
+    int slotId[3] = { 0, 0, 0 };
+    bool slotEmpty[3] = { false, false, false };
     int grenades = 2; // the game's frag grenades left (the chest pouch is empty without)
 };
 
@@ -270,6 +274,7 @@ private:
     int m_lastActive = -1;
     int m_lastClip = -1;
     int m_lastSlotClip[3] = { -1, -1, -1 }, m_lastDualClip[3] = { -1, -1, -1 };
+    int m_lastSlotId[3] = { 0, 0, 0 };
     float m_selectCooldown = 0.0f;
     int GunForSlot(int slot, bool dwLeft) const;
     int Clip(const BodyInput &in, const Item &g) const;
@@ -277,7 +282,7 @@ private:
     int NewItem(ItemKind kind, int data);
     void Grab(int hand, int item, World &world, BodyOutput &out);
     void Release(int hand, const BodyInput &in, World &world, BodyOutput &out, const float zonePts[][3]);
-    void SyncGuns(const BodyInput &in, BodyOutput &out);
+    void SyncGuns(const BodyInput &in, World &world, BodyOutput &out);
     int GunForSlot(int slot) const;
 };
 } // namespace bo1vr

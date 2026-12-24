@@ -91,7 +91,8 @@ struct HudLabel
     bool low;
 };
 void HudLabels(int localClientNum, std::vector<HudLabel> &out);
-// a point in the world on the screen as an eye sees it (0..1 across the eye's half / the screen, from the top left)
+// a point in the world on the screen as an eye sees it (0..1 across the eye's half / the screen, from the top left;
+// outside 0..1 when out of view); false behind the eye
 bool ProjectForEye(const refdef_s *fd, int eye, const float world[3], float &u, float &v);
 // the renderer (each view): the things in the world (dropped, flying to a hand) and held (but the gun in use)
 void AddPropDrawSurfs();

@@ -244,7 +244,7 @@ bool ProjectForEye(const refdef_s *fd, int eye, const float world[3], float &u, 
     const EyeFov &f = views.fov[eye];
     u = (x - f.tanLeft) / (f.tanRight - f.tanLeft);
     v = (f.tanUp - y) / (f.tanUp - f.tanDown);
-    return u > -0.2f && u < 1.2f && v > -0.2f && v < 1.2f;
+    return true; // in front (u, v may be outside 0..1: off the eye's view)
 }
 
 bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, int))

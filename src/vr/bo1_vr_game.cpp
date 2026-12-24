@@ -259,27 +259,61 @@ void ReadGame(int localClientNum)
 {
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     playerState_s *ps = &cg->predictedPlayerState;
-    int n = 0;
-    for (int i = 0; i < 15 && n < 3; ++i)
+    // the primaries, each kept in the slot it first took (a new one takes a free slot, so the guns already on the body
+    // stay where they are when one is bought, traded or taken away)
+    unsigned held[15];
+    int nHeld = 0;
+    for (int i = 0; i < 15; ++i)
     {
         const unsigned w = ps->heldWeapons[i].weapon;
         const WeaponDef *d = w ? BG_GetWeaponDef(w) : nullptr;
-        if (!d || d->inventoryType != WEAPINVENTORY_PRIMARY)
-            continue;
-        s_slotWeapon[n] = (int)w;
-        Classify(w, s_in.gunType[n], s_in.reload[n]);
-        const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
-        s_in.clip[n] = BG_GetAmmoInClip(ps, w);
-        s_in.clipSize[n] = v ? v->iClipSize : 1;
-        s_in.dual[n] = d->bDualWield && d->dualWieldWeaponIndex;
-        s_slotLeftWeapon[n] = s_in.dual[n] ? (int)d->dualWieldWeaponIndex : 0;
-        s_in.dualClip[n] = s_in.dual[n] ? BG_GetAmmoInClip(ps, d->dualWieldWeaponIndex) : 0;
-        if (w == ps->weapon)
-            s_in.activeSlot = n;
-        ++n;
+        if (d && d->inventoryType == WEAPINVENTORY_PRIMARY)
+            held[nHeld++] = w;
     }
-    s_in.weaponCount = n > 0 ? n : 1;
-    s_in.clipAmmo = ps->weapon ? BG_GetAmmoInClip(ps, ps->weapon) : 0;
+    for (int s = 0; s < 3; ++s)
+    {
+        bool still = false;
+        for (int i = 0; i < nHeld; ++i)
+            still |= held[i] == (unsigned)s_slotWeapon[s];
+        if (!still)
+            s_slotWeapon[s] = 0;
+    }
+    for (int i = 0; i < nHeld; ++i)
+    {
+        bool has = false;
+        for (int s = 0; s < 3; ++s)
+            has |= (unsigned)s_slotWeapon[s] == held[i];
+        for (int s = 0; s < 3 && !has; ++s)
+            if (!s_slotWeapon[s])
+            {
+                s_slotWeapon[s] = (int)held[i];
+                has = true;
+            }
+    }
+    int count = 0;
+    for (int s = 0; s < 3; ++s)
+    {
+        const unsigned w = (unsigned)s_slotWeapon[s];
+        s_in.slotId[s] = (int)w;
+        s_in.slotEmpty[s] = w == 0;
+        s_slotLeftWeapon[s] = 0;
+        if (!w)
+            continue;
+        count = s + 1;
+        const WeaponDef *d = BG_GetWeaponDef(w);
+        Classify(w, s_in.gunType[s], s_in.reload[s]);
+        const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
+        s_in.clip[s] = BG_GetAmmoInClip(ps, w);
+        s_in.clipSize[s] = v ? v->iClipSize : 1;
+        s_in.dual[s] = d && d->bDualWield && d->dualWieldWeaponIndex;
+        s_slotLeftWeapon[s] = s_in.dual[s] ? (int)d->dualWieldWeaponIndex : 0;
+        s_in.dualClip[s] = s_in.dual[s] ? BG_GetAmmoInClip(ps, d->dualWieldWeaponIndex) : 0;
+        if (w == ps->weapon)
+            s_in.activeSlot = s;
+    }
+    s_in.weaponCount = count > 0 ? count : 1;
+    // the gun in use's rounds (not the weapon the game holds this moment: a grenade being thrown has none)
+    s_in.clipAmmo = s_in.clip[s_in.activeSlot >= 0 && s_in.activeSlot < 3 ? s_in.activeSlot : 0];
     s_in.grenades = ps->offHandIndex > 0 ? BG_WeaponAmmo(ps, ps->offHandIndex) : 0;
 }
 
@@ -611,11 +645,13 @@ const std::vector<Script> &Scripts()
             { 12, 0, Src::Rest, 0, 1, 0, false },
             { 40, 2, Src::Rest, 0, 1, 1, false },                 // both triggers
             { 3, 2, Src::Rest, 0, 1, 0, false } } },
+        { "holsterleft", {                                        // the left hand's gun back over the left shoulder
+            { 12, 0, Src::Zone, Body::ZoneShoulderLeft, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "bothfire", {                                           // both guns away, the dual-wield pair from the hips
             { 10, 1, Src::Zone, Body::ZoneShoulderRight, 1, 0, false },
             { 2, 1, Src::Stay, 0, 0, 0, false },
-            { 10, 0, Src::Zone, Body::ZoneShoulderLeft, 1, 0, false },
-            { 2, 0, Src::Stay, 0, 0, 0, false },
             { 10, 1, Src::Zone, Body::ZoneHipRight, 0, 0, false },
             { 3, 1, Src::Stay, 0, 1, 0, false },
             { 10, 1, Src::Rest, 0, 1, 0, false },
@@ -1091,6 +1127,8 @@ bool BodyFrame(int localClientNum, float dt)
         if (s_t == 240)
             StartScript("dualfire");
         if (s_t == 480)
+            StartScript("holsterleft");
+        if (s_t == 520)
             StartScript("grenade");
         if (s_t == 720)
             CL_AddReliableCommand(localClientNum, "bo1_vrtestgive cz75dw_zm");
