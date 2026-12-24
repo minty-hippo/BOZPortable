@@ -629,6 +629,95 @@ void G_VrSetThrow(int clientNum, const float *vel)
     Com_Printf(0, "bo1_vrthrow: client %d's next grenade: %.0f %.0f %.0f\n", clientNum, v[0], v[1], v[2]);
 }
 
+// VR: whether the player has this weapon (held, or a dual-wield weapon's left gun)
+static bool G_VrHasWeapon(playerState_s *ps, unsigned int weapon)
+{
+    if ( !weapon )
+        return false;
+    for ( int i = 0; i < 15; ++i )
+    {
+        const unsigned int w = ps->heldWeapons[i].weapon;
+        if ( !w )
+            continue;
+        if ( w == weapon )
+            return true;
+        const WeaponDef *d = BG_GetWeaponDef(w);
+        if ( d && d->bDualWield && d->dualWieldWeaponIndex == weapon )
+            return true;
+    }
+    return false;
+}
+
+static int s_vrLastFire[64][8];
+static unsigned int s_vrLastFireWeapon[64][8];
+
+// VR: a shot of a gun in a hand that isn't the weapon in use (dual wielding any two): fired as that weapon, where the
+// gun points, a round out of its own clip, no faster than the weapon fires
+void G_VrFire(gentity_s *ent, int weapon, float pitch, float yaw)
+{
+    if ( !ent || !ent->client || ent->s.number < 0 || ent->s.number >= 64 || ent->health <= 0 )
+        return;
+    playerState_s *ps = &ent->client->ps;
+    const unsigned int w = (unsigned int)weapon;
+    if ( !G_VrHasWeapon(ps, w) || BG_GetAmmoInClip(ps, w) <= 0 )
+        return;
+    const WeaponDef *d = BG_GetWeaponDef(w);
+    if ( !d )
+        return;
+    int slot = (int)(w % 8);
+    for ( int i = 0; i < 8; ++i )
+        if ( s_vrLastFireWeapon[ent->s.number][i] == w )
+            slot = i;
+    if ( s_vrLastFireWeapon[ent->s.number][slot] == w && level.time - s_vrLastFire[ent->s.number][slot] < d->iFireTime * 9 / 10 )
+        return;
+    s_vrLastFireWeapon[ent->s.number][slot] = w;
+    s_vrLastFire[ent->s.number][slot] = level.time;
+    // fired as if it were the weapon in use, aimed by the hand, then everything back
+    const unsigned short savedPsWeapon = ps->weapon;
+    const auto savedEntWeapon = ent->s.weapon;
+    float savedAngles[3] = { ps->viewangles[0], ps->viewangles[1], ps->viewangles[2] };
+    ps->weapon = (unsigned short)w;
+    ent->s.weapon = w;
+    ps->viewangles[0] = pitch;
+    ps->viewangles[1] = yaw;
+    FireWeapon(ent, level.time, 0);
+    ps->weapon = savedPsWeapon;
+    ent->s.weapon = savedEntWeapon;
+    ps->viewangles[0] = savedAngles[0];
+    ps->viewangles[1] = savedAngles[1];
+    ps->viewangles[2] = savedAngles[2];
+    BG_AddAmmoToClip(ps, BG_ClipForWeapon(w), -1);
+    static int s_logged;
+    if ( s_logged++ < 6 )
+        Com_Printf(0, "bo1_vrfire: client %d fired %s (pitch %.1f yaw %.1f), %d left\n", ent->s.number,
+                   BG_WeaponName(w), pitch, yaw, BG_GetAmmoInClip(ps, w));
+}
+
+// VR: rounds loaded by hand (count, or the clip filled when count < 0), from the weapon's reserve, at once
+void G_VrReload(gentity_s *ent, int weapon, int count)
+{
+    if ( !ent || !ent->client || ent->health <= 0 )
+        return;
+    playerState_s *ps = &ent->client->ps;
+    const unsigned int w = (unsigned int)weapon;
+    if ( !G_VrHasWeapon(ps, w) )
+        return;
+    const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
+    if ( !v )
+        return;
+    const int clip = BG_GetAmmoInClip(ps, w), reserve = BG_GetAmmoNotInClip(ps, w);
+    int add = v->iClipSize - clip;
+    if ( count >= 0 && add > count )
+        add = count;
+    if ( add > reserve )
+        add = reserve;
+    if ( add <= 0 )
+        return;
+    BG_AddAmmoToClip(ps, BG_ClipForWeapon(w), add);
+    BG_AddAmmoToPool(ps, w, -add);
+    Com_Printf(0, "bo1_vrreload: client %d loaded %d into %s\n", ent->s.number, add, BG_WeaponName(w));
+}
+
 gentity_s *__cdecl Weapon_Throw_Grenade(gentity_s *ent, int grenType, unsigned __int8 grenModel, weaponParms *wp)
 {
     int aiFuseTime; // [esp+0h] [ebp-60h]

@@ -1299,6 +1299,35 @@ void __cdecl ClientCommand(int clientNum)
             Scr_Notify(ent, GScr_AllocString("bo1_yt_skip"), 0);
             return;
         }
+        if ( !I_stricmp(cmd, "bo1_vrtestgive") )
+        {
+            // VR testing (vr_previewHands 4 only): a weapon, filled
+            const dvar_s *hands = Dvar_FindVar("vr_previewHands");
+            char name[64] = {};
+            SV_Cmd_ArgvBuffer(1, name, sizeof(name));
+            const int w = BG_FindWeaponIndexForName(name);
+            if ( hands && hands->current.integer == 4 && w > 0 )
+            {
+                G_GivePlayerWeapon(&ent->client->ps, w, 0, 0);
+                Add_Ammo(ent, w, 0, 998, 1);
+                Com_Printf(0, "bo1_vrtestgive: %s\n", name);
+            }
+            return;
+        }
+        if ( !I_stricmp(cmd, "bo1_vrfire") || !I_stricmp(cmd, "bo1_vrreload") )
+        {
+            // VR: a gun in a hand that isn't the weapon in use, fired where it points; rounds loaded by hand
+            char b[3][32] = {};
+            for ( int i = 0; i < 3; ++i )
+                SV_Cmd_ArgvBuffer(1 + i, b[i], sizeof(b[i]));
+            extern void G_VrFire(gentity_s *ent, int weapon, float pitch, float yaw);
+            extern void G_VrReload(gentity_s *ent, int weapon, int count);
+            if ( !I_stricmp(cmd, "bo1_vrfire") )
+                G_VrFire(ent, atoi(b[0]), (float)atof(b[1]), (float)atof(b[2]));
+            else
+                G_VrReload(ent, atoi(b[0]), atoi(b[1]));
+            return;
+        }
         if ( !I_stricmp(cmd, "bo1_vrthrow") )
         {
             // VR: the velocity (inches/s, world) the player's next grenade throw gets, from the hand (game/g_weapon.cpp)

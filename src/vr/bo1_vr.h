@@ -6,6 +6,8 @@
 // be tested on a PC or handheld.
 #pragma once
 
+#include <vector>
+
 struct refdef_s;
 struct DObj;
 
@@ -80,6 +82,17 @@ bool GunAimAngles(const float head[3], float out[3]);
 bool HeadFromAim(float angles[3]);
 // the game's gun model's moving parts (the slide / bolt / pump) where the other hand holds them
 void UpdateViewModelBones(DObj *obj);
+// the guns' labels for the HUD (cgame_mp/cg_vrhud.cpp): each gun held, its name and rounds, above it in the world
+struct HudLabel
+{
+    float pos[3];
+    char name[64];
+    char ammo[48];
+    bool low;
+};
+void HudLabels(int localClientNum, std::vector<HudLabel> &out);
+// a point in the world on the screen as an eye sees it (0..1 across the eye's half / the screen, from the top left)
+bool ProjectForEye(const refdef_s *fd, int eye, const float world[3], float &u, float &v);
 // the renderer (each view): the things in the world (dropped, flying to a hand) and held (but the gun in use)
 void AddPropDrawSurfs();
 

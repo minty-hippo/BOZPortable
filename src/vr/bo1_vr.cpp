@@ -227,6 +227,26 @@ bool GetStereoViews(const refdef_s *fd, StereoViews &out)
     return true;
 }
 
+bool ProjectForEye(const refdef_s *fd, int eye, const float world[3], float &u, float &v)
+{
+    StereoViews views;
+    if (!fd || eye < 0 || eye > 1 || !GetStereoViews(fd, views))
+        return false;
+    float off[3];
+    XrToGame(fd->viewaxis, views.eye[eye].pos, off);
+    const float rel[3] = { world[0] - fd->vieworg[0] - off[0], world[1] - fd->vieworg[1] - off[1],
+                           world[2] - fd->vieworg[2] - off[2] };
+    const float z = rel[0] * fd->viewaxis[0][0] + rel[1] * fd->viewaxis[0][1] + rel[2] * fd->viewaxis[0][2];
+    if (z < 1.0f)
+        return false;
+    const float x = -(rel[0] * fd->viewaxis[1][0] + rel[1] * fd->viewaxis[1][1] + rel[2] * fd->viewaxis[1][2]) / z;
+    const float y = (rel[0] * fd->viewaxis[2][0] + rel[1] * fd->viewaxis[2][1] + rel[2] * fd->viewaxis[2][2]) / z;
+    const EyeFov &f = views.fov[eye];
+    u = (x - f.tanLeft) / (f.tanRight - f.tanLeft);
+    v = (f.tanUp - y) / (f.tanUp - f.tanDown);
+    return u > -0.2f && u < 1.2f && v > -0.2f && v < 1.2f;
+}
+
 bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, int))
 {
     s_twoViews = false;

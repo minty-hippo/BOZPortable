@@ -24,6 +24,8 @@
 #include <EffectsCore/fx_system.h>
 #include <bgame/bg_weapons_ammo.h>
 #include <universal/com_math_anglevectors.h>
+#include <cgame/cg_sound.h>
+#include <stringed/stringed_hooks.h>
 #include <database/db_registry.h>
 #include <gfx_d3d/r_dpvs.h>
 #include <gfx_d3d/r_gfx.h>
@@ -41,6 +43,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -80,9 +83,10 @@ const dvar_s *HandsDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 3, 0,
+        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 4, 0,
                               "VR groundwork: 1 simulates the controllers (with vr_preview), vr_simGesture plays a "
-                              "gesture; 2 plays every gesture in turn; 3 throws one grenade");
+                              "gesture; 2 plays every gesture in turn; 3 throws one grenade; 4 a test of two guns (gives an "
+                              "MP40, frags and the dual-wield CZ75)");
     return d;
 }
 
@@ -189,27 +193,66 @@ void WorldAxesToRot(const float (*axis)[3], float q[4])
 // the game's side: weapons, perks
 
 int s_slotWeapon[3];
+int s_slotLeftWeapon[3]; // a dual-wield weapon's left gun's weapon
 
-GunType TypeOf(unsigned weapon)
+// how a weapon is held and reloaded (from its class, its flags and, for a few, its name)
+void Classify(unsigned weapon, GunType &type, ReloadType &reload)
 {
     const WeaponDef *d = BG_GetWeaponDef(weapon);
     const WeaponVariantDef *v = BG_GetWeaponVariantDef(weapon);
     const char *name = v && v->szInternalName ? (const char *)v->szInternalName : "";
-    if (strstr(name, "ray_gun") || strstr(name, "thunder") || strstr(name, "tesla") || strstr(name, "freeze") ||
-        strstr(name, "microwave"))
-        return GunType::Wonder;
+    type = GunType::Pistol;
+    reload = ReloadType::Magazine;
     if (!d)
-        return GunType::Pistol;
+        return;
+    const int clipSize = v ? v->iClipSize : 0;
+    if (strstr(name, "ray_gun") || strstr(name, "thunder") || strstr(name, "tesla") || strstr(name, "freeze") ||
+        strstr(name, "microwave") || strstr(name, "humangun") || strstr(name, "shrink"))
+    {
+        type = GunType::Wonder;
+        reload = ReloadType::Cell;
+        return;
+    }
+    if (strstr(name, "python"))
+    {
+        type = GunType::Revolver;
+        reload = ReloadType::Revolver;
+        return;
+    }
+    if (strstr(name, "rottweil") || strstr(name, "olympia") || strstr(name, "doublebarrel") || strstr(name, "_db_"))
+    {
+        type = GunType::BreakShotgun;
+        reload = ReloadType::BreakAction;
+        return;
+    }
+    if (strstr(name, "crossbow") || strstr(name, "knife_ballistic"))
+    {
+        type = GunType::Launcher;
+        reload = ReloadType::SingleRound;
+        return;
+    }
     switch (d->weapClass)
     {
-    case WEAPCLASS_PISTOL: return GunType::Pistol;
-    case WEAPCLASS_SMG: return GunType::Smg;
-    case WEAPCLASS_MG: return GunType::Mg;
-    case WEAPCLASS_SPREAD: return d->bSegmentedReload ? GunType::PumpShotgun : GunType::AutoShotgun;
-    case WEAPCLASS_ROCKETLAUNCHER: return GunType::Launcher;
-    case WEAPCLASS_RIFLE: return d->bBoltAction ? GunType::BoltSniper : GunType::Rifle;
-    default: return GunType::Wonder;
+    case WEAPCLASS_PISTOL: type = GunType::Pistol; break;
+    case WEAPCLASS_SMG: type = GunType::Smg; break;
+    case WEAPCLASS_MG: type = GunType::Mg; break;
+    case WEAPCLASS_SPREAD:
+        type = d->bBoltAction || d->bSegmentedReload ? GunType::PumpShotgun : GunType::AutoShotgun;
+        reload = d->bBoltAction ? ReloadType::TubePump : d->bSegmentedReload ? ReloadType::TubeAuto : ReloadType::Magazine;
+        return;
+    case WEAPCLASS_ROCKETLAUNCHER:
+    case WEAPCLASS_GRENADE:
+        type = GunType::Launcher;
+        // a pump-action launcher (China Lake) loads a round at a time and is pumped; the rest one round a shot
+        reload = d->bSegmentedReload && clipSize > 1 ? ReloadType::TubePump : ReloadType::SingleRound;
+        return;
+    case WEAPCLASS_RIFLE: type = d->bBoltAction ? GunType::BoltSniper : GunType::Rifle; break;
+    default: type = GunType::Wonder; reload = ReloadType::Cell; return;
     }
+    if (d->bBoltAction)
+        reload = ReloadType::MagazineBolt;
+    else if (d->bSegmentedReload)
+        reload = ReloadType::TubeAuto; // a round at a time (a few rifles)
 }
 
 void ReadGame(int localClientNum)
@@ -224,7 +267,13 @@ void ReadGame(int localClientNum)
         if (!d || d->inventoryType != WEAPINVENTORY_PRIMARY)
             continue;
         s_slotWeapon[n] = (int)w;
-        s_in.gunType[n] = TypeOf(w);
+        Classify(w, s_in.gunType[n], s_in.reload[n]);
+        const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
+        s_in.clip[n] = BG_GetAmmoInClip(ps, w);
+        s_in.clipSize[n] = v ? v->iClipSize : 1;
+        s_in.dual[n] = d->bDualWield && d->dualWieldWeaponIndex;
+        s_slotLeftWeapon[n] = s_in.dual[n] ? (int)d->dualWieldWeaponIndex : 0;
+        s_in.dualClip[n] = s_in.dual[n] ? BG_GetAmmoInClip(ps, d->dualWieldWeaponIndex) : 0;
         if (w == ps->weapon)
             s_in.activeSlot = n;
         ++n;
@@ -496,7 +545,7 @@ enum class Src : uint8_t
 struct Step
 {
     int frames;
-    int hand; // 0 off hand, 1 gun hand
+    int hand; // 0 off hand, 1 gun hand, 2 both (the off hand moves; both triggers)
     Src src;
     int arg;
     float squeeze, trigger;
@@ -556,6 +605,15 @@ const std::vector<Script> &Scripts()
             { 50, 0, Src::Stay, 0, 1, 0, false },
             { 10, 0, Src::Rest, 0, 1, 0, false },
             { 2, 0, Src::Rest, 0, 0, 0, false } } },              // the empty bottle drops
+        { "dualfire", {                                           // the left hand takes the gun over the left shoulder
+            { 12, 0, Src::Zone, Body::ZoneShoulderLeft, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 12, 0, Src::Rest, 0, 1, 0, false },
+            { 40, 2, Src::Rest, 0, 1, 1, false },                 // both triggers
+            { 3, 2, Src::Rest, 0, 1, 0, false } } },
+        { "bothfire", {
+            { 40, 2, Src::Stay, 0, 1, 1, false },
+            { 3, 2, Src::Stay, 0, 1, 0, false } } },
         { "melee", {
             { 3, 0, Src::Lift, -1, 0, 0, false },
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
@@ -653,7 +711,8 @@ void Simulate()
         return;
     }
     const Step &st = sc.steps[s_step];
-    const int h = st.hand, o = 1 - h;
+    const bool both = st.hand == 2; // both hands: the left moves, both triggers
+    const int h = both ? 0 : st.hand, o = 1 - h;
     HandInput &hi = in.hand[h];
     if (s_stepFrame == 0)
         memcpy(s_stepFrom[h], hi.grip.pos, sizeof(s_stepFrom[h]));
@@ -727,7 +786,7 @@ void Simulate()
     hi.buttonB = st.b;
     // the other hand keeps its grip on what it holds
     in.hand[o].squeeze = s_body.HeldItem(o) >= 0 ? 1.0f : 0.0f;
-    in.hand[o].trigger = 0.0f;
+    in.hand[o].trigger = both ? st.trigger : 0.0f;
     if (++s_stepFrame >= st.frames)
     {
         ++s_step;
@@ -737,6 +796,78 @@ void Simulate()
 
 // --------------------------------------------------------------------------------------------------------------------
 // the events, as the game's commands
+
+// a gun in a hand that isn't the game's weapon in use, being fired (through the server)
+struct OffFire
+{
+    int weapon = 0, slot = 0;
+    bool dwLeft = false, automatic = false, held = false;
+    int intervalMs = 100, nextMs = 0;
+} s_offFire[2];
+
+// a shot of a gun that isn't the game's: the server fires it where it points; its sound, flash and case here
+void OffShot(int localClientNum, int hand)
+{
+    OffFire &f = s_offFire[hand];
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    const playerState_s *ps = &cg->predictedPlayerState;
+    if (BG_GetAmmoInClip(ps, f.weapon) <= 0)
+    {
+        f.held = false;
+        return;
+    }
+    const Pose &g = s_out.hands[hand].pose;
+    float axis[3][3], a[3];
+    RotToWorldAxes(g.rot, axis);
+    AxisToAngles(axis, a);
+    char cmd[80];
+    snprintf(cmd, sizeof(cmd), "bo1_vrfire %d %.2f %.2f", f.weapon, a[0], a[1]);
+    CL_AddReliableCommand(localClientNum, cmd);
+    const WeaponDef *d = BG_GetWeaponDef(f.weapon);
+    if (!d)
+        return;
+    const GunProfile &gp = GetGunProfile(s_in.gunType[f.slot]);
+    float muzzle[3], wp[3], local[3] = { 0.0f, gp.port[1], gp.foregrip[2] - 0.15f };
+    GunPoint(g, hand == 0, local, muzzle);
+    ToWorld(muzzle, wp);
+    if (d->fireSound)
+        CG_PlaySound(localClientNum, wp, 0, false, 1.0f, (const char *)d->fireSound);
+    if (d->viewFlashEffect)
+        FX_PlayOrientedEffect(localClientNum, d->viewFlashEffect, cg->time, wp, axis);
+    float port[3], ej[3][3];
+    GunPoint(g, hand == 0, gp.port, port);
+    ToWorld(port, wp);
+    for (int i = 0; i < 3; ++i)
+    {
+        ej[0][i] = axis[1][i] * (hand == 0 ? 1.0f : -1.0f);
+        ej[1][i] = axis[0][i];
+        ej[2][i] = axis[2][i];
+    }
+    if (d->viewShellEjectEffect)
+        FX_PlayOrientedEffect(localClientNum, d->viewShellEjectEffect, cg->time, wp, ej);
+}
+
+void OffFireFrame(int localClientNum)
+{
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    for (int h = 0; h < 2; ++h)
+    {
+        OffFire &f = s_offFire[h];
+        if (!f.held || f.weapon <= 0)
+            continue;
+        if (s_out.hands[h].item < 0 || s_out.hands[h].kind != ItemKind::Gun)
+        {
+            f.held = false;
+            continue;
+        }
+        if (f.nextMs == 0 || (f.automatic && cg->time >= f.nextMs))
+        {
+            OffShot(localClientNum, h);
+            // full-auto again at its rate while held; anything else one shot a pull
+            f.nextMs = f.automatic ? cg->time + f.intervalMs : 0x7FFFFFFF;
+        }
+    }
+}
 
 struct Delayed
 {
@@ -767,7 +898,7 @@ void Apply(int localClientNum)
         // the left-handed gun (drawn without the game's animated model) the flash and the empty case
         const WeaponDef *wd = e.slot >= 0 && e.slot < 3 && s_slotWeapon[e.slot] > 0 ? BG_GetWeaponDef(s_slotWeapon[e.slot]) : nullptr;
         const int gunHand = e.type == BodyEventType::RoundEjected ? 1 - e.hand : e.hand;
-        if (wd && (e.type == BodyEventType::RoundEjected || (e.type == BodyEventType::Fire && e.hand == 0)) &&
+        if (wd && (e.type == BodyEventType::RoundEjected || (e.type == BodyEventType::Fire && e.hand == 0 && e.slot == s_in.activeSlot && !e.dwLeft)) &&
             s_out.hands[gunHand].item >= 0 && s_out.hands[gunHand].kind == ItemKind::Gun)
         {
             const Pose &g = s_out.hands[gunHand].pose;
@@ -794,18 +925,45 @@ void Apply(int localClientNum)
                 FX_PlayOrientedEffect(localClientNum, wd->viewFlashEffect, cg->time, wp, axis);
             }
         }
+        const bool gameGun = e.slot == s_in.activeSlot && !e.dwLeft; // the game's weapon in use fires as usual
+        const int weapon = e.slot >= 0 && e.slot < 3 ? (e.dwLeft ? s_slotLeftWeapon[e.slot] : s_slotWeapon[e.slot]) : 0;
         switch (e.type)
         {
-        case BodyEventType::Fire: Cbuf_AddText(localClientNum, "+attack\n"); break;
-        case BodyEventType::FireRelease: Later(1, "-attack\n"); break;
+        case BodyEventType::Fire:
+            if (gameGun)
+                Cbuf_AddText(localClientNum, "+attack\n");
+            else if (weapon > 0)
+            {
+                // any other gun in a hand: fired by the server, from where it points (held: again at its rate)
+                OffFire &f = s_offFire[e.hand];
+                f.weapon = weapon;
+                f.slot = e.slot;
+                f.dwLeft = e.dwLeft;
+                const WeaponDef *fd = BG_GetWeaponDef(weapon);
+                f.automatic = fd && fd->fireType == WEAPON_FIRETYPE_FULLAUTO;
+                f.intervalMs = fd ? std::max(50, fd->iFireTime) : 100;
+                f.nextMs = 0;
+                f.held = true;
+            }
+            break;
+        case BodyEventType::FireRelease:
+            if (gameGun)
+                Later(1, "-attack\n");
+            s_offFire[e.hand].held = false;
+            break;
         case BodyEventType::SelectSlot:
             if (e.slot >= 0 && e.slot < 3 && s_slotWeapon[e.slot] > 0)
                 CG_SelectWeaponIndex(localClientNum, (unsigned)s_slotWeapon[e.slot]);
             break;
         case BodyEventType::MagInsert:
         case BodyEventType::ShellInsert:
-            Cbuf_AddText(localClientNum, "+reload\n");
-            Later(1, "-reload\n");
+            if (weapon > 0)
+            {
+                // loaded by hand: the rounds go in at once (the server moves them from the reserve), no animation
+                char cmd[64];
+                snprintf(cmd, sizeof(cmd), "bo1_vrreload %d %d", weapon, e.type == BodyEventType::ShellInsert ? 1 : -1);
+                CL_AddReliableCommand(localClientNum, cmd);
+            }
             break;
         case BodyEventType::GrenadeThrow:
         {
@@ -909,6 +1067,26 @@ bool BodyFrame(int localClientNum, float dt)
         if (++s_wait == 180)
             StartScript("grenade");
     }
+    if (HandsDvar()->current.integer == 4 && s_script < 0)
+    {
+        // a test of two guns at once (cheats): an MP40 and grenades given; the left hand takes the MP40 from over the
+        // shoulder and both fire; a grenade; then the dual-wield CZ75, both its guns fire
+        static int s_t;
+        ++s_t;
+        if (s_t == 60)
+        {
+            CL_AddReliableCommand(localClientNum, "bo1_vrtestgive mp40_zm");
+            CL_AddReliableCommand(localClientNum, "bo1_vrtestgive frag_grenade_zm");
+        }
+        if (s_t == 240)
+            StartScript("dualfire");
+        if (s_t == 480)
+            StartScript("grenade");
+        if (s_t == 720)
+            CL_AddReliableCommand(localClientNum, "bo1_vrtestgive cz75dw_zm");
+        if (s_t == 900)
+            StartScript("bothfire");
+    }
     if (HandsDvar()->current.integer == 2 && s_script < 0)
     {
         // every gesture in turn, one every 3 s (not the grenade: one thrown into the spawn room's furniture kills)
@@ -924,6 +1102,7 @@ bool BodyFrame(int localClientNum, float dt)
     s_world.Tick(s_in.dt);
     s_body.Update(s_in, s_world, s_out);
     Apply(localClientNum);
+    OffFireFrame(localClientNum);
     BuildDrawList();
     // the gun in use relative to the head (shots go where it points: cl_input_mp.cpp, cg_view_mp.cpp)
     s_aimValid = false;
@@ -979,6 +1158,39 @@ void UpdateViewModelBones(DObj *obj)
         const float angles[3] = { 0.0f, 0.0f, 0.0f };
         DObjSetLocalTag(obj, partBits, bone, trans, angles);
         return;
+    }
+}
+
+void HudLabels(int localClientNum, std::vector<HudLabel> &out)
+{
+    out.clear();
+    if (!s_have)
+        return;
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    const playerState_s *ps = &cg->predictedPlayerState;
+    for (int h = 0; h < 2; ++h)
+    {
+        const HandView &v = s_out.hands[h];
+        if (v.item < 0 || v.kind != ItemKind::Gun || v.data < 0 || v.data >= 3)
+            continue;
+        const int w = v.dwLeft ? s_slotLeftWeapon[v.data] : s_slotWeapon[v.data];
+        if (w <= 0)
+            continue;
+        HudLabel l = {};
+        // above the gun, a little behind its grip (where the eye falls on it)
+        float p[3];
+        const float local[3] = { 0.0f, 0.10f, 0.02f };
+        GunPoint(v.pose, h == 0, local, p);
+        ToWorld(p, l.pos);
+        const WeaponVariantDef *vd = BG_GetWeaponVariantDef(w);
+        const char *name = vd && vd->szDisplayName ? SEH_StringEd_GetString((char *)(const char *)vd->szDisplayName) : nullptr;
+        snprintf(l.name, sizeof(l.name), "%s",
+                 name && *name ? name : vd && vd->szInternalName ? (const char *)vd->szInternalName : "?");
+        const int clip = BG_GetAmmoInClip(ps, w), reserve = BG_GetAmmoNotInClip(ps, w);
+        const char *state = v.open ? "  OPEN" : !v.magIn ? "  NO MAG" : (!v.chambered && clip > 0) ? "  RACK" : "";
+        snprintf(l.ammo, sizeof(l.ammo), "%d / %d%s", clip, reserve, state);
+        l.low = clip == 0 || (vd && vd->iClipSize > 0 && clip * 4 <= vd->iClipSize);
+        out.push_back(l);
     }
 }
 

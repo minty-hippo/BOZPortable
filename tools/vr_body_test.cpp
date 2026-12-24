@@ -311,7 +311,7 @@ int main()
     }
     {
         // a second weapon: in the hand that held the first (which goes over its shoulder); the first, taken back from
-        // there into the other hand, asks the game to switch when its trigger is pulled
+        // there into the other hand, fires too (any two guns at once), through the server
         Rig r;
         r.in.weaponCount = 2;
         r.in.activeSlot = 1;
@@ -320,13 +320,150 @@ int main()
         r.HandTo(0, Body::ZoneShoulderRight);
         r.Squeeze(0, true);
         CHECK(r.body.HeldItem(0) >= 0 && r.body.items[r.body.HeldItem(0)].data == 0);
-        CHECK(Count(r.out, BodyEventType::SelectSlot) == 1);
+        CHECK(Count(r.out, BodyEventType::SelectSlot) == 0); // the right hand's gun stays the game's
         r.Rest(0);
         r.Step();
         r.Trigger(1, true);
-        CHECK(Count(r.out, BodyEventType::Fire) == 1); // the right hand's gun is still the one in use
+        CHECK(Count(r.out, BodyEventType::Fire) == 1 && Find(r.out, BodyEventType::Fire)->slot == 1);
         r.Trigger(0, true);
-        CHECK(Count(r.out, BodyEventType::SelectSlot) == 1 && Find(r.out, BodyEventType::SelectSlot)->slot == 0);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1 && Find(r.out, BodyEventType::Fire)->slot == 0);
+        // the right hand lets its gun fall: the left hand's becomes the game's
+        r.Trigger(1, false);
+        r.Trigger(0, false);
+        r.Squeeze(1, true);
+        r.Clear();
+        r.Squeeze(1, false);
+        CHECK(r.N(BodyEventType::SelectSlot) == 1);
+    }
+    {
+        // a dual-wield weapon: a gun for each hand, each firing on its own
+        Rig r;
+        r.in.dual[0] = true;
+        r.in.dualClip[0] = 12;
+        r.Step();
+        CHECK(r.body.HeldItem(0) >= 0 && r.body.items[r.body.HeldItem(0)].dwLeft);
+        r.Trigger(0, true);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1 && Find(r.out, BodyEventType::Fire)->dwLeft);
+        r.in.dualClip[0] = 0; // the left gun ran dry
+        r.Step();
+        r.Trigger(0, false);
+        r.Trigger(0, true);
+        CHECK(Count(r.out, BodyEventType::DryFire) == 1);
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1 && !Find(r.out, BodyEventType::Fire)->dwLeft);
+    }
+    {
+        // a bolt action: the bolt worked after every shot
+        Rig r;
+        r.in.gunType[0] = GunType::BoltSniper;
+        r.in.reload[0] = ReloadType::MagazineBolt;
+        r.Step();
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1);
+        r.Trigger(1, false);
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::DryFire) == 1);
+        r.Trigger(1, false);
+        float p[3];
+        r.GunPart(1, GetGunProfile(GunType::BoltSniper).slide, p);
+        r.HandAt(0, p);
+        r.Squeeze(0, true);
+        float back[3];
+        const float kBack[3] = { 0.0f, 0.0f, 0.10f };
+        RotateByQuat(r.in.hand[1].grip.rot, kBack, back);
+        for (int i = 0; i < 3; ++i)
+            p[i] += back[i];
+        r.HandAt(0, p);
+        r.Clear();
+        r.Squeeze(0, false);
+        CHECK(r.N(BodyEventType::Rack) == 1 && r.N(BodyEventType::RoundEjected) == 0);
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1);
+    }
+    {
+        // a break-action: opened, a shell into each barrel (no third), closed
+        Rig r;
+        r.in.gunType[0] = GunType::BreakShotgun;
+        r.in.reload[0] = ReloadType::BreakAction;
+        r.in.clipSize[0] = 2;
+        r.in.clipAmmo = 0;
+        r.Step();
+        r.in.hand[1].buttonA = true;
+        r.Step();
+        CHECK(Count(r.out, BodyEventType::Opened) == 1);
+        r.in.hand[1].buttonA = false;
+        r.Clear();
+        for (int n = 0; n < 3; ++n)
+        {
+            r.HandTo(0, Body::ZoneHipLeft);
+            r.Squeeze(0, true);
+            float p[3];
+            r.GunPart(1, GetGunProfile(GunType::BreakShotgun).magwell, p);
+            r.HandAt(0, p);
+            r.Squeeze(0, false);
+        }
+        CHECK(r.N(BodyEventType::ShellInsert) == 2);
+        r.in.clipAmmo = 2; // the game counted them
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::DryFire) == 1); // still open
+        r.Trigger(1, false);
+        r.in.hand[1].buttonA = true;
+        r.Step();
+        CHECK(Count(r.out, BodyEventType::Closed) == 1);
+        r.in.hand[1].buttonA = false;
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1);
+    }
+    {
+        // a revolver: the cylinder out, a speedloader in, the cylinder shut
+        Rig r;
+        r.in.gunType[0] = GunType::Revolver;
+        r.in.reload[0] = ReloadType::Revolver;
+        r.in.clipSize[0] = 6;
+        r.in.clipAmmo = 0;
+        r.Step();
+        r.in.hand[1].buttonA = true;
+        r.Step();
+        r.in.hand[1].buttonA = false;
+        r.HandTo(0, Body::ZoneHipLeft);
+        r.Squeeze(0, true);
+        CHECK(r.body.HeldItem(0) >= 0 && r.body.items[r.body.HeldItem(0)].kind == ItemKind::Magazine);
+        float p[3];
+        r.GunPart(1, GetGunProfile(GunType::Revolver).magwell, p);
+        r.Clear();
+        r.HandAt(0, p);
+        CHECK(r.N(BodyEventType::MagInsert) == 1);
+        r.in.clipAmmo = 6;
+        r.in.hand[1].buttonA = true;
+        r.Step();
+        r.in.hand[1].buttonA = false;
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1);
+    }
+    {
+        // a single-shot launcher: a round into the breech after every shot
+        Rig r;
+        r.in.gunType[0] = GunType::Launcher;
+        r.in.reload[0] = ReloadType::SingleRound;
+        r.in.clipSize[0] = 1;
+        r.in.clipAmmo = 1;
+        r.Step();
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1);
+        r.Trigger(1, false);
+        r.in.clipAmmo = 0;
+        r.Step();
+        r.HandTo(0, Body::ZoneHipLeft);
+        r.Squeeze(0, true);
+        CHECK(r.body.HeldItem(0) >= 0 && r.body.items[r.body.HeldItem(0)].kind == ItemKind::Shell);
+        float p[3];
+        r.GunPart(1, GetGunProfile(GunType::Launcher).magwell, p);
+        r.Clear();
+        r.HandAt(0, p);
+        CHECK(r.N(BodyEventType::ShellInsert) == 1);
+        r.in.clipAmmo = 1;
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1);
     }
     {
         // a perk soda: appears in front, taken, tipped at the mouth
@@ -356,6 +493,8 @@ int main()
         // a pump shotgun: the off hand on the pump steadies it and racks it (back and forward)
         Rig r;
         r.in.gunType[0] = GunType::PumpShotgun;
+        r.in.reload[0] = ReloadType::TubePump;
+        r.in.clipSize[0] = 8;
         r.in.clipAmmo = 6;
         r.Step();
         float p[3];

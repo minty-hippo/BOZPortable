@@ -84,11 +84,13 @@ const GunProfile kProfiles[(int)GunType::Count] = {
     { { 0.0f, -0.03f, -0.36f }, { 0.0f, -0.08f, -0.10f }, { 0.05f, 0.04f, 0.00f }, 0.09f, { 0.03f, 0.04f, -0.06f }, true, false, false },  // bolt sniper
     { { 0.0f, -0.04f, -0.30f }, { 0.0f, 0.02f, 0.10f }, { 0.0f, 0.0f, 0.0f }, 0.0f, { 0.0f, 0.0f, 0.0f }, false, false, false },           // launcher
     { { 0.0f, -0.03f, -0.20f }, { 0.0f, -0.07f, -0.06f }, { 0.0f, 0.0f, 0.0f }, 0.0f, { 0.0f, 0.0f, 0.0f }, false, false, false },         // wonder
+    { { 0.0f, -0.02f, -0.02f }, { -0.04f, 0.03f, -0.05f }, { 0.0f, 0.0f, 0.0f }, 0.0f, { -0.04f, 0.03f, -0.05f }, false, false, false },    // revolver (the cylinder swung out)
+    { { 0.0f, -0.04f, -0.35f }, { 0.0f, 0.03f, -0.10f }, { 0.0f, 0.0f, 0.0f }, 0.0f, { 0.0f, 0.03f, -0.10f }, false, false, false },       // break shotgun (the breech)
 };
 
 void Push(BodyOutput &out, BodyEventType t, int hand, int slot = 0, const float *vel = nullptr)
 {
-    BodyEvent e = { t, hand, slot, { 0, 0, 0 } };
+    BodyEvent e = { t, hand, slot, { 0, 0, 0 }, false };
     if (vel)
         for (int i = 0; i < 3; ++i)
             e.vel[i] = vel[i];
@@ -145,10 +147,29 @@ int Body::NewItem(ItemKind kind, int data)
 
 int Body::GunForSlot(int slot) const
 {
+    return GunForSlot(slot, false);
+}
+
+int Body::GunForSlot(int slot, bool dwLeft) const
+{
     for (int i = 0; i < (int)items.size(); ++i)
-        if (items[i].kind == ItemKind::Gun && items[i].data == slot && items[i].where != 0)
+        if (items[i].kind == ItemKind::Gun && items[i].data == slot && items[i].dwLeft == dwLeft && items[i].where != 0)
             return i;
     return -1;
+}
+
+int Body::Clip(const BodyInput &in, const Item &g) const
+{
+    const int s = g.data >= 0 && g.data < 3 ? g.data : 0;
+    if (g.dwLeft)
+        return in.dualClip[s];
+    return s == in.activeSlot ? in.clipAmmo : in.clip[s]; // the weapon in use: the game's live count
+}
+
+bool ReloadUsesShells(ReloadType r)
+{
+    return r == ReloadType::TubePump || r == ReloadType::TubeAuto || r == ReloadType::BreakAction ||
+           r == ReloadType::SingleRound;
 }
 
 void Body::Grab(int hand, int item, World &world, BodyOutput &out)
@@ -174,7 +195,7 @@ void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out,
     m_hand[hand].item = -1;
     m_hand[hand].meleeCooldown = 0.4f; // the hand still moving after a toss is no melee
     const int zone = m_hand[hand].inZone;
-    if (it.kind == ItemKind::Gun && it.data >= 0 && it.data < 3 && zone == kSlotZone[it.data])
+    if (it.kind == ItemKind::Gun && it.data >= 0 && it.data < 3 && zone == (it.dwLeft ? ZoneHipLeft : kSlotZone[it.data]))
     {
         it.where = 2;
         it.zone = zone;
@@ -203,48 +224,77 @@ void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out,
 
 void Body::SyncGuns(const BodyInput &in, BodyOutput &out)
 {
-    // the game's weapons: one gun per slot; a new one in use goes to the hand that held the old one (that one to its
-    // holster)
+    // the game's weapons: one gun per slot (two for a dual-wield weapon: its left gun is kept at the left hip); a new
+    // one in use goes to the hand that held the old one (that one to its holster), its left gun to the other hand
     for (int s = 0; s < 3; ++s)
-    {
-        const int g = GunForSlot(s);
-        if (s >= in.weaponCount)
+        for (int left = 0; left < 2; ++left)
         {
+            const int g = GunForSlot(s, left != 0);
+            const bool wanted = s < in.weaponCount && (!left || in.dual[s]);
+            if (!wanted)
+            {
+                if (g >= 0)
+                {
+                    if (items[g].where == 1)
+                        m_hand[items[g].hand].item = -1;
+                    items[g].where = 0;
+                }
+                continue;
+            }
+            if (g >= 0)
+                continue;
+            const int ng = NewItem(ItemKind::Gun, s);
+            items[ng].dwLeft = left != 0;
+            items[ng].where = 2;
+            items[ng].zone = left ? ZoneHipLeft : kSlotZone[s];
+            if (s != in.activeSlot)
+                continue;
+            int hand = -1;
+            if (left)
+                hand = m_hand[0].item < 0 ? 0 : m_hand[1].item < 0 ? 1 : -1;
+            else
+            {
+                for (int h = 0; h < 2; ++h)
+                    if (m_hand[h].item >= 0 && items[m_hand[h].item].kind == ItemKind::Gun)
+                        hand = h;
+                if (hand < 0)
+                    hand = m_hand[1].item < 0 ? 1 : m_hand[0].item < 0 ? 0 : -1;
+            }
+            if (hand < 0)
+                continue;
+            const int old = m_hand[hand].item;
+            if (old >= 0)
+            {
+                if (items[old].kind == ItemKind::Gun)
+                {
+                    items[old].where = 2;
+                    items[old].zone = items[old].dwLeft ? ZoneHipLeft
+                                      : kSlotZone[items[old].data >= 0 && items[old].data < 3 ? items[old].data : 0];
+                }
+                else
+                    continue; // the hand is busy (a grenade, a magazine): the new gun waits in its holster
+            }
+            items[ng].where = 1;
+            items[ng].hand = hand;
+            items[ng].zone = -1;
+            m_hand[hand].item = ng;
+        }
+    // a gun whose rounds ran out: nothing chambered (the slide locks back); rounds counted by the game: pending done
+    for (int s = 0; s < 3 && s < in.weaponCount; ++s)
+        for (int left = 0; left < 2; ++left)
+        {
+            const int g = GunForSlot(s, left != 0);
+            int &last = left ? m_lastDualClip[s] : m_lastSlotClip[s];
+            const int now = left ? in.dualClip[s] : in.clip[s];
             if (g >= 0)
             {
-                if (items[g].where == 1)
-                    m_hand[items[g].hand].item = -1;
-                items[g].where = 0;
+                if (last > 0 && now == 0)
+                    items[g].chambered = false;
+                if (now != last)
+                    items[g].pending = 0;
             }
-            continue;
+            last = now;
         }
-        if (g >= 0)
-            continue;
-        const int ng = NewItem(ItemKind::Gun, s);
-        items[ng].where = 2;
-        items[ng].zone = kSlotZone[s];
-        if (s != in.activeSlot)
-            continue;
-        int hand = -1;
-        for (int h = 0; h < 2; ++h)
-            if (m_hand[h].item >= 0 && items[m_hand[h].item].kind == ItemKind::Gun)
-                hand = h;
-        if (hand < 0)
-            hand = m_hand[1].item < 0 ? 1 : m_hand[0].item < 0 ? 0 : -1;
-        if (hand < 0)
-            continue;
-        const int old = m_hand[hand].item;
-        if (old >= 0)
-        {
-            items[old].where = 2;
-            items[old].zone = kSlotZone[items[old].data >= 0 && items[old].data < 3 ? items[old].data : 0];
-        }
-        items[ng].where = 1;
-        items[ng].hand = hand;
-        items[ng].zone = -1;
-        m_hand[hand].item = ng;
-    }
-    // the gun in use emptied its magazine: nothing chambered (the slide locks back)
     const int ag = GunForSlot(in.activeSlot);
     if (ag >= 0)
     {
@@ -440,8 +490,6 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                         items[holstered].hand = h;
                         hs.item = holstered;
                         Haptic(out, h, 0.6f);
-                        if (items[holstered].data != in.activeSlot)
-                            Push(out, BodyEventType::SelectSlot, h, items[holstered].data);
                     }
                     else if (at == ZoneChest && in.grenades > 0)
                     {
@@ -453,9 +501,11 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     }
                     else if (at == ZoneHipLeft || at == ZoneHipRight)
                     {
-                        const int s = in.activeSlot >= 0 && in.activeSlot < 3 ? in.activeSlot : 0;
-                        const bool tube = GetGunProfile(in.gunType[s]).tubeFed;
-                        hs.item = NewItem(tube ? ItemKind::Shell : ItemKind::Magazine, s);
+                        // for the gun in the other hand (else the one in use): a magazine (cell, speedloader), or a
+                        // shell (round, bolt) for one loaded a round at a time
+                        const int s = og >= 0 ? items[og].data : in.activeSlot >= 0 && in.activeSlot < 3 ? in.activeSlot : 0;
+                        const bool shells = ReloadUsesShells(in.reload[s >= 0 && s < 3 ? s : 0]);
+                        hs.item = NewItem(shells ? ItemKind::Shell : ItemKind::Magazine, s);
                         items[hs.item].where = 1;
                         items[hs.item].hand = h;
                         Haptic(out, h, 0.5f);
@@ -487,7 +537,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 Item &g = items[hs.onSlide];
                 if (g.chambered)
                     Push(out, BodyEventType::RoundEjected, h, g.data);
-                g.chambered = g.magIn && (g.data != in.activeSlot || in.clipAmmo > 0);
+                g.chambered = g.magIn && !g.open && Clip(in, g) + g.pending > 0;
                 Push(out, BodyEventType::Rack, h, g.data);
                 Haptic(out, h, 0.7f);
                 Haptic(out, o, 0.4f);
@@ -525,7 +575,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 Item &g = items[hs.onSlide];
                 if (g.chambered)
                     Push(out, BodyEventType::RoundEjected, h, g.data);
-                g.chambered = g.magIn && (g.data != in.activeSlot || in.clipAmmo > 0);
+                g.chambered = g.magIn && !g.open && Clip(in, g) + g.pending > 0;
                 Push(out, BodyEventType::Rack, h, g.data);
                 Haptic(out, h, 0.7f);
                 hs.slideWentBack = false;
@@ -561,33 +611,61 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             Item &it = items[hs.item];
             if (it.kind == ItemKind::Gun)
             {
-                const GunProfile &gp = GetGunProfile(in.gunType[it.data >= 0 && it.data < 3 ? it.data : 0]);
+                const int slot = it.data >= 0 && it.data < 3 ? it.data : 0;
+                const GunProfile &gp = GetGunProfile(in.gunType[slot]);
+                const ReloadType rt = in.reload[slot];
+                const int rounds = Clip(in, it) + it.pending;
                 if (hs.triggering && !twas)
                 {
-                    if (it.data != in.activeSlot)
-                        Push(out, BodyEventType::SelectSlot, h, it.data);
-                    else if (it.chambered && it.magIn)
-                        Push(out, BodyEventType::Fire, h, it.data);
+                    // any gun in either hand fires (the game's weapon in use as usual, any other through the server)
+                    if (it.chambered && it.magIn && !it.open && rounds > 0)
+                    {
+                        BodyEvent e = { BodyEventType::Fire, h, slot, { 0, 0, 0 }, it.dwLeft };
+                        out.events.push_back(e);
+                        hs.firing = true;
+                        // worked by hand after every shot: the bolt, the pump; a single-shot weapon's next round
+                        if (rt == ReloadType::MagazineBolt || rt == ReloadType::TubePump || rt == ReloadType::SingleRound)
+                            it.chambered = false;
+                    }
                     else
                     {
-                        Push(out, BodyEventType::DryFire, h, it.data);
+                        BodyEvent e = { BodyEventType::DryFire, h, slot, { 0, 0, 0 }, it.dwLeft };
+                        out.events.push_back(e);
                         Haptic(out, h, 0.2f);
                     }
                 }
-                else if (!hs.triggering && twas && it.data == in.activeSlot)
-                    Push(out, BodyEventType::FireRelease, h, it.data);
-                // B / Y: the magazine drops out and falls (a tube-fed gun has none)
-                if (hi.buttonB && !hs.bWas && it.magIn && !gp.tubeFed)
+                else if (!hs.triggering && twas && hs.firing)
+                {
+                    BodyEvent e = { BodyEventType::FireRelease, h, slot, { 0, 0, 0 }, it.dwLeft };
+                    out.events.push_back(e);
+                    hs.firing = false;
+                }
+                // B / Y: the magazine drops out and falls (guns loaded a round at a time have none)
+                const bool hasMag = rt == ReloadType::Magazine || rt == ReloadType::MagazineBolt || rt == ReloadType::Cell;
+                if (hi.buttonB && !hs.bWas && it.magIn && hasMag)
                 {
                     it.magIn = false;
-                    const int mag = NewItem(ItemKind::Magazine, it.data);
+                    const int mag = NewItem(ItemKind::Magazine, slot);
                     items[mag].where = 3;
                     Pose mp = hi.grip;
                     GunPoint(hi.grip, h == 0, gp.magwell, mp.pos);
                     const float down[3] = { hi.vel[0], hi.vel[1] - 0.8f, hi.vel[2] };
-                    world.Spawn(mag, ItemKind::Magazine, it.data, mp, down);
-                    Push(out, BodyEventType::MagEject, h, it.data);
+                    world.Spawn(mag, ItemKind::Magazine, slot, mp, down);
+                    BodyEvent e = { BodyEventType::MagEject, h, slot, { 0, 0, 0 }, it.dwLeft };
+                    out.events.push_back(e);
                     Haptic(out, h, 0.4f);
+                }
+                // A / X: a break-action or a revolver opens (its spent cases fall out) and closes
+                if (hi.buttonA && !hs.aWas && (rt == ReloadType::BreakAction || rt == ReloadType::Revolver))
+                {
+                    it.open = !it.open;
+                    if (!it.open)
+                        it.chambered = it.magIn && rounds > 0;
+                    else if (rt == ReloadType::Revolver && rounds == 0)
+                        it.magIn = false; // an empty cylinder takes a speedloader
+                    BodyEvent e = { it.open ? BodyEventType::Opened : BodyEventType::Closed, h, slot, { 0, 0, 0 }, it.dwLeft };
+                    out.events.push_back(e);
+                    Haptic(out, h, it.open ? 0.4f : 0.6f);
                 }
             }
             else if (it.kind == ItemKind::Grenade && hs.triggering && !twas && !it.pinPulled)
@@ -606,25 +684,44 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             else if ((it.kind == ItemKind::Magazine || it.kind == ItemKind::Shell) && op &&
                      Dist(hi.grip.pos, oMagwell) < cfg.partReach)
             {
-                // into the gun in the other hand
+                // into the gun in the other hand, as its kind of reload takes it
                 Item &g = items[og];
-                if (it.kind == ItemKind::Magazine && !op->tubeFed && !g.magIn)
+                const int gs = g.data >= 0 && g.data < 3 ? g.data : 0;
+                const ReloadType rt = in.reload[gs];
+                const int rounds = Clip(in, g) + g.pending;
+                bool in_ = false;
+                BodyEventType ev = BodyEventType::MagInsert;
+                if (it.kind == ItemKind::Magazine && !g.magIn &&
+                    (rt == ReloadType::Magazine || rt == ReloadType::MagazineBolt || rt == ReloadType::Cell))
                 {
                     g.magIn = true;
-                    if (!op->hasSlide)
-                        g.chambered = true;
-                    it.where = 0;
-                    hs.item = -1;
-                    Push(out, BodyEventType::MagInsert, h, g.data);
-                    Haptic(out, h, 0.8f);
-                    Haptic(out, o, 0.5f);
+                    if (rt == ReloadType::Cell)
+                        g.chambered = true; // nothing to rack
+                    in_ = true;
                 }
-                else if (it.kind == ItemKind::Shell && op->tubeFed)
+                else if (it.kind == ItemKind::Magazine && rt == ReloadType::Revolver && g.open && !g.magIn)
+                {
+                    g.magIn = true; // the speedloader: closing the cylinder chambers it
+                    in_ = true;
+                }
+                else if (it.kind == ItemKind::Shell && rounds < in.clipSize[gs] &&
+                         ((rt == ReloadType::TubePump || rt == ReloadType::TubeAuto) ||
+                          (rt == ReloadType::BreakAction && g.open) || (rt == ReloadType::SingleRound && !g.chambered)))
+                {
+                    ev = BodyEventType::ShellInsert;
+                    ++g.pending;
+                    if (rt == ReloadType::TubeAuto || rt == ReloadType::SingleRound)
+                        g.chambered = true; // it chambers itself / the round is in the breech
+                    in_ = true;
+                }
+                if (in_)
                 {
                     it.where = 0;
                     hs.item = -1;
-                    Push(out, BodyEventType::ShellInsert, h, g.data);
-                    Haptic(out, h, 0.6f);
+                    BodyEvent e = { ev, h, gs, { 0, 0, 0 }, g.dwLeft };
+                    out.events.push_back(e);
+                    Haptic(out, h, 0.7f);
+                    Haptic(out, o, 0.5f);
                 }
             }
             else if (it.kind == ItemKind::Soda && !it.empty)
@@ -651,6 +748,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             }
         }
         hs.bWas = hi.buttonB;
+        hs.aWas = hi.buttonA;
 
         // a swing of an empty hand: melee (not working anything, not at a holster; a swing holding something is a toss)
         if (hs.item < 0 && hs.onSlide == -1 && !hs.onPin && at < 0 &&
@@ -659,6 +757,20 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             hs.meleeCooldown = 0.6f;
             Push(out, BodyEventType::Melee, h, 0, hi.vel);
             Haptic(out, h, 1.0f);
+        }
+    }
+
+    // the game's weapon in use: the right hand's gun (or the only one held); a dual-wield left gun's weapon is its right
+    m_selectCooldown = std::fmax(0.0f, m_selectCooldown - in.dt);
+    {
+        int want = -1;
+        for (int h = 1; h >= 0 && want < 0; --h)
+            if (m_hand[h].item >= 0 && items[m_hand[h].item].kind == ItemKind::Gun)
+                want = items[m_hand[h].item].data;
+        if (want >= 0 && want != in.activeSlot && m_selectCooldown <= 0.0f)
+        {
+            Push(out, BodyEventType::SelectSlot, 1, want);
+            m_selectCooldown = 1.0f; // the game's switch takes a moment
         }
     }
 
@@ -703,9 +815,13 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         v.kind = it.kind;
         v.data = it.kind == ItemKind::Soda && it.empty ? 0 : it.data;
         v.pinPulled = it.pinPulled;
+        v.dwLeft = it.dwLeft;
+        v.open = it.open;
+        v.chambered = it.chambered;
+        v.magIn = it.magIn;
         if (it.kind != ItemKind::Gun)
             continue;
-        if (it.data == in.activeSlot)
+        if (it.data == in.activeSlot && !it.dwLeft)
             out.gunHandForActive = h;
         const int o = 1 - h;
         const HandState &os = m_hand[o];

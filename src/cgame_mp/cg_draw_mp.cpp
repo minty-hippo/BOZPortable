@@ -918,6 +918,8 @@ void __cdecl CG_Draw2DInternal(int localClientNum)
                         CG_BotMenu_Draw(localClientNum);
                         extern void CG_TheaterYT_DrawHud(int lc);
                         CG_TheaterYT_DrawHud(localClientNum);
+                        extern void CG_VrHud_Draw(int lc);
+                        CG_VrHud_Draw(localClientNum); // VR: each gun held's name and rounds
                     }
                     {
                         extern void CG_YTBrowser_Draw(int lc);

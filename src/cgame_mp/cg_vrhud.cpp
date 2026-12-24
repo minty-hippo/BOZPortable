@@ -1,0 +1,49 @@
+// BOZportable VR: each gun held, its name and rounds (and its state: open, no magazine, to be racked), drawn above it
+// in each eye's half of the view (vr_preview's side by side; vr/bo1_vr_game.cpp gives the labels)
+#include "cg_local_mp.h"
+#include "cg_main_mp.h"
+#include <cgame/cg_local.h>
+#include <client/screen_placement.h>
+#include <ui/ui_main.h>
+#include <ui/ui_atoms.h>
+#include <gfx_d3d/r_material.h>
+#include <vr/bo1_vr.h>
+
+#include <vector>
+
+cg_s *__cdecl CG_GetLocalClientGlobals(int localClientNum);
+
+void CG_VrHud_Draw(int lc)
+{
+    if (bo1vr::StereoMode() != 1)
+        return;
+    static std::vector<bo1vr::HudLabel> s_labels;
+    bo1vr::HudLabels(lc, s_labels);
+    if (s_labels.empty())
+        return;
+    const ScreenPlacement *sp = &scrPlaceView[lc];
+    Material *white = Material_RegisterHandle("white", 7);
+    const cg_s *cg = CG_GetLocalClientGlobals(lc);
+    const float scaleName = 0.22f, scaleAmmo = 0.30f;
+    Font_s *fName = UI_GetFontHandle(sp, 0, scaleName), *fAmmo = UI_GetFontHandle(sp, 0, scaleAmmo);
+    static const float kBack[4] = { 0.0f, 0.0f, 0.0f, 0.55f };
+    static const float kName[4] = { 0.85f, 0.85f, 0.85f, 1.0f };
+    static const float kAmmo[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    static const float kLow[4] = { 1.0f, 0.35f, 0.25f, 1.0f };
+    for (const bo1vr::HudLabel &l : s_labels)
+        for (int eye = 0; eye < 2; ++eye)
+        {
+            float u, v;
+            if (!bo1vr::ProjectForEye(&cg->refdef, eye, l.pos, u, v))
+                continue;
+            // the eye's half of the 640 x 480 screen
+            const float cx = (eye * 0.5f + u * 0.5f) * 640.0f, cy = v * 480.0f;
+            const float wn = (float)UI_TextWidth(l.name, 0, fName, scaleName);
+            const float wa = (float)UI_TextWidth(l.ammo, 0, fAmmo, scaleAmmo);
+            const float w = (wn > wa ? wn : wa) + 8.0f;
+            UI_DrawHandlePic(sp, cx - w * 0.5f, cy - 26.0f, w, 28.0f, 2, 2, kBack, white);
+            UI_DrawText(sp, (char *)l.name, 0x7FFFFFFF, fName, cx - wn * 0.5f, cy - 15.0f, 2, 2, scaleName, kName, 3);
+            UI_DrawText(sp, (char *)l.ammo, 0x7FFFFFFF, fAmmo, cx - wa * 0.5f, cy - 1.0f, 2, 2, scaleAmmo,
+                        l.low ? kLow : kAmmo, 3);
+        }
+}

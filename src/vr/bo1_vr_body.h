@@ -48,7 +48,22 @@ enum class GunType : uint8_t
     BoltSniper, // the bolt racks
     Launcher,   // no slide: a round straight into the breech
     Wonder,     // ray gun, thundergun ...: a cell into the magwell, no slide
+    Revolver,   // the cylinder swings out (A / X), a speedloader in, swung shut
+    BreakShotgun, // breaks open (A / X), shells into the barrels, snapped shut
     Count
+};
+
+// how a gun is reloaded and chambered
+enum class ReloadType : uint8_t
+{
+    Magazine,     // a magazine into the magwell; racked when it ran dry
+    MagazineBolt, // and the bolt worked after every shot
+    TubePump,     // shells one at a time into the port; the pump worked after every shot
+    TubeAuto,     // shells one at a time; it chambers itself
+    BreakAction,  // opened, a shell into each barrel, closed
+    Revolver,     // the cylinder out, a speedloader, the cylinder in
+    SingleRound,  // a round (rocket, bolt, grenade, blade) into the breech after every shot
+    Cell,         // a cell / battery into the slot; nothing to rack
 };
 
 struct BodyInput
@@ -61,6 +76,12 @@ struct BodyInput
     GunType gunType[3] = { GunType::Pistol, GunType::Pistol, GunType::Pistol };
     int activeSlot = 0;
     int clipAmmo = 8;
+    // each slot's: how it reloads, its rounds (and capacity), and a dual-wield weapon's left gun's rounds
+    ReloadType reload[3] = { ReloadType::Magazine, ReloadType::Magazine, ReloadType::Magazine };
+    int clip[3] = { 8, 8, 8 };
+    int clipSize[3] = { 8, 8, 8 };
+    bool dual[3] = { false, false, false };
+    int dualClip[3] = { 0, 0, 0 };
     int grenades = 2; // the game's frag grenades left (the chest pouch is empty without)
 };
 
@@ -85,10 +106,11 @@ struct World
 
 enum class BodyEventType : uint8_t
 {
-    Fire,          // the trigger of the gun in use, with a round chambered (+attack)
+    Fire,          // a trigger, with a round chambered (dwLeft: a dual-wield weapon's left gun). The game's weapon in
+                   // use fires as usual (+attack); any other gun in a hand fires through the server (bo1_vrfire)
     FireRelease,   // (-attack)
     DryFire,       // the trigger with nothing chambered (a click)
-    SelectSlot,    // the game should switch to this slot's weapon (a gun in hand that isn't the one in use)
+    SelectSlot,    // the game should switch to this slot's weapon (the gun now in the right hand, or the only one held)
     MagEject,      // the magazine dropped out
     MagInsert,     // a magazine went into the magwell: a reload (+reload)
     ShellInsert,   // a shell into a tube-fed shotgun
@@ -104,6 +126,8 @@ enum class BodyEventType : uint8_t
     Holstered,
     Melee,
     ZoneEnter,
+    Opened,        // a break-action or revolver opened (spent cases out)
+    Closed,
 };
 
 struct BodyEvent
@@ -112,6 +136,7 @@ struct BodyEvent
     int hand;
     int slot; // the weapon slot, the item, the zone, or the soda's letter
     float vel[3];
+    bool dwLeft;
 };
 
 struct BodyConfig
@@ -144,6 +169,8 @@ struct GunProfile
     bool pumpIsForegrip;
 };
 const GunProfile &GetGunProfile(GunType t);
+// the kind of gun a reload type is drawn as, where they differ
+bool ReloadUsesShells(ReloadType r);
 // a part's point in the tracking space, for a gun held in a hand (the left hand mirrors it)
 void GunPoint(const Pose &grip, bool leftHand, const float local[3], float out[3]);
 
@@ -155,6 +182,7 @@ struct HandView
     Pose pose;           // where to draw it (the gun: its grip, steadied when two-handed)
     bool twoHanded = false;
     bool pinPulled = false;
+    bool dwLeft = false, open = false, chambered = true, magIn = true;
     float slideBack = 0.0f; // 0..1, for drawing the slide back
     int hover = -1;      // a thing in the world it points at (highlighted)
 };
@@ -208,6 +236,9 @@ public:
         bool pinPulled = false;
         // a gun's
         bool magIn = true, chambered = true;
+        bool dwLeft = false; // a dual-wield weapon's left gun
+        bool open = false;   // a break-action / revolver opened
+        int pending = 0;     // rounds loaded the game hasn't counted yet
         // a soda's: drunk
         bool empty = false;
         // a pull's flight
@@ -221,7 +252,7 @@ private:
     struct HandState
     {
         int item = -1;
-        bool squeezing = false, triggering = false, bWas = false;
+        bool squeezing = false, triggering = false, bWas = false, aWas = false, firing = false;
         int inZone = -1;
         float meleeCooldown = 0.0f;
         int hover = -1;
@@ -238,6 +269,10 @@ private:
     bool m_torsoInit = false;
     int m_lastActive = -1;
     int m_lastClip = -1;
+    int m_lastSlotClip[3] = { -1, -1, -1 }, m_lastDualClip[3] = { -1, -1, -1 };
+    float m_selectCooldown = 0.0f;
+    int GunForSlot(int slot, bool dwLeft) const;
+    int Clip(const BodyInput &in, const Item &g) const;
 
     int NewItem(ItemKind kind, int data);
     void Grab(int hand, int item, World &world, BodyOutput &out);
