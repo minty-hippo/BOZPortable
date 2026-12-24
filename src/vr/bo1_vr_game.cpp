@@ -625,6 +625,16 @@ bool IsRoundStack(ItemKind kind, int data)
     const WeaponDef *d = s_slotWeapon[slot] > 0 ? BG_GetWeaponDef(s_slotWeapon[slot]) : nullptr;
     return !(d && d->worldClipModel);
 }
+// a round in a magazine points along the gun (the case models' long axis is their y)
+void RoundAxis(const float axis[3][3], float out[3][3])
+{
+    for (int k = 0; k < 3; ++k)
+    {
+        out[0][k] = -axis[1][k];
+        out[1][k] = axis[0][k];
+        out[2][k] = axis[2][k];
+    }
+}
 void RoundStackOffset(int i, const float axis[3][3], float out[3])
 {
     // stacked down the magazine (the model's -z), a round's width apart, staggered side to side
@@ -1177,7 +1187,9 @@ void BuildDrawList()
             RoundStackOffset(i, axis, off);
             for (int k = 0; k < 3; ++k)
                 d.pos[k] += off[k];
-            AxisToQuat(axis, d.quat);
+            float ra[3][3];
+            RoundAxis(axis, ra);
+            AxisToQuat(ra, d.quat);
             s_draw.push_back(d);
         }
     };
@@ -1447,6 +1459,9 @@ void AddPropDrawSurfs()
             float axis[3][3];
             UnitQuatToAxis(p.quat, axis);
             const float base[3] = { pl.base.origin[0], pl.base.origin[1], pl.base.origin[2] };
+            float ra[3][3];
+            RoundAxis(axis, ra);
+            AxisToQuat(ra, pl.base.quat);
             for (int i = 0; i < kMagRounds; ++i)
             {
                 float off[3];
