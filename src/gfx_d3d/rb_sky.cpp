@@ -1,3 +1,4 @@
+#include <vr/bo1_vr.h>
 #include "rb_sky.h"
 #include "rb_shade.h"
 #include "r_dvars.h"
@@ -174,7 +175,10 @@ void __cdecl RB_DrawSun(unsigned int localClientNum)
     }
     sunFlare = &sunFlareArray[localClientNum];
     RB_SetIdentity();
-    RB_DrawSunQuerySprite(sunFlare);
+    // VR: the second eye reads the first's sun query of this frame (issued moments before: waiting on the GPU); the
+    // sun's visibility is the first eye's
+    if ( bo1vr::BackendEye() != 1 )
+        RB_DrawSunQuerySprite(sunFlare);
     RB_AddSunEffects(sunFlare);
 
     if ( tess.indexCount )
