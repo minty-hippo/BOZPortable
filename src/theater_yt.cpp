@@ -35,6 +35,7 @@ extern "C" {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -55,6 +56,19 @@ void BO1And_YtCancel();
 
 namespace fs = std::filesystem;
 
+// the theater's clock, microseconds. Linux / Android: CLOCK_BOOTTIME, which keeps counting while the device sleeps
+// (av_gettime_relative's CLOCK_MONOTONIC stops: a phone or handheld put to sleep mid-video came back that far behind
+// the other players, for good). Windows' and macOS's monotonic clocks already count sleep
+static int64_t TheaterNowUs()
+{
+#if defined(__linux__)
+    timespec ts;
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
+        return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+#endif
+    return av_gettime_relative();
+}
+
 namespace
 {
 struct YtVert
@@ -72,7 +86,7 @@ std::atomic<int> g_skipVotes{ 0 };
 std::atomic<int> g_skipNeeded{ 0 };
 std::atomic<bool> g_videoReadySignaled{ false };
 std::atomic<bool> g_goSignal{ false };
-std::atomic<int64_t> g_goAtUs{ 0 }; // the start time on this clock (av_gettime_relative), from the host's go
+std::atomic<int64_t> g_goAtUs{ 0 }; // the start time on this clock (TheaterNowUs), from the host's go
 std::atomic<int> g_waitReady{ 0 }, g_waitTotal{ 0 }; // players with the video ready, from the host, until the go
 std::atomic<int> g_elapsedSec{ 0 };
 std::atomic<int> g_remainingSec{ 0 };
@@ -814,13 +828,16 @@ void DecodeWorker(std::string url)
     std::vector<uint8_t> tmpBgra(static_cast<size_t>(targetW) * static_cast<size_t>(targetH) * 4);
     int64_t startUs = -1;
     const AVRational vTb = fmt->streams[vIdx]->time_base;
+    // the picture's and sound's times measured from the file's start (a file whose first time isn't 0, as some
+    // remuxed or HLS ones are, started that much late on one player and not on another)
+    const int64_t fileStartUs = fmt->start_time != AV_NOPTS_VALUE ? fmt->start_time : 0;
     const int64_t totalDurUs = (fmt->duration > 0 && fmt->duration != AV_NOPTS_VALUE) ? fmt->duration : 0;
 
     SetStatusText("Waiting for other players...");
     Com_Printf(14, "TheaterYT: ready, waiting for the host's go\n");
     g_videoReadySignaled = true;
     // until the host's start time (it can be a moment ahead: everyone begins together)
-    while (!g_stop && (!g_goSignal.load() || av_gettime_relative() < g_goAtUs.load()))
+    while (!g_stop && (!g_goSignal.load() || TheaterNowUs() < g_goAtUs.load()))
     {
         if (g_goSignal.load())
             SetStatusText("Starting...");
@@ -844,7 +861,7 @@ void DecodeWorker(std::string url)
     bool catchingUp = false;
     {
         const int64_t goAt = g_goAtUs.load();
-        const int64_t lateUs = goAt > 0 ? av_gettime_relative() - goAt : 0;
+        const int64_t lateUs = goAt > 0 ? TheaterNowUs() - goAt : 0;
         if (goAt > 0)
         {
             startUs = goAt; // the clock counts from the start time, the same moment for everyone
@@ -878,8 +895,8 @@ void DecodeWorker(std::string url)
 
     auto getClockUs = [&]() -> int64_t {
         if (startUs < 0)
-            startUs = av_gettime_relative();
-        const int64_t nowUs = av_gettime_relative() - startUs;
+            startUs = TheaterNowUs();
+        const int64_t nowUs = TheaterNowUs() - startUs;
         g_elapsedSec = static_cast<int>(nowUs / 1000000LL);
         if (totalDurUs > 0)
             g_remainingSec = static_cast<int>(std::max<int64_t>(0, (totalDurUs - nowUs) / 1000000LL));
@@ -899,9 +916,19 @@ void DecodeWorker(std::string url)
                 {
                     int64_t ptsUs = -1;
                     if (frm->pts != AV_NOPTS_VALUE)
-                        ptsUs = av_rescale_q(frm->pts, vTb, { 1, 1000000 });
+                        ptsUs = av_rescale_q(frm->pts, vTb, { 1, 1000000 }) - fileStartUs;
                     if (ptsUs >= 0)
                     {
+                        // far behind the clock (this player's game stalled, or was in the background, while the
+                        // others played on): the picture skips ahead by itself (late frames are dropped), and the
+                        // sound queued meanwhile is thrown away and lined up again with the picture
+                        if (ptsUs < getClockUs() - 500000 && !catchingUp)
+                        {
+                            catchingUp = true;
+                            std::lock_guard<std::mutex> lk(g_audioMx);
+                            if (g_audioStream)
+                                SDL_ClearAudioStream(g_audioStream);
+                        }
                         while (!g_stop && ptsUs > getClockUs() + 5000)
                         {
                             const int64_t diffMs = (ptsUs - getClockUs()) / 1000;
@@ -935,11 +962,15 @@ void DecodeWorker(std::string url)
                 {
                     // joining late: the sound from before the others' point is skipped (the seek lands on a keyframe
                     // before it)
+                    int64_t padUs = 0;
                     if (catchingUp && frm->pts != AV_NOPTS_VALUE)
                     {
-                        if (av_rescale_q(frm->pts, aTb, { 1, 1000000 }) < getClockUs() - 40000)
+                        const int64_t aUs = av_rescale_q(frm->pts, aTb, { 1, 1000000 }) - fileStartUs;
+                        if (aUs < getClockUs() - 40000)
                             continue;
                         catchingUp = false;
+                        // the first sound after catching up starts at its own time: silence until then
+                        padUs = std::min<int64_t>(aUs - getClockUs(), 2000000);
                     }
                     const int outSamples = swr_get_out_samples(swr, frm->nb_samples);
                     std::vector<int16_t> pcm(static_cast<size_t>(outSamples) * 2);
@@ -949,7 +980,22 @@ void DecodeWorker(std::string url)
                     {
                         std::lock_guard<std::mutex> lk(g_audioMx);
                         if (g_audioStream)
+                        {
+                            // more than 3 s of sound waiting: the device stopped playing it (Android pauses the sound
+                            // in the background) while the picture went on. Thrown away; it lines up again
+                            if (SDL_GetAudioStreamQueued(g_audioStream) > 48000 * 4 * 3)
+                            {
+                                SDL_ClearAudioStream(g_audioStream);
+                                catchingUp = true;
+                                continue;
+                            }
+                            if (padUs > 1000)
+                            {
+                                std::vector<int16_t> silence(static_cast<size_t>(padUs * 48 / 1000) * 2, 0);
+                                SDL_PutAudioStreamData(g_audioStream, silence.data(), (int)(silence.size() * sizeof(int16_t)));
+                            }
                             SDL_PutAudioStreamData(g_audioStream, pcm.data(), got * 2 * sizeof(int16_t));
+                        }
                     }
                 }
             }
@@ -1430,7 +1476,7 @@ void TheaterYT_Go(int inMs)
 {
     inMs = std::clamp(inMs, -24 * 3600 * 1000, 5000);
     Com_Printf(14, "TheaterYT: go in %d ms\n", inMs);
-    g_goAtUs = av_gettime_relative() + static_cast<int64_t>(inMs) * 1000;
+    g_goAtUs = TheaterNowUs() + static_cast<int64_t>(inMs) * 1000;
     g_goSignal = true;
     g_waitTotal = 0;
 }
@@ -1492,14 +1538,9 @@ void TheaterYT_ProbeInfo(const char *url, int &outDurSec, std::string &outTitle)
                     if (start != std::string::npos)
                     {
                         size_t end = out.find_first_of("\r\n", start);
-                        std::string t = (end == std::string::npos) ? out.substr(start) : out.substr(start, end - start);
-                        for (char &c : t)
-                        {
-                            if (c == '"')
-                                c = '\'';
-                            else if (c == ';')
-                                c = ',';
-                        }
+                        // as the Android build does (and search results): text every player's fonts draw the same
+                        std::string t = TheaterYT_CleanText(
+                            (end == std::string::npos) ? out.substr(start) : out.substr(start, end - start));
                         if (!t.empty())
                             outTitle = t;
                     }
