@@ -626,6 +626,7 @@ void G_VrSetThrow(int clientNum, const float *vel)
     s_vrThrow[clientNum][1] = v[1];
     s_vrThrow[clientNum][2] = v[2];
     s_vrThrowTime[clientNum] = level.time ? level.time : 1;
+    Com_Printf(0, "bo1_vrthrow: client %d's next grenade: %.0f %.0f %.0f\n", clientNum, v[0], v[1], v[2]);
 }
 
 gentity_s *__cdecl Weapon_Throw_Grenade(gentity_s *ent, int grenType, unsigned __int8 grenModel, weaponParms *wp)
@@ -671,7 +672,7 @@ gentity_s *__cdecl Weapon_Throw_Grenade(gentity_s *ent, int grenType, unsigned _
          && level.time - s_vrThrowTime[ent->s.number] < 2000 )
     {
         // VR: thrown the way the hand threw it
-        Com_Printf(15, "bo1_vrthrow: client %d's grenade thrown at %.0f %.0f %.0f (the game's: %.0f %.0f %.0f)\n",
+        Com_Printf(0, "bo1_vrthrow: client %d's grenade thrown at %.0f %.0f %.0f (the game's: %.0f %.0f %.0f)\n",
                    ent->s.number, s_vrThrow[ent->s.number][0], s_vrThrow[ent->s.number][1], s_vrThrow[ent->s.number][2],
                    vTossVel[0], vTossVel[1], vTossVel[2]);
         vTossVel[0] = s_vrThrow[ent->s.number][0];
