@@ -193,6 +193,18 @@ public final class YouTube {
      */
     public static String download(String url, String outPath, String tmpDir) {
         sCancel = false;
+        // a refused stream (HTTP 403: YouTube turns some of the extractor's links away) is asked for again once with
+        // fresh links: the second answer often comes from another of YouTube's player clients
+        for (int attempt = 0; attempt < 2 && !sCancel; ++attempt) {
+            String r = downloadOnce(url, outPath, tmpDir);
+            if (r != null)
+                return r;
+            Log.w(TAG, "YouTube download: attempt " + (attempt + 1) + " failed");
+        }
+        return null;
+    }
+
+    private static String downloadOnce(String url, String outPath, String tmpDir) {
         try {
             init();
             StreamInfo si = StreamInfo.getInfo(ServiceList.YouTube, url);
@@ -206,6 +218,8 @@ public final class YouTube {
                 if (best == null || v.getHeight() > best.getHeight())
                     best = v;
             }
+            if (best != null)
+                Log.i(TAG, "YouTube download: one file, " + best.getHeight() + "p");
             if (best != null && get(best.getContent(), new File(outPath), true))
                 return "FILE\n" + outPath;
             if (sCancel)
@@ -232,6 +246,7 @@ public final class YouTube {
                 Log.w(TAG, "YouTube download: no usable streams");
                 return null;
             }
+            Log.i(TAG, "YouTube download: separate, " + vbest.getHeight() + "p " + vbest.getCodec() + " + " + abest.getAverageBitrate() + " kbps");
             File v = new File(tmpDir, "boz_theater_v.bin"), a = new File(tmpDir, "boz_theater_a.bin");
             if (!get(vbest.getContent(), v, true) || !get(abest.getContent(), a, true))
                 return null;
