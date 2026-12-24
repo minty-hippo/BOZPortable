@@ -49,8 +49,9 @@ void CG_VrHud_Draw(int lc)
             const bool pinned = u < 0.08f || u > 0.92f || v < 0.08f || v > 0.9f;
             u = u < 0.08f ? 0.08f : u > 0.92f ? 0.92f : u;
             v = v < 0.08f ? 0.08f : v > 0.9f ? 0.9f : v;
-            // the eye's half of the 640 x 480 screen
-            const float cx = (eye * 0.5f + u * 0.5f) * 640.0f, cy = v * 480.0f;
+            // the eye's half of the screen, in the HUD's units from its centre (480 high, as wide as the screen's shape)
+            const float aspect = cg->refdef.height > 0 ? (float)cg->refdef.width / (float)cg->refdef.height : 16.0f / 9.0f;
+            const float cx = (eye * 0.5f + u * 0.5f - 0.5f) * 480.0f * aspect, cy = (v - 0.5f) * 480.0f;
             const float wn = (float)UI_TextWidth(l.name, 0, fName, scaleName);
             const float wa = (float)UI_TextWidth(l.ammo, 0, fAmmo, scaleAmmo);
             const float w = (wn > wa ? wn : wa) + 8.0f;
