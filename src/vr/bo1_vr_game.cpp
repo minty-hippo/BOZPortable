@@ -119,7 +119,7 @@ void Simulate(BodyInput &in)
         Lerp3(offRest, zone, t, in.hand[off].grip.pos);
         if (f >= 12 && f < 24)
             in.hand[off].squeeze = 1.0f;
-        if (f >= 20 && f < 24)
+        if (f >= 20 && f <= 24) // moving fast up to and at the release: a throw
         {
             in.hand[off].grip.pos[2] -= 0.1f * (f - 19);
             in.hand[off].vel[2] = -4.0f;
@@ -235,7 +235,8 @@ bool BodyFrame(int localClientNum, float dt)
         static int s_loop;
         if (HandsDvar()->current.integer == 2 && s_gesture.kind < 0 && ++s_loop % 120 == 0)
         {
-            s_gesture.kind = (s_loop / 120 - 1) % 6;
+            // (no grenade in the loop: one thrown into the spawn room's furniture keeps killing the player)
+            s_gesture.kind = 1 + (s_loop / 120 - 1) % 5;
             s_gesture.frame = 0;
             Com_Printf(8, "[vr] gesture: %s\n", kGestures[s_gesture.kind]);
         }
