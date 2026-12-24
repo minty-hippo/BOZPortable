@@ -400,6 +400,20 @@ const XModel *HeldGunModel(int slot)
     return d && d->worldModel && d->worldModel[0] ? (const XModel *)d->worldModel[0] : nullptr;
 }
 
+// the loaded models whose names hold a piece of text, to the console (finding stand-in models)
+void ListModelsHit(XAssetHeader h, void *data)
+{
+    const XModel *m = h.model;
+    const char *needle = (const char *)data;
+    if (m && m->name && strstr((const char *)m->name, needle))
+        Com_Printf(8, "[vr] model: %s\n", (const char *)m->name);
+}
+
+void ListModels(const char *needle)
+{
+    DB_EnumXAssets_FastFile(ASSET_TYPE_XMODEL, ListModelsHit, (void *)needle, false);
+}
+
 const XModel *ModelFor(ItemKind kind, int data)
 {
     const int slot = data >= 0 && data < 3 ? data : 0;
@@ -1126,6 +1140,11 @@ bool BodyFrame(int localClientNum, float dt)
         // shoulder and both fire; a grenade; then the dual-wield CZ75, both its guns fire
         static int s_t;
         ++s_t;
+        if (s_t == 30)
+        {
+            ListModels("mag");
+            ListModels("clip");
+        }
         if (s_t == 60)
         {
             CL_AddReliableCommand(localClientNum, "bo1_vrtestgive mp40_zm");
