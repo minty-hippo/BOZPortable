@@ -608,6 +608,26 @@ bool __cdecl Melee_Trace(
     return 1;
 }
 
+// VR: a throw's velocity from the player's hand (the client's bo1_vrthrow), used by the grenade thrown within 2 s
+static float s_vrThrow[64][3];
+static int s_vrThrowTime[64];
+
+void G_VrSetThrow(int clientNum, const float *vel)
+{
+    if ( clientNum < 0 || clientNum >= 64 )
+        return;
+    // no faster than the game's own strongest throws, in any direction
+    float v[3] = { vel[0], vel[1], vel[2] };
+    const float len = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if ( len > 1500.0f )
+        for ( float &c : v )
+            c *= 1500.0f / len;
+    s_vrThrow[clientNum][0] = v[0];
+    s_vrThrow[clientNum][1] = v[1];
+    s_vrThrow[clientNum][2] = v[2];
+    s_vrThrowTime[clientNum] = level.time ? level.time : 1;
+}
+
 gentity_s *__cdecl Weapon_Throw_Grenade(gentity_s *ent, int grenType, unsigned __int8 grenModel, weaponParms *wp)
 {
     int aiFuseTime; // [esp+0h] [ebp-60h]
@@ -647,6 +667,15 @@ gentity_s *__cdecl Weapon_Throw_Grenade(gentity_s *ent, int grenType, unsigned _
     else
         aiFuseTime = wp->weapDef->aiFuseTime;
     fuseTime = aiFuseTime;
+    if ( ent->client && ent->s.number >= 0 && ent->s.number < 64 && s_vrThrowTime[ent->s.number]
+         && level.time - s_vrThrowTime[ent->s.number] < 2000 )
+    {
+        // VR: thrown the way the hand threw it
+        vTossVel[0] = s_vrThrow[ent->s.number][0];
+        vTossVel[1] = s_vrThrow[ent->s.number][1];
+        vTossVel[2] = s_vrThrow[ent->s.number][2];
+        s_vrThrowTime[ent->s.number] = 0;
+    }
     m = G_FireGrenade(ent, wp->muzzleTrace, vTossVel, grenType, grenModel, 1, aiFuseTime);
     Vec3Normalize(vTossVel);
     fAddVel = (float)((float)(ent->client->ps.velocity[0] * vTossVel[0])

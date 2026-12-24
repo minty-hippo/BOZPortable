@@ -1,49 +1,79 @@
-// BOZportable VR: the body and hands in the game (see bo1_vr_body.h): their events become the game's own commands, and
-// the gun is drawn where the gun hand holds it.
+// BOZportable VR: the body, hands and things in the game (see bo1_vr_body.h).
 //
-// Without a headset the hands are simulated (vr_previewHands 1, with vr_preview): the gun hand in front, low and to the
-// side, and "vr_simGesture grenade | reload | shoulder1 | shoulder2 | hip | melee" plays one gesture through the whole
-// path, so the holsters, the commands and the gun's placement can be tried on a PC or handheld.
+//   - the game's side goes in: its weapons (one gun per slot, each slot's kind of gun), the one in use, its rounds; and
+//     a newly bought perk (its soda appears in front of the player)
+//   - the hands' events become the game's commands (+attack, +reload, +frag ...; a weapon taken from a holster or a
+//     hand switches the game to it; a grenade is thrown with the hand's velocity: bo1_vrthrow, game/g_weapon.cpp)
+//   - things let go of become the engine's physics objects (the breakable pieces' kind), drawn with their models: guns
+//     (their world model), magazines (the gun's clip model), grenades, perk bottles; one pointed at is highlighted (it
+//     pulses), and one pulled flies to the hand
+//   - the gun the game is using is drawn where the hand holding it is (WeaponPlacement); the other held things with
+//     their models
+//
+// Without a headset the hands are simulated (vr_previewHands 1, with vr_preview) and "vr_simGesture <name>" plays a
+// scripted gesture through all of it (vr_previewHands 2: every gesture in turn).
 #include "bo1_vr.h"
 #include "bo1_vr_body.h"
 
+#include <bgame/bg_local.h>
+#include <bgame/bg_weapons.h>
+#include <bgame/bg_weapons_def.h>
+#include <bgame/bg_mantle.h>
+#include <cgame/cg_weapons.h>
+#include <cgame_mp/cg_local_mp.h>
+#include <database/db_registry.h>
+#include <gfx_d3d/r_dpvs.h>
+#include <gfx_d3d/r_gfx.h>
+#include <physics/phys_main.h>
+#include <physics/physpreset_load_obj.h>
 #include <qcommon/cmd.h>
-#include <universal/dvar.h>
 #include <universal/com_math.h>
+#include <universal/dvar.h>
+#include <win32/win_common.h>
+#include <xanim/xmodel.h>
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
+#include <vector>
 
 void __cdecl Com_Printf(int channel, const char *fmt, ...);
 void __cdecl Cbuf_AddText(int localClientNum, const char *text);
+char *__cdecl CL_GetConfigString(unsigned int configStringIndex);
+char *__cdecl Info_ValueForKey(char *s, const char *key);
+cg_s *__cdecl CG_GetLocalClientGlobals(int localClientNum);
+void __cdecl CL_AddReliableCommand(int localClientNum, const char *cmd);
+struct PhysObjUserData;
+PhysObjUserData *__cdecl DynEntPieces_SpawnPhysObj(const char *modelName, int stype, const float *mins, const float *maxs,
+                                                   const float *position, const float *quat, const float *velocity,
+                                                   float *angularVelocity, const PhysPreset *physPreset);
 
 namespace bo1vr
 {
 namespace
 {
+const float kIn = 39.3701f; // inches per metre
+
 Body s_body;
-BodyOutput s_out;
 BodyInput s_in;
-bool s_haveInput;
-std::string s_nextFrameCmds; // a key's release, a frame after its press
-int s_weaponSlot;
+BodyOutput s_out;
+bool s_have;
+
+// this frame's game view (the head in the world): the mapping between the tracking space and the world
+float s_viewOrg[3], s_viewAxis[3][3];
+
+// --------------------------------------------------------------------------------------------------------------------
+// dvars
 
 const dvar_s *HandsDvar()
 {
     static const dvar_s *d;
     if (!d)
         d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 2, 0,
-                              "VR groundwork: 1 simulates the controllers (with vr_preview): the gun held by a hand, "
-                              "vr_simGesture to play a gesture; 2 plays every gesture in turn");
-    return d;
-}
-
-const dvar_s *GunHandDvar()
-{
-    static const dvar_s *d;
-    if (!d)
-        d = _Dvar_RegisterInt("vr_gunHand", 1, 0, 1, 1u, "VR: the hand that holds the gun (1 right, 0 left)");
+                              "VR groundwork: 1 simulates the controllers (with vr_preview), vr_simGesture plays a "
+                              "gesture; 2 plays every gesture in turn");
     return d;
 }
 
@@ -52,171 +82,694 @@ const dvar_s *GunOffsetDvar()
     static const dvar_s *d;
     if (!d)
         d = _Dvar_RegisterVec3("vr_gunOffset", 0.0f, 0.0f, 0.0f, -50.0f, 50.0f, 1u,
-                               "VR: from the gun hand's grip to where the game's gun model is placed (inches: forward, "
-                               "left, up, in the gun's frame)");
+                               "VR: from the hand's grip to where the game's gun model is placed (inches: forward, left, "
+                               "up, in the gun's frame)");
     return d;
 }
 
-// a scripted gesture for the simulated hands
-struct Gesture
+const dvar_s *ThrowScaleDvar()
 {
-    int kind = -1; // 0 grenade, 1 reload, 2 shoulder (gun side), 3 shoulder (other), 4 hip, 5 melee
-    int frame = 0;
-} s_gesture;
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_throwScale", 1.6f, 0.5f, 4.0f, 1u,
+                                "VR: a grenade's speed from the hand's (real throws are gentler than the game's)");
+    return d;
+}
 
-const char *const kGestures[] = { "grenade", "reload", "shoulder1", "shoulder2", "hip", "melee" };
+// --------------------------------------------------------------------------------------------------------------------
+// tracking space <-> the world
+
+void InvRot(const float q[4], const float v[3], float out[3])
+{
+    const float qi[4] = { -q[0], -q[1], -q[2], q[3] };
+    RotateByQuat(qi, v, out);
+}
+
+void ToWorld(const float p[3], float out[3])
+{
+    const float rel[3] = { p[0] - s_in.head.pos[0], p[1] - s_in.head.pos[1], p[2] - s_in.head.pos[2] };
+    float r[3], off[3];
+    InvRot(s_in.head.rot, rel, r);
+    XrToGame(s_viewAxis, r, off);
+    for (int i = 0; i < 3; ++i)
+        out[i] = s_viewOrg[i] + off[i];
+}
+
+void DirToWorld(const float v[3], float out[3]) // metres -> inches
+{
+    float r[3];
+    InvRot(s_in.head.rot, v, r);
+    XrToGame(s_viewAxis, r, out);
+}
+
+void ToTracking(const float w[3], float out[3])
+{
+    const float g[3] = { w[0] - s_viewOrg[0], w[1] - s_viewOrg[1], w[2] - s_viewOrg[2] };
+    const float xr[3] = { -Vec3Dot(g, s_viewAxis[1]) / kIn, Vec3Dot(g, s_viewAxis[2]) / kIn, -Vec3Dot(g, s_viewAxis[0]) / kIn };
+    RotateByQuat(s_in.head.rot, xr, out);
+    for (int i = 0; i < 3; ++i)
+        out[i] += s_in.head.pos[i];
+}
+
+// a tracking-space rotation as the world's axes (forward, left, up)
+void RotToWorldAxes(const float q[4], float axis[3][3])
+{
+    static const float kBasis[3][3] = { { 0, 0, -1 }, { -1, 0, 0 }, { 0, 1, 0 } };
+    for (int a = 0; a < 3; ++a)
+    {
+        float v[3];
+        RotateByQuat(q, kBasis[a], v);
+        const float m[3] = { v[0] / kIn, v[1] / kIn, v[2] / kIn };
+        DirToWorld(m, axis[a]);
+    }
+}
+
+void WorldAxesToRot(const float (*axis)[3], float q[4])
+{
+    float v[3][3];
+    for (int a = 0; a < 3; ++a)
+    {
+        const float *w = axis[a];
+        const float xr[3] = { -Vec3Dot(w, s_viewAxis[1]), Vec3Dot(w, s_viewAxis[2]), -Vec3Dot(w, s_viewAxis[0]) };
+        RotateByQuat(s_in.head.rot, xr, v[a]);
+    }
+    const float x[3] = { -v[1][0], -v[1][1], -v[1][2] }, z[3] = { -v[0][0], -v[0][1], -v[0][2] };
+    QuatFromAxes(x, v[2], z, q);
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// the game's side: weapons, perks
+
+int s_slotWeapon[3];
+
+GunType TypeOf(unsigned weapon)
+{
+    const WeaponDef *d = BG_GetWeaponDef(weapon);
+    const WeaponVariantDef *v = BG_GetWeaponVariantDef(weapon);
+    const char *name = v && v->szInternalName ? (const char *)v->szInternalName : "";
+    if (strstr(name, "ray_gun") || strstr(name, "thunder") || strstr(name, "tesla") || strstr(name, "freeze") ||
+        strstr(name, "microwave"))
+        return GunType::Wonder;
+    if (!d)
+        return GunType::Pistol;
+    switch (d->weapClass)
+    {
+    case WEAPCLASS_PISTOL: return GunType::Pistol;
+    case WEAPCLASS_SMG: return GunType::Smg;
+    case WEAPCLASS_MG: return GunType::Mg;
+    case WEAPCLASS_SPREAD: return d->bSegmentedReload ? GunType::PumpShotgun : GunType::AutoShotgun;
+    case WEAPCLASS_ROCKETLAUNCHER: return GunType::Launcher;
+    case WEAPCLASS_RIFLE: return d->bBoltAction ? GunType::BoltSniper : GunType::Rifle;
+    default: return GunType::Wonder;
+    }
+}
+
+void ReadGame(int localClientNum)
+{
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    playerState_s *ps = &cg->predictedPlayerState;
+    int n = 0;
+    for (int i = 0; i < 15 && n < 3; ++i)
+    {
+        const unsigned w = ps->heldWeapons[i].weapon;
+        const WeaponDef *d = w ? BG_GetWeaponDef(w) : nullptr;
+        if (!d || d->inventoryType != WEAPINVENTORY_PRIMARY)
+            continue;
+        s_slotWeapon[n] = (int)w;
+        s_in.gunType[n] = TypeOf(w);
+        if (w == ps->weapon)
+            s_in.activeSlot = n;
+        ++n;
+    }
+    s_in.weaponCount = n > 0 ? n : 1;
+    s_in.clipAmmo = ps->weapon ? BG_GetAmmoInClip(ps, ps->weapon) : 0;
+}
+
+// a perk the player just got (the host's bo1_teamperks, as the second screen reads it)
+std::string s_perksSeen;
+bool s_perksInit;
+char NewPerk(int localClientNum)
+{
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    const int ci = cg->predictedPlayerState.clientNum;
+    const char *info = CL_GetConfigString(0);
+    const char *all = info && *info ? Info_ValueForKey((char *)info, "bo1_teamperks") : "";
+    for (int i = 0; all && *all && i < ci; ++i)
+    {
+        all = strchr(all, ',');
+        all = all ? all + 1 : nullptr;
+    }
+    const std::string mine = all ? std::string(all, strcspn(all, ",")) : std::string();
+    char got = 0;
+    if (s_perksInit)
+        for (char c : mine)
+            if (s_perksSeen.find(c) == std::string::npos)
+                got = c;
+    s_perksSeen = mine;
+    s_perksInit = true;
+    return got;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// models
+
+const XModel *FindModel(const char *name)
+{
+    if (!name || !*name || DB_IsXAssetDefault(ASSET_TYPE_XMODEL, name))
+        return nullptr;
+    return DB_FindXAssetHeader(ASSET_TYPE_XMODEL, (char *)name, false, -1).model;
+}
+
+const XModel *SodaModel(int letter)
+{
+    // the perk bottles' models (the drinking animation's), by the perk's letter
+    static const char *const kNames[][2] = {
+        { "J", "zombie_perk_bottle_jugg" },     { "Q", "zombie_perk_bottle_revive" },
+        { "S", "zombie_perk_bottle_sleight" },  { "D", "zombie_perk_bottle_doubletap" },
+        { "M", "zombie_perk_bottle_marathon" }, { "P", "zombie_perk_bottle_nuke" },
+        { "X", "zombie_perk_bottle_deadshot" }, { "K", "zombie_perk_bottle_additionalprimaryweapon" },
+    };
+    static std::map<int, const XModel *> s_cache;
+    auto it = s_cache.find(letter);
+    if (it != s_cache.end())
+        return it->second;
+    const XModel *m = nullptr;
+    for (const auto &n : kNames)
+        if (n[0][0] == letter)
+            m = FindModel(n[1]);
+    if (!m)
+        m = FindModel("zombie_perk_bottle_jugg"); // any bottle (an empty one too)
+    Com_Printf(8, "[vr] perk bottle model for '%c': %s\n", letter ? letter : '-',
+               m ? (const char *)m->name : "(none loaded)");
+    s_cache[letter] = m;
+    return m;
+}
+
+const XModel *GrenadeModel()
+{
+    static const XModel *s_m;
+    static bool s_tried;
+    if (!s_tried)
+    {
+        s_tried = true;
+        const int w = BG_FindWeaponIndexForName("frag_grenade_zm");
+        const WeaponDef *d = w > 0 ? BG_GetWeaponDef(w) : nullptr;
+        s_m = d && d->worldModel && d->worldModel[0] ? (const XModel *)d->worldModel[0] : nullptr;
+    }
+    return s_m;
+}
+
+const XModel *ModelFor(ItemKind kind, int data)
+{
+    const int slot = data >= 0 && data < 3 ? data : 0;
+    const WeaponDef *d = s_slotWeapon[slot] > 0 ? BG_GetWeaponDef(s_slotWeapon[slot]) : nullptr;
+    switch (kind)
+    {
+    case ItemKind::Gun: return d && d->worldModel && d->worldModel[0] ? (const XModel *)d->worldModel[0] : nullptr;
+    case ItemKind::Magazine: return d ? (const XModel *)d->worldClipModel : nullptr;
+    case ItemKind::Grenade: return GrenadeModel();
+    case ItemKind::Soda: return SodaModel(data);
+    default: return nullptr; // shells, pins: too small to draw for now
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// the world: the engine's physics (world 0, the breakable pieces'), or a simple fall for things without a model
+
+PhysPreset s_preset;
+void InitPreset()
+{
+    if (s_preset.mass > 0.0f)
+        return;
+    s_preset.name = "bo1vr_prop";
+    s_preset.mass = 4.0f;
+    s_preset.bounce = 0.25f;
+    s_preset.friction = 0.7f;
+    s_preset.bulletForceScale = 1.0f;
+    s_preset.explosiveForceScale = 1.0f;
+    s_preset.sndAliasPrefix = "";
+    s_preset.gravityScale = 1.0f;
+}
+
+struct Prop
+{
+    ItemKind kind;
+    int data;
+    const XModel *model;
+    int physId; // 0: no physics object (a simple fall)
+    float pos[3], quat[4], vel[3]; // the world's, inches
+    unsigned short lighting;
+    int age; // frames
+};
+std::map<int, Prop> s_props;
+
+class EngineWorld : public World
+{
+public:
+    void Spawn(int item, ItemKind kind, int data, const Pose &pose, const float vel[3]) override
+    {
+        Remove(item);
+        InitPreset();
+        Prop p = {};
+        p.kind = kind;
+        p.data = data;
+        p.model = ModelFor(kind, data);
+        ToWorld(pose.pos, p.pos);
+        float axis[3][3];
+        RotToWorldAxes(pose.rot, axis);
+        AxisToQuat(axis, p.quat);
+        DirToWorld(vel, p.vel);
+        if (p.model)
+        {
+            float mins[3], maxs[3];
+            XModelGetBounds(p.model, mins, maxs);
+            if (mins[0] < maxs[0] && mins[1] < maxs[1] && mins[2] < maxs[2])
+            {
+                float spin[3] = { 0.0f, 0.0f, 0.0f };
+                Sys_EnterCriticalSection(CRITSECT_PHYSICS);
+                PhysObjUserData *u = DynEntPieces_SpawnPhysObj(p.model->name, 0, mins, maxs, p.pos, p.quat, p.vel,
+                                                               spin, &s_preset);
+                Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
+                p.physId = u ? (int)PTR32_ENCODE(u) : 0;
+            }
+        }
+        s_props[item] = p;
+    }
+    bool GetPose(int item, Pose &pose) override
+    {
+        auto it = s_props.find(item);
+        if (it == s_props.end())
+            return false;
+        const Prop &p = it->second;
+        ToTracking(p.pos, pose.pos);
+        float axis[3][3];
+        UnitQuatToAxis(p.quat, axis);
+        WorldAxesToRot(axis, pose.rot);
+        return true;
+    }
+    void Remove(int item) override
+    {
+        auto it = s_props.find(item);
+        if (it == s_props.end())
+            return;
+        if (it->second.physId)
+        {
+            Sys_EnterCriticalSection(CRITSECT_PHYSICS);
+            Phys_ObjDestroy(0, it->second.physId);
+            Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
+        }
+        s_props.erase(it);
+    }
+    // the props' places this frame (physics objects read back; the rest fall to about the floor's height)
+    void Tick(float dt)
+    {
+        for (auto it = s_props.begin(); it != s_props.end();)
+        {
+            Prop &p = it->second;
+            ++p.age;
+            if (p.physId)
+            {
+                Sys_EnterCriticalSection(CRITSECT_PHYSICS);
+                Phys_ObjGetInterpolatedState(p.physId, p.pos, p.quat);
+                Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
+            }
+            else
+            {
+                const float floorZ = s_viewOrg[2] - 64.0f; // standing eye height above the floor
+                p.vel[2] -= 386.0f * dt;
+                for (int i = 0; i < 3; ++i)
+                    p.pos[i] += p.vel[i] * dt;
+                if (p.pos[2] < floorZ)
+                {
+                    p.pos[2] = floorZ;
+                    p.vel[0] = p.vel[1] = p.vel[2] = 0.0f;
+                }
+            }
+            // pins and empty bottles go after a while; anything fallen out of the world at once
+            const bool old = (p.kind == ItemKind::Pin || (p.kind == ItemKind::Soda && p.data == 0)) && p.age > 60 * 20;
+            if (old || p.pos[2] < s_viewOrg[2] - 4000.0f)
+            {
+                if (p.physId)
+                {
+                    Sys_EnterCriticalSection(CRITSECT_PHYSICS);
+                    Phys_ObjDestroy(0, p.physId);
+                    Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
+                }
+                it = s_props.erase(it);
+            }
+            else
+                ++it;
+        }
+    }
+} s_world;
+
+// what is drawn this frame besides the physics props: things held (not the gun in use) and things flying to a hand
+struct DrawItem
+{
+    const XModel *model;
+    float pos[3], quat[4];
+};
+std::vector<DrawItem> s_draw;
+unsigned short s_drawLighting[16];
+
+// --------------------------------------------------------------------------------------------------------------------
+// scripted gestures for the simulated hands
+
+enum class Src : uint8_t
+{
+    Stay,    // where it is
+    Rest,    // its rest place (arg 1: at the mouth, tipped)
+    Zone,    // a holster (arg: the zone)
+    GunPart, // a part of the gun in the other hand (arg: 0 magwell, 1 slide, 2 foregrip)
+    Offset,  // from where the step began, along the other hand's gun's back axis (arg: centimetres)
+    PointAt, // aim at the newest prop
+    Lift,    // up and forward (arg: centimetres), moving fast (a throw); arg < 0: a sideways swing
+};
+
+struct Step
+{
+    int frames;
+    int hand; // 0 off hand, 1 gun hand
+    Src src;
+    int arg;
+    float squeeze, trigger;
+    bool b;
+};
+
+struct Script
+{
+    const char *name;
+    std::vector<Step> steps;
+};
+
+const std::vector<Script> &Scripts()
+{
+    static const std::vector<Script> s = {
+        { "reload", {
+            { 3, 1, Src::Stay, 0, 1, 0, true },                   // B: the magazine drops
+            { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false }, // to the hip
+            { 3, 0, Src::Stay, 0, 1, 0, false },                  // take a magazine
+            { 12, 0, Src::GunPart, 0, 1, 0, false },              // into the magwell
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 8, 0, Src::GunPart, 1, 0, 0, false },               // to the slide
+            { 3, 0, Src::Stay, 0, 1, 0, false },                  // grip it
+            { 6, 0, Src::Offset, 9, 1, 0, false },                // pull it back
+            { 3, 0, Src::Stay, 0, 0, 0, false },                  // let go: racked
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "grenade", {
+            { 12, 0, Src::Zone, Body::ZoneChest, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },                  // take one
+            { 10, 0, Src::Rest, 0, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 1, false },                  // the trigger pulls the pin
+            { 5, 0, Src::Lift, 30, 1, 0, false },                 // up and out
+            { 2, 0, Src::Lift, 30, 0, 0, false },                 // let go moving: thrown
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "drop", {
+            { 2, 1, Src::Stay, 0, 0, 0, false },                  // the gun hand opens: the gun falls
+            { 90, 1, Src::Rest, 0, 0, 0, false },
+            { 20, 0, Src::PointAt, 0, 0, 0, false },              // the off hand points at it (highlighted)
+            { 3, 0, Src::PointAt, 0, 1, 0, false },               // squeeze: it flies over
+            { 40, 0, Src::Rest, 0, 1, 0, false },
+            { 6, 0, Src::Rest, 0, 1, 1, false },                  // fired left-handed
+            { 3, 0, Src::Rest, 0, 1, 0, false } } },
+        { "giveback", {                                           // the off hand's gun over the right shoulder, the gun hand takes it
+            { 10, 0, Src::Zone, Body::ZoneShoulderRight, 1, 0, false },
+            { 2, 0, Src::Stay, 0, 0, 0, false },
+            { 10, 1, Src::Zone, Body::ZoneShoulderRight, 0, 0, false },
+            { 3, 1, Src::Stay, 0, 1, 0, false },
+            { 10, 1, Src::Rest, 0, 1, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "soda", {
+            { 40, 0, Src::PointAt, 0, 0, 0, false },
+            { 3, 0, Src::PointAt, 0, 1, 0, false },
+            { 45, 0, Src::Rest, 0, 1, 0, false },
+            { 10, 0, Src::Rest, 1, 1, 0, false },                 // to the mouth, tipped
+            { 50, 0, Src::Stay, 0, 1, 0, false },
+            { 10, 0, Src::Rest, 0, 1, 0, false },
+            { 2, 0, Src::Rest, 0, 0, 0, false } } },              // the empty bottle drops
+        { "melee", {
+            { 3, 0, Src::Lift, -1, 0, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
+    };
+    return s;
+}
+
+int s_script = -1, s_step, s_stepFrame;
+float s_stepFrom[2][3];
+
+void StartScript(const char *name)
+{
+    const auto &ss = Scripts();
+    for (int i = 0; i < (int)ss.size(); ++i)
+        if (!strcmp(name, ss[i].name))
+        {
+            if (!strcmp(name, "soda"))
+                s_body.SpawnSoda(s_in, s_world, 'J');
+            s_script = i;
+            s_step = s_stepFrame = 0;
+            Com_Printf(8, "[vr] gesture: %s\n", name);
+            return;
+        }
+    Com_Printf(0, "vr_simGesture reload | grenade | drop | giveback | soda | melee\n");
+}
 
 void SimGesture_f()
 {
-    const char *name = Cmd_Argv(1);
-    for (int i = 0; i < 6; ++i)
-        if (!strcmp(name, kGestures[i]))
-        {
-            s_gesture.kind = i;
-            s_gesture.frame = 0;
-            Com_Printf(0, "vr_simGesture: %s\n", name);
-            return;
-        }
-    Com_Printf(0, "vr_simGesture grenade | reload | shoulder1 | shoulder2 | hip | melee\n");
+    StartScript(Cmd_Argv(1));
 }
 cmd_function_s s_simGestureCmd;
 
-void Lerp3(const float a[3], const float b[3], float t, float out[3])
+// a rotation turning -z towards dir
+void LookQuat(const float dir[3], float q[4])
 {
-    for (int i = 0; i < 3; ++i)
-        out[i] = a[i] + (b[i] - a[i]) * t;
+    float d[3] = { dir[0], dir[1], dir[2] };
+    const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    q[0] = q[1] = q[2] = 0.0f;
+    q[3] = 1.0f;
+    if (l < 1e-6f)
+        return;
+    for (float &v : d)
+        v /= l;
+    float r[4] = { d[1], -d[0], 0.0f, 1.0f - d[2] }; // (-z) x d, 1 + (-z).d
+    const float rl = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3]);
+    if (rl < 1e-6f)
+    {
+        q[1] = 1.0f; // straight back: half a turn
+        q[3] = 0.0f;
+        return;
+    }
+    for (int i = 0; i < 4; ++i)
+        q[i] = r[i] / rl;
 }
 
-// the simulated controllers: rest poses, and the gesture's keyframes
-void Simulate(BodyInput &in)
+void Simulate()
 {
-    const int gun = s_body.cfg.gunHand, off = 1 - gun;
-    const float side = gun == 1 ? 1.0f : -1.0f;
+    BodyInput &in = s_in;
     in.head = { { 0.0f, 1.7f, 0.0f }, { 0.0f, 0.0f, 0.0f, 1.0f } };
+    const float rest[2][3] = { { -0.12f, 1.38f, -0.32f }, { 0.17f, 1.42f, -0.38f } };
     for (int h = 0; h < 2; ++h)
     {
-        HandInput &hi = in.hand[h];
-        hi.tracked = true;
-        hi.grip.rot[0] = hi.grip.rot[1] = hi.grip.rot[2] = 0.0f;
-        hi.grip.rot[3] = 1.0f;
-        memset(hi.vel, 0, sizeof(hi.vel));
-        hi.squeeze = 0.0f;
-        hi.buttonB = false;
+        in.hand[h].tracked = true;
+        memset(in.hand[h].vel, 0, sizeof(in.hand[h].vel));
+        in.hand[h].buttonB = false;
     }
-    // at rest: the gun low and to the side, the off hand under it
-    const float gunRest[3] = { 0.17f * side, 1.42f, -0.38f }, offRest[3] = { 0.10f * side, 1.36f, -0.30f };
-    memcpy(in.hand[gun].grip.pos, gunRest, sizeof(gunRest));
-    memcpy(in.hand[off].grip.pos, offRest, sizeof(offRest));
-    if (s_gesture.kind < 0)
-        return;
-    const int f = s_gesture.frame++;
-    float zone[3], t;
-    switch (s_gesture.kind)
+    if (s_script < 0)
     {
-    case 0: // off hand: chest, grab, throw forward
-        s_body.ZonePoint(in.head, Body::ZoneChest, zone);
-        t = std::fmin(1.0f, f / 10.0f);
-        Lerp3(offRest, zone, t, in.hand[off].grip.pos);
-        if (f >= 12 && f < 24)
-            in.hand[off].squeeze = 1.0f;
-        if (f >= 20 && f <= 24) // moving fast up to and at the release: a throw
+        for (int h = 0; h < 2; ++h)
         {
-            in.hand[off].grip.pos[2] -= 0.1f * (f - 19);
-            in.hand[off].vel[2] = -4.0f;
-            in.hand[off].vel[1] = 1.0f;
+            memcpy(in.hand[h].grip.pos, rest[h], sizeof(rest[h]));
+            in.hand[h].grip.rot[0] = in.hand[h].grip.rot[1] = in.hand[h].grip.rot[2] = 0.0f;
+            in.hand[h].grip.rot[3] = 1.0f;
+            in.hand[h].trigger = 0.0f;
+            // a hand keeps its grip on what it holds (letting go would drop it)
+            in.hand[h].squeeze = s_body.HeldItem(h) >= 0 ? 1.0f : 0.0f;
         }
-        if (f > 30)
-            s_gesture.kind = -1;
-        break;
-    case 1: // gun hand's B (the magazine drops), off hand: hip, grab, to the magwell
+        return;
+    }
+    const Script &sc = Scripts()[s_script];
+    if (s_step >= (int)sc.steps.size())
     {
-        in.hand[gun].buttonB = f < 3;
-        s_body.ZonePoint(in.head, off == 0 ? Body::ZoneHipLeft : Body::ZoneHipRight, zone);
-        if (f < 15)
-            Lerp3(offRest, zone, std::fmin(1.0f, f / 10.0f), in.hand[off].grip.pos);
+        s_script = -1;
+        return;
+    }
+    const Step &st = sc.steps[s_step];
+    const int h = st.hand, o = 1 - h;
+    HandInput &hi = in.hand[h];
+    if (s_stepFrame == 0)
+        memcpy(s_stepFrom[h], hi.grip.pos, sizeof(s_stepFrom[h]));
+    const float t = std::fmin(1.0f, (s_stepFrame + 1) / (float)st.frames);
+    float target[3];
+    memcpy(target, hi.grip.pos, sizeof(target));
+    const GunProfile &gp = GetGunProfile(in.gunType[in.activeSlot >= 0 && in.activeSlot < 3 ? in.activeSlot : 0]);
+    switch (st.src)
+    {
+    case Src::Stay: break;
+    case Src::Rest:
+        memcpy(target, rest[h], sizeof(target));
+        if (st.arg == 1)
+        {
+            const float q[4] = { sinf(0.7f), 0.0f, 0.0f, cosf(0.7f) };
+            memcpy(hi.grip.rot, q, sizeof(q));
+            float top[3];
+            const float kTop[3] = { 0.0f, 0.10f, 0.0f };
+            RotateByQuat(q, kTop, top);
+            target[0] = -top[0];
+            target[1] = 1.7f - 0.09f - top[1];
+            target[2] = -0.07f - top[2];
+        }
         else
         {
-            float mw[3];
-            RotateByQuat(in.hand[gun].grip.rot, s_body.cfg.magwell, mw);
-            for (int i = 0; i < 3; ++i)
-                mw[i] += in.hand[gun].grip.pos[i];
-            Lerp3(zone, mw, std::fmin(1.0f, (f - 15) / 10.0f), in.hand[off].grip.pos);
+            hi.grip.rot[0] = hi.grip.rot[1] = hi.grip.rot[2] = 0.0f;
+            hi.grip.rot[3] = 1.0f;
         }
-        if (f >= 12 && f < 30)
-            in.hand[off].squeeze = 1.0f;
-        if (f > 34)
-            s_gesture.kind = -1;
         break;
-    }
-    case 2:
-    case 3:
-    case 4: // gun hand: over a shoulder (or to its hip), grab, back
+    case Src::Zone: s_body.ZonePoint(in.head, (Body::Zone)st.arg, target); break;
+    case Src::GunPart:
+        GunPoint(in.hand[o].grip, o == 0, st.arg == 0 ? gp.magwell : st.arg == 1 ? gp.slide : gp.foregrip, target);
+        break;
+    case Src::Offset:
     {
-        const Body::Zone z = s_gesture.kind == 4 ? (gun == 1 ? Body::ZoneHipRight : Body::ZoneHipLeft)
-                             : (s_gesture.kind == 2) == (gun == 1) ? Body::ZoneShoulderRight
-                                                                   : Body::ZoneShoulderLeft;
-        s_body.ZonePoint(in.head, z, zone);
-        t = f < 14 ? std::fmin(1.0f, f / 10.0f) : std::fmax(0.0f, 1.0f - (f - 14) / 10.0f);
-        Lerp3(gunRest, zone, t, in.hand[gun].grip.pos);
-        if (f >= 11 && f < 14)
-            in.hand[gun].squeeze = 1.0f;
-        if (f > 26)
-            s_gesture.kind = -1;
+        float back[3];
+        const float kBack[3] = { 0.0f, 0.0f, st.arg * 0.01f };
+        RotateByQuat(in.hand[o].grip.rot, kBack, back);
+        for (int i = 0; i < 3; ++i)
+            target[i] = s_stepFrom[h][i] + back[i];
         break;
     }
-    case 5: // off hand: a fast swing
-        in.hand[off].vel[0] = 3.5f * side;
-        if (f > 2)
-            s_gesture.kind = -1;
+    case Src::PointAt:
+    {
+        int newest = -1;
+        for (const auto &kv : s_props)
+            newest = kv.first;
+        Pose p;
+        if (newest >= 0 && s_world.GetPose(newest, p))
+        {
+            const float d[3] = { p.pos[0] - hi.grip.pos[0], p.pos[1] - hi.grip.pos[1], p.pos[2] - hi.grip.pos[2] };
+            LookQuat(d, hi.grip.rot);
+        }
         break;
+    }
+    case Src::Lift:
+        if (st.arg < 0)
+            hi.vel[0] = h == 1 ? 3.5f : -3.5f;
+        else
+        {
+            hi.vel[1] = 3.0f;
+            hi.vel[2] = -4.0f;
+            target[1] = s_stepFrom[h][1] + st.arg * 0.01f;
+            target[2] = s_stepFrom[h][2] - st.arg * 0.01f;
+        }
+        break;
+    }
+    if (st.src != Src::Stay && st.src != Src::PointAt)
+        for (int i = 0; i < 3; ++i)
+            hi.grip.pos[i] = s_stepFrom[h][i] + (target[i] - s_stepFrom[h][i]) * t;
+    hi.squeeze = st.squeeze;
+    hi.trigger = st.trigger;
+    hi.buttonB = st.b;
+    // the other hand keeps its grip on what it holds
+    in.hand[o].squeeze = s_body.HeldItem(o) >= 0 ? 1.0f : 0.0f;
+    in.hand[o].trigger = 0.0f;
+    if (++s_stepFrame >= st.frames)
+    {
+        ++s_step;
+        s_stepFrame = 0;
     }
 }
 
-// the events, as the game's commands (a press now, its release next frame)
-void Apply(int localClientNum, const BodyOutput &out)
+// --------------------------------------------------------------------------------------------------------------------
+// the events, as the game's commands
+
+struct Delayed
 {
-    if (!s_nextFrameCmds.empty())
-    {
-        Cbuf_AddText(localClientNum, s_nextFrameCmds.c_str());
-        s_nextFrameCmds.clear();
-    }
-    for (const BodyEvent &e : out.events)
+    int frames;
+    std::string cmd;
+};
+std::vector<Delayed> s_delayed;
+
+void Later(int frames, const char *cmd)
+{
+    s_delayed.push_back({ frames, cmd });
+}
+
+void Apply(int localClientNum)
+{
+    for (size_t i = 0; i < s_delayed.size();)
+        if (--s_delayed[i].frames <= 0)
+        {
+            Cbuf_AddText(localClientNum, s_delayed[i].cmd.c_str());
+            s_delayed.erase(s_delayed.begin() + i);
+        }
+        else
+            ++i;
+    for (const BodyEvent &e : s_out.events)
     {
         switch (e.type)
         {
-        case BodyEventType::GrenadeGrab:
-            Cbuf_AddText(localClientNum, "+frag\n");
-            break;
-        case BodyEventType::GrenadeThrow:
-        case BodyEventType::GrenadeDrop:
-            // (the throw's direction and strength from the hand's velocity: a later step; the game throws forward)
-            Cbuf_AddText(localClientNum, "-frag\n");
+        case BodyEventType::Fire: Cbuf_AddText(localClientNum, "+attack\n"); break;
+        case BodyEventType::FireRelease: Later(1, "-attack\n"); break;
+        case BodyEventType::SelectSlot:
+            if (e.slot >= 0 && e.slot < 3 && s_slotWeapon[e.slot] > 0)
+                CG_SelectWeaponIndex(localClientNum, (unsigned)s_slotWeapon[e.slot]);
             break;
         case BodyEventType::MagInsert:
+        case BodyEventType::ShellInsert:
             Cbuf_AddText(localClientNum, "+reload\n");
-            s_nextFrameCmds += "-reload\n";
+            Later(1, "-reload\n");
             break;
-        case BodyEventType::Melee:
-            Cbuf_AddText(localClientNum, "+melee\n");
-            s_nextFrameCmds += "-melee\n";
-            break;
-        case BodyEventType::WeaponSlot:
-            // the game cycles its weapons: one step to another slot (the inventory's own order; a later step: pick
-            // the slot's weapon itself)
-            if (e.slot != s_weaponSlot)
-            {
-                Cbuf_AddText(localClientNum, "weapnext\n");
-                s_weaponSlot = e.slot;
-            }
-            break;
-        default:
+        case BodyEventType::GrenadeThrow:
+        {
+            // the throw's velocity to the server (game/g_weapon.cpp gives it to the grenade this throw makes), then
+            // the game's own throw, held long enough for it to start
+            float v[3];
+            DirToWorld(e.vel, v);
+            const float k = ThrowScaleDvar()->current.value;
+            char cmd[96];
+            snprintf(cmd, sizeof(cmd), "bo1_vrthrow %.0f %.0f %.0f", v[0] * k, v[1] * k, v[2] * k);
+            CL_AddReliableCommand(localClientNum, cmd);
+            Cbuf_AddText(localClientNum, "+frag\n");
+            Later(20, "-frag\n");
             break;
         }
-        static const char *const kNames[] = { "grenade grab", "grenade throw", "grenade drop", "magazine eject",
-                                              "magazine grab", "magazine in (reload)", "weapon slot", "melee",
+        case BodyEventType::Melee:
+            Cbuf_AddText(localClientNum, "+melee\n");
+            Later(1, "-melee\n");
+            break;
+        default: break;
+        }
+        static const char *const kNames[] = { "fire", "fire release", "dry fire", "select slot", "magazine out",
+                                              "magazine in (reload)", "shell in", "racked", "live round ejected",
+                                              "grenade taken", "pin pulled", "grenade thrown", "soda drunk",
+                                              "dropped", "grabbed", "pull started", "holstered", "melee",
                                               "holster reached" };
-        Com_Printf(8, "[vr] %s (hand %d, slot %d)\n", kNames[(int)e.type], e.hand, e.slot);
+        if (e.type != BodyEventType::ZoneEnter)
+            Com_Printf(8, "[vr] %s (hand %d, %d)\n", kNames[(int)e.type], e.hand, e.slot);
     }
+}
+
+// what is drawn besides the gun in use and the props: held things, things flying to a hand
+void BuildDrawList()
+{
+    s_draw.clear();
+    auto add = [](const XModel *m, const Pose &p) {
+        if (!m || s_draw.size() >= 16)
+            return;
+        DrawItem d;
+        d.model = m;
+        ToWorld(p.pos, d.pos);
+        float axis[3][3];
+        RotToWorldAxes(p.rot, axis);
+        AxisToQuat(axis, d.quat);
+        s_draw.push_back(d);
+    };
+    for (int h = 0; h < 2; ++h)
+    {
+        const HandView &v = s_out.hands[h];
+        if (v.item >= 0 && h != s_out.gunHandForActive)
+            add(ModelFor(v.kind, v.data), v.pose);
+    }
+    for (const PulledItem &p : s_out.pulling)
+        add(ModelFor(p.kind, p.data), p.pose);
 }
 } // namespace
 
@@ -228,55 +781,89 @@ bool BodyFrame(int localClientNum, float dt)
         s_registered = true;
         Cmd_AddCommandInternal("vr_simGesture", SimGesture_f, &s_simGestureCmd);
     }
-    s_haveInput = false;
-    if (StereoMode() == 1 && HandsDvar()->current.integer)
+    s_have = false;
+    if (!(StereoMode() == 1 && HandsDvar()->current.integer))
+        return false; // (the headset's controllers: OpenXR's actions fill s_in here)
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    Vec3Copy(cg->refdef.vieworg, s_viewOrg);
+    memcpy(s_viewAxis, cg->refdef.viewaxis, sizeof(s_viewAxis));
+    ReadGame(localClientNum);
+    if (const char perk = NewPerk(localClientNum))
     {
-        // vr_previewHands 2: every gesture in turn, one every 2 s (a test run)
-        static int s_loop;
-        if (HandsDvar()->current.integer == 2 && s_gesture.kind < 0 && ++s_loop % 120 == 0)
-        {
-            // (no grenade in the loop: one thrown into the spawn room's furniture keeps killing the player)
-            s_gesture.kind = 1 + (s_loop / 120 - 1) % 5;
-            s_gesture.frame = 0;
-            Com_Printf(8, "[vr] gesture: %s\n", kGestures[s_gesture.kind]);
-        }
-        s_body.cfg.gunHand = GunHandDvar()->current.integer;
-        Simulate(s_in);
-        s_haveInput = true;
+        s_body.SpawnSoda(s_in, s_world, perk);
+        Com_Printf(8, "[vr] perk '%c': its soda\n", perk);
     }
-    // (the headset's controllers: OpenXR's actions fill s_in here)
-    if (!s_haveInput)
-        return false;
+    if (HandsDvar()->current.integer == 2 && s_script < 0)
+    {
+        // every gesture in turn, one every 3 s (not the grenade: one thrown into the spawn room's furniture kills)
+        static int s_loop;
+        if (++s_loop % 180 == 0)
+        {
+            static const char *const kLoop[] = { "reload", "drop", "giveback", "soda", "melee" };
+            StartScript(kLoop[(s_loop / 180 - 1) % 5]);
+        }
+    }
+    Simulate();
     s_in.dt = dt > 0.0f ? dt : 1.0f / 60.0f;
-    s_body.Update(s_in, s_out);
-    Apply(localClientNum, s_out);
+    s_world.Tick(s_in.dt);
+    s_body.Update(s_in, s_world, s_out);
+    Apply(localClientNum);
+    BuildDrawList();
+    s_have = true;
     return true;
 }
 
-bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], float origin[3], float axis[3][3])
+bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], float origin[3], float axis[3][3], bool *hide)
 {
-    if (!s_haveInput || !s_out.weaponValid)
+    (void)viewOrigin;
+    (void)viewAxis;
+    *hide = false;
+    if (!s_have)
         return false;
-    // the gun's pose relative to the head (the game's view is the head)
-    const Pose &w = s_out.weapon, &head = s_in.head;
-    const float headInv[4] = { -head.rot[0], -head.rot[1], -head.rot[2], head.rot[3] };
-    float rel[3] = { w.pos[0] - head.pos[0], w.pos[1] - head.pos[1], w.pos[2] - head.pos[2] }, relHead[3];
-    RotateByQuat(headInv, rel, relHead);
-    float off[3];
-    XrToGame(viewAxis, relHead, off);
-    // the gun's axes: OpenXR's forward / left / up turned by its rotation relative to the head, into the world
-    static const float kBasis[3][3] = { { 0, 0, -1 }, { -1, 0, 0 }, { 0, 1, 0 } };
-    for (int a = 0; a < 3; ++a)
+    if (s_out.gunHandForActive < 0)
     {
-        float v[3], vh[3];
-        RotateByQuat(w.rot, kBasis[a], v);
-        RotateByQuat(headInv, v, vh);
-        const float m[3] = { vh[0] / 39.3701f, vh[1] / 39.3701f, vh[2] / 39.3701f };
-        XrToGame(viewAxis, m, axis[a]);
+        *hide = true; // the gun in use is in no hand (holstered, dropped)
+        return false;
     }
+    const Pose &w = s_out.hands[s_out.gunHandForActive].pose;
+    ToWorld(w.pos, origin);
+    RotToWorldAxes(w.rot, axis);
     const float *g = GunOffsetDvar()->current.vector;
     for (int i = 0; i < 3; ++i)
-        origin[i] = viewOrigin[i] + off[i] + axis[0][i] * g[0] + axis[1][i] * g[1] + axis[2][i] * g[2];
+        origin[i] += axis[0][i] * g[0] + axis[1][i] * g[1] + axis[2][i] * g[2];
     return true;
+}
+
+void AddPropDrawSurfs()
+{
+    if (!s_have)
+        return;
+    GfxScaledPlacement pl;
+    static int s_frame;
+    ++s_frame;
+    for (auto &kv : s_props)
+    {
+        Prop &p = kv.second;
+        if (!p.model)
+            continue;
+        Vec3Copy(p.pos, pl.base.origin);
+        memcpy(pl.base.quat, p.quat, sizeof(pl.base.quat));
+        pl.scale = 1.0f;
+        // pointed at by a hand: highlighted (it swells and bobs, lifted a little)
+        if (s_out.hands[0].hover == kv.first || s_out.hands[1].hover == kv.first)
+        {
+            pl.scale = 1.12f + 0.06f * sinf(s_frame * 0.25f);
+            pl.base.origin[2] += 2.0f + 1.5f * sinf(s_frame * 0.12f);
+        }
+        R_FilterXModelIntoScene(p.model, &pl, 0, &p.lighting, 0.0f);
+    }
+    for (size_t i = 0; i < s_draw.size(); ++i)
+    {
+        const DrawItem &d = s_draw[i];
+        Vec3Copy(d.pos, pl.base.origin);
+        memcpy(pl.base.quat, d.quat, sizeof(pl.base.quat));
+        pl.scale = 1.0f;
+        R_FilterXModelIntoScene(d.model, &pl, 0, &s_drawLighting[i], 0.0f);
+    }
 }
 } // namespace bo1vr

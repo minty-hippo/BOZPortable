@@ -3805,7 +3805,12 @@ void __cdecl CG_AddViewWeapon(int localClientNum)
             if ( bo1vr::BodyFrame(localClientNum, cgameGlob->frametime * 0.001f) )
             {
                 float vrOrigin[3], vrAxis[3][3];
-                if ( bo1vr::WeaponPlacement(cgameGlob->refdef.vieworg, cgameGlob->refdef.viewaxis, vrOrigin, vrAxis) )
+                bool vrHide = false;
+                const bool vrPlaced = bo1vr::WeaponPlacement(cgameGlob->refdef.vieworg, cgameGlob->refdef.viewaxis,
+                                                             vrOrigin, vrAxis, &vrHide);
+                if ( vrHide )
+                    drawgun = 0; // holstered or dropped: in no hand
+                if ( vrPlaced )
                 {
                     Vec3Copy(vrOrigin, placement.base.origin);
                     AxisToQuat(vrAxis, placement.base.quat);

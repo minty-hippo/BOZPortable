@@ -71,11 +71,16 @@ void SetGaze(bool valid, float tanX, float tanY);
 // without hands (no headset, no vr_previewHands)
 bool BodyFrame(int localClientNum, float dt);
 // the gun's place this frame, from the gun hand: the game's gun model's origin and axes
-bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], float origin[3], float axis[3][3]);
+// hide: the gun in use is in no hand (holstered or dropped): the game's gun model isn't drawn
+bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], float origin[3], float axis[3][3], bool *hide);
+// the renderer (each view): the things in the world (dropped, flying to a hand) and held (but the gun in use)
+void AddPropDrawSurfs();
 
 // math, shared with the body / weapon code (and tested by tools/vr_math_test.cpp)
 void RotateByQuat(const float q[4], const float v[3], float out[3]);
 // a vector in OpenXR's head frame (metres) to the game's world (inches), given the game's view axes
 // (axis[0] forward, axis[1] left, axis[2] up)
 void XrToGame(const float (*axis)[3], const float xr[3], float out[3]);
+// a rotation from its frame's axes (x right, y up, z back), as a unit quaternion
+void QuatFromAxes(const float x[3], const float y[3], const float z[3], float q[4]);
 } // namespace bo1vr

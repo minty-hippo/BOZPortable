@@ -3985,6 +3985,7 @@ void __cdecl R_GenerateSortedDrawSurfs(
     {
         PROF_SCOPED("DynEntPieces_AddDrawSurfs");
         DynEntPieces_AddDrawSurfs();
+        bo1vr::AddPropDrawSurfs(); // VR: dropped and held things (vr/bo1_vr_game.cpp)
     }
     {
         PROF_SCOPED("wait for r_dpvs_dynmodel");
