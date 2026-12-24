@@ -414,6 +414,45 @@ void ListModels(const char *needle)
     DB_EnumXAssets_FastFile(ASSET_TYPE_XMODEL, ListModelsHit, (void *)needle, false);
 }
 
+// a loaded model by name (nullptr if the map has none by that name)
+struct ModelSearch
+{
+    const char *name;
+    const XModel *found;
+};
+void FindModelHit(XAssetHeader h, void *data)
+{
+    ModelSearch *s = (ModelSearch *)data;
+    if (!s->found && h.model && h.model->name && !strcmp((const char *)h.model->name, s->name))
+        s->found = h.model;
+}
+const XModel *ModelNamed(const char *name)
+{
+    static std::map<std::string, const XModel *> s_cache;
+    auto it = s_cache.find(name);
+    if (it != s_cache.end())
+        return it->second;
+    ModelSearch search = { name, nullptr };
+    DB_EnumXAssets_FastFile(ASSET_TYPE_XMODEL, FindModelHit, &search, false);
+    s_cache[name] = search.found;
+    return search.found;
+}
+
+// a round for a slot's gun: the game's own ejected-case models (the maps have no magazine or loose-round models)
+const XModel *RoundModel(int slot)
+{
+    const GunType t = s_in.gunType[slot >= 0 && slot < 3 ? slot : 0];
+    const ReloadType r = s_in.reload[slot >= 0 && slot < 3 ? slot : 0];
+    if (t == GunType::PumpShotgun || t == GunType::AutoShotgun || t == GunType::BreakShotgun || r == ReloadType::TubePump)
+        return ModelNamed("fx_shotgun_shell");
+    if (t == GunType::Pistol || t == GunType::Smg || t == GunType::Revolver)
+        return ModelNamed("fx_pistol_shell");
+    return ModelNamed("fx_rifle_shell");
+}
+
+// a magazine with no model of its own is drawn as a staggered stack of rounds, this many
+constexpr int kMagRounds = 7;
+
 const XModel *ModelFor(ItemKind kind, int data)
 {
     const int slot = data >= 0 && data < 3 ? data : 0;
@@ -422,10 +461,11 @@ const XModel *ModelFor(ItemKind kind, int data)
     {
     case ItemKind::Gun: return d && d->worldModel && d->worldModel[0] ? (const XModel *)d->worldModel[0] : nullptr;
     case ItemKind::Pin: return nullptr;
-    case ItemKind::Magazine: return d ? (const XModel *)d->worldClipModel : nullptr;
+    case ItemKind::Magazine: return d && d->worldClipModel ? (const XModel *)d->worldClipModel : RoundModel(slot);
+    case ItemKind::Shell: return RoundModel(slot);
     case ItemKind::Grenade: return GrenadeModel();
     case ItemKind::Soda: return SodaModel(data);
-    default: return nullptr; // shells, pins: too small to draw for now
+    default: return nullptr; // pins: too small to draw
     }
 }
 
@@ -574,7 +614,24 @@ struct DrawItem
     float pos[3], quat[4];
 };
 std::vector<DrawItem> s_draw;
-unsigned short s_drawLighting[16];
+unsigned short s_drawLighting[64];
+
+// a magazine drawn as rounds (no model of its own): true, and where its rounds go (along the magazine, staggered)
+bool IsRoundStack(ItemKind kind, int data)
+{
+    if (kind != ItemKind::Magazine)
+        return false;
+    const int slot = data >= 0 && data < 3 ? data : 0;
+    const WeaponDef *d = s_slotWeapon[slot] > 0 ? BG_GetWeaponDef(s_slotWeapon[slot]) : nullptr;
+    return !(d && d->worldClipModel);
+}
+void RoundStackOffset(int i, const float axis[3][3], float out[3])
+{
+    // stacked down the magazine (the model's -z), a round's width apart, staggered side to side
+    const float down = i * 0.32f, side = (i & 1) ? 0.12f : -0.12f;
+    for (int k = 0; k < 3; ++k)
+        out[k] = -axis[2][k] * down + axis[1][k] * side;
+}
 
 // --------------------------------------------------------------------------------------------------------------------
 // scripted gestures for the simulated hands
@@ -659,6 +716,15 @@ const std::vector<Script> &Scripts()
             { 12, 0, Src::Rest, 0, 1, 0, false },
             { 40, 2, Src::Rest, 0, 1, 1, false },                 // both triggers
             { 3, 2, Src::Rest, 0, 1, 0, false } } },
+        { "magshow", {                                            // a magazine out, held up a while, and in
+            { 3, 1, Src::Stay, 0, 1, 0, true },
+            { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 12, 0, Src::Rest, 0, 1, 0, false },
+            { 100, 0, Src::Stay, 0, 1, 0, false },
+            { 12, 0, Src::GunPart, 0, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "holsterleft", {                                        // the left hand's gun back over the left shoulder
             { 12, 0, Src::Zone, Body::ZoneShoulderLeft, 1, 0, false },
             { 3, 0, Src::Stay, 0, 0, 0, false },
@@ -1074,7 +1140,7 @@ void BuildDrawList()
 {
     s_draw.clear();
     auto add = [](const XModel *m, const Pose &p) {
-        if (!m || s_draw.size() >= 16)
+        if (!m || s_draw.size() >= 64)
             return;
         DrawItem d;
         d.model = m;
@@ -1083,6 +1149,30 @@ void BuildDrawList()
         RotToWorldAxes(p.rot, axis);
         AxisToQuat(axis, d.quat);
         s_draw.push_back(d);
+    };
+    auto addItem = [&](ItemKind kind, int data, const Pose &p) {
+        const XModel *m = ModelFor(kind, data);
+        if (!IsRoundStack(kind, data))
+        {
+            add(m, p);
+            return;
+        }
+        if (!m)
+            return;
+        float axis[3][3];
+        RotToWorldAxes(p.rot, axis);
+        for (int i = 0; i < kMagRounds && s_draw.size() < 64; ++i)
+        {
+            DrawItem d;
+            d.model = m;
+            ToWorld(p.pos, d.pos);
+            float off[3];
+            RoundStackOffset(i, axis, off);
+            for (int k = 0; k < 3; ++k)
+                d.pos[k] += off[k];
+            AxisToQuat(axis, d.quat);
+            s_draw.push_back(d);
+        }
     };
     for (int h = 0; h < 2; ++h)
     {
@@ -1097,11 +1187,11 @@ void BuildDrawList()
                 add(HeldGunModel(v.data), p);
             }
             else
-                add(ModelFor(v.kind, v.data), p);
+                addItem(v.kind, v.data, p);
         }
     }
     for (const PulledItem &p : s_out.pulling)
-        add(ModelFor(p.kind, p.data), p.pose);
+        addItem(p.kind, p.data, p.pose);
 }
 } // namespace
 
@@ -1150,11 +1240,13 @@ bool BodyFrame(int localClientNum, float dt)
             CL_AddReliableCommand(localClientNum, "bo1_vrtestgive mp40_zm");
             CL_AddReliableCommand(localClientNum, "bo1_vrtestgive frag_grenade_zm");
         }
-        if (s_t == 240)
+        if (s_t == 100)
+            StartScript("magshow");
+        if (s_t == 300)
             StartScript("dualfire");
-        if (s_t == 480)
-            StartScript("holsterleft");
         if (s_t == 520)
+            StartScript("holsterleft");
+        if (s_t == 560)
             StartScript("grenade");
         if (s_t == 720)
             CL_AddReliableCommand(localClientNum, "bo1_vrtestgive cz75dw_zm");
@@ -1341,6 +1433,22 @@ void AddPropDrawSurfs()
         {
             pl.scale = 1.12f + 0.06f * sinf(s_frame * 0.25f);
             pl.base.origin[2] += 2.0f + 1.5f * sinf(s_frame * 0.12f);
+        }
+        if (IsRoundStack(p.kind, p.data))
+        {
+            // a dropped magazine of rounds: drawn as its stack (its physics is one round's box)
+            float axis[3][3];
+            UnitQuatToAxis(p.quat, axis);
+            const float base[3] = { pl.base.origin[0], pl.base.origin[1], pl.base.origin[2] };
+            for (int i = 0; i < kMagRounds; ++i)
+            {
+                float off[3];
+                RoundStackOffset(i, axis, off);
+                for (int k = 0; k < 3; ++k)
+                    pl.base.origin[k] = base[k] + off[k];
+                R_FilterXModelIntoScene(p.model, &pl, 0, &p.lighting, 0.0f);
+            }
+            continue;
         }
         R_FilterXModelIntoScene(p.model, &pl, 0, &p.lighting, 0.0f);
     }
