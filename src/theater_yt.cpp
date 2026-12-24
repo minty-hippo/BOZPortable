@@ -924,6 +924,8 @@ void DecodeWorker(std::string url)
                         // sound queued meanwhile is thrown away and lined up again with the picture
                         if (ptsUs < getClockUs() - 500000 && !catchingUp)
                         {
+                            Com_Printf(14, "TheaterYT: %.1f s behind the others' point: catching up\n",
+                                       (getClockUs() - ptsUs) / 1e6);
                             catchingUp = true;
                             std::lock_guard<std::mutex> lk(g_audioMx);
                             if (g_audioStream)
@@ -986,6 +988,8 @@ void DecodeWorker(std::string url)
                             if (SDL_GetAudioStreamQueued(g_audioStream) > 48000 * 4 * 3)
                             {
                                 SDL_ClearAudioStream(g_audioStream);
+                                Com_Printf(14, "TheaterYT: the sound device stopped playing (in the background?): its "
+                                               "queued sound thrown away, lined up again\n");
                                 catchingUp = true;
                                 continue;
                             }
