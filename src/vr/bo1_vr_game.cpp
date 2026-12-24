@@ -721,7 +721,7 @@ const std::vector<Script> &Scripts()
             { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
             { 3, 0, Src::Stay, 0, 1, 0, false },
             { 12, 0, Src::Rest, 0, 1, 0, false },
-            { 100, 0, Src::Stay, 0, 1, 0, false },
+            { 300, 0, Src::Stay, 0, 1, 0, false },
             { 12, 0, Src::GunPart, 0, 1, 0, false },
             { 3, 0, Src::Stay, 0, 0, 0, false },
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
@@ -1242,15 +1242,15 @@ bool BodyFrame(int localClientNum, float dt)
         }
         if (s_t == 100)
             StartScript("magshow");
-        if (s_t == 300)
-            StartScript("dualfire");
         if (s_t == 520)
+            StartScript("dualfire");
+        if (s_t == 740)
             StartScript("holsterleft");
-        if (s_t == 560)
+        if (s_t == 780)
             StartScript("grenade");
-        if (s_t == 720)
+        if (s_t == 940)
             CL_AddReliableCommand(localClientNum, "bo1_vrtestgive cz75dw_zm");
-        if (s_t == 900)
+        if (s_t == 1120)
             StartScript("bothfire");
     }
     if (HandsDvar()->current.integer == 2 && s_script < 0)
