@@ -2,6 +2,7 @@
 // BOZportable native Vulkan renderer: the Vulkan instance and device, formats, memory, submission tracking.
 #include <chrono>
 #include "vk_internal.h"
+#include <string>
 
 #include <algorithm>
 #include <cstdarg>
@@ -901,6 +902,29 @@ bool EnsureContext()
     std::vector<VkExtensionProperties> devExtAll(nDevExt);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, nullptr, &nDevExt, devExtAll.data());
     const bool haveMutable = HasExt(devExtAll, VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
+    {
+        // groundwork for a VR build (stereo, foveation): what this GPU offers, logged once
+        static const char *const kVr[] = { "VK_KHR_multiview", "VK_EXT_fragment_density_map",
+                                           "VK_EXT_fragment_density_map2", "VK_QCOM_fragment_density_map_offset",
+                                           "VK_EXT_fragment_density_map_offset", "VK_KHR_fragment_shading_rate",
+                                           "VK_QCOM_render_pass_transform", "VK_QCOM_multiview_per_view_viewports",
+                                           "VK_QCOM_multiview_per_view_render_areas", "VK_KHR_timeline_semaphore",
+                                           "VK_EXT_external_memory_dma_buf", "VK_KHR_external_memory_fd",
+                                           "VK_ANDROID_external_memory_android_hardware_buffer" };
+        std::string have, missing;
+        for (const char *e : kVr)
+            (HasExt(devExtAll, e) ? have : missing) += std::string(" ") + e;
+        VkPhysicalDeviceMultiviewProperties mvp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_PROPERTIES };
+        VkPhysicalDeviceProperties2 pp2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+        pp2.pNext = &mvp;
+        vkGetPhysicalDeviceProperties2(g_vk.phys, &pp2);
+        VkPhysicalDeviceMultiviewFeatures mvf = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES };
+        VkPhysicalDeviceFeatures2 ff2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+        ff2.pNext = &mvf;
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &ff2);
+        Log("VR groundwork: multiview %s (%u views), geometry shader %s; has:%s; lacks:%s", mvf.multiview ? "yes" : "no",
+            mvp.maxMultiviewViewCount, ff2.features.geometryShader ? "yes" : "no", have.c_str(), missing.c_str());
+    }
     // present wait (vsync off in a window: wait until the last frame is on screen, see Device::Present)
     const bool havePresentWait = HasExt(devExtAll, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                                  HasExt(devExtAll, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);

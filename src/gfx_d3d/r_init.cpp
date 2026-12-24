@@ -652,10 +652,11 @@ static void R_ApplySceneScale(GfxWindowParms *wndParms)
     float s = r_sceneScale ? r_sceneScale->current.value : 1.0f;
     if ( R_RenderScaleIs3DOnly() && r_renderScale )
     {
-        s = r_renderScale->current.value < s ? r_renderScale->current.value : s;
+        if ( s <= 1.0f ) // r_sceneScale above 1 (a supersampled test) wins
+            s = r_renderScale->current.value < s ? r_renderScale->current.value : s;
         s_appliedRenderScale = r_renderScale->current.value;
     }
-    if ( s >= 0.995f )
+    if ( s >= 0.995f && s <= 1.005f ) // (above 1: the scene supersampled, for measuring the GPU at VR-like sizes)
         return;
     wndParms->sceneWidth = ((int)((float)wndParms->displayWidth * s + 0.5f)) & ~1;
     wndParms->sceneHeight = ((int)((float)wndParms->displayHeight * s + 0.5f)) & ~1;

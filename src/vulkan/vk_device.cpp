@@ -125,6 +125,62 @@ Device::Device(IDirect3D9 *d3d, HWND window, DWORD behavior, const D3DPRESENT_PA
     Log("device: %ux%u back buffer, %u compile threads", m_pp.BackBufferWidth, m_pp.BackBufferHeight, workers);
 }
 
+// GPU time per frame: timestamps at the start and the end of each frame's work, in a ring of eight frames read back
+// without waiting (the frame log's "GPU" figure). Start to end of a frame: when the CPU is the slower side, the GPU's
+// idle gaps inside the frame count too
+namespace
+{
+struct FrameGpuTimer
+{
+    VkQueryPool pool = VK_NULL_HANDLE;
+    bool failed = false;
+    bool started[8] = {};
+    bool ended[8] = {};
+    uint32_t cur = 0;
+    double msSum = 0.0, msMax = 0.0;
+    uint32_t n = 0;
+} g_ft;
+
+bool FrameTimerReady()
+{
+    if (g_ft.pool || g_ft.failed)
+        return g_ft.pool != VK_NULL_HANDLE;
+    if (!g_vk.props.limits.timestampComputeAndGraphics || g_vk.props.limits.timestampPeriod <= 0.0f)
+    {
+        g_ft.failed = true;
+        return false;
+    }
+    VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+    qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    qi.queryCount = 16;
+    if (vkCreateQueryPool(g_vk.dev, &qi, nullptr, &g_ft.pool) != VK_SUCCESS)
+    {
+        g_ft.pool = VK_NULL_HANDLE;
+        g_ft.failed = true;
+        return false;
+    }
+    return true;
+}
+
+// the frame in slot k ended: its two timestamps, if the GPU is past them
+void FrameTimerCollect(uint32_t k)
+{
+    if (!g_ft.started[k] || !g_ft.ended[k])
+        return;
+    uint64_t t[2] = {};
+    if (vkGetQueryPoolResults(g_vk.dev, g_ft.pool, 2 * k, 2, sizeof(t), t, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) ==
+            VK_SUCCESS &&
+        t[1] > t[0])
+    {
+        const double ms = (double)(t[1] - t[0]) * g_vk.props.limits.timestampPeriod / 1e6;
+        g_ft.msSum += ms;
+        g_ft.msMax = std::max(g_ft.msMax, ms);
+        ++g_ft.n;
+    }
+    g_ft.started[k] = g_ft.ended[k] = false;
+}
+} // namespace
+
 Device::~Device()
 {
     {
@@ -201,6 +257,9 @@ Device::~Device()
         vkDestroySurfaceKHR(g_vk.instance, m_surface, nullptr);
     m_surface = VK_NULL_HANDLE;
     RunDeferred(true);
+    if (g_ft.pool)
+        vkDestroyQueryPool(g_vk.dev, g_ft.pool, nullptr);
+    g_ft = FrameGpuTimer();
     for (auto &b : m_batches)
         vkDestroyCommandPool(g_vk.dev, b.pool, nullptr);
     m_swapChain->Release();
@@ -2542,8 +2601,23 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     vkCmdPipelineBarrier2(cb, &di);
     MarkUsed(&bb);
+    if (FrameTimerReady() && g_ft.started[g_ft.cur])
+    {
+        vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_ft.pool, 2 * g_ft.cur + 1);
+        g_ft.ended[g_ft.cur] = true;
+    }
     const uint64_t frameValue = g_recording.load();
     Submit(acquire, m_scDone[idx]);
+    if (g_ft.pool)
+    {
+        // the next frame's start, at the head of its commands (its slot's last use, eight frames ago, read first)
+        g_ft.cur = (g_ft.cur + 1) % 8;
+        FrameTimerCollect(g_ft.cur);
+        VkCommandBuffer nc = MainCmd();
+        vkCmdResetQueryPool(nc, g_ft.pool, 2 * g_ft.cur, 2);
+        vkCmdWriteTimestamp2(nc, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_ft.pool, 2 * g_ft.cur);
+        g_ft.started[g_ft.cur] = true;
+    }
     VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
     pi.waitSemaphoreCount = 1;
     pi.pWaitSemaphores = &m_scDone[idx];
@@ -2602,6 +2676,11 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     {
         Log("frame %llu: %.2f ms avg (%.0f fps), worst %.1f ms, %u hitches over 50 ms", (unsigned long long)m_frame,
             m_frameMsSum / 300.0, 300000.0 / std::max(1.0, m_frameMsSum), m_frameMsMax, m_hitches);
+        if (g_ft.n)
+            Log("frame %llu: GPU %.2f ms per frame avg, worst %.2f ms (%u frames timed); scene %ux%u", (unsigned long long)m_frame,
+                g_ft.msSum / g_ft.n, g_ft.msMax, g_ft.n, m_pp.BackBufferWidth, m_pp.BackBufferHeight);
+        g_ft.msSum = g_ft.msMax = 0.0;
+        g_ft.n = 0;
         m_frameMsSum = m_frameMsMax = 0.0;
         m_hitches = 0;
         Log("frame %llu: occlusion queries %u read, %u not ready, %u flushes; %u submissions; per frame: draws %.2f ms CPU, "

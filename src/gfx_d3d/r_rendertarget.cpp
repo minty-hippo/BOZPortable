@@ -703,7 +703,7 @@ _D3DFORMAT __cdecl R_InitFrameBufferRenderTarget()
         // BOZportable 3D-only resolution (r_sceneScale): the scene gets its own scene-sized colour surface (as on the
         // consoles), with the frame buffer's depth and multisampling; it is upscaled into the frame buffer before the
         // HUD (RB_UpscaleScene). Otherwise the scene is the frame buffer, as retail PC.
-        if ( (vidConfig.sceneWidth < vidConfig.displayWidth || vidConfig.sceneHeight < vidConfig.displayHeight)
+        if ( (vidConfig.sceneWidth != vidConfig.displayWidth || vidConfig.sceneHeight != vidConfig.displayHeight)
              && !g_allocateMinimalResources && R_InitSeparateSceneRenderTarget() )
             ;
         else
