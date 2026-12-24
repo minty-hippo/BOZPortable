@@ -1,3 +1,4 @@
+#include <atomic>
 #include <portable/bo1_padfx.h>
 #include <universal/dvar.h>
 #include "lin_local.h"
@@ -154,7 +155,29 @@ void Lin_GetMouseDelta(int* outDx, int* outDy) {
     if (outDy) *outDy = dy;
 }
 
+#if defined(__ANDROID__)
+// the device slept or another app opened: a match stops at the pause menu. Seen by an event watch (the event itself
+// doesn't always reach this queue: another thread polls SDL events too) and handled here, on the game's thread
+static std::atomic<bool> s_wentToBackground{ false };
+static bool SDLCALL BackgroundWatch(void *, SDL_Event *e) {
+    if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND || e->type == SDL_EVENT_DID_ENTER_BACKGROUND)
+        s_wentToBackground = true;
+    return true;
+}
+#endif
+
 void Lin_PumpEvents() {
+#if defined(__ANDROID__)
+    static bool s_watching;
+    if (!s_watching) {
+        s_watching = true;
+        SDL_AddEventWatch(BackgroundWatch, nullptr);
+    }
+    if (s_wentToBackground.exchange(false)) {
+        extern void CL_PauseForBackground();
+        CL_PauseForBackground();
+    }
+#endif
     Lin_OverlayFlushCommands(); // overlay/lobby commands queued from other threads
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
@@ -184,15 +207,6 @@ void Lin_PumpEvents() {
                 Lin_FullscreenChangedByWindow(ev.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN);
                 break;
             }
-
-#if defined(__ANDROID__)
-            case SDL_EVENT_DID_ENTER_BACKGROUND: {
-                // the device slept or another app opened: a match stops at the pause menu
-                extern void CL_PauseForBackground();
-                CL_PauseForBackground();
-                break;
-            }
-#endif
 
             case SDL_EVENT_WINDOW_FOCUS_LOST:
                 g_windowFocused = false;
