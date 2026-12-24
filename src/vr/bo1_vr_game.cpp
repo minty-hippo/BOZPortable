@@ -71,9 +71,9 @@ const dvar_s *HandsDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 2, 0,
+        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 3, 0,
                               "VR groundwork: 1 simulates the controllers (with vr_preview), vr_simGesture plays a "
-                              "gesture; 2 plays every gesture in turn");
+                              "gesture; 2 plays every gesture in turn; 3 throws one grenade");
     return d;
 }
 
@@ -809,6 +809,12 @@ bool BodyFrame(int localClientNum, float dt)
     {
         s_body.SpawnSoda(s_in, s_world, perk);
         Com_Printf(8, "[vr] perk '%c': its soda\n", perk);
+    }
+    if (HandsDvar()->current.integer == 3 && s_script < 0)
+    {
+        static int s_wait;
+        if (++s_wait == 180)
+            StartScript("grenade");
     }
     if (HandsDvar()->current.integer == 2 && s_script < 0)
     {

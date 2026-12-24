@@ -671,6 +671,9 @@ gentity_s *__cdecl Weapon_Throw_Grenade(gentity_s *ent, int grenType, unsigned _
          && level.time - s_vrThrowTime[ent->s.number] < 2000 )
     {
         // VR: thrown the way the hand threw it
+        Com_Printf(15, "bo1_vrthrow: client %d's grenade thrown at %.0f %.0f %.0f (the game's: %.0f %.0f %.0f)\n",
+                   ent->s.number, s_vrThrow[ent->s.number][0], s_vrThrow[ent->s.number][1], s_vrThrow[ent->s.number][2],
+                   vTossVel[0], vTossVel[1], vTossVel[2]);
         vTossVel[0] = s_vrThrow[ent->s.number][0];
         vTossVel[1] = s_vrThrow[ent->s.number][1];
         vTossVel[2] = s_vrThrow[ent->s.number][2];
