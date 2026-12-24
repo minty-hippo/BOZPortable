@@ -639,7 +639,7 @@ void RoundStackOffset(int i, const float axis[3][3], float out[3])
 enum class Src : uint8_t
 {
     Stay,    // where it is
-    Rest,    // its rest place (arg 1: at the mouth, tipped)
+    Rest,    // its rest place (arg 1: at the mouth, tipped; 2: held up in front of the eyes)
     Zone,    // a holster (arg: the zone)
     GunPart, // a part of the gun in the other hand (arg: 0 magwell, 1 slide, 2 foregrip)
     Offset,  // from where the step began, along the other hand's gun's back axis (arg: centimetres)
@@ -720,7 +720,7 @@ const std::vector<Script> &Scripts()
             { 3, 1, Src::Stay, 0, 1, 0, true },
             { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
             { 3, 0, Src::Stay, 0, 1, 0, false },
-            { 12, 0, Src::Rest, 0, 1, 0, false },
+            { 12, 0, Src::Rest, 2, 1, 0, false },                 // held up in front of the eyes
             { 300, 0, Src::Stay, 0, 1, 0, false },
             { 12, 0, Src::GunPart, 0, 1, 0, false },
             { 3, 0, Src::Stay, 0, 0, 0, false },
@@ -759,14 +759,6 @@ void StartScript(const char *name)
         {
             if (!strcmp(name, "soda"))
                 s_body.SpawnSoda(s_in, s_world, 'J');
-            if (!strcmp(name, "magshow"))
-            {
-                // (a test: look down a little at the hands, and back up after)
-                Cbuf_AddText(0, "+lookdown\n");
-                Later(8, "-lookdown\n");
-                Later(330, "+lookup\n");
-                Later(338, "-lookup\n");
-            }
             if (!strcmp(name, "drop"))
             {
                 // (a test: look down at the floor in front, where the gun lands, and back up at the end)
@@ -874,6 +866,13 @@ void Simulate()
         {
             hi.grip.rot[0] = hi.grip.rot[1] = hi.grip.rot[2] = 0.0f;
             hi.grip.rot[3] = 1.0f;
+            if (st.arg == 2)
+            {
+                // held up in front of the eyes, a little to the side
+                target[0] = h == 0 ? -0.07f : 0.07f;
+                target[1] = 1.62f;
+                target[2] = -0.32f;
+            }
         }
         break;
     case Src::Zone: s_body.ZonePoint(in.head, (Body::Zone)st.arg, target); break;
