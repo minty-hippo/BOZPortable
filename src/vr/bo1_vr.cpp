@@ -1,0 +1,199 @@
+// BOZportable VR: stereo views (see bo1_vr.h)
+#include "bo1_vr.h"
+
+#include <cgame_mp/cg_local_mp.h>
+#include <universal/dvar.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+
+namespace bo1vr
+{
+ProjectionOverride g_projection;
+
+namespace
+{
+const float kInchesPerMetre = 39.3701f;
+
+const dvar_s *PreviewDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterInt("vr_preview", 0, 0, 1, 0,
+                              "VR groundwork: 1 draws the 3D view twice, side by side, as a headset's two eyes would see it "
+                              "(no headset needed)");
+    return d;
+}
+
+const dvar_s *IpdDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_previewIpd", 64.0f, 40.0f, 80.0f, 1u,
+                                "vr_preview: the distance between the simulated eyes, millimetres");
+    return d;
+}
+
+// one eye's refdef (the struct is large: kept out of the stack)
+refdef_s s_eyeRefdef;
+bool s_twoViews;
+bool s_secondEye;
+int s_currentEye = -1;
+
+// per frame's data (the renderer keeps a few in flight): which of its views are which eye
+struct FrameEyes
+{
+    const void *data;
+    signed char eye[8];
+};
+FrameEyes s_frames[4];
+} // namespace
+
+void RotateByQuat(const float q[4], const float v[3], float out[3])
+{
+    // v' = v + 2w (q x v) + 2 q x (q x v)
+    const float x = q[0], y = q[1], z = q[2], w = q[3];
+    const float tx = 2.0f * (y * v[2] - z * v[1]);
+    const float ty = 2.0f * (z * v[0] - x * v[2]);
+    const float tz = 2.0f * (x * v[1] - y * v[0]);
+    out[0] = v[0] + w * tx + (y * tz - z * ty);
+    out[1] = v[1] + w * ty + (z * tx - x * tz);
+    out[2] = v[2] + w * tz + (x * ty - y * tx);
+}
+
+void XrToGame(const float (*axis)[3], const float xr[3], float out[3])
+{
+    // OpenXR: x right, y up, -z forward. The game: axis[0] forward, axis[1] left, axis[2] up
+    const float fwd = -xr[2] * kInchesPerMetre, left = -xr[0] * kInchesPerMetre, up = xr[1] * kInchesPerMetre;
+    for (int i = 0; i < 3; ++i)
+        out[i] = axis[0][i] * fwd + axis[1][i] * left + axis[2][i] * up;
+}
+
+int StereoMode()
+{
+    return PreviewDvar()->current.integer != 0 ? 1 : 0;
+}
+
+bool TwoViewsPerFrame()
+{
+    return s_twoViews;
+}
+
+bool RenderingSecondEye()
+{
+    return s_secondEye;
+}
+
+void NoteView(const void *frameData, int viewIndex)
+{
+    if (viewIndex < 0 || viewIndex >= 8)
+        return;
+    FrameEyes *f = nullptr;
+    for (FrameEyes &e : s_frames)
+        if (e.data == frameData)
+            f = &e;
+    if (!f)
+    {
+        static unsigned next;
+        f = &s_frames[next++ % 4];
+        f->data = frameData;
+        memset(f->eye, -1, sizeof(f->eye));
+    }
+    if (viewIndex == 0)
+        memset(f->eye, -1, sizeof(f->eye)); // a new frame in this data
+    f->eye[viewIndex] = (signed char)s_currentEye;
+}
+
+int EyeOfView(const void *frameData, int viewIndex)
+{
+    if (viewIndex < 0 || viewIndex >= 8)
+        return -1;
+    for (const FrameEyes &e : s_frames)
+        if (e.data == frameData)
+            return e.eye[viewIndex];
+    return -1;
+}
+
+bool GetStereoViews(const refdef_s *fd, StereoViews &out)
+{
+    memset(&out, 0, sizeof(out));
+    if (StereoMode() != 1)
+        return false;
+    // the preview: two eyes looking straight ahead, IPD apart, each with half the window. The field of view is the
+    // game's vertically; across, a headset's eye sees further out than in (its lenses are off-centre), so the outer
+    // side gets 58% of each eye's width
+    const float ipd = IpdDvar()->current.value * 0.001f;
+    const float halfW = fd->width * 0.5f, h = (float)std::max(1u, fd->height);
+    const float tanY = fd->tanHalfFovY;
+    const float tanX = tanY * halfW / h; // each eye's half width, as a tangent
+    for (int e = 0; e < 2; ++e)
+    {
+        Pose &p = out.eye[e];
+        p.pos[0] = e == 0 ? -ipd * 0.5f : ipd * 0.5f;
+        p.rot[3] = 1.0f;
+        const float outer = tanX * 2.0f * 0.58f, inner = tanX * 2.0f * 0.42f;
+        out.fov[e].tanLeft = e == 0 ? -outer : -inner;
+        out.fov[e].tanRight = e == 0 ? inner : outer;
+        out.fov[e].tanUp = tanY;
+        out.fov[e].tanDown = -tanY;
+    }
+    return true;
+}
+
+bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, int))
+{
+    s_twoViews = false;
+    StereoViews views;
+    if (!fd || !GetStereoViews(fd, views))
+        return false;
+    s_twoViews = true;
+    const unsigned halfW = fd->width / 2;
+    for (int e = 0; e < 2; ++e)
+    {
+        memcpy(&s_eyeRefdef, fd, sizeof(refdef_s));
+        refdef_s &r = s_eyeRefdef;
+        // each eye is drawn as a whole view (the game's full-screen path: its post effects and filters assume it),
+        // and the render thread copies it out before the next eye; the preview then puts the two side by side
+        (void)halfW;
+        // the eye's position: the head (the game's view) plus the eye's offset in the head's frame
+        float off[3];
+        XrToGame(fd->viewaxis, views.eye[e].pos, off);
+        for (int i = 0; i < 3; ++i)
+            r.vieworg[i] = fd->vieworg[i] + off[i];
+        // the eye's rotation relative to the head (canted displays): the game's axes turned by it
+        const float *q = views.eye[e].rot;
+        if (fabsf(q[3]) < 0.99999f)
+        {
+            // OpenXR's head-frame unit vectors for the game's forward / left / up, rotated, then back to the world
+            static const float kBasis[3][3] = { { 0, 0, -1 }, { -1, 0, 0 }, { 0, 1, 0 } };
+            for (int a = 0; a < 3; ++a)
+            {
+                float v[3];
+                RotateByQuat(q, kBasis[a], v);
+                const float inch[3] = { v[0] / kInchesPerMetre, v[1] / kInchesPerMetre, v[2] / kInchesPerMetre };
+                XrToGame(fd->viewaxis, inch, r.viewaxis[a]);
+            }
+        }
+        const EyeFov &f = views.fov[e];
+        r.tanHalfFovX = (f.tanRight - f.tanLeft) * 0.5f;
+        r.tanHalfFovY = (f.tanUp - f.tanDown) * 0.5f;
+        g_projection = { true, f.tanLeft, f.tanRight, f.tanUp, f.tanDown };
+        s_secondEye = e == 1;
+        s_currentEye = e;
+        renderScene(&r, e == 0 ? frameTime : 0);
+        s_currentEye = -1;
+        s_secondEye = false;
+        // the renderer keeps the eye adaptation (exposure) in the refdef from frame to frame: the first eye's goes
+        // back to the game's own refdef, or the view stays at the first frame's (dark) exposure
+        if (e == 0)
+        {
+            const size_t from = offsetof(refdef_s, oldExposureId), to = offsetof(refdef_s, exposure) + sizeof(float);
+            memcpy(reinterpret_cast<char *>(fd) + from, reinterpret_cast<const char *>(&r) + from, to - from);
+        }
+        g_projection.active = false;
+    }
+    return true;
+}
+} // namespace bo1vr

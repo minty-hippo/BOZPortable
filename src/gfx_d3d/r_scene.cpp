@@ -5,6 +5,7 @@
 #include <qcommon/cm_mapkit.h>
 #include <cgame/cg_sp_client_ext.h>
 #include "r_scene.h"
+#include <vr/bo1_vr.h>
 
 #include <Windows.h>
 #include "r_dvars.h"
@@ -3148,7 +3149,18 @@ void __cdecl R_SetViewParmsForScene(const refdef_s *refdef, GfxViewParms *viewPa
 
 void __cdecl R_SetupProjection(float tanHalfFovX, float tanHalfFovY, GfxViewParms *viewParms)
 {
-    InfinitePerspectiveMatrix(tanHalfFovX, tanHalfFovY, viewParms->zNear, viewParms->projectionMatrix.m);
+    if ( bo1vr::g_projection.active )
+    {
+        // a VR eye: its frustum is off-centre (an asymmetric field of view), the hi-res screenshot tiles' way
+        const bo1vr::ProjectionOverride &p = bo1vr::g_projection;
+        const float halfX = (p.tanRight - p.tanLeft) * 0.5f, cx = (p.tanRight + p.tanLeft) * 0.5f;
+        const float halfY = (p.tanUp - p.tanDown) * 0.5f, cy = (p.tanUp + p.tanDown) * 0.5f;
+        InfinitePerspectiveMatrix(halfX, halfY, viewParms->zNear, viewParms->projectionMatrix.m);
+        viewParms->projectionMatrix.m[2][0] = -viewParms->projectionMatrix.m[0][0] * cx;
+        viewParms->projectionMatrix.m[2][1] = -viewParms->projectionMatrix.m[1][1] * cy;
+    }
+    else
+        InfinitePerspectiveMatrix(tanHalfFovX, tanHalfFovY, viewParms->zNear, viewParms->projectionMatrix.m);
     viewParms->depthHackNearClip = -r_znear_depthhack->current.value;
 }
 
@@ -3708,7 +3720,7 @@ void __cdecl R_GenerateSortedDrawSurfs(
     Name = va("R_GenerateSortedDrawSurfs (cl=%d v=%d)", sceneParms->localClientNum, rg.viewInfoCount);
     PROF_SCOPED_RUNTIME_NAME(Name);
 
-    forStereoRightEyeView = 0;
+    forStereoRightEyeView = bo1vr::RenderingSecondEye(); // VR: the streaming queries run once a frame, for the first eye
     if ( frontEndDataOut->viewInfoCount != rg.viewInfoCount
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_scene.cpp",
@@ -3734,6 +3746,7 @@ void __cdecl R_GenerateSortedDrawSurfs(
     }
     frontEndDataOut->viewInfoIndex = viewInfoIndex;
     viewInfo = &frontEndDataOut->viewInfo[viewInfoIndex];
+    bo1vr::NoteView(frontEndDataOut, viewInfoIndex); // VR: which eye this view is (-1: none)
     viewInfo->hasCmdBuf = viewInfoIndex == 0;
 
     if ( !forMissileCamView || R_ExtraCam_UseShadowmap() )

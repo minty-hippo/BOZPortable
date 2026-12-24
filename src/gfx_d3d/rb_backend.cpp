@@ -1,6 +1,7 @@
 #include <atomic>
 #include <portable/bo1_diag.h>
 #include "rb_backend.h"
+#include <vr/bo1_vr.h>
 #include "r_vulkan.h"
 #include <client/screen_placement.h>
 #include <client/splitscreen.h>
@@ -6018,6 +6019,72 @@ void RB_UpscaleScene()
     bb->Release();
 }
 
+// VR: each eye's finished picture, copied out of the scene target before the next eye draws over it
+static IDirect3DSurface9 *s_vrEyeSurf[2];
+static D3DSURFACE_DESC s_vrEyeDesc;
+
+// where a view's finished picture is: the frame buffer, or (drawn at a lower resolution, upscaled once all the views are
+// done) the scene target
+static IDirect3DSurface9 *RB_VrViewOutput()
+{
+    const bool scaled = vidConfig.sceneWidth && vidConfig.sceneWidth < vidConfig.displayWidth;
+    if ( scaled )
+        return gfxRenderTargets[R_RENDERTARGET_SCENE].surface.color;
+    // the swap chain's back buffer, as RB_UpscaleScene writes it (the reference is the swap chain's: released now)
+    IDirect3DSurface9 *bb = nullptr;
+    if ( FAILED(dx.device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb )
+        return gfxRenderTargets[R_RENDERTARGET_FRAME_BUFFER].surface.color;
+    bb->Release();
+    return bb;
+}
+
+static bool RB_VrCopyEyeOut(int eye)
+{
+    IDirect3DSurface9 *scene = RB_VrViewOutput();
+    if ( !scene || !dx.device )
+        return false;
+    if ( tess.indexCount )
+        RB_EndTessSurface();
+    D3DSURFACE_DESC d = {};
+    scene->GetDesc(&d);
+    if ( d.Width != s_vrEyeDesc.Width || d.Height != s_vrEyeDesc.Height || d.Format != s_vrEyeDesc.Format )
+    {
+        for ( IDirect3DSurface9 *&s : s_vrEyeSurf )
+            if ( s )
+            {
+                s->Release();
+                s = nullptr;
+            }
+        s_vrEyeDesc = d;
+    }
+    if ( !s_vrEyeSurf[eye]
+         && FAILED(dx.device->CreateRenderTarget(d.Width, d.Height, d.Format, D3DMULTISAMPLE_NONE, 0, FALSE,
+                                                 bo1_pp(&s_vrEyeSurf[eye]), nullptr)) )
+        return false;
+    return SUCCEEDED(dx.device->StretchRect(scene, nullptr, s_vrEyeSurf[eye], nullptr, D3DTEXF_LINEAR));
+}
+
+// vr_preview: the two eyes side by side in the scene target (then upscaled / shown as the game's view would be)
+static void RB_VrComposePreview()
+{
+    IDirect3DSurface9 *scene = RB_VrViewOutput();
+    if ( !scene || !s_vrEyeSurf[0] || !s_vrEyeSurf[1] )
+        return;
+    const LONG w = (LONG)s_vrEyeDesc.Width, h = (LONG)s_vrEyeDesc.Height;
+    const RECT left = { 0, 0, w / 2, h }, right = { w / 2, 0, w, h };
+    const HRESULT h0 = dx.device->StretchRect(s_vrEyeSurf[0], nullptr, scene, &left, D3DTEXF_LINEAR);
+    const HRESULT h1 = dx.device->StretchRect(s_vrEyeSurf[1], nullptr, scene, &right, D3DTEXF_LINEAR);
+    static int s_log;
+    if ( s_log++ < 1 )
+    {
+        D3DSURFACE_DESC sd = {};
+        scene->GetDesc(&sd);
+        Com_Printf(8, "[vr] compose: eyes %ux%u fmt %d -> %p %ux%u fmt %d ms %d: %08x %08x\n", s_vrEyeDesc.Width,
+                   s_vrEyeDesc.Height, (int)s_vrEyeDesc.Format, (void *)scene, sd.Width, sd.Height, (int)sd.Format,
+                   (int)sd.MultiSampleType, (unsigned)h0, (unsigned)h1);
+    }
+}
+
 void __cdecl RB_Draw3D()
 {
     char *v0; // [esp+8h] [ebp-28h]
@@ -6063,6 +6130,7 @@ void __cdecl RB_Draw3D()
         {
             // BOZportable splitscreen: every local player's view was generated into this frame's view list; draw
             // them all (retail PC only ever had the one view at viewInfoIndex).
+            int eyesCopied = 0;
             for ( v = 0; v < data->viewInfoCount; ++v )
             {
                 viewInfoa = &data->viewInfo[v];
@@ -6085,8 +6153,13 @@ void __cdecl RB_Draw3D()
                     }
                     RB_ResetStatTracking(v);
                     RB_Draw3DInternal((GfxViewInfo *)viewInfoa);
+                    const int eye = bo1vr::EyeOfView(data, v);
+                    if ( eye >= 0 && eye < 2 && RB_VrCopyEyeOut(eye) )
+                        eyesCopied |= 1 << eye;
                 }
             }
+            if ( eyesCopied == 3 )
+                RB_VrComposePreview();
         }
     }
 }

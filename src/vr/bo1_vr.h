@@ -1,0 +1,66 @@
+// BOZportable VR: the stereo views and the projection a VR eye needs (bo1_vr.cpp).
+//
+// The game's camera (refdef) stays the player's view: in VR it is where the head is, and each eye is drawn from it with
+// the eye's offset and rotation (relative to the head) and the eye's own, asymmetric field of view. Without a headset,
+// vr_preview 1 draws both eyes side by side in the game's window, with a simulated pair of eyes, so the stereo path can
+// be tested on a PC or handheld.
+#pragma once
+
+struct refdef_s;
+
+namespace bo1vr
+{
+// the tangents of an eye's field of view, OpenXR's sense: left and down negative
+struct EyeFov
+{
+    float tanLeft, tanRight, tanUp, tanDown;
+};
+
+// a pose in OpenXR's frame: metres; x right, y up, -z forward; rotation as a unit quaternion (x, y, z, w)
+struct Pose
+{
+    float pos[3];
+    float rot[4];
+};
+
+struct StereoViews
+{
+    Pose eye[2];      // relative to the head
+    EyeFov fov[2];
+    int width, height; // per eye, pixels (0: half of the game's view each)
+};
+
+// 0: one view (flat); 1: side by side preview in the window (vr_preview 1); 2: the headset's (once OpenXR drives it)
+int StereoMode();
+
+// the eyes this frame: the headset's, or the preview's (vr_previewIpd millimetres apart, a headset-like field of view)
+bool GetStereoViews(const refdef_s *fd, StereoViews &out);
+
+// CL_RenderScene: draws the 3D view once per eye when stereo is on (false: draw it as usual)
+bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, int));
+
+// while an eye is drawn: its asymmetric frustum, used by R_SetupProjection
+struct ProjectionOverride
+{
+    bool active;
+    float tanLeft, tanRight, tanUp, tanDown;
+};
+extern ProjectionOverride g_projection;
+
+// two views a frame: the effects that reuse last frame's work per view (the sun shadow's far partition every other
+// frame) must not take one eye's work for the other
+bool TwoViewsPerFrame();
+// the second eye of a stereo frame is being drawn (the engine's own forStereoRightEyeView: once-a-frame work skipped)
+bool RenderingSecondEye();
+
+// the frame's views that are eyes: noted as the renderer makes each view (eye -1: not an eye), read back by the
+// render thread, which copies each eye's finished picture out before the next eye draws over it
+void NoteView(const void *frameData, int viewIndex);
+int EyeOfView(const void *frameData, int viewIndex);
+
+// math, shared with the body / weapon code (and tested by tools/vr_math_test.cpp)
+void RotateByQuat(const float q[4], const float v[3], float out[3]);
+// a vector in OpenXR's head frame (metres) to the game's world (inches), given the game's view axes
+// (axis[0] forward, axis[1] left, axis[2] up)
+void XrToGame(const float (*axis)[3], const float xr[3], float out[3]);
+} // namespace bo1vr

@@ -1,3 +1,4 @@
+#include <vr/bo1_vr.h>
 #include "r_sunshadow.h"
 #include "r_dvars.h"
 #include "r_dpvs_static.h"
@@ -160,7 +161,8 @@ void __cdecl R_SetupSunShadowMaps(const GfxViewParms *viewParms, GfxSunShadow *s
     {
         SunFarState &f = s_sunFar;
         const int now = (int)Sys_Milliseconds();
-        bool reuse = SunFarHalfRateDvar()->current.enabled && f.drawnValid && !f.reusedLast && rg.sunShadowFull
+        // two views a frame (VR): the other eye's far partition is not this one's
+        bool reuse = SunFarHalfRateDvar()->current.enabled && !bo1vr::TwoViewsPerFrame() && f.drawnValid && !f.reusedLast && rg.sunShadowFull
                      && f.drawnRes == sunShadowPartitionRes && f.drawnSampleSizeFar == f.sampleSizeFar
                      && now - f.drawnTime >= 0 && now - f.drawnTime < 100;
         for ( int i = 0; reuse && i < 3; ++i )

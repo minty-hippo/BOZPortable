@@ -42,7 +42,8 @@ endmacro()
 include(cmake_files.cmake)
 
 # Ptr32 arena (no-op on 32-bit, but always compiled so the header stays honest)
-target_sources(BO1Zombies PRIVATE "${SRC_DIR}/portable/arena.cpp" "${SRC_DIR}/portable/bo1_bottom.cpp")
+target_sources(BO1Zombies PRIVATE "${SRC_DIR}/portable/arena.cpp" "${SRC_DIR}/portable/bo1_bottom.cpp"
+    "${SRC_DIR}/vr/bo1_vr.cpp") # VR groundwork: stereo views (vr_preview)
 
 # ----- Common Preprocessor Defines -----
 # Discord Rich Presence / lobby invites: another Discord application's ID (public) in place of BOZportable's own

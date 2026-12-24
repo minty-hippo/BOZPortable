@@ -3,6 +3,7 @@
 #include <qcommon/actor_model_state.h>
 #include <cgame_mp/cg_anim_commands.h>
 #include "cl_cgame_mp.h"
+#include <vr/bo1_vr.h>
 #include <universal/assertive.h>
 #include "cl_main_mp.h"
 #include <qcommon/common.h>
@@ -731,6 +732,9 @@ void __cdecl CL_RenderScene(refdef_s *fd, int frameTime)
     Vec3Copy(fd->vieworg, cls.debugRenderPos);
     Vec3Copy(fd->viewaxis[0], cls.debugRenderForward);
 
+    // VR: once per eye (vr_preview: side by side in the window)
+    if ( bo1vr::RenderStereo(fd, frameTime, R_RenderScene) )
+        return;
     R_RenderScene(fd, frameTime);
 }
 
