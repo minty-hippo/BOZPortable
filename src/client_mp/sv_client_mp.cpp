@@ -3554,6 +3554,14 @@ int __cdecl SV_ZombiesPlayerSlot(int clientNum)
     return slot;
 }
 
+// mod: the damage of each player's last hit from a zombie (g_client_script_cmd_mp.cpp's player damage), 0 = none yet
+static int s_zombiesHit[8];
+void SV_NoteZombiesHit(int clientNum, int damage)
+{
+    if ( clientNum >= 0 && clientNum < 8 )
+        s_zombiesHit[clientNum] = damage;
+}
+
 // mod: Zombies teammates' health for the HUD's team health bars, a serverinfo key (bo1_teamhp): two hex digits per
 // client 0-7, the health in percent of the maximum ("--" = no player). Sent at most every 100 ms, only on a change.
 void __cdecl SV_BroadcastZombiesTeamHealth()
@@ -3588,6 +3596,35 @@ void __cdecl SV_BroadcastZombiesTeamHealth()
     hp[16] = 0;
     if ( strcmp(s_teamHp->current.string, hp) )
         Dvar_SetString(s_teamHp, hp);
+
+    // and the bars' segments (bo1_teamhpmax): per client 0-7 four hex digits, the maximum health in tens and a
+    // zombie hit's damage (the player's last one; 50, BO1's, until then): the hits the player can take
+    static dvar_s *s_teamHpMax;
+    if ( !s_teamHpMax )
+        s_teamHpMax = (dvar_s *)Dvar_FindVar("bo1_teamhpmax");
+    if ( s_teamHpMax )
+    {
+        char mx[33];
+        static const char hexd[] = "0123456789abcdef";
+        for ( int i = 0; i < 8; ++i )
+        {
+            const client_t *cl = &svs.clients[i];
+            if ( i >= limit || cl->header.state != CS_ACTIVE || !cl->gentity )
+            {
+                memset(mx + i * 4, '-', 4);
+                continue;
+            }
+            const int maxHp = std::clamp(((cl->gentity->maxHealth > 0 ? cl->gentity->maxHealth : 100) + 5) / 10, 1, 255);
+            const int hit = std::clamp(s_zombiesHit[i] > 0 ? s_zombiesHit[i] : 50, 1, 255);
+            mx[i * 4] = hexd[maxHp >> 4];
+            mx[i * 4 + 1] = hexd[maxHp & 15];
+            mx[i * 4 + 2] = hexd[hit >> 4];
+            mx[i * 4 + 3] = hexd[hit & 15];
+        }
+        mx[32] = 0;
+        if ( strcmp(s_teamHpMax->current.string, mx) )
+            Dvar_SetString(s_teamHpMax, mx);
+    }
 
     // and their perks (bo1_teamperks): the perk icons each player's HUD shows (portable/bo1_bottom.h's letters),
     // client 0-7 separated by commas, for a two-screen handheld's second screen

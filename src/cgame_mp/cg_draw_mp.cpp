@@ -496,6 +496,26 @@ int TeamHpPercent(int client)
     return nib(hp[client * 2]) * 16 + nib(hp[client * 2 + 1]);
 }
 
+// the host's bo1_teamhpmax: a player's maximum health and a zombie hit's damage (100 and 50 from an older host)
+void TeamHpMax(int client, int *maxHp, int *hit)
+{
+    *maxHp = 100;
+    *hit = 50;
+    const char *info = CL_GetConfigString(0);
+    if ( !info || !*info || client < 0 || client > 7 )
+        return;
+    const char *mx = Info_ValueForKey((char *)info, "bo1_teamhpmax");
+    if ( !mx || (int)strlen(mx) < client * 4 + 4 || mx[client * 4] == '-' )
+        return;
+    auto nib = [](char c) { return c >= 'a' ? c - 'a' + 10 : c >= 'A' ? c - 'A' + 10 : c - '0'; };
+    const int m = (nib(mx[client * 4]) * 16 + nib(mx[client * 4 + 1])) * 10;
+    const int h = nib(mx[client * 4 + 2]) * 16 + nib(mx[client * 4 + 3]);
+    if ( m > 0 )
+        *maxHp = m;
+    if ( h > 0 )
+        *hit = h;
+}
+
 // direction of a world point on the screen as an angle (0 = up, clockwise), from the view's yaw: ahead = up,
 // behind = down
 float TeamHudDirAngle(const cg_s *cgameGlob, const float *pos)
@@ -527,6 +547,7 @@ static void CG_PublishBottomTeam(int localClientNum)
         BO1BottomPlayer p;
         p.name = info->name;
         p.hp = TeamHpPercent(ci);
+        TeamHpMax(ci, &p.maxHp, &p.hit);
         p.downed = info->needsRevive != 0;
         p.slot = CG_ZombiesPlayerSlot(ci) & 3;
         p.you = ci == cgameGlob->predictedPlayerState.clientNum;
@@ -706,6 +727,18 @@ static void CG_DrawZombiesTeamHud(int localClientNum)
         if ( sinceHit >= 0 && sinceHit < 160 )
             fill[0] = fill[1] = fill[2] = 1.0f;
         UI_DrawHandlePic(scrPlace, bx, by, barW * a.shown, barH, 1, 1, fill, whiteMat);
+        {
+            // segments: the hits the player can take (a zombie hit's share of the maximum health)
+            int maxHp = 100, hit = 50;
+            TeamHpMax(ci, &maxHp, &hit);
+            const float seg = (float)hit / (float)maxHp;
+            if ( seg > 1.0f / 17.0f && seg < 1.0f )
+            {
+                const float gap[4] = { 0.0f, 0.0f, 0.0f, 0.9f };
+                for ( float f = seg; f < 0.999f; f += seg )
+                    UI_DrawHandlePic(scrPlace, bx + barW * f - 0.35f, by, 0.7f, barH, 1, 1, gap, whiteMat);
+            }
+        }
         if ( downed )
         {
             const float pulse = 0.45f + 0.45f * sinf(cgameGlob->time * 0.008f);

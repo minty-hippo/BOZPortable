@@ -32,6 +32,8 @@ struct BO1BottomPlayer
 {
     std::string name;
     int hp = -1;        // percent, -1 unknown
+    int maxHp = 100;    // maximum health (more with Juggernog)
+    int hit = 50;       // a zombie hit's damage: the bar's segments are the hits the player can take
     bool downed = false;
     int slot = 0;       // colour (the player's place: white, blue, yellow, green)
     bool you = false;

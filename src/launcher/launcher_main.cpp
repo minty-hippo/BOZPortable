@@ -17,6 +17,7 @@
 #include <future>
 #include <thread>
 #include <atomic>
+#include <unordered_map>
 #include <cfloat>
 #include <portable/bo1_import.h>
 #include <portable/bo1_opus.h>
@@ -4779,6 +4780,127 @@ void BottomTicker(const BO1BottomTheater &t, ImVec2 p0, ImVec2 p1)
 }
 
 // the players: in a match the game's (health, downed), with the lobby's voice (who is talking, mute); else the lobby
+// the second screen's health bar for one player: it eases to the health (quickly down, more slowly back up as health
+// comes back), a pale chunk shows the damage just taken and drains after a moment, a hit flashes and shakes it, health
+// coming back runs a sheen along it, the colour runs from the player's own to red as the hits left run out, and the
+// segments are the hits the player can take (a zombie hit's share of the maximum health; lost ones darker)
+struct BottomHpAnim
+{
+    float shown = -1.0f, trail = -1.0f;
+    Uint64 hitAt = 0, trailHold = 0, healAt = 0, last = 0;
+    float shake = 0.0f;
+};
+std::atomic<bool> g_bottomAnimating{ false };
+
+void BottomHealthBar(ImDrawList *dl, const std::string &key, ImVec2 h0, ImVec2 h1, int hpPct, int maxHp, int hit,
+                     ImU32 slotCol)
+{
+    static std::unordered_map<std::string, BottomHpAnim> s_anim;
+    BottomHpAnim &a = s_anim[key];
+    const Uint64 now = SDL_GetTicks();
+    const float dt = a.last ? std::clamp((float)(now - a.last) / 1000.0f, 0.0f, 0.25f) : 0.0f;
+    a.last = now;
+    const float target = std::clamp(hpPct / 100.0f, 0.0f, 1.0f);
+    if (a.shown < 0.0f)
+        a.shown = a.trail = target;
+    if (target < a.shown - 0.004f && (a.hitAt == 0 || now - a.hitAt > 120))
+    {
+        a.hitAt = now;
+        a.trailHold = now + 450;
+        a.shake = 1.0f;
+    }
+    if (target > a.shown + 0.004f)
+        a.healAt = now;
+    // down in about a sixth of a second, up over about half a second
+    const float rate = target < a.shown ? 14.0f : 4.5f;
+    a.shown += (target - a.shown) * std::min(1.0f, dt * rate);
+    if (fabsf(target - a.shown) < 0.002f)
+        a.shown = target;
+    if (a.trail < a.shown)
+        a.trail = a.shown;
+    else if (now > a.trailHold)
+        a.trail = std::max(a.shown, a.trail - dt * 0.9f);
+    a.shake = std::max(0.0f, a.shake - dt * 4.0f);
+
+    const float w = h1.x - h0.x, hgt = h1.y - h0.y;
+    const float hp = target * (float)maxHp;
+    const float seg = std::clamp((float)hit / (float)std::max(1, maxHp), 0.0f, 1.0f);
+    const int hits = std::max(1, (int)ceilf((float)maxHp / (float)std::max(1, hit) - 0.001f));
+    const int hitsLeft = hp <= 0.0f ? 0 : std::max(1, (int)ceilf(hp / (float)std::max(1, hit) - 0.001f));
+    // shake: a few pixels side to side, dying away
+    const float sx = a.shake > 0.0f ? sinf((float)now * 0.09f) * 6.0f * a.shake : 0.0f;
+    h0.x += sx;
+    h1.x += sx;
+
+    dl->AddRectFilled(h0, h1, IM_COL32(30, 30, 30, 230), 4.0f);
+    // the damage just taken
+    if (a.trail > a.shown + 0.001f)
+        dl->AddRectFilled(ImVec2(h0.x + w * a.shown, h0.y), ImVec2(h0.x + w * a.trail, h1.y), IM_COL32(255, 215, 190, 220), 4.0f);
+    // the fill: the player's colour towards orange and red as the hits left run out
+    const ImVec4 sc = ImGui::ColorConvertU32ToFloat4(slotCol);
+    const float danger = hits > 1 ? std::clamp(1.0f - (float)(hitsLeft - 1) / (float)(hits - 1), 0.0f, 1.0f) : (hitsLeft <= 1 ? 1.0f : 0.0f);
+    const ImVec4 red(0.93f, 0.26f, 0.18f, 1.0f), orange(0.97f, 0.62f, 0.20f, 1.0f);
+    auto ImLerp = [](const ImVec4 &x, const ImVec4 &y, float t) {
+        return ImVec4(x.x + (y.x - x.x) * t, x.y + (y.y - x.y) * t, x.z + (y.z - x.z) * t, x.w + (y.w - x.w) * t);
+    };
+    ImVec4 c = danger < 0.5f ? ImLerp(sc, orange, danger * 2.0f * 0.7f) : ImLerp(ImLerp(sc, orange, 0.7f), red, (danger - 0.5f) * 2.0f);
+    const float sinceHit = a.hitAt ? (float)(now - a.hitAt) / 1000.0f : 10.0f;
+    if (sinceHit < 0.25f) // the hit's flash
+        c = ImLerp(ImVec4(1, 1, 1, 1), c, sinceHit / 0.25f);
+    const float fx = h0.x + w * a.shown;
+    if (a.shown > 0.0f)
+        dl->AddRectFilled(h0, ImVec2(fx, h1.y), ImGui::ColorConvertFloat4ToU32(c), 4.0f);
+    // health coming back: a sheen running along the fill
+    if (now - a.healAt < 600 && a.shown > 0.02f)
+    {
+        const float t = fmodf((float)now / 700.0f, 1.0f);
+        const float cx = h0.x + (fx - h0.x) * t, half = std::max(10.0f, w * 0.05f);
+        const float l = std::max(h0.x, cx - half), rr = std::min(fx, cx + half);
+        if (rr > l)
+        {
+            dl->AddRectFilledMultiColor(ImVec2(l, h0.y), ImVec2(cx, h1.y), IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 110),
+                                        IM_COL32(255, 255, 255, 110), IM_COL32(255, 255, 255, 0));
+            if (rr > cx)
+                dl->AddRectFilledMultiColor(ImVec2(cx, h0.y), ImVec2(rr, h1.y), IM_COL32(255, 255, 255, 110), IM_COL32(255, 255, 255, 0),
+                                            IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 110));
+        }
+    }
+    // segments: one per hit the player can take; the lost ones' share darker
+    if (seg > 0.0f && seg < 1.0f && hits <= 16)
+    {
+        for (int k = 1; k < hits; ++k)
+        {
+            const float x = h0.x + w * std::min(1.0f, seg * (float)k);
+            dl->AddRectFilled(ImVec2(x - 1.5f, h0.y), ImVec2(x + 1.5f, h1.y), IM_COL32(12, 6, 8, 255));
+        }
+        for (int k = hitsLeft; k < hits; ++k)
+        {
+            const float x0 = h0.x + w * std::min(1.0f, seg * (float)k) + 1.5f;
+            const float x1 = h0.x + w * std::min(1.0f, seg * (float)(k + 1)) - 1.5f;
+            if (x1 > x0 && x0 >= fx - 0.5f)
+                dl->AddRect(ImVec2(x0, h0.y + 1.0f), ImVec2(x1, h1.y - 1.0f), IM_COL32(255, 255, 255, 28), 2.0f);
+        }
+    }
+    // the last hit: a red pulse round the bar
+    if (hitsLeft == 1)
+    {
+        const float pulse = 0.5f + 0.5f * sinf((float)now * 0.012f);
+        dl->AddRect(ImVec2(h0.x - 2.0f, h0.y - 2.0f), ImVec2(h1.x + 2.0f, h1.y + 2.0f), IM_COL32(255, 60, 40, (int)(90 + 150 * pulse)), 5.0f, 0, 3.0f);
+    }
+    // hits left, inside the bar's right end
+    {
+        char t[32];
+        snprintf(t, sizeof(t), hitsLeft == 1 ? "1 hit" : "%d hits", hitsLeft);
+        const float fs = std::clamp(hgt * 0.8f, 14.0f, 22.0f);
+        const ImVec2 ts = g_bottomFontBody->CalcTextSizeA(fs, FLT_MAX, 0.0f, t);
+        const ImVec2 tp(h1.x - ts.x - 8.0f, (h0.y + h1.y - ts.y) * 0.5f);
+        dl->AddText(g_bottomFontBody, fs, ImVec2(tp.x + 1.0f, tp.y + 1.0f), IM_COL32(0, 0, 0, 200), t);
+        dl->AddText(g_bottomFontBody, fs, tp, IM_COL32(255, 255, 255, 235), t);
+    }
+    if (a.shown != target || a.trail > a.shown || a.shake > 0.0f || now - a.healAt < 600 || sinceHit < 0.3f || hitsLeft == 1)
+        g_bottomAnimating = true;
+}
+
 void BottomPlayers(ImVec2 size)
 {
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -4819,6 +4941,7 @@ void BottomPlayers(ImVec2 size)
         int hp = -1;
         bool downed = false, you = false, host = false, talking = false, muted = false, hasHp = false;
         int slot = 0, memberId = -1, pingMs = -1, extra = 0;
+        int maxHp = 100, hit = 50;
         std::string perks;
     };
     std::vector<Row> rows;
@@ -4834,6 +4957,8 @@ void BottomPlayers(ImVec2 size)
             Row r;
             r.name = p.name;
             r.hp = p.hp;
+            r.maxHp = p.maxHp > 0 ? p.maxHp : 100;
+            r.hit = p.hit > 0 ? p.hit : 50;
             r.hasHp = true;
             r.downed = p.downed;
             r.you = p.you;
@@ -4970,11 +5095,7 @@ void BottomPlayers(ImVec2 size)
                 dl->AddText(g_bottomFontBody, 22.0f, ImVec2(h0.x + 8.0f, (h0.y + h1.y - dts.y) * 0.5f), IM_COL32(255, 255, 255, 255), t);
             }
             else if (r.hp >= 0)
-            {
-                const float f = std::clamp(r.hp / 100.0f, 0.0f, 1.0f);
-                const ImU32 col = f < 0.35f ? IM_COL32(235, 70, 50, 255) : kSlot[r.slot & 3];
-                dl->AddRectFilled(h0, ImVec2(h0.x + (h1.x - h0.x) * f, h1.y), col, 4.0f);
-            }
+                BottomHealthBar(dl, r.name, h0, h1, r.hp, r.maxHp, r.hit, kSlot[r.slot & 3]);
         }
         y += rowH;
     }
@@ -5019,7 +5140,9 @@ void BottomThread()
         const bool keyboard = BO1_BottomTextWanted(&asker, &title, &text);
         // ~30 fps while touched or typing, ~8 fps otherwise (talking lights), on any change at once
         BO1BottomTheater th;
-        const Uint64 interval = now - lastTouch < 1000 || keyboard || BO1_BottomGetTheater(&th) ? 33 : 100;
+        // and while a health bar is moving (BottomHealthBar)
+        const Uint64 interval =
+            now - lastTouch < 1000 || keyboard || BO1_BottomGetTheater(&th) || g_bottomAnimating.load() ? 33 : 100;
         if (!touched && keyboard == wasKeyboard && now - lastFrame < interval)
         {
             SDL_Delay(8);
@@ -5041,6 +5164,7 @@ void BottomThread()
         ImDrawList *dl = ImGui::GetWindowDrawList();
         dl->AddRectFilledMultiColor(ImVec2(0, 0), io.DisplaySize, IM_COL32(34, 10, 13, 255), IM_COL32(20, 6, 8, 255),
                                     IM_COL32(10, 3, 4, 255), IM_COL32(26, 8, 10, 255));
+        g_bottomAnimating = false; // set again by a health bar still moving
         if (keyboard)
             BottomKeyboard(asker, title, text, io.DisplaySize);
         else

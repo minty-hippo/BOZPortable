@@ -4186,6 +4186,13 @@ void __cdecl PlayerCmd_finishPlayerDamage(scr_entref_t entref)
                 else
                 {
                     pSelf->health -= damage;
+                    // mod: a zombie's hit (melee from something that isn't a player) sizes the team health bars'
+                    // segments: hits the player can take (SV_BroadcastZombiesTeamHealth)
+                    if ( mod == MOD_MELEE && (!attacker || !attacker->client) && damage > 0 )
+                    {
+                        extern void SV_NoteZombiesHit(int clientNum, int damage);
+                        SV_NoteZombiesHit(pSelf->s.number, damage);
+                    }
                     if ( pSelf->health <= 0 && G_SP_ShouldEnterLastStand() )
                         G_SP_PlayerEnterLastStand(pSelf, inflictor, attacker, damage, mod, iWeapon, localdir, hitLoc, psTimeOffset);
                 }
