@@ -51,10 +51,13 @@ void CG_VrHud_Draw(int lc)
             v = v < 0.08f ? 0.08f : v > 0.9f ? 0.9f : v;
             // the eye's half of the screen, in the HUD's units from its centre (480 high, as wide as the screen's shape)
             const float aspect = cg->refdef.height > 0 ? (float)cg->refdef.width / (float)cg->refdef.height : 16.0f / 9.0f;
-            const float cx = (eye * 0.5f + u * 0.5f - 0.5f) * 480.0f * aspect, cy = (v - 0.5f) * 480.0f;
             const float wn = (float)UI_TextWidth(l.name, 0, fName, scaleName);
             const float wa = (float)UI_TextWidth(l.ammo, 0, fAmmo, scaleAmmo);
             const float w = (wn > wa ? wn : wa) + 8.0f;
+            // the whole box inside its own eye's half
+            const float eyeW = 480.0f * aspect * 0.5f, m = (w * 0.5f + 2.0f) / eyeW;
+            u = u < m ? m : u > 1.0f - m ? 1.0f - m : u;
+            const float cx = (eye * 0.5f + u * 0.5f - 0.5f) * 480.0f * aspect, cy = (v - 0.5f) * 480.0f;
             const float back[4] = { kBack[0], kBack[1], kBack[2], pinned ? kBack[3] * 0.6f : kBack[3] };
             UI_DrawHandlePic(sp, cx - w * 0.5f, cy - 26.0f, w, 28.0f, 2, 2, back, white);
             UI_DrawText(sp, (char *)l.name, 0x7FFFFFFF, fName, cx - wn * 0.5f, cy - 15.0f, 2, 2, scaleName, kName, 3);
