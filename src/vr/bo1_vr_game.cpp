@@ -611,9 +611,19 @@ const std::vector<Script> &Scripts()
             { 12, 0, Src::Rest, 0, 1, 0, false },
             { 40, 2, Src::Rest, 0, 1, 1, false },                 // both triggers
             { 3, 2, Src::Rest, 0, 1, 0, false } } },
-        { "bothfire", {
-            { 40, 2, Src::Stay, 0, 1, 1, false },
-            { 3, 2, Src::Stay, 0, 1, 0, false } } },
+        { "bothfire", {                                           // both guns away, the dual-wield pair from the hips
+            { 10, 1, Src::Zone, Body::ZoneShoulderRight, 1, 0, false },
+            { 2, 1, Src::Stay, 0, 0, 0, false },
+            { 10, 0, Src::Zone, Body::ZoneShoulderLeft, 1, 0, false },
+            { 2, 0, Src::Stay, 0, 0, 0, false },
+            { 10, 1, Src::Zone, Body::ZoneHipRight, 0, 0, false },
+            { 3, 1, Src::Stay, 0, 1, 0, false },
+            { 10, 1, Src::Rest, 0, 1, 0, false },
+            { 10, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 10, 0, Src::Rest, 0, 1, 0, false },
+            { 30, 2, Src::Rest, 0, 1, 1, false },
+            { 3, 2, Src::Rest, 0, 1, 0, false } } },
         { "melee", {
             { 3, 0, Src::Lift, -1, 0, 0, false },
             { 10, 0, Src::Rest, 0, 0, 0, false } } },

@@ -19,6 +19,10 @@ void CG_VrHud_Draw(int lc)
         return;
     static std::vector<bo1vr::HudLabel> s_labels;
     bo1vr::HudLabels(lc, s_labels);
+    static int s_n;
+    const bool log = (++s_n % 300) == 1;
+    if (log)
+        Com_Printf(8, "[vr] hud: %d labels\n", (int)s_labels.size());
     if (s_labels.empty())
         return;
     const ScreenPlacement *sp = &scrPlaceView[lc];
@@ -33,8 +37,13 @@ void CG_VrHud_Draw(int lc)
     for (const bo1vr::HudLabel &l : s_labels)
         for (int eye = 0; eye < 2; ++eye)
         {
-            float u, v;
-            if (!bo1vr::ProjectForEye(&cg->refdef, eye, l.pos, u, v))
+            float u = -1.0f, v = -1.0f;
+            const bool on = bo1vr::ProjectForEye(&cg->refdef, eye, l.pos, u, v);
+            if (log)
+                Com_Printf(8, "[vr] hud: %s %s eye %d at %.2f %.2f%s (pos %.0f %.0f %.0f, view %.0f %.0f %.0f)\n", l.name,
+                           l.ammo, eye, u, v, on ? "" : " (off)", l.pos[0], l.pos[1], l.pos[2], cg->refdef.vieworg[0],
+                           cg->refdef.vieworg[1], cg->refdef.vieworg[2]);
+            if (!on)
                 continue;
             // the eye's half of the 640 x 480 screen
             const float cx = (eye * 0.5f + u * 0.5f) * 640.0f, cy = v * 480.0f;
