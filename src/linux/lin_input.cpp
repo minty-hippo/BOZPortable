@@ -185,6 +185,15 @@ void Lin_PumpEvents() {
                 break;
             }
 
+#if defined(__ANDROID__)
+            case SDL_EVENT_DID_ENTER_BACKGROUND: {
+                // the device slept or another app opened: a match stops at the pause menu
+                extern void CL_PauseForBackground();
+                CL_PauseForBackground();
+                break;
+            }
+#endif
+
             case SDL_EVENT_WINDOW_FOCUS_LOST:
                 g_windowFocused = false;
                 SDL_ShowCursor();

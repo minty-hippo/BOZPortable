@@ -3921,6 +3921,21 @@ LABEL_14:
     }
 }
 
+// Android: the app went to the background (the device slept, another app opened) in a match with no menu up. The pause
+// menu opens, as Start would open it: a solo or splitscreen match stops meanwhile (an online one can't pause; the menu is
+// up when the player is back)
+void CL_PauseForBackground()
+{
+    if ( CL_GetLocalClientConnectionState(0) != CA_ACTIVE )
+        return;
+    clientUIActive_t *ui = CL_GetLocalClientUIGlobals(0);
+    clientConnection_t *clc = CL_GetLocalClientConnection(0);
+    if ( clc->demoplaying || ui->keyCatchers )
+        return;
+    if ( (zombiemode && zombiemode->current.enabled) || CL_ShouldAllowInGameMenu(0) )
+        UI_SetActiveMenu(0, UIMENU_INGAME);
+}
+
 bool __cdecl CL_ShouldAllowInGameMenu(int localClientNum)
 {
     if ( !CL_LocalClient_IsCUIFlagSet(localClientNum, 32) )
