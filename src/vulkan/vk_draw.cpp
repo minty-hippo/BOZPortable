@@ -1382,8 +1382,17 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
             ri.pColorAttachmentFormats = colorFmt;
             ri.depthAttachmentFormat = depthFmt;
             ri.stencilAttachmentFormat = depthStencil ? depthFmt : VK_FORMAT_UNDEFINED;
+            // foveated rendering: the rate image's rate replaces the pipeline's (1x1) where a pass has one
+            VkPipelineFragmentShadingRateStateCreateInfoKHR fsr = { VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR };
+            fsr.fragmentSize = { 1, 1 };
+            fsr.combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
+            fsr.combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR;
+            if (g_vk.fsr)
+                ri.pNext = &fsr;
             VkGraphicsPipelineCreateInfo gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
             gi.pNext = &ri;
+            if (g_vk.fsr)
+                gi.flags |= VK_PIPELINE_CREATE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
             gi.stageCount = 2;
             gi.pStages = stages;
             gi.pVertexInputState = &vin;

@@ -105,6 +105,10 @@ class Device final : public IDirect3DDevice9
     // Snapdragon GSR 2 (temporal): the scene's colour and depth (INTZ) upscaled over all of dst (vk_draw.cpp)
     bool UpscaleSgsr2(IDirect3DSurface9 *color, IDirect3DBaseTexture9 *depth, IDirect3DSurface9 *dst,
                       const ::BO1VkSgsr2Params &p);
+    // foveated rendering: the scene's passes (viewW x viewH) shade coarser away from (cx, cy) (0..1 of the view):
+    // full rate within inner, 2x2 to outer, 4x4 beyond (fractions of the view's height). slot: one rate image each
+    // (the flat view, each eye); slot < 0: off
+    void SetFoveation(int slot, float cx, float cy, float inner, float outer, uint32_t viewW, uint32_t viewH);
     HRESULT STDMETHODCALLTYPE StretchRect(IDirect3DSurface9 *src_surface, const RECT *src_rect, IDirect3DSurface9 *dst_surface, const RECT *dst_rect, D3DTEXTUREFILTERTYPE filter) override;
     HRESULT STDMETHODCALLTYPE ColorFill(IDirect3DSurface9 *surface, const RECT *rect, D3DCOLOR color) override;
     HRESULT STDMETHODCALLTYPE CreateOffscreenPlainSurface(UINT Width, UINT Height, D3DFORMAT Format, D3DPOOL Pool, IDirect3DSurface9** ppSurface, HANDLE* pSharedHandle) override;
@@ -256,6 +260,20 @@ class Device final : public IDirect3DDevice9
     uint32_t m_passSamples = 1;
     bool BeginPass();
     void EndPass();
+    struct FovSlot
+    {
+        VkImage img = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        Allocation mem;
+        BufferAlloc staging[3];
+        uint32_t viewW = 0, viewH = 0, tilesW = 0, tilesH = 0;
+        float cx = -1.0f, cy = -1.0f, inner = 0.0f, outer = 0.0f;
+        uint32_t uploads = 0;
+    };
+    FovSlot m_fov[3];
+    int m_fovActive = -1;
+    uint32_t m_fovPasses = 0;
+    void DestroyFoveation();
     void QueryStartInPass();
     void QueryStopInPass();
     VkQueryPool m_qpool = VK_NULL_HANDLE;

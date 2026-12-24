@@ -998,6 +998,51 @@ bool EnsureContext()
     f2.features.shaderStorageImageWriteWithoutFormat = supported.shaderStorageImageWriteWithoutFormat;
     f2.features.shaderStorageImageReadWithoutFormat = supported.shaderStorageImageReadWithoutFormat;
     f2.features.shaderStorageImageExtendedFormats = supported.shaderStorageImageExtendedFormats;
+    // foveated rendering: a shading-rate image on the scene's passes (VK_KHR_fragment_shading_rate)
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR fFsr = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR };
+    if (HasExt(devExtAll, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME))
+    {
+        VkPhysicalDeviceFragmentShadingRateFeaturesKHR q = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR };
+        VkPhysicalDeviceFeatures2 qf = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+        qf.pNext = &q;
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &qf);
+        VkPhysicalDeviceFragmentShadingRatePropertiesKHR fp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR };
+        VkPhysicalDeviceProperties2 pp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+        pp.pNext = &fp;
+        vkGetPhysicalDeviceProperties2(g_vk.phys, &pp);
+        auto getRates = (PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR)vkGetInstanceProcAddr(
+            g_vk.instance, "vkGetPhysicalDeviceFragmentShadingRatesKHR");
+        bool has2 = false, has4 = false;
+        if (getRates)
+        {
+            uint32_t n = 0;
+            getRates(g_vk.phys, &n, nullptr);
+            std::vector<VkPhysicalDeviceFragmentShadingRateKHR> rates(n, { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR });
+            getRates(g_vk.phys, &n, rates.data());
+            for (const auto &r : rates)
+            {
+                if (!(r.sampleCounts & VK_SAMPLE_COUNT_1_BIT))
+                    continue;
+                has2 |= r.fragmentSize.width == 2 && r.fragmentSize.height == 2;
+                has4 |= r.fragmentSize.width == 4 && r.fragmentSize.height == 4;
+            }
+        }
+        if (q.pipelineFragmentShadingRate && q.attachmentFragmentShadingRate && has2)
+        {
+            g_vk.fsr = true;
+            fFsr.pipelineFragmentShadingRate = VK_TRUE;
+            fFsr.attachmentFragmentShadingRate = VK_TRUE;
+            fFsr.pNext = f2.pNext;
+            f2.pNext = &fFsr;
+            // the largest rate texel the GPU takes (fewer texels to write), at most 32
+            const VkExtent2D mx = fp.maxFragmentShadingRateAttachmentTexelSize;
+            g_vk.fsrTexel = { std::min(32u, std::max(1u, mx.width)), std::min(32u, std::max(1u, mx.height)) };
+            g_vk.fsrRateMid = 5;
+            g_vk.fsrRateOuter = has4 ? 10 : 5;
+        }
+        Log("foveated rendering (shading rate image): %s; texel %ux%u, 4x4 %s", g_vk.fsr ? "yes" : "no",
+            g_vk.fsrTexel.width, g_vk.fsrTexel.height, has4 ? "yes" : "no");
+    }
     // a second queue of the family for presents where there is one (the presenter thread then never holds up a submit)
     const float prio[2] = { 1.0f, 1.0f };
     VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
@@ -1008,6 +1053,8 @@ bool EnsureContext()
     std::vector<const char *> devExts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
     if (mutableOn)
         devExts.push_back(VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
+    if (g_vk.fsr)
+        devExts.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
     if (presentWaitOn)
     {
         devExts.push_back(VK_KHR_PRESENT_ID_EXTENSION_NAME);

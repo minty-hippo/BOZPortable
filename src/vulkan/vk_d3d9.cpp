@@ -291,6 +291,13 @@ bool BO1Vk_UpscaleSgsr2(IDirect3DSurface9 *color, IDirect3DBaseTexture9 *depth, 
     return s_active && bo1vk::g_device && bo1vk::g_device->UpscaleSgsr2(color, depth, dst, p);
 }
 
+// foveated rendering on the scene's passes (Device::SetFoveation); slot < 0: off. Nothing without the native renderer
+void BO1Vk_SetFoveation(int slot, float cx, float cy, float inner, float outer, unsigned viewW, unsigned viewH)
+{
+    if (s_active && bo1vk::g_device)
+        bo1vk::g_device->SetFoveation(slot, cx, cy, inner, outer, viewW, viewH);
+}
+
 void BO1Vk_LeaveExclusive()
 {
     DEVLOCK;

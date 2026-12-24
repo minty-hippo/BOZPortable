@@ -61,6 +61,12 @@ int EyeOfView(const void *frameData, int viewIndex);
 void SetBackendEye(int eye);
 int BackendEye();
 
+// foveated rendering for the view being drawn (eye -1: the flat view): the focus (0..1 of the view, from the top left)
+// and the full-rate / half-rate radii (fractions of the view's height). false: off (r_foveation 0, or no rate images)
+bool FoveationFor(int eye, float &cx, float &cy, float &inner, float &outer);
+// eye tracking (OpenXR's eye gaze, later): where an eye looks, as tangents (x right, y up) from its view's centre
+void SetGaze(bool valid, float tanX, float tanY);
+
 // math, shared with the body / weapon code (and tested by tools/vr_math_test.cpp)
 void RotateByQuat(const float q[4], const float v[3], float out[3]);
 // a vector in OpenXR's head frame (metres) to the game's world (inches), given the game's view axes

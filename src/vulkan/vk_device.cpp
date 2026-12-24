@@ -227,6 +227,7 @@ Device::~Device()
         std::lock_guard<std::mutex> q(g_queueMx);
         vkDeviceWaitIdle(g_vk.dev);
     }
+    DestroyFoveation();
     if (m_qpool)
         vkDestroyQueryPool(g_vk.dev, m_qpool, nullptr);
     m_qpool = VK_NULL_HANDLE;
@@ -1622,6 +1623,133 @@ bool Device::ReadbackImage(Image &img, uint32_t level, uint32_t layer, const REC
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// foveated rendering
+void Device::SetFoveation(int slot, float cx, float cy, float inner, float outer, uint32_t viewW, uint32_t viewH)
+{
+    DEVLOCK;
+    if (slot < 0 || slot >= 3 || !g_vk.fsr || !viewW || !viewH)
+    {
+        if (m_fovActive >= 0 && m_inPass)
+            m_passDirty = true; // the next pass without the rate image
+        m_fovActive = -1;
+        return;
+    }
+    FovSlot &f = m_fov[slot];
+    const uint32_t tw = (viewW + g_vk.fsrTexel.width - 1) / g_vk.fsrTexel.width;
+    const uint32_t th = (viewH + g_vk.fsrTexel.height - 1) / g_vk.fsrTexel.height;
+    if (f.tilesW != tw || f.tilesH != th)
+    {
+        // (re)made for this view size
+        if (f.img)
+        {
+            Flush(true);
+            vkDestroyImageView(g_vk.dev, f.view, nullptr);
+            vkDestroyImage(g_vk.dev, f.img, nullptr);
+            MemFree(f.mem);
+            f.img = VK_NULL_HANDLE;
+            f.view = VK_NULL_HANDLE;
+        }
+        VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        ci.imageType = VK_IMAGE_TYPE_2D;
+        ci.format = VK_FORMAT_R8_UINT;
+        ci.extent = { tw, th, 1 };
+        ci.mipLevels = 1;
+        ci.arrayLayers = 1;
+        ci.samples = VK_SAMPLE_COUNT_1_BIT;
+        ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ci.usage = VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        VkMemoryRequirements req;
+        if (vkCreateImage(g_vk.dev, &ci, nullptr, &f.img) != VK_SUCCESS)
+        {
+            f.img = VK_NULL_HANDLE;
+            m_fovActive = -1;
+            return;
+        }
+        vkGetImageMemoryRequirements(g_vk.dev, f.img, &req);
+        if (!MemAlloc(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, false, f.mem) ||
+            vkBindImageMemory(g_vk.dev, f.img, f.mem.mem, f.mem.offset) != VK_SUCCESS)
+        {
+            vkDestroyImage(g_vk.dev, f.img, nullptr);
+            f.img = VK_NULL_HANDLE;
+            m_fovActive = -1;
+            return;
+        }
+        VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        vi.image = f.img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = VK_FORMAT_R8_UINT;
+        vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vkCreateImageView(g_vk.dev, &vi, nullptr, &f.view);
+        InitImageLayout(f.img, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
+        for (BufferAlloc &b : f.staging)
+            if (!b.buf)
+                CreateBuffer(4096 > (VkDeviceSize)tw * th ? 4096 : (VkDeviceSize)tw * th, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                             true, b);
+            else if (b.size < (VkDeviceSize)tw * th)
+            {
+                Flush(true);
+                DestroyBuffer(b);
+                CreateBuffer((VkDeviceSize)tw * th, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true, b);
+            }
+        f.tilesW = tw;
+        f.tilesH = th;
+        f.cx = -1.0f; // written below
+    }
+    f.viewW = viewW;
+    f.viewH = viewH;
+    if (fabsf(cx - f.cx) > 0.002f || fabsf(cy - f.cy) > 0.002f || inner != f.inner || outer != f.outer)
+    {
+        // the rates around the new focus, through a staging buffer (one of three: the GPU may still be copying an
+        // earlier one)
+        BufferAlloc &b = f.staging[f.uploads++ % 3];
+        if (!b.ptr)
+        {
+            m_fovActive = -1;
+            return;
+        }
+        const float aspect = (float)viewW / (float)viewH;
+        for (uint32_t y = 0; y < th; ++y)
+            for (uint32_t x = 0; x < tw; ++x)
+            {
+                const float u = ((x + 0.5f) * g_vk.fsrTexel.width) / viewW, v = ((y + 0.5f) * g_vk.fsrTexel.height) / viewH;
+                const float dx = (u - cx) * aspect, dy = v - cy, d = sqrtf(dx * dx + dy * dy);
+                b.ptr[y * tw + x] = d < inner ? 0 : d < outer ? g_vk.fsrRateMid : g_vk.fsrRateOuter;
+            }
+        EndPass();
+        Barrier();
+        VkBufferImageCopy c = {};
+        c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        c.imageExtent = { tw, th, 1 };
+        vkCmdCopyBufferToImage(MainCmd(), b.buf, f.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        Barrier();
+        f.cx = cx;
+        f.cy = cy;
+        f.inner = inner;
+        f.outer = outer;
+    }
+    if (m_fovActive != slot && m_inPass)
+        m_passDirty = true; // the next pass takes this rate image
+    m_fovActive = slot;
+}
+
+void Device::DestroyFoveation()
+{
+    for (FovSlot &f : m_fov)
+    {
+        if (f.view)
+            vkDestroyImageView(g_vk.dev, f.view, nullptr);
+        if (f.img)
+            vkDestroyImage(g_vk.dev, f.img, nullptr);
+        if (f.img)
+            MemFree(f.mem);
+        for (BufferAlloc &b : f.staging)
+            if (b.buf)
+                DestroyBuffer(b);
+        f = FovSlot{};
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // rendering scopes
 bool Device::BeginPass()
 {
@@ -1684,6 +1812,20 @@ bool Device::BeginPass()
     ri.pColorAttachments = color;
     ri.pDepthAttachment = m_passDepth ? &depth : nullptr;
     ri.pStencilAttachment = hasStencil ? &stencil : nullptr;
+    // foveated rendering: the scene-sized passes take the focus's rate image
+    VkRenderingFragmentShadingRateAttachmentInfoKHR fsra = { VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR };
+    if (m_fovActive >= 0)
+    {
+        const FovSlot &f = m_fov[m_fovActive];
+        if (f.view && w == f.viewW && h == f.viewH)
+        {
+            fsra.imageView = f.view;
+            fsra.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            fsra.shadingRateAttachmentTexelSize = g_vk.fsrTexel;
+            ri.pNext = &fsra;
+            ++m_fovPasses;
+        }
+    }
     vkCmdBeginRendering(MainCmd(), &ri);
     m_dynValid = false; // the dynamic state is set again in the new scope
     m_inPass = true;
@@ -2680,8 +2822,10 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         Log("frame %llu: %.2f ms avg (%.0f fps), worst %.1f ms, %u hitches over 50 ms", (unsigned long long)m_frame,
             m_frameMsSum / 300.0, 300000.0 / std::max(1.0, m_frameMsSum), m_frameMsMax, m_hitches);
         if (g_ft.n)
-            Log("frame %llu: GPU %.2f ms per frame avg, worst %.2f ms (%u frames timed); scene %ux%u", (unsigned long long)m_frame,
-                g_ft.msSum / g_ft.n, g_ft.msMax, g_ft.n, m_pp.BackBufferWidth, m_pp.BackBufferHeight);
+            Log("frame %llu: GPU %.2f ms per frame avg, worst %.2f ms (%u frames timed); scene %ux%u; foveated passes %.1f per frame",
+                (unsigned long long)m_frame, g_ft.msSum / g_ft.n, g_ft.msMax, g_ft.n, m_pp.BackBufferWidth,
+                m_pp.BackBufferHeight, m_fovPasses / 300.0);
+        m_fovPasses = 0;
         g_ft.msSum = g_ft.msMax = 0.0;
         g_ft.n = 0;
         m_frameMsSum = m_frameMsMax = 0.0;

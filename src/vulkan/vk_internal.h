@@ -185,6 +185,10 @@ struct Context
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;    // set 1: the samplers (push descriptors)
     VkDescriptorSetLayout uboSetLayout = VK_NULL_HANDLE; // set 0: the constants (dynamic uniform buffers)
+    // foveated rendering (VK_KHR_fragment_shading_rate with a rate image): coarser shading away from a focus point
+    bool fsr = false;
+    VkExtent2D fsrTexel = { 16, 16 }; // the pixels one rate texel covers
+    uint8_t fsrRateMid = 5, fsrRateOuter = 10; // the rates used (KHR encoding: log2 w << 2 | log2 h): 2x2, 4x4
     std::string cacheDir; // SPIR-V and pipeline cache files
     char deviceName[256] = {};
     bool dumpGlsl = false; // write each translated shader to cacheDir\glsl

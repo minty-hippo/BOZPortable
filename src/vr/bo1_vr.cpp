@@ -36,6 +36,50 @@ const dvar_s *IpdDvar()
     return d;
 }
 
+const dvar_s *FoveationDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterInt("r_foveation", 0, 0, 2, 1u,
+                              "Foveated rendering (native Vulkan renderer, GPUs with variable rate shading): 1 shades "
+                              "coarser away from the view's (or each eye's lens) centre, 2 away from where the eyes look "
+                              "(eye tracking; the centre without it)");
+    return d;
+}
+
+const dvar_s *FovInnerDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("r_foveationInner", 0.22f, 0.05f, 1.0f, 1u,
+                                "Foveated rendering: full detail within this distance of the focus (fraction of the view's height)");
+    return d;
+}
+
+const dvar_s *FovOuterDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("r_foveationOuter", 0.42f, 0.1f, 2.0f, 1u,
+                                "Foveated rendering: half detail out to this distance, quarter beyond (fraction of the view's height)");
+    return d;
+}
+
+const dvar_s *SimGazeDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterInt("vr_previewGaze", 0, 0, 1, 0,
+                              "VR groundwork: 1 moves a simulated gaze around in a slow circle (eye-tracked foveation without "
+                              "an eye tracker)");
+    return d;
+}
+
+EyeFov s_lastFov[2];
+bool s_haveFov;
+bool s_gazeValid;
+float s_gaze[2];
+
 // one eye's refdef (the struct is large: kept out of the stack)
 refdef_s s_eyeRefdef;
 bool s_twoViews;
@@ -69,6 +113,57 @@ void XrToGame(const float (*axis)[3], const float xr[3], float out[3])
     const float fwd = -xr[2] * kInchesPerMetre, left = -xr[0] * kInchesPerMetre, up = xr[1] * kInchesPerMetre;
     for (int i = 0; i < 3; ++i)
         out[i] = axis[0][i] * fwd + axis[1][i] * left + axis[2][i] * up;
+}
+
+void SetGaze(bool valid, float tanX, float tanY)
+{
+    s_gazeValid = valid;
+    s_gaze[0] = tanX;
+    s_gaze[1] = tanY;
+}
+
+bool FoveationFor(int eye, float &cx, float &cy, float &inner, float &outer)
+{
+    const int mode = FoveationDvar()->current.integer;
+    if (mode == 0)
+        return false;
+    inner = FovInnerDvar()->current.value;
+    outer = std::max(inner, FovOuterDvar()->current.value);
+    cx = cy = 0.5f;
+    EyeFov f = { -1.0f, 1.0f, 1.0f, -1.0f };
+    if (eye >= 0 && eye < 2 && s_haveFov)
+        f = s_lastFov[eye];
+    // the focus as a direction (tangents): the eye's optical axis, or its gaze
+    float tx = 0.0f, ty = 0.0f;
+    if (mode == 2)
+    {
+        if (s_gazeValid)
+        {
+            tx = s_gaze[0];
+            ty = s_gaze[1];
+        }
+        else if (SimGazeDvar()->current.integer)
+        {
+            static float t;
+            t += 0.01f;
+            tx = 0.35f * cosf(t) * (f.tanRight - f.tanLeft) * 0.5f;
+            ty = 0.35f * sinf(t) * (f.tanUp - f.tanDown) * 0.5f;
+        }
+    }
+    if (eye < 0)
+    {
+        // the flat view: its centre (or the gaze, from the centre, in tangents of half the view)
+        cx = 0.5f + tx * 0.5f;
+        cy = 0.5f - ty * 0.5f;
+    }
+    else
+    {
+        cx = (tx - f.tanLeft) / (f.tanRight - f.tanLeft);
+        cy = (f.tanUp - ty) / (f.tanUp - f.tanDown);
+    }
+    cx = std::clamp(cx, 0.0f, 1.0f);
+    cy = std::clamp(cy, 0.0f, 1.0f);
+    return true;
 }
 
 int StereoMode()
@@ -187,6 +282,8 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
             }
         }
         const EyeFov &f = views.fov[e];
+        s_lastFov[e] = f;
+        s_haveFov = true;
         r.tanHalfFovX = (f.tanRight - f.tanLeft) * 0.5f;
         r.tanHalfFovY = (f.tanUp - f.tanDown) * 0.5f;
         g_projection = { true, f.tanLeft, f.tanRight, f.tanUp, f.tanDown };

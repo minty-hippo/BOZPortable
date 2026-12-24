@@ -6154,7 +6154,22 @@ void __cdecl RB_Draw3D()
                     RB_ResetStatTracking(v);
                     const int eye = bo1vr::EyeOfView(data, v);
                     bo1vr::SetBackendEye(eye);
+#ifdef BO1Z_HAS_NATIVE_VK
+                    // foveated rendering on this view's scene passes (native Vulkan; nothing elsewhere)
+                    extern void BO1Vk_SetFoveation(int slot, float cx, float cy, float inner, float outer, unsigned viewW,
+                                                   unsigned viewH);
+                    float fcx, fcy, finner, fouter;
+                    const bool fov = (eye >= 0 || data->viewInfoCount == 1) // not splitscreen's views
+                                     && bo1vr::FoveationFor(eye, fcx, fcy, finner, fouter);
+                    if ( fov )
+                        BO1Vk_SetFoveation(eye < 0 ? 0 : 1 + eye, fcx, fcy, finner, fouter, vidConfig.sceneWidth,
+                                           vidConfig.sceneHeight);
+#endif
                     RB_Draw3DInternal((GfxViewInfo *)viewInfoa);
+#ifdef BO1Z_HAS_NATIVE_VK
+                    if ( fov )
+                        BO1Vk_SetFoveation(-1, 0, 0, 0, 0, 0, 0);
+#endif
                     bo1vr::SetBackendEye(-1);
                     if ( eye >= 0 && eye < 2 && RB_VrCopyEyeOut(eye) )
                         eyesCopied |= 1 << eye;
