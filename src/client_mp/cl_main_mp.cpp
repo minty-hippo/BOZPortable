@@ -3926,10 +3926,11 @@ LABEL_14:
 // up when the player is back)
 void CL_PauseForBackground()
 {
-    if ( CL_GetLocalClientConnectionState(0) != CA_ACTIVE )
-        return;
     clientUIActive_t *ui = CL_GetLocalClientUIGlobals(0);
     clientConnection_t *clc = CL_GetLocalClientConnection(0);
+    Com_Printf(14, "background: state %d, catchers %x\n", (int)CL_GetLocalClientConnectionState(0), ui->keyCatchers);
+    if ( CL_GetLocalClientConnectionState(0) != CA_ACTIVE )
+        return;
     if ( clc->demoplaying || ui->keyCatchers )
         return;
     if ( (zombiemode && zombiemode->current.enabled) || CL_ShouldAllowInGameMenu(0) )
