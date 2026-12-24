@@ -322,6 +322,7 @@ struct Prop
     int age; // frames
 };
 std::map<int, Prop> s_props;
+int s_lastSpawn = -1;
 
 class EngineWorld : public World
 {
@@ -354,6 +355,10 @@ public:
             }
         }
         s_props[item] = p;
+        s_lastSpawn = item;
+        Com_Printf(8, "[vr] prop %d: %s, %s, at %.0f %.0f %.0f moving %.0f %.0f %.0f\n", item,
+                   p.model ? (const char *)p.model->name : "(no model)", p.physId ? "physics" : "simple fall", p.pos[0],
+                   p.pos[1], p.pos[2], p.vel[0], p.vel[1], p.vel[2]);
     }
     bool GetPose(int item, Pose &pose) override
     {
@@ -406,7 +411,8 @@ public:
                 }
             }
             // pins and empty bottles go after a while; anything fallen out of the world at once
-            const bool old = (p.kind == ItemKind::Pin || (p.kind == ItemKind::Soda && p.data == 0)) && p.age > 60 * 20;
+            const bool old = (p.kind == ItemKind::Pin || p.kind == ItemKind::Magazine || (p.kind == ItemKind::Soda && p.data == 0)) &&
+                             p.age > 60 * 20;
             if (old || p.pos[2] < s_viewOrg[2] - 4000.0f)
             {
                 if (p.physId)
@@ -485,7 +491,8 @@ const std::vector<Script> &Scripts()
             { 2, 0, Src::Lift, 30, 0, 0, false },                 // let go moving: thrown
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "drop", {
-            { 2, 1, Src::Stay, 0, 0, 0, false },                  // the gun hand opens: the gun falls
+            { 4, 1, Src::Lift, 10, 1, 0, false },                 // tossed forward
+            { 2, 1, Src::Lift, 10, 0, 0, false },                 // the gun hand opens: the gun flies
             { 90, 1, Src::Rest, 0, 0, 0, false },
             { 20, 0, Src::PointAt, 0, 0, 0, false },              // the off hand points at it (highlighted)
             { 3, 0, Src::PointAt, 0, 1, 0, false },               // squeeze: it flies over
@@ -638,9 +645,7 @@ void Simulate()
     }
     case Src::PointAt:
     {
-        int newest = -1;
-        for (const auto &kv : s_props)
-            newest = kv.first;
+        const int newest = s_lastSpawn; // the thing let go of last
         Pose p;
         if (newest >= 0 && s_world.GetPose(newest, p))
         {
