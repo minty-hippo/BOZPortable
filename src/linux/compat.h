@@ -19,6 +19,9 @@
 #include <cerrno>
 #include <unistd.h>
 #include <pthread.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
@@ -663,10 +666,26 @@ inline int DuplicateHandle(HANDLE sp, HANDLE sh, HANDLE tp, HANDLE* th, uint32_t
     if (th) *th = sh;
     return 1;
 }
+// the CPUs this process may run on. With one bit the engine believes it has one CPU (Win_InitThreads): no render thread
+// (r_smp_backend), the game, the scene and every Vulkan call on one core. Linux and Android: the real set. macOS keeps
+// one CPU for now (its renderer hasn't been tried with the render thread)
 inline int GetProcessAffinityMask(HANDLE h, uintptr_t* procMask, uintptr_t* sysMask) {
     (void)h;
-    if (procMask) *procMask = 1;
-    if (sysMask) *sysMask = 1;
+    uintptr_t mask = 1;
+#if defined(__linux__) && !defined(__APPLE__)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (!getenv("BO1_SINGLE_THREAD") && sched_getaffinity(0, sizeof(set), &set) == 0) {
+        uintptr_t m = 0;
+        for (int i = 0; i < (int)(sizeof(uintptr_t) * 8) && i < CPU_SETSIZE; ++i)
+            if (CPU_ISSET(i, &set))
+                m |= (uintptr_t)1 << i;
+        if (m)
+            mask = m;
+    }
+#endif
+    if (procMask) *procMask = mask;
+    if (sysMask) *sysMask = mask;
     return 1;
 }
 inline uint32_t SuspendThread(HANDLE h) { (void)h; return 0; }
