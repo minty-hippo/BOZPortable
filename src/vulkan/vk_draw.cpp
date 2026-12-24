@@ -592,44 +592,44 @@ void Device::SetDynamicState(D3DPRIMITIVETYPE type)
     const DynState &o = m_dyn;
     auto diff = [&](const void *a, const void *b, size_t n) { return all || memcmp(a, b, n) != 0; };
     if (diff(&d.vp, &o.vp, sizeof(d.vp)))
-        vkCmdSetViewport(cb, 0, 1, &d.vp);
+        FlushDraw(), vkCmdSetViewport(cb, 0, 1, &d.vp);
     if (diff(&d.sc, &o.sc, sizeof(d.sc)))
-        vkCmdSetScissor(cb, 0, 1, &d.sc);
+        FlushDraw(), vkCmdSetScissor(cb, 0, 1, &d.sc);
     if (all || d.topology != o.topology)
-        vkCmdSetPrimitiveTopology(cb, d.topology);
+        FlushDraw(), vkCmdSetPrimitiveTopology(cb, d.topology);
     if (all || d.cull != o.cull)
-        vkCmdSetCullMode(cb, d.cull);
+        FlushDraw(), vkCmdSetCullMode(cb, d.cull);
     if (all)
     {
-        vkCmdSetFrontFace(cb, VK_FRONT_FACE_CLOCKWISE);
-        vkCmdSetDepthBoundsTestEnable(cb, VK_FALSE);
-        vkCmdSetPrimitiveRestartEnable(cb, VK_FALSE);
+        FlushDraw(), vkCmdSetFrontFace(cb, VK_FRONT_FACE_CLOCKWISE);
+        FlushDraw(), vkCmdSetDepthBoundsTestEnable(cb, VK_FALSE);
+        FlushDraw(), vkCmdSetPrimitiveRestartEnable(cb, VK_FALSE);
     }
     if (all || d.depthTest != o.depthTest)
-        vkCmdSetDepthTestEnable(cb, d.depthTest);
+        FlushDraw(), vkCmdSetDepthTestEnable(cb, d.depthTest);
     if (all || d.depthWrite != o.depthWrite)
-        vkCmdSetDepthWriteEnable(cb, d.depthWrite);
+        FlushDraw(), vkCmdSetDepthWriteEnable(cb, d.depthWrite);
     if (all || d.depthCompare != o.depthCompare)
-        vkCmdSetDepthCompareOp(cb, d.depthCompare);
+        FlushDraw(), vkCmdSetDepthCompareOp(cb, d.depthCompare);
     if (all || d.stencil != o.stencil)
-        vkCmdSetStencilTestEnable(cb, d.stencil);
+        FlushDraw(), vkCmdSetStencilTestEnable(cb, d.stencil);
     if (d.stencil && (all || !o.stencil || memcmp(d.front, o.front, sizeof(d.front)) || memcmp(d.back, o.back, sizeof(d.back)) ||
                       memcmp(d.stencilMasks, o.stencilMasks, sizeof(d.stencilMasks))))
     {
-        vkCmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_BIT, (VkStencilOp)d.front[0], (VkStencilOp)d.front[1],
+        FlushDraw(), vkCmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_BIT, (VkStencilOp)d.front[0], (VkStencilOp)d.front[1],
                           (VkStencilOp)d.front[2], (VkCompareOp)d.front[3]);
-        vkCmdSetStencilOp(cb, VK_STENCIL_FACE_BACK_BIT, (VkStencilOp)d.back[0], (VkStencilOp)d.back[1],
+        FlushDraw(), vkCmdSetStencilOp(cb, VK_STENCIL_FACE_BACK_BIT, (VkStencilOp)d.back[0], (VkStencilOp)d.back[1],
                           (VkStencilOp)d.back[2], (VkCompareOp)d.back[3]);
-        vkCmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencilMasks[0]);
-        vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencilMasks[1]);
-        vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencilMasks[2]);
+        FlushDraw(), vkCmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencilMasks[0]);
+        FlushDraw(), vkCmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencilMasks[1]);
+        FlushDraw(), vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, d.stencilMasks[2]);
     }
     if (all || d.biasOn != o.biasOn)
-        vkCmdSetDepthBiasEnable(cb, d.biasOn);
+        FlushDraw(), vkCmdSetDepthBiasEnable(cb, d.biasOn);
     if (d.biasOn && (all || !o.biasOn || memcmp(d.bias, o.bias, sizeof(d.bias))))
-        vkCmdSetDepthBias(cb, d.bias[0], 0.0f, d.bias[1]);
+        FlushDraw(), vkCmdSetDepthBias(cb, d.bias[0], 0.0f, d.bias[1]);
     if (diff(d.blend, o.blend, sizeof(d.blend)))
-        vkCmdSetBlendConstants(cb, d.blend);
+        FlushDraw(), vkCmdSetBlendConstants(cb, d.blend);
     if (!d.stencil && o.stencil)
         memcpy(d.front, o.front, sizeof(d.front) * 2 + sizeof(d.stencilMasks)); // the last values set stay in force
     if (!d.biasOn && o.biasOn)
@@ -826,7 +826,7 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
             upload(2, &m_driver, sizeof(m_driver));
         }
         m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = false;
-        vkCmdBindDescriptorSets(m_cur->main, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 0, 1, &c.set, 5,
+        vkCmdBindDescriptorSets(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 0, 1, &c.set, 5,
                                 m_uboOff);
         m_uboBound = true;
     }
@@ -921,7 +921,7 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
         }
         const VkDescriptorSet set = BindTextureSet(key, w, nw);
         if (set)
-            vkCmdBindDescriptorSets(m_cur->main, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 1, 1, &set, 0,
+            vkCmdBindDescriptorSets(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.pipelineLayout, 1, 1, &set, 0,
                                     nullptr);
     }
     m_texPushed = true;
@@ -1493,6 +1493,7 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
     VkCommandBuffer cb = m_cur->main;
     if (m_boundPipe != pipe.pipe)
     {
+        FlushDraw();
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe.pipe);
         m_boundPipe = pipe.pipe;
     }
@@ -1654,6 +1655,7 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
                 return D3D_OK;
             memcpy(sl.ptr, upIndices, count * isz);
             BindIb(cb, sl.buf, sl.offset, isz == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+            FlushDraw();
             vkCmdDrawIndexed(cb, count, 1, 0, 0, 0);
         }
         else
@@ -1753,18 +1755,38 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
                 {
                     memcpy(sl.ptr, ib->m_b.m_cur.ptr + (size_t)startIndex * isz, count * isz);
                     BindIb(cb, sl.buf, sl.offset, isz == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+                    FlushDraw();
                     vkCmdDrawIndexed(cb, count, 1, 0, baseVertex, 0);
                 }
             }
             else
             {
-                BindIb(cb, ib->m_b.m_cur.buf, 0, ib->m_format == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
-                vkCmdDrawIndexed(cb, count, 1, startIndex, baseVertex, 0);
+                const VkIndexType it = ib->m_format == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
+                BindIb(cb, ib->m_b.m_cur.buf, 0, it);
+                if (m_pend.on && g_vk.mergeDraws && m_pend.ib == ib->m_b.m_cur.buf && m_pend.type == it &&
+                    m_pend.base == baseVertex && m_pend.first + m_pend.count == startIndex)
+                {
+                    m_pend.count += count; // carries straight on: one draw
+                    ++m_mergedDraws;
+                }
+                else
+                {
+                    FlushDraw();
+                    m_pend.on = true;
+                    m_pend.ib = ib->m_b.m_cur.buf;
+                    m_pend.type = it;
+                    m_pend.first = startIndex;
+                    m_pend.count = count;
+                    m_pend.base = baseVertex;
+                }
             }
         }
     }
     else
+    {
+        FlushDraw();
         vkCmdDraw(cb, count, 1, upVerts ? 0 : startVertex, 0);
+    }
     m_prof[4] += ProfTicks() - pt;
     ++m_profDraws;
     if (g_vkDrawProf)

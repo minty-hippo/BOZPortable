@@ -1288,6 +1288,7 @@ VkCommandBuffer Device::UploadCmd()
 VkCommandBuffer Device::MainCmd()
 {
     EnsureRecording();
+    FlushDraw();
     return m_cur->main;
 }
 
@@ -1325,6 +1326,7 @@ void Device::Submit(VkSemaphore wait, VkSemaphore signal)
         vkCmdPipelineBarrier2(m_cur->up, &di);
     }
     vkEndCommandBuffer(m_cur->up);
+    FlushDraw();
     vkEndCommandBuffer(m_cur->main);
     // to the queue thread (in order with the presents): the game doesn't wait for the queue here
     PresentJob job;
@@ -1722,7 +1724,7 @@ void Device::QueryStartInPass()
     if (m_qslotUse[slot] && m_qslotUse[slot] < g_recording.load())
         WaitCompleted(m_qslotUse[slot]);
     vkCmdResetQueryPool(UploadCmd(), m_qpool, slot, 1); // runs before this submission's draws
-    vkCmdBeginQuery(m_cur->main, m_qpool, slot, g_vk.occlusionPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+    vkCmdBeginQuery(Cmd(), m_qpool, slot, g_vk.occlusionPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
     m_qslotUse[slot] = g_recording.load();
     m_query->m_slots.push_back(slot);
     m_queryBegun = true;
@@ -1734,7 +1736,7 @@ void Device::QueryStopInPass()
         return;
     m_queryBegun = false;
     if (m_query && !m_query->m_slots.empty() && m_cur)
-        vkCmdEndQuery(m_cur->main, m_qpool, m_query->m_slots.back());
+        vkCmdEndQuery(Cmd(), m_qpool, m_query->m_slots.back());
 }
 
 void Device::QueryBegin(Query *q)
@@ -1826,7 +1828,7 @@ void Device::EndPass()
     if (!m_inPass)
         return;
     QueryStopInPass();
-    vkCmdEndRendering(m_cur->main);
+    vkCmdEndRendering(Cmd());
     m_inPass = false;
     // whatever was drawn is visible to what follows (sampling, copies, the next pass)
     Barrier();
@@ -2701,6 +2703,8 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         m_submitNs = 0;
         m_drawNs = m_presentWaitNs = 0;
         m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
+        Log("frame %llu: %.0f draws per frame joined to the one before", (unsigned long long)m_frame, m_mergedDraws / 300.0);
+        m_mergedDraws = 0;
         Log("frame %llu: pipeline choice reused for %llu draws; device lock found held by another thread %llu times",
             (unsigned long long)m_frame, (unsigned long long)m_fastHits, (unsigned long long)g_devMx.TakeContended());
         m_fastHits = 0;

@@ -443,6 +443,31 @@ class Device final : public IDirect3DDevice9
     VkDeviceSize m_vbBoundOff[16] = {};
     VkBuffer m_ibBound = VK_NULL_HANDLE;
     VkIndexType m_ibBoundType = VK_INDEX_TYPE_UINT16;
+    // a draw held back so the next one can join it: consecutive indexed draws with nothing recorded between them, the
+    // same index buffer and base vertex, and indices that carry straight on, are one draw (the shadow maps' world
+    // batches). Recorded before any other command (Cmd, MainCmd, the draw path's own binds and state)
+    struct PendingDraw
+    {
+        bool on = false;
+        VkBuffer ib = VK_NULL_HANDLE;
+        VkIndexType type = VK_INDEX_TYPE_UINT16;
+        uint32_t first = 0, count = 0;
+        int32_t base = 0;
+    } m_pend;
+    uint64_t m_mergedDraws = 0;
+    void FlushDraw()
+    {
+        if (!m_pend.on)
+            return;
+        m_pend.on = false;
+        vkCmdDrawIndexed(m_cur->main, m_pend.count, 1, m_pend.first, m_pend.base, 0);
+    }
+    // the command buffer being recorded, with a held-back draw recorded first
+    VkCommandBuffer Cmd()
+    {
+        FlushDraw();
+        return m_cur->main;
+    }
     void ForgetBufferBinds()
     {
         for (auto &b : m_vbBound)
@@ -453,6 +478,7 @@ class Device final : public IDirect3DDevice9
     {
         if (st < 16 && m_vbBound[st] == buf && m_vbBoundOff[st] == off)
             return;
+        FlushDraw();
         vkCmdBindVertexBuffers(cb, st, 1, &buf, &off);
         if (st < 16)
         {
@@ -464,6 +490,7 @@ class Device final : public IDirect3DDevice9
     {
         if (off == 0 && m_ibBound == buf && m_ibBoundType == type)
             return;
+        FlushDraw();
         vkCmdBindIndexBuffer(cb, buf, off, type);
         m_ibBound = off == 0 ? buf : VK_NULL_HANDLE;
         m_ibBoundType = type;

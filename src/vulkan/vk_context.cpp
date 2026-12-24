@@ -1139,7 +1139,19 @@ bool EnsureContext()
                 g_vkDrawProf = true;
             }
 #endif
-        Log("clock read: %.1f ns; per-draw timing %s%s", ns, g_vkDrawProf ? "on" : "off", sink == 1 ? " " : "");
+        // consecutive draws that carry straight on are joined (Device::DrawImpl); BO1_VK_NOMERGE=1 or a "vk_nomerge" file in
+        // the game folder turns that off
+        if (const char *nm = getenv("BO1_VK_NOMERGE"); nm && *nm && *nm != '0')
+            g_vk.mergeDraws = false;
+#if !defined(_WIN32)
+        if (const char *gd = getenv("BO1_GAME_DIR"); gd && *gd)
+            if (FILE *f = fopen((std::string(gd) + "/vk_nomerge").c_str(), "rb"))
+            {
+                fclose(f);
+                g_vk.mergeDraws = false;
+            }
+#endif
+        Log("clock read: %.1f ns; per-draw timing %s; draws joined: %s%s", ns, g_vkDrawProf ? "on" : "off", g_vk.mergeDraws ? "yes" : "no", sink == 1 ? " " : "");
     }
     return true;
 }
