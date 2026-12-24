@@ -3,6 +3,52 @@
 #include "r_dpvs_static.h"
 #include <universal/com_convexhull.h>
 #include "r_pretess.h"
+#ifdef _WIN32
+unsigned int __cdecl Sys_Milliseconds();
+#else
+int Sys_Milliseconds();
+#endif
+
+// mod: the sun shadow's far partition drawn every other frame (r_sunShadowFarHalfRate). It covers the distance at a
+// quarter of the near one's detail; on the frames between, the map keeps the far partition drawn the frame before and
+// the shader's switch from the near partition to the far one (sunProj.switchPartition) points at it where it was: the
+// shadow origin snaps to whole far texels, so the old partition is the new one moved by whole texels
+namespace
+{
+struct SunFarState
+{
+    // this frame's projection (R_SetupSunShadowMapProjection)
+    float snapped[2];
+    float vot[2][2];
+    float sampleSizeFar;
+    // the far partition last drawn
+    bool drawnValid;
+    float drawnSnapped[2];
+    float drawnVot[2];
+    float drawnSampleSizeFar;
+    float drawnAxis[3][3];
+    float drawnForward[3];
+    unsigned int drawnRes;
+    int drawnTime;
+    bool reusedLast;
+} s_sunFar;
+
+const dvar_s *SunFarHalfRateDvar()
+{
+    static const dvar_s *d;
+    if ( !d )
+    {
+#ifdef __ANDROID__
+        const bool def = true; // handhelds and headsets: the far partition is most of the sun shadow's draws
+#else
+        const bool def = false;
+#endif
+        d = _Dvar_RegisterBool("r_sunShadowFarHalfRate", def, 1u,
+                               "Draw the sun shadow's far partition every other frame (the near one every frame)");
+    }
+    return d;
+}
+} // namespace
 
 const float g_shadowFrustumBound[5][2] =
 { { -1.0, -1.0 }, { -1.0, 1.0 }, { 1.0, 1.0 }, { 1.0, -1.0 }, { -1.0, -1.0 } };
@@ -108,6 +154,66 @@ void __cdecl R_SetupSunShadowMaps(const GfxViewParms *viewParms, GfxSunShadow *s
         R_SetupShadowSurfacesDpvs(shadowViewParms, boundingPolyClipSpacePlanes, planeCount, partitionIndex);
         sampleSizeNear = sampleSizeNear * rg.sunShadowPartitionRatio;
         ++sunShadow->sunShadowCount;
+    }
+    // r_sunShadowFarHalfRate: keep the far partition drawn last frame when nothing it depends on moved but the origin,
+    // and that only by a few far texels; never twice running, and draw it after a gap (a load, a pause)
+    {
+        SunFarState &f = s_sunFar;
+        const int now = (int)Sys_Milliseconds();
+        bool reuse = SunFarHalfRateDvar()->current.enabled && f.drawnValid && !f.reusedLast && rg.sunShadowFull
+                     && f.drawnRes == sunShadowPartitionRes && f.drawnSampleSizeFar == f.sampleSizeFar
+                     && now - f.drawnTime >= 0 && now - f.drawnTime < 100;
+        for ( int i = 0; reuse && i < 3; ++i )
+            for ( int j = 0; j < 3; ++j )
+                if ( fabsf(sunAxis[i][j] - f.drawnAxis[i][j]) > 1e-5f )
+                    reuse = false;
+        // the far partition is fitted to the view's frustum: a view turned more than ~5 degrees may need far texels it
+        // didn't draw
+        if ( reuse && Vec3Dot(viewParms->axis[0], f.drawnForward) < 0.996f )
+            reuse = false;
+        float shift[2] = {};
+        if ( reuse )
+        {
+            // the far partition's texture position of this frame's snapped origin, in the old drawing (x grows with
+            // the sun-space x, the texture's y the other way)
+            const float texel = f.sampleSizeFar * (float)sunShadowPartitionRes;
+            shift[0] = (f.snapped[0] - f.drawnSnapped[0]) / texel;
+            shift[1] = -(f.snapped[1] - f.drawnSnapped[1]) / texel;
+            if ( fabsf(shift[0]) > 0.0625f || fabsf(shift[1]) > 0.0625f ) // past 64 of 1024 texels: draw it
+                reuse = false;
+        }
+        sunShadow->farReused = reuse ? 1 : 0;
+        if ( reuse )
+        {
+            const float farX = f.drawnVot[0] + shift[0], farY = f.drawnVot[1] + shift[1];
+            sunProj = &sunShadow->sunProj;
+            GfxSunShadowProjection *sp = &sunShadow->sunProj;
+            sp->switchPartition[0] = farX - f.vot[0][0] * sp->switchPartition[3];
+            sp->switchPartition[1] = (farY - f.vot[0][1] * sp->switchPartition[3] + 1.0f) * 0.5f;
+            f.reusedLast = true;
+            static bool s_said;
+            if ( !s_said )
+            {
+                s_said = true;
+                Com_Printf(8, "r_sunShadowFarHalfRate: the sun shadow's far partition is drawn every other frame\n");
+            }
+        }
+        else
+        {
+            f.drawnValid = true;
+            f.drawnSnapped[0] = f.snapped[0];
+            f.drawnSnapped[1] = f.snapped[1];
+            f.drawnVot[0] = f.vot[1][0];
+            f.drawnVot[1] = f.vot[1][1];
+            f.drawnSampleSizeFar = f.sampleSizeFar;
+            f.drawnRes = sunShadowPartitionRes;
+            memcpy(f.drawnAxis, sunAxis, sizeof(f.drawnAxis));
+            f.drawnForward[0] = viewParms->axis[0][0];
+            f.drawnForward[1] = viewParms->axis[0][1];
+            f.drawnForward[2] = viewParms->axis[0][2];
+            f.reusedLast = false;
+        }
+        f.drawnTime = now;
     }
     partition = sunShadow->partition;
     R_GetSunShadowLookupMatrix(
@@ -660,6 +766,14 @@ void __cdecl R_SetupSunShadowMapProjection(
     sunProj->shadowmapScale[2] = 0.0f;
     sunProj->shadowmapScale[3] = 0.0f;
 
+    // for r_sunShadowFarHalfRate (R_SetupSunShadowMaps): where this frame's partitions sit
+    s_sunFar.snapped[0] = snappedViewOrgInSunProj[0];
+    s_sunFar.snapped[1] = snappedViewOrgInSunProj[1];
+    s_sunFar.vot[0][0] = viewOrgInTexSpace[0][0];
+    s_sunFar.vot[0][1] = viewOrgInTexSpace[0][1];
+    s_sunFar.vot[1][0] = viewOrgInTexSpace[1][0];
+    s_sunFar.vot[1][1] = viewOrgInTexSpace[1][1];
+    s_sunFar.sampleSizeFar = sampleSizeFar;
     (*snappedViewOrgInClipSpace)[0][0] = (viewOrgInTexSpace[0][0] * 2.0f) - 1.0f;
     (*snappedViewOrgInClipSpace)[0][1] = 1.0f - (viewOrgInTexSpace[0][1] * 2.0f);
     (*snappedViewOrgInClipSpace)[1][0] = (viewOrgInTexSpace[1][0] * 2.0f) - 1.0f;

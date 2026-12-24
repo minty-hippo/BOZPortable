@@ -509,10 +509,9 @@ struct GfxSunShadow // sizeof=0x450
     GfxMatrix lookupMatrix;
     GfxSunShadowProjection sunProj;
     int sunShadowCount;
-    // padding byte
-    // padding byte
-    // padding byte
-    // padding byte
+    // mod (in the retail padding): this frame reuses the far partition drawn the frame before (r_sunShadowFarHalfRate):
+    // the back end draws and clears the near one only
+    int farReused;
     // padding byte
     // padding byte
     // padding byte

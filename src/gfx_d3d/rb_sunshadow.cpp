@@ -33,7 +33,10 @@ void __cdecl RB_SunShadowMaps(const GfxBackEndData *data, const GfxViewInfo *vie
         R_InitContext(data, &cmdBuf);
 
         PROF_SCOPED("Sun Shadow Maps");
-        for ( partitionIndex = 0; partitionIndex < 2; ++partitionIndex )
+        // r_sunShadowFarHalfRate: a frame that keeps last frame's far partition draws (and clears) the near one only
+        extern bool g_rbSunFarReused;
+        g_rbSunFarReused = data->sunShadow.farReused != 0;
+        for ( partitionIndex = 0; partitionIndex < (g_rbSunFarReused ? 1 : 2); ++partitionIndex )
         {
             PROF_SCOPED_RUNTIME_NAME(va("Sun Shadow Map %d", partitionIndex));
             R_DrawSunShadowMap(viewInfo, partitionIndex, &cmdBuf);

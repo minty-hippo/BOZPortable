@@ -48,6 +48,9 @@ void    R_DrawSunShadowMap(
         0);
 }
 
+// r_sunShadowFarHalfRate: set by RB_SunShadowMaps for the frame being drawn
+bool g_rbSunFarReused;
+
 void __cdecl R_DrawSunShadowMapCallback(const void *userData, GfxCmdBufContext context, GfxCmdBufContext prepassContext)
 {
     const GfxDrawSurfListInfo *drawList; // [esp+34h] [ebp-8h]
@@ -60,7 +63,16 @@ void __cdecl R_DrawSunShadowMapCallback(const void *userData, GfxCmdBufContext c
 
     R_SetRenderTarget(context, R_RENDERTARGET_SHADOWMAP_SUN);
     if ( !partition->partitionIndex )
-        R_ClearScreen(context.state->prim.device, 3u, shadowmapClearColor, 1.0, 0, 0);
+    {
+        if ( g_rbSunFarReused )
+        {
+            // the far partition (the map's lower half) is last frame's, kept: clear the near one's half only
+            GfxViewport nearHalf = { 0, 0, (int)dx.sunShadowmapSize, (int)dx.sunShadowmapSize };
+            R_ClearScreen(context.state->prim.device, 3u, shadowmapClearColor, 1.0, 0, &nearHalf);
+        }
+        else
+            R_ClearScreen(context.state->prim.device, 3u, shadowmapClearColor, 1.0, 0, 0);
+    }
     R_HW_EnableScissor(
         context.state->prim.device,
         partition->viewport.x,
