@@ -424,6 +424,37 @@ class Device final : public IDirect3DDevice9
     unsigned m_savedJobs = 0; // m_jobsDone when the pipeline cache was last saved
     InteropDevice m_interop;
     VkPipeline m_boundPipe = VK_NULL_HANDLE;
+    // vertex / index buffers bound in the command buffer being recorded: a draw that uses the same ones doesn't bind them
+    // again (world draws mostly share buffers). Forgotten with the bound pipeline (a new command buffer, own passes)
+    VkBuffer m_vbBound[16] = {};
+    VkDeviceSize m_vbBoundOff[16] = {};
+    VkBuffer m_ibBound = VK_NULL_HANDLE;
+    VkIndexType m_ibBoundType = VK_INDEX_TYPE_UINT16;
+    void ForgetBufferBinds()
+    {
+        for (auto &b : m_vbBound)
+            b = VK_NULL_HANDLE;
+        m_ibBound = VK_NULL_HANDLE;
+    }
+    void BindVb(VkCommandBuffer cb, uint32_t st, VkBuffer buf, VkDeviceSize off)
+    {
+        if (st < 16 && m_vbBound[st] == buf && m_vbBoundOff[st] == off)
+            return;
+        vkCmdBindVertexBuffers(cb, st, 1, &buf, &off);
+        if (st < 16)
+        {
+            m_vbBound[st] = buf;
+            m_vbBoundOff[st] = off;
+        }
+    }
+    void BindIb(VkCommandBuffer cb, VkBuffer buf, VkDeviceSize off, VkIndexType type)
+    {
+        if (off == 0 && m_ibBound == buf && m_ibBoundType == type)
+            return;
+        vkCmdBindIndexBuffer(cb, buf, off, type);
+        m_ibBound = off == 0 ? buf : VK_NULL_HANDLE;
+        m_ibBoundType = type;
+    }
 
     std::atomic<ULONG> m_refs{ 1 };
     IDirect3D9 *m_d3d;

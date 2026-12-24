@@ -1271,6 +1271,7 @@ void Device::EnsureRecording()
     m_cur->value = UINT64_MAX; // in use
     // a new command buffer has no state
     m_boundPipe = VK_NULL_HANDLE;
+    ForgetBufferBinds();
     m_dynValid = false;
     m_uboBound = m_texPushed = false;
     m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;

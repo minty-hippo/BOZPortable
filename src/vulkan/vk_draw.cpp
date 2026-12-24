@@ -1542,7 +1542,7 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
         if (!LinearAlloc(bytes, 16, sl))
             return D3D_OK;
         memcpy(sl.ptr, upVerts, bytes);
-        vkCmdBindVertexBuffers(cb, 0, 1, &sl.buf, &sl.offset);
+        BindVb(cb, 0, sl.buf, sl.offset);
     }
     else
         for (uint32_t m = le->streamsUsed; m; m &= m - 1)
@@ -1564,11 +1564,11 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
                 if (LinearAlloc(bytes, 16, sl))
                 {
                     memcpy(sl.ptr, vb->m_b.m_cur.ptr + off, bytes);
-                    vkCmdBindVertexBuffers(cb, st, 1, &sl.buf, &sl.offset);
+                    BindVb(cb, st, sl.buf, sl.offset);
                     continue;
                 }
             }
-            vkCmdBindVertexBuffers(cb, st, 1, &vb->m_b.m_cur.buf, &off);
+            BindVb(cb, st, vb->m_b.m_cur.buf, off);
         }
     const UINT count = VertexCount(type, primCount);
     if (g_vk.dumpGlsl && m_frame == 1200)
@@ -1653,7 +1653,7 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
             if (!LinearAlloc(count * isz, 16, sl))
                 return D3D_OK;
             memcpy(sl.ptr, upIndices, count * isz);
-            vkCmdBindIndexBuffer(cb, sl.buf, sl.offset, isz == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+            BindIb(cb, sl.buf, sl.offset, isz == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
             vkCmdDrawIndexed(cb, count, 1, 0, 0, 0);
         }
         else
@@ -1752,14 +1752,13 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
                 if (LinearAlloc(count * isz, 16, sl))
                 {
                     memcpy(sl.ptr, ib->m_b.m_cur.ptr + (size_t)startIndex * isz, count * isz);
-                    vkCmdBindIndexBuffer(cb, sl.buf, sl.offset, isz == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+                    BindIb(cb, sl.buf, sl.offset, isz == 4 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
                     vkCmdDrawIndexed(cb, count, 1, 0, baseVertex, 0);
                 }
             }
             else
             {
-                vkCmdBindIndexBuffer(cb, ib->m_b.m_cur.buf, 0,
-                                     ib->m_format == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+                BindIb(cb, ib->m_b.m_cur.buf, 0, ib->m_format == D3DFMT_INDEX32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
                 vkCmdDrawIndexed(cb, count, 1, startIndex, baseVertex, 0);
             }
         }
@@ -2004,6 +2003,7 @@ bool Device::DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, 
     // the device's draws bind their own pipeline and push their whole descriptor set again (and set their dynamic state:
     // the copy pipeline's static state replaced some)
     m_boundPipe = VK_NULL_HANDLE;
+    ForgetBufferBinds();
     m_dynValid = false;
     m_uboBound = m_texPushed = false;
     m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
@@ -2217,6 +2217,7 @@ bool Device::DrawSgsr(Image &src, Image &dst, float edgeSharpness)
     // what follows (the HUD's pass loads the back buffer) sees the upscaled scene, as after StretchRect
     Barrier();
     m_boundPipe = VK_NULL_HANDLE;
+    ForgetBufferBinds();
     m_dynValid = false;
     m_uboBound = m_texPushed = false;
     m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
@@ -2655,6 +2656,7 @@ bool Device::UpscaleSgsr2(IDirect3DSurface9 *colorS, IDirect3DBaseTexture9 *dept
     }
     Barrier();
     m_boundPipe = VK_NULL_HANDLE;
+    ForgetBufferBinds();
     m_dynValid = false;
     m_uboBound = m_texPushed = false;
     m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
@@ -2796,6 +2798,7 @@ void main() { gl_FragDepth = texelFetch(src, ivec2(gl_FragCoord.xy), 0).r; }
     vkCmdEndRendering(cb);
     // as after DrawCopy: the device's next draw binds and pushes everything again
     m_boundPipe = VK_NULL_HANDLE;
+    ForgetBufferBinds();
     m_dynValid = false;
     m_uboBound = m_texPushed = false;
     m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
