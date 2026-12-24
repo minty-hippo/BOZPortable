@@ -2719,6 +2719,20 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
                 (unsigned long long)m_frame, m_prof[6] / dn, m_prof[7] / dn, m_prof[8] / dn, m_profPushes / dn,
                 m_profWrites / dn);
             memset(m_prof, 0, sizeof(m_prof));
+            {
+                std::vector<std::pair<const void *, TargetDraws>> v(m_profTargets.begin(), m_profTargets.end());
+                std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.second.draws > b.second.draws; });
+                std::string l;
+                for (size_t i = 0; i < v.size() && i < 8; ++i)
+                {
+                    char b[96];
+                    snprintf(b, sizeof(b), " %.0f %s%ux%u fmt %u;", v[i].second.draws / 300.0,
+                             v[i].second.depthOnly ? "depth " : "", v[i].second.w, v[i].second.h, v[i].second.fmt);
+                    l += b;
+                }
+                Log("frame %llu: draws per frame by target:%s", (unsigned long long)m_frame, l.c_str());
+                m_profTargets.clear();
+            }
             m_profDraws = m_profPushes = m_profWrites = 0;
         }
         Log("frame %llu: %llu draws; dropped: %llu compiling, %llu failed, %llu no shader info, %llu no target, %llu no "

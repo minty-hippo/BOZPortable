@@ -404,6 +404,14 @@ class Device final : public IDirect3DDevice9
     uint64_t m_profPushes = 0, m_profWrites = 0;
     uint64_t m_profUnused_ = 0; // draw profile (ProfTicks): lock, pipeline choice, dynamic state, constants+textures, vertices+draw, pass+bind
     uint64_t m_profDraws = 0;
+    // per-draw profile: draws by colour target (or depth target when there is none) over the stats window
+    struct TargetDraws
+    {
+        uint64_t draws = 0;
+        uint32_t w = 0, h = 0, fmt = 0;
+        bool depthOnly = false;
+    };
+    std::unordered_map<const void *, TargetDraws> m_profTargets;
     bool m_dynValid = false;
     uint64_t m_fastHits = 0;
     std::unordered_map<uint64_t, std::unique_ptr<Layout>> m_layouts;

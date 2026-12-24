@@ -1767,6 +1767,18 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
         vkCmdDraw(cb, count, 1, upVerts ? 0 : startVertex, 0);
     m_prof[4] += ProfTicks() - pt;
     ++m_profDraws;
+    if (g_vkDrawProf)
+    {
+        const void *key = m_rt[0] ? (const void *)m_rt[0]->m_img.get() : m_depth ? (const void *)m_depth->m_img.get() : nullptr;
+        TargetDraws &t = m_profTargets[key];
+        if (!t.draws++)
+        {
+            if (m_rt[0])
+                t.w = m_rt[0]->m_w, t.h = m_rt[0]->m_h, t.fmt = (uint32_t)m_rt[0]->m_format;
+            else if (m_depth)
+                t.w = m_depth->m_w, t.h = m_depth->m_h, t.fmt = (uint32_t)m_depth->m_format, t.depthOnly = true;
+        }
+    }
     return D3D_OK;
 }
 } // namespace bo1vk
