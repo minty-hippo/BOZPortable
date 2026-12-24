@@ -329,6 +329,14 @@ elseif(UNIX)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64" OR CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
         set(BO1Z_ARM64 ON)
     endif()
+    # DXVK-Native (the Direct3D 9 fallback renderer): built for x86 Linux; Linux arm64 (the Steam Frame) goes without, as
+    # Android does, and needs only DXVK's headers (DXVK_ROOT)
+    if(BO1Z_ARM64 AND NOT APPLE)
+        set(_bo1z_dxvk_default OFF)
+    else()
+        set(_bo1z_dxvk_default ON)
+    endif()
+    option(BO1Z_DXVK "Link DXVK-Native (the Direct3D 9 fallback renderer)" ${_bo1z_dxvk_default})
 
     # Strip Windows-only source files added by cmake_files.cmake
     get_target_property(ALL_SRCS BO1Zombies SOURCES)
@@ -519,11 +527,17 @@ elseif(UNIX)
         target_link_options(BO1Zombies PRIVATE
             -Wl,-rpath,$ORIGIN
             -Wl,-rpath,$ORIGIN/lib
-            -Wl,-rpath,${DXVK_ROOT}/lib
-            -Wl,-rpath,${DXVK_ROOT}/lib32
         )
+        if(BO1Z_DXVK)
+            target_link_options(BO1Zombies PRIVATE -Wl,-rpath,${DXVK_ROOT}/lib -Wl,-rpath,${DXVK_ROOT}/lib32)
+            target_link_libraries(BO1Zombies PUBLIC dxvk_d3d9)
+        else()
+            # no DXVK-Native (Linux arm64: the Steam Frame): its entry points stubbed, the game's own Vulkan renderer only
+            target_compile_definitions(BO1Zombies PUBLIC BO1Z_NO_DXVK=1)
+            target_sources(BO1Zombies PRIVATE "${SRC_DIR}/linux/lin_nodxvk.cpp")
+        endif()
         target_link_libraries(BO1Zombies PUBLIC
-            dxvk_d3d9 SDL3::SDL3 PkgConfig::VPX PkgConfig::FFMPEG Threads::Threads atomic dl m
+            SDL3::SDL3 PkgConfig::VPX PkgConfig::FFMPEG Threads::Threads atomic dl m
         )
         # r_backend native: the game's own Vulkan renderer (src/vulkan, as on Windows), when the Vulkan and shaderc
         # development packages are installed (Debian / Ubuntu: libvulkan-dev, libshaderc-dev); DXVK-Native otherwise
