@@ -4822,8 +4822,15 @@ void BottomHealthBar(ImDrawList *dl, const std::string &key, ImVec2 h0, ImVec2 h
         a.trail = std::max(a.shown, a.trail - dt * 0.9f);
     a.shake = std::max(0.0f, a.shake - dt * 4.0f);
 
-    const float w = h1.x - h0.x, hgt = h1.y - h0.y;
     const float hp = target * (float)maxHp;
+    const int hitsLeft0 = hp <= 0.0f ? 0 : std::max(1, (int)ceilf(hp / (float)std::max(1, hit) - 0.001f));
+    // hits left, after the bar's right end
+    char hitsText[32];
+    snprintf(hitsText, sizeof(hitsText), hitsLeft0 == 1 ? "1 hit" : "%d hits", hitsLeft0);
+    const float labelFs = std::clamp((h1.y - h0.y) * 0.95f, 18.0f, 26.0f);
+    const ImVec2 labelSz = g_bottomFontBody->CalcTextSizeA(labelFs, FLT_MAX, 0.0f, "8 hits");
+    h1.x -= labelSz.x + 14.0f;
+    const float w = h1.x - h0.x;
     const float seg = std::clamp((float)hit / (float)std::max(1, maxHp), 0.0f, 1.0f);
     const int hits = std::max(1, (int)ceilf((float)maxHp / (float)std::max(1, hit) - 0.001f));
     const int hitsLeft = hp <= 0.0f ? 0 : std::max(1, (int)ceilf(hp / (float)std::max(1, hit) - 0.001f));
@@ -4865,20 +4872,21 @@ void BottomHealthBar(ImDrawList *dl, const std::string &key, ImVec2 h0, ImVec2 h
                                             IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 110));
         }
     }
-    // segments: one per hit the player can take; the lost ones' share darker
+    // segments: one per hit the player can take, measured from the right (a hit takes the bar's right end); the lost
+    // ones outlined
     if (seg > 0.0f && seg < 1.0f && hits <= 16)
     {
         for (int k = 1; k < hits; ++k)
         {
-            const float x = h0.x + w * std::min(1.0f, seg * (float)k);
+            const float x = h0.x + w * std::max(0.0f, 1.0f - seg * (float)k);
             dl->AddRectFilled(ImVec2(x - 1.5f, h0.y), ImVec2(x + 1.5f, h1.y), IM_COL32(12, 6, 8, 255));
         }
-        for (int k = hitsLeft; k < hits; ++k)
+        for (int k = 0; k < hits - hitsLeft; ++k)
         {
-            const float x0 = h0.x + w * std::min(1.0f, seg * (float)k) + 1.5f;
-            const float x1 = h0.x + w * std::min(1.0f, seg * (float)(k + 1)) - 1.5f;
-            if (x1 > x0 && x0 >= fx - 0.5f)
-                dl->AddRect(ImVec2(x0, h0.y + 1.0f), ImVec2(x1, h1.y - 1.0f), IM_COL32(255, 255, 255, 28), 2.0f);
+            const float x1 = h0.x + w * std::max(0.0f, 1.0f - seg * (float)k) - 1.5f;
+            const float x0 = std::max(fx, h0.x + w * std::max(0.0f, 1.0f - seg * (float)(k + 1)) + 1.5f);
+            if (x1 > x0 + 2.0f)
+                dl->AddRect(ImVec2(x0, h0.y + 1.0f), ImVec2(x1, h1.y - 1.0f), IM_COL32(255, 255, 255, 30), 2.0f);
         }
     }
     // the last hit: a red pulse round the bar
@@ -4887,15 +4895,10 @@ void BottomHealthBar(ImDrawList *dl, const std::string &key, ImVec2 h0, ImVec2 h
         const float pulse = 0.5f + 0.5f * sinf((float)now * 0.012f);
         dl->AddRect(ImVec2(h0.x - 2.0f, h0.y - 2.0f), ImVec2(h1.x + 2.0f, h1.y + 2.0f), IM_COL32(255, 60, 40, (int)(90 + 150 * pulse)), 5.0f, 0, 3.0f);
     }
-    // hits left, inside the bar's right end
     {
-        char t[32];
-        snprintf(t, sizeof(t), hitsLeft == 1 ? "1 hit" : "%d hits", hitsLeft);
-        const float fs = std::clamp(hgt * 0.8f, 14.0f, 22.0f);
-        const ImVec2 ts = g_bottomFontBody->CalcTextSizeA(fs, FLT_MAX, 0.0f, t);
-        const ImVec2 tp(h1.x - ts.x - 8.0f, (h0.y + h1.y - ts.y) * 0.5f);
-        dl->AddText(g_bottomFontBody, fs, ImVec2(tp.x + 1.0f, tp.y + 1.0f), IM_COL32(0, 0, 0, 200), t);
-        dl->AddText(g_bottomFontBody, fs, tp, IM_COL32(255, 255, 255, 235), t);
+        const ImVec2 ts = g_bottomFontBody->CalcTextSizeA(labelFs, FLT_MAX, 0.0f, hitsText);
+        const ImU32 lc = hitsLeft <= 1 ? IM_COL32(255, 110, 90, 255) : IM_COL32(235, 225, 225, 255);
+        dl->AddText(g_bottomFontBody, labelFs, ImVec2(h1.x - sx + 14.0f + labelSz.x - ts.x, (h0.y + h1.y - ts.y) * 0.5f), lc, hitsText);
     }
     if (a.shown != target || a.trail > a.shown || a.shake > 0.0f || now - a.healAt < 600 || sinceHit < 0.3f || hitsLeft == 1)
         g_bottomAnimating = true;
@@ -5085,7 +5088,7 @@ void BottomPlayers(ImVec2 size)
         // health
         if (r.hasHp)
         {
-            const ImVec2 h0(p0.x + 62.0f, p1.y - rh * 0.30f), h1(right, p1.y - rh * 0.14f);
+            const ImVec2 h0(p0.x + 62.0f, p1.y - rh * 0.40f), h1(right, p1.y - rh * 0.12f);
             dl->AddRectFilled(h0, h1, IM_COL32(30, 30, 30, 230), 4.0f);
             if (r.downed)
             {

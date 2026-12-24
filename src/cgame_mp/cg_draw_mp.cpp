@@ -735,7 +735,8 @@ static void CG_DrawZombiesTeamHud(int localClientNum)
             if ( seg > 1.0f / 17.0f && seg < 1.0f )
             {
                 const float gap[4] = { 0.0f, 0.0f, 0.0f, 0.9f };
-                for ( float f = seg; f < 0.999f; f += seg )
+                // from the right: a hit takes the bar's right end
+                for ( float f = 1.0f - seg; f > 0.001f; f -= seg )
                     UI_DrawHandlePic(scrPlace, bx + barW * f - 0.35f, by, 0.7f, barH, 1, 1, gap, whiteMat);
             }
         }
