@@ -172,6 +172,7 @@ void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out,
     Item &it = items[item];
     const HandInput &hi = in.hand[hand];
     m_hand[hand].item = -1;
+    m_hand[hand].meleeCooldown = 0.4f; // the hand still moving after a toss is no melee
     const int zone = m_hand[hand].inZone;
     if (it.kind == ItemKind::Gun && it.data >= 0 && it.data < 3 && zone == kSlotZone[it.data])
     {
