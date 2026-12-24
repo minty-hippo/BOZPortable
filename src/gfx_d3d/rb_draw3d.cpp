@@ -1,3 +1,4 @@
+#include <vr/bo1_vr.h>
 #include "rb_draw3d.h"
 #include "../theater_yt.h"
 #include "r_dvars.h"
@@ -1439,9 +1440,12 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
                        &viewInfo->cullViewInfo.viewParms.projectionMatrix.m[0][0]);
   }
   RB_DrawSun(viewInfo->localClientNum);
-  if ( RB_ShouldDrawCoronas() )
+  // VR: the second eye shares the first's occlusion queries (the coronas' and flares'): issuing them again and reading
+  // the first eye's back in the same frame waited for the GPU every frame (30 fps)
+  const bool vrSecondEye = bo1vr::BackendEye() == 1;
+  if ( RB_ShouldDrawCoronas() && !vrSecondEye )
     RB_DrawCoronas(viewInfo->localClientNum);
-  if ( !isMissileCam )
+  if ( !isMissileCam && !vrSecondEye )
     RB_DrawSuperFlareOccluders(viewInfo);
   if ( dx.supportsIntZ && !viewInfo->isMissileCamera )
   {

@@ -106,6 +106,16 @@ void NoteView(const void *frameData, int viewIndex)
     f->eye[viewIndex] = (signed char)s_currentEye;
 }
 
+static int s_backendEye = -1;
+void SetBackendEye(int eye)
+{
+    s_backendEye = eye;
+}
+int BackendEye()
+{
+    return s_backendEye;
+}
+
 int EyeOfView(const void *frameData, int viewIndex)
 {
     if (viewIndex < 0 || viewIndex >= 8)

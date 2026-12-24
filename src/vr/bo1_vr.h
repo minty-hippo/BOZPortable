@@ -57,6 +57,9 @@ bool RenderingSecondEye();
 // render thread, which copies each eye's finished picture out before the next eye draws over it
 void NoteView(const void *frameData, int viewIndex);
 int EyeOfView(const void *frameData, int viewIndex);
+// the render thread: the eye of the view it is drawing now (-1: not an eye)
+void SetBackendEye(int eye);
+int BackendEye();
 
 // math, shared with the body / weapon code (and tested by tools/vr_math_test.cpp)
 void RotateByQuat(const float q[4], const float v[3], float out[3]);

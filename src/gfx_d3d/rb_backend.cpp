@@ -6152,8 +6152,10 @@ void __cdecl RB_Draw3D()
                         memcpy(backEndData->primaryLightTechType, vs.primaryLightTechType, sizeof(backEndData->primaryLightTechType));
                     }
                     RB_ResetStatTracking(v);
-                    RB_Draw3DInternal((GfxViewInfo *)viewInfoa);
                     const int eye = bo1vr::EyeOfView(data, v);
+                    bo1vr::SetBackendEye(eye);
+                    RB_Draw3DInternal((GfxViewInfo *)viewInfoa);
+                    bo1vr::SetBackendEye(-1);
                     if ( eye >= 0 && eye < 2 && RB_VrCopyEyeOut(eye) )
                         eyesCopied |= 1 << eye;
                 }
