@@ -55,6 +55,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <mutex>
 #if defined(BO1Z_HAS_OPENXR)
 #include "bo1_xr_vk.h"
 #endif
@@ -2084,7 +2085,8 @@ struct ArmObj
 {
     const XModel *model = nullptr;
     unsigned char wrist = 0, elbow = 0, knuckle = 0, otherRoot = 0;
-    float curl = 0.0f;
+    float curl = 0.0f;                                     // (all the fingers alike: the preview's)
+    float curlIndex = 0.0f, curlGrip = 0.0f, curlThumb = 0.0f; // each finger its own (the headset's)
     bool ok = false;
     const DObj *obj = nullptr; // (its object: how its bones' controllers know it)
     cpose_t pose;
@@ -2282,6 +2284,34 @@ void AddArms(int localClientNum)
                                                                                                     // grenade: a fist)
                              : (sq < 0.5f ? -ArmOpenDvar()->current.value * (1.0f - sq * 2.0f)
                                           : ArmCurlDvar()->current.value * (sq - 0.5f) * 2.0f);
+        {
+            // each finger as the controller has it: the index on the trigger, the other three on the grip, the thumb
+            // resting on the stick or the buttons (or lifted); holding a gun the hand keeps the model's own grip and
+            // only the index pulls; holding something small, a fist
+            const float curl = ArmCurlDvar()->current.value, open = ArmOpenDvar()->current.value;
+            auto fold = [&](float v) { return v < 0.5f ? -open * (1.0f - v * 2.0f) : curl * (v - 0.5f) * 2.0f; };
+            const float trig = s_in.hand[h].trigger;
+            bool thumb = false;
+#if defined(BO1Z_HAS_OPENXR)
+            thumb = StereoMode() == 2 && s_xrc.thumbTouch[h];
+#endif
+            if (v.item >= 0 && v.kind == ItemKind::Gun)
+            {
+                a.curlIndex = trig * curl * 0.6f;
+                a.curlGrip = 0.0f;
+                a.curlThumb = 0.0f;
+            }
+            else if (v.item >= 0)
+                a.curlIndex = a.curlGrip = a.curlThumb = curl * 0.7f;
+            else
+            {
+                a.curlIndex = fold(trig);
+                a.curlGrip = fold(sq);
+                a.curlThumb = thumb ? curl * 0.6f : -open * 0.5f;
+            }
+            if (StereoMode() != 2)
+                a.curlIndex = a.curlGrip = a.curlThumb = a.curl;
+        }
         static int s_n;
         if (++s_n % 600 == 1)
             Com_Printf(8, "[vr] %s arm at %.0f %.0f %.0f angles %.0f %.0f %.0f (wrist %.1f %.1f %.1f; view %.0f %.0f %.0f)\n",
@@ -2401,8 +2431,168 @@ void BuildDrawList()
     }
     for (const PulledItem &p : s_out.pulling)
         addItem(p.kind, p.data, p.pose);
+    if (StereoMode() == 2)
+    {
+        // what's carried, where it's carried (a reach finds it there): a magazine (or a round) at each hip for the
+        // gun in the other hand, the frag on the chest, the tactical left of it, a mine on the belt, the knife in its
+        // sheath. The zones turn with the body
+        const float yaw = s_body.TorsoYaw();
+        Pose zp;
+        // (turned by the body's yaw about up: OpenXR's y)
+        zp.rot[0] = 0.0f;
+        zp.rot[1] = sinf(yaw * 0.5f);
+        zp.rot[2] = 0.0f;
+        zp.rot[3] = cosf(yaw * 0.5f);
+        auto at = [&](Body::Zone z, ItemKind kind, int data) {
+            s_body.ZonePoint(s_in.head, z, zp.pos);
+            addItem(kind, data, zp);
+        };
+        for (int h = 0; h < 2; ++h)
+        {
+            const HandView &v = s_out.hands[h];
+            if (v.item >= 0 && v.kind == ItemKind::Gun && v.data >= 0 && v.data < 3 &&
+                s_in.reload[v.data] != ReloadType::Cell)
+                at(h == 1 ? Body::ZoneHipLeft : Body::ZoneHipRight,
+                   ReloadUsesShells(s_in.reload[v.data]) ? ItemKind::Shell : ItemKind::Magazine, v.data);
+        }
+        if (s_in.grenades > 0)
+            at(Body::ZoneChest, ItemKind::Grenade, 0);
+        if (s_in.tacticals > 0)
+            at(Body::ZoneChestLeft, ItemKind::Grenade, 1);
+        if (s_in.mines > 0)
+            at(Body::ZoneBelt, ItemKind::Grenade, 2);
+        if (!(s_out.hands[0].item >= 0 && s_out.hands[0].kind == ItemKind::Knife) &&
+            !(s_out.hands[1].item >= 0 && s_out.hands[1].kind == ItemKind::Knife))
+            at(Body::ZoneKnife, ItemKind::Knife, 0);
+    }
 }
 } // namespace
+
+// ---------------------------------------------------------------------------------------------------------------
+// the headset's HUD in the world: each gun's name and ammo beside it, a crosshair where it points, the player's points
+// and health on the left wrist when it's looked at
+std::mutex s_uiMx;
+std::vector<VrUiText> s_uiTexts, s_uiTextsBuild;
+std::vector<VrUiLine> s_uiLines, s_uiLinesBuild;
+
+void UiText(const float pos[3], const float right[3], const float up[3], float pxInches, const float color[4],
+            const char *text, bool centred)
+{
+    VrUiText t;
+    snprintf(t.text, sizeof(t.text), "%s", text);
+    memcpy(t.color, color, sizeof(t.color));
+    for (int k = 0; k < 3; ++k)
+    {
+        t.right[k] = right[k] * pxInches;
+        t.up[k] = up[k] * pxInches;
+        t.pos[k] = pos[k];
+    }
+    if (centred)
+    {
+        // (the font's glyphs: about 8 pixels wide, 12 high)
+        const float w = (float)strlen(t.text) * 8.0f, h = 12.0f;
+        for (int k = 0; k < 3; ++k)
+            t.pos[k] -= t.right[k] * w * 0.5f - t.up[k] * h * 0.5f;
+    }
+    s_uiTextsBuild.push_back(t);
+}
+
+void UiLine(const float a[3], const float b[3], const float color[4])
+{
+    VrUiLine l;
+    memcpy(l.a, a, sizeof(l.a));
+    memcpy(l.b, b, sizeof(l.b));
+    memcpy(l.color, color, sizeof(l.color));
+    s_uiLinesBuild.push_back(l);
+}
+
+void BuildVrUi(int localClientNum)
+{
+    s_uiTextsBuild.clear();
+    s_uiLinesBuild.clear();
+    if (StereoMode() == 2 && s_have && DiegeticHud())
+    {
+        cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+        // facing the eyes: the head's right and up
+        const float right[3] = { -s_viewAxis[1][0], -s_viewAxis[1][1], -s_viewAxis[1][2] };
+        const float *up = s_viewAxis[2];
+        // the guns' labels
+        static std::vector<HudLabel> labels;
+        HudLabels(localClientNum, labels);
+        for (const HudLabel &l : labels)
+        {
+            float d[3] = { l.pos[0] - s_viewOrg[0], l.pos[1] - s_viewOrg[1], l.pos[2] - s_viewOrg[2] };
+            const float dist = std::max(6.0f, sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+            const float px = dist * 0.0012f; // (about 0.9 degrees a line)
+            static const float kName[4] = { 1.0f, 1.0f, 1.0f, 0.9f }, kAmmo[4] = { 1.0f, 0.86f, 0.35f, 1.0f },
+                               kLow[4] = { 1.0f, 0.3f, 0.25f, 1.0f };
+            UiText(l.pos, right, up, px, kName, l.name, true);
+            float p2[3];
+            for (int k = 0; k < 3; ++k)
+                p2[k] = l.pos[k] - up[k] * px * 14.0f;
+            UiText(p2, right, up, px, l.low ? kLow : kAmmo, l.ammo, true);
+        }
+        // the crosshairs, at what each gun points at
+        static std::vector<AimPoint> aims;
+        AimPoints(localClientNum, aims);
+        for (const AimPoint &a : aims)
+        {
+            float d[3] = { a.pos[0] - s_viewOrg[0], a.pos[1] - s_viewOrg[1], a.pos[2] - s_viewOrg[2] };
+            const float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            const float g = dist * 0.006f, len = dist * 0.012f; // (a third of a degree gap, ticks of two thirds)
+            const float c[4] = { 1.0f, 1.0f, 1.0f, a.ready ? 0.9f : 0.35f };
+            const float *ax[2] = { right, up };
+            for (int i = 0; i < 2; ++i)
+                for (float sgn : { -1.0f, 1.0f })
+                {
+                    float p0[3], p1[3];
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        p0[k] = a.pos[k] + ax[i][k] * sgn * g;
+                        p1[k] = a.pos[k] + ax[i][k] * sgn * (g + len);
+                    }
+                    UiLine(p0, p1, c);
+                }
+        }
+        // the left wrist
+        float pos[3], wr[3], wu[3];
+        if (ForearmPanel(localClientNum, pos, wr, wu))
+        {
+            const playerState_s *ps = &cg->predictedPlayerState;
+            const float health = ps->stats[2] > 0 ? (float)ps->stats[0] / (float)ps->stats[2] : 0.0f;
+            const int points = cg->clientNum >= 0 && cg->clientNum < 32 ? cg->bgs.clientinfo[cg->clientNum].score.score : 0;
+            char pts[24];
+            snprintf(pts, sizeof(pts), "%d", points);
+            // (the panel's axes are an inch long each)
+            static const float kPts[4] = { 1.0f, 0.86f, 0.35f, 1.0f };
+            float tp[3];
+            for (int k = 0; k < 3; ++k)
+                tp[k] = pos[k] + wu[k] * 0.35f;
+            UiText(tp, wr, wu, 0.045f, kPts, pts, true);
+            // health: a bar of lines, its trough grey, its fill green to red
+            const float hp = std::max(0.0f, std::min(1.0f, health));
+            const float col[4] = { hp < 0.5f ? 1.0f : 2.0f - hp * 2.0f, hp > 0.5f ? 1.0f : hp * 2.0f, 0.15f, 1.0f };
+            static const float kTrough[4] = { 0.25f, 0.25f, 0.25f, 0.9f };
+            for (int row = 0; row < 6; ++row)
+            {
+                float a0[3], a1[3], f1[3];
+                for (int k = 0; k < 3; ++k)
+                {
+                    const float base = pos[k] - wu[k] * (0.25f + row * 0.03f);
+                    a0[k] = base - wr[k] * 1.0f;
+                    a1[k] = base + wr[k] * 1.0f;
+                    f1[k] = base + wr[k] * (-1.0f + 2.0f * hp);
+                }
+                UiLine(a0, a1, kTrough);
+                if (hp > 0.0f)
+                    UiLine(a0, f1, col);
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lk(s_uiMx);
+    s_uiTexts.swap(s_uiTextsBuild);
+    s_uiLines.swap(s_uiLinesBuild);
+}
 
 bool BodyFrame(int localClientNum, float dt)
 {
@@ -2666,6 +2856,7 @@ bool BodyFrame(int localClientNum, float dt)
         }
         s_aimValid = true;
     }
+    BuildVrUi(localClientNum);
     return true;
 }
 
@@ -2872,21 +3063,38 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
             }
             else if (a.otherRoot && ArmHideDvar()->current.enabled)
                 SwingAway(obj, partBits, a.otherRoot);
-            if (a.curl != 0.0f && a.model)
+            if (a.model)
                 for (int b = 0; b < a.model->numBones && b < 160; ++b)
                 {
                     const char *n = BoneName(a.model, b);
-                    if (!ForearmBone(n, h == 0) || !(strstr(n, "index") || strstr(n, "mid") || strstr(n, "ring") ||
-                                                     strstr(n, "pinky") || strstr(n, "thumb")))
+                    if (!ForearmBone(n, h == 0))
+                        continue;
+                    float c;
+                    if (strstr(n, "index"))
+                        c = a.curlIndex;
+                    else if (strstr(n, "mid") || strstr(n, "ring") || strstr(n, "pinky"))
+                        c = a.curlGrip;
+                    else if (strstr(n, "thumb"))
+                        c = a.curlThumb * 0.5f;
+                    else
+                        continue;
+                    if (c == 0.0f)
                         continue;
                     const float trans[3] = { 0.0f, 0.0f, 0.0f };
-                    const float ang[3] = { 0.0f, 0.0f, strstr(n, "thumb") ? a.curl * 0.5f : a.curl };
+                    const float ang[3] = { 0.0f, 0.0f, c };
                     DObjSetLocalTag(obj, partBits, (unsigned)b, trans, ang);
                 }
             return true;
         }
     }
     return false;
+}
+
+void VrUiTake(std::vector<VrUiText> &texts, std::vector<VrUiLine> &lines)
+{
+    std::lock_guard<std::mutex> lk(s_uiMx);
+    texts = s_uiTexts;
+    lines = s_uiLines;
 }
 
 void HudLabels(int localClientNum, std::vector<HudLabel> &out)

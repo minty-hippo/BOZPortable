@@ -47,6 +47,7 @@ struct Controllers
     float trigger[2], squeeze[2];
     float stick[2][2];       // x right, y up
     bool stickClick[2], a[2], b[2]; // a: A / X, b: B / Y
+    bool thumbTouch[2];      // the thumb resting on the stick or a face button
     bool menu;
 };
 bool ReadControllers(Controllers &out);

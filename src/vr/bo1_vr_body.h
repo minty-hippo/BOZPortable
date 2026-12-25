@@ -243,6 +243,7 @@ public:
         ZoneCount
     };
     void ZonePoint(const Pose &head, Zone z, float out[3]) const;
+    float TorsoYaw() const { return m_torsoYaw; } // (radians: the body's facing, the zones turn with it)
 
     // the state, for tests
     struct Item

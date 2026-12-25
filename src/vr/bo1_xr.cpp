@@ -261,7 +261,7 @@ struct Xr
     // the controllers
     XrActionSet set = XR_NULL_HANDLE;
     XrAction gripPose = XR_NULL_HANDLE, trigger = XR_NULL_HANDLE, squeeze = XR_NULL_HANDLE, stick = XR_NULL_HANDLE,
-             stickClick = XR_NULL_HANDLE, a = XR_NULL_HANDLE, b = XR_NULL_HANDLE, menu = XR_NULL_HANDLE,
+             stickClick = XR_NULL_HANDLE, thumbTouch = XR_NULL_HANDLE, a = XR_NULL_HANDLE, b = XR_NULL_HANDLE, menu = XR_NULL_HANDLE,
              haptic = XR_NULL_HANDLE;
     XrPath hand[2] = {};
     XrSpace gripSpace[2] = {};
@@ -467,6 +467,7 @@ void MakeActions()
     makeAction("squeeze", "Grip", XR_ACTION_TYPE_FLOAT_INPUT, s_xr.squeeze);
     makeAction("stick", "Thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, s_xr.stick);
     makeAction("stick_click", "Thumbstick click", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.stickClick);
+    makeAction("thumb_touch", "Thumb resting", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.thumbTouch);
     makeAction("button_a", "A / X", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.a);
     makeAction("button_b", "B / Y", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.b);
     makeAction("menu", "Menu", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.menu);
@@ -500,6 +501,12 @@ void MakeActions()
                         { &s_xr.stick, "/user/hand/right/input/thumbstick" },
                         { &s_xr.stickClick, "/user/hand/left/input/thumbstick/click" },
                         { &s_xr.stickClick, "/user/hand/right/input/thumbstick/click" },
+                        { &s_xr.thumbTouch, "/user/hand/left/input/thumbstick/touch" },
+                        { &s_xr.thumbTouch, "/user/hand/right/input/thumbstick/touch" },
+                        { &s_xr.thumbTouch, "/user/hand/left/input/x/touch" },
+                        { &s_xr.thumbTouch, "/user/hand/right/input/a/touch" },
+                        { &s_xr.thumbTouch, "/user/hand/left/input/y/touch" },
+                        { &s_xr.thumbTouch, "/user/hand/right/input/b/touch" },
                         { &s_xr.a, "/user/hand/left/input/x/click" },
                         { &s_xr.a, "/user/hand/right/input/a/click" },
                         { &s_xr.b, "/user/hand/left/input/y/click" },
@@ -518,6 +525,12 @@ void MakeActions()
               { &s_xr.stick, "/user/hand/right/input/thumbstick" },
               { &s_xr.stickClick, "/user/hand/left/input/thumbstick/click" },
               { &s_xr.stickClick, "/user/hand/right/input/thumbstick/click" },
+              { &s_xr.thumbTouch, "/user/hand/left/input/thumbstick/touch" },
+              { &s_xr.thumbTouch, "/user/hand/right/input/thumbstick/touch" },
+              { &s_xr.thumbTouch, "/user/hand/left/input/a/touch" },
+              { &s_xr.thumbTouch, "/user/hand/right/input/a/touch" },
+              { &s_xr.thumbTouch, "/user/hand/left/input/b/touch" },
+              { &s_xr.thumbTouch, "/user/hand/right/input/b/touch" },
               { &s_xr.a, "/user/hand/left/input/a/click" },
               { &s_xr.a, "/user/hand/right/input/a/click" },
               { &s_xr.b, "/user/hand/left/input/b/click" },
@@ -798,6 +811,7 @@ bool ReadControllers(Controllers &out)
             return getBool(s_xr.session, &gi, &b) == XR_SUCCESS && b.currentState;
         };
         out.stickClick[h] = boolOf(s_xr.stickClick);
+        out.thumbTouch[h] = boolOf(s_xr.thumbTouch);
         out.a[h] = boolOf(s_xr.a);
         out.b[h] = boolOf(s_xr.b);
         out.menu = out.menu || boolOf(s_xr.menu);

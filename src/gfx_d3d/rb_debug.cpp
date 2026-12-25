@@ -4,6 +4,9 @@
 #include "rb_stats.h"
 #include <physics/phys_render.h>
 #include "r_debug.h"
+#include <vr/bo1_vr.h>
+#include <client_mp/cl_main_mp.h>
+#include <vector>
 
 bool s_addingDebugLines;
 bool s_lastDepthTest;
@@ -753,3 +756,41 @@ void __cdecl RB_EndCollisionPolygons()
     RB_EndTessSurface();
 }
 
+
+
+// VR: the headset's HUD in the world (vr/bo1_vr_game.cpp builds it): drawn into each eye like the debug text and lines,
+// whatever the developer setting
+void RB_DrawVrUi()
+{
+    static std::vector<bo1vr::VrUiText> texts;
+    static std::vector<bo1vr::VrUiLine> lines;
+    bo1vr::VrUiTake(texts, lines);
+    if (texts.empty() && lines.empty())
+        return;
+    if ( tess.indexCount )
+        RB_EndTessSurface();
+    R_Set3D(&gfxCmdBufSourceState);
+    if (!lines.empty())
+    {
+        static trDebugLine_t l[512];
+        static GfxPointVertex verts[1024];
+        const int n = (int)std::min<size_t>(lines.size(), 512);
+        for (int i = 0; i < n; ++i)
+        {
+            memcpy(l[i].start, lines[i].a, sizeof(l[i].start));
+            memcpy(l[i].end, lines[i].b, sizeof(l[i].end));
+            memcpy(l[i].color, lines[i].color, sizeof(l[i].color));
+            l[i].depthTest = 0;
+        }
+        RB_DrawDebugLines(l, n, verts);
+    }
+    for (const bo1vr::VrUiText &t : texts)
+    {
+        GfxColor color;
+        R_ConvertColorToBytes(t.color, (unsigned __int8 *)&color);
+        const float down[3] = { -t.up[0], -t.up[1], -t.up[2] };
+        RB_DrawTextInSpace(t.text, backEnd.debugFont, t.pos, t.right, down, color.packed);
+    }
+    if ( tess.indexCount )
+        RB_EndTessSurface();
+}

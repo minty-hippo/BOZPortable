@@ -353,6 +353,13 @@ void __cdecl RB_EndSceneRendering(GfxCmdBufContext context, const GfxCmdBufInput
     RB_DrawDebug(&gfxCmdBufSourceState.viewParms);
     RB_ShowCollision(&gfxCmdBufSourceState.viewParms);
     }
+    // VR: the headset's HUD in the world, in each eye
+    if ( bo1vr::StereoMode() == 2 )
+    {
+        extern void RB_DrawVrUi();
+        R_Set3D(&gfxCmdBufSourceState);
+        RB_DrawVrUi();
+    }
     memcpy(gfxCmdBufState.refSamplerState, context.state->refSamplerState, sizeof(gfxCmdBufState));
 }
 

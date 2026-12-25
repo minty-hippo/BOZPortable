@@ -98,6 +98,21 @@ struct HudLabel
     bool low;
 };
 void HudLabels(int localClientNum, std::vector<HudLabel> &out);
+// the headset's HUD, drawn in the world in each eye (gfx_d3d/rb_debug.cpp RB_DrawVrUi): text on a plane (right / up:
+// the per-pixel steps, world inches) and lines; built each frame on the game's thread, taken by the render thread
+struct VrUiText
+{
+    float pos[3], right[3], up[3];
+    float color[4];
+    char text[40];
+};
+struct VrUiLine
+{
+    float a[3], b[3];
+    float color[4];
+};
+void VrUiTake(std::vector<VrUiText> &texts, std::vector<VrUiLine> &lines);
+
 // the HUD in the world instead of on the screen: the guns' labels, the left forearm's, crosshairs where the guns point
 // (vr_staticHud 0); the game's own HUD then left out (cgame_mp/cg_draw_mp.cpp)
 bool DiegeticHud();
