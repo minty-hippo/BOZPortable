@@ -2776,6 +2776,21 @@ int FindBone(const DObj *obj, const char *name)
 // away), the hands' own guns (their slides) and the arms (the other arm away, the fingers)
 bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
 {
+    {
+        // (testing: the objects whose bones are worked out, against the arms')
+        static const void *s_seen[24];
+        static int s_nSeen;
+        bool known = false;
+        for (int i = 0; i < s_nSeen; ++i)
+            known |= s_seen[i] == obj;
+        if (!known && s_nSeen < 24)
+        {
+            s_seen[s_nSeen++] = obj;
+            Com_Printf(8, "[vr] controllers for object %p (model %s); arms %p %p\n", (const void *)obj,
+                       obj && obj->models && obj->models[0] ? (const char *)((const XModel *)obj->models[0])->name : "?",
+                       (const void *)Com_GetClientDObj(kArmHandle[0], s_lc), (const void *)Com_GetClientDObj(kArmHandle[1], s_lc));
+        }
+    }
     if (!s_have || !obj)
         return false;
     cg_s *cg = CG_GetLocalClientGlobals(s_lc);
