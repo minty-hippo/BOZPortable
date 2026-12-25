@@ -1768,6 +1768,16 @@ void Apply(int localClientNum)
                 FX_PlayOrientedEffect(localClientNum, wd->viewFlashEffect, cg->time, wp, axis);
             }
         }
+        if (e.type == BodyEventType::Shot)
+        {
+            static int s_shots;
+            if (s_shots++ < 40)
+            {
+                const HandView &sv = s_out.hands[1 - e.hand];
+                Com_Printf(8, "[vr] shot: hand %d, slot %d; the other hand's hold %.2f%s\n", e.hand, e.slot, sv.hold,
+                           sv.hold > 0.0f ? (sv.firmHold ? " (firm)" : " (soft)") : "");
+            }
+        }
         // the game's weapon in use fires as usual, once the game has it up; until then (just drawn, being put away,
         // mid-reload) its shots go through the server like any other gun's, so a shot is never lost
         const bool inUse = e.slot == s_in.activeSlot && !e.dwLeft;
