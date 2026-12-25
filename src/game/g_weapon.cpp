@@ -680,7 +680,15 @@ void G_VrFire(gentity_s *ent, int weapon, float pitch, float yaw)
     ent->s.weapon = w;
     ps->viewangles[0] = pitch;
     ps->viewangles[1] = yaw;
+    float muzzle[3];
+    G_GetPlayerViewOrigin(ps, muzzle);
     FireWeapon(ent, level.time, 0);
+    // the shot heard and seen by every other player (flatscreen or VR): the game's own shot event is only made for
+    // the weapon in use
+    for ( int c = 0; c < level.maxclients; ++c )
+        if ( c != ent->s.number && level.clients[c].sess.connected == CON_CONNECTED )
+            SV_GameSendServerCommand(c, SV_CMD_CAN_IGNORE,
+                                     va("bo1_vrshot %d %u %.0f %.0f %.0f", ent->s.number, w, muzzle[0], muzzle[1], muzzle[2]));
     ps->weapon = savedPsWeapon;
     ent->s.weapon = savedEntWeapon;
     ps->viewangles[0] = savedAngles[0];
@@ -705,6 +713,16 @@ void G_VrReload(gentity_s *ent, int weapon, int count)
     const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
     if ( !v )
         return;
+    // no faster than hands can load (a magazine, or a round at a time): in a match with flatscreen players this is
+    // not a faster reload than theirs to be had by sending commands
+    static int s_lastLoad[64];
+    const int n = ent->s.number;
+    if ( n >= 0 && n < 64 )
+    {
+        if ( level.time - s_lastLoad[n] < (count < 0 ? 700 : 250) )
+            return;
+        s_lastLoad[n] = level.time;
+    }
     const int clip = BG_GetAmmoInClip(ps, w), reserve = BG_GetAmmoNotInClip(ps, w);
     int add = v->iClipSize - clip;
     if ( count >= 0 && add > count )

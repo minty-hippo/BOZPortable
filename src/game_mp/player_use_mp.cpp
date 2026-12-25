@@ -1006,3 +1006,46 @@ void __cdecl Player_SetTurretDropHint(gentity_s *ent)
     }
 }
 
+
+// VR (vr/bo1_vr_game.cpp): a hand pressed a button on something usable (a perk machine's, the Pack-a-Punch's) at a
+// point in the world. A player's "use" goes to what they look at, and a VR player looks with their head but aims with
+// a gun, so for this one use the player looks at the button: the same cursor-hint search and Player_UseEntity as the
+// use key, so the game's own rules (cost, power, one perk at a time, Pack-a-Punch) decide, for VR and flatscreen
+// players alike. Only near the player (an arm's reach from the eye).
+void __cdecl G_VrUse(gentity_s *ent, const float point[3])
+{
+    if ( !ent || !ent->client || ent->health <= 0 )
+        return;
+    playerState_s *ps = &ent->client->ps;
+    float eye[3];
+    G_GetPlayerViewOrigin(ps, eye);
+    const float d[3] = { point[0] - eye[0], point[1] - eye[1], point[2] - eye[2] };
+    const float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if ( dist > 60.0f || dist < 1.0f )
+        return;
+    static int s_lastUse[64];
+    const int n = ent->s.number;
+    if ( n >= 0 && n < 64 && level.time - s_lastUse[n] < 400 )
+        return;
+    float saved[3] = { ps->viewangles[0], ps->viewangles[1], ps->viewangles[2] };
+    float angles[3];
+    vectoangles(d, angles);
+    ps->viewangles[0] = angles[0];
+    ps->viewangles[1] = angles[1];
+    ps->viewangles[2] = 0.0f;
+    Player_UpdateCursorHints(ent);
+    const int hint = ps->cursorHintEntIndex;
+    ps->viewangles[0] = saved[0];
+    ps->viewangles[1] = saved[1];
+    ps->viewangles[2] = saved[2];
+    if ( hint != 1023 && g_entities[hint].r.inuse )
+    {
+        if ( n >= 0 && n < 64 )
+            s_lastUse[n] = level.time;
+        Com_Printf(0, "bo1_vruse: client %d used entity %d (type %d)\n", n, hint, (int)g_entities[hint].s.eType);
+        Player_UseEntity(ent, &g_entities[hint]);
+    }
+    else
+        Com_Printf(0, "bo1_vruse: client %d: nothing usable at the button\n", n);
+    Player_UpdateCursorHints(ent);
+}

@@ -1336,6 +1336,17 @@ void __cdecl ClientCommand(int clientNum)
             }
             return;
         }
+        if ( !I_stricmp(cmd, "bo1_vruse") )
+        {
+            // VR: a hand pressed a button (player_use_mp.cpp)
+            char b[3][32] = {};
+            for ( int i = 0; i < 3; ++i )
+                SV_Cmd_ArgvBuffer(1 + i, b[i], sizeof(b[i]));
+            extern void G_VrUse(gentity_s *ent, const float point[3]);
+            const float p[3] = { (float)atof(b[0]), (float)atof(b[1]), (float)atof(b[2]) };
+            G_VrUse(ent, p);
+            return;
+        }
         if ( !I_stricmp(cmd, "bo1_vrfire") || !I_stricmp(cmd, "bo1_vrreload") )
         {
             // VR: a gun in a hand that isn't the weapon in use, fired where it points; rounds loaded by hand

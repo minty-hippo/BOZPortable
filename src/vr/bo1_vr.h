@@ -84,6 +84,8 @@ bool HeadFromAim(float angles[3]);
 void UpdateViewModelBones(DObj *obj);
 // the hands are in use (tracked or simulated): the guns are held by them, not by the game's view model alone
 bool HandsActive();
+// the view model's left arm hidden (its hand model is the first model: the left hand is drawn on its own)
+void HideViewModelArm(DObj *obj, unsigned *partBits);
 // the guns' labels for the HUD (cgame_mp/cg_vrhud.cpp): each gun held, its name and rounds, above it in the world
 struct HudLabel
 {

@@ -42,6 +42,9 @@
 #include <qcommon/dobj_management.h>
 #include <gfx_d3d/r_scene.h>
 #include <cgame/cg_weapon_options.h>
+#include <cgame/cg_local.h>
+#include <client_mp/cl_main_mp.h>
+#include <xanim/xmodel_utils.h>
 
 #include <cmath>
 #include <cstdio>
@@ -82,6 +85,33 @@ float s_viewOrg[3], s_viewAxis[3][3];
 
 // --------------------------------------------------------------------------------------------------------------------
 // dvars
+
+const dvar_s *ArmOffsetDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+    {
+        const float def[3] = { 3.0f, 0.0f, 0.5f };
+        d = _Dvar_RegisterVec3("vr_armOffset", def[0], def[1], def[2], -20.0f, 20.0f, 0,
+                               "VR: where the wrist is from the controller's grip, inches (back, out, up)");
+    }
+    return d;
+}
+const dvar_s *ArmRollDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_armRoll", 0.0f, -180.0f, 180.0f, 0, "VR: the hands' roll on the controllers, degrees");
+    return d;
+}
+const dvar_s *ArmCurlDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_armCurl", 55.0f, -120.0f, 120.0f, 0,
+                                "VR: how far the fingers close on a full grip, degrees per joint");
+    return d;
+}
 
 const dvar_s *HandsDvar()
 {
@@ -553,6 +583,17 @@ struct Prop
     int age; // frames
 };
 std::map<int, Prop> s_props;
+
+struct Machine
+{
+    int ent;
+    bool pap;
+    float button[3];   // the world's
+    unsigned glow = 0; // a glow on the button while a hand is near
+    int lastPress = -100000;
+    bool armed = true; // pressed again only after the hand has left it
+};
+std::vector<Machine> s_machines;
 int s_lastSpawn = -1;
 
 class EngineWorld : public World
@@ -710,6 +751,7 @@ enum class Src : uint8_t
     Offset,  // from where the step began, along the other hand's gun's back axis (arg: centimetres)
     PointAt, // aim at the newest prop
     Lift,    // up and forward (arg: centimetres), moving fast (a throw); arg < 0: a sideways swing
+    Button,  // the fingertip to the nearest machine's button (arg: centimetres short of it)
 };
 
 struct Step
@@ -807,6 +849,11 @@ const std::vector<Script> &Scripts()
             { 120, 2, Src::Stay, 0, 1, 1, false },
             { 3, 2, Src::Stay, 0, 1, 0, false },
             { 12, 0, Src::Rest, 0, 1, 0, false } } },
+        { "press", {                                              // the left hand's fingertip onto a machine's button
+            { 30, 0, Src::Button, 6, 0, 0, false },
+            { 20, 0, Src::Button, -1, 0, 0, false },
+            { 20, 0, Src::Button, 8, 0, 0, false },
+            { 15, 0, Src::Rest, 0, 0, 0, false } } },
         { "rightfire", {
             { 20, 1, Src::Stay, 0, 1, 1, false },
             { 3, 1, Src::Stay, 0, 1, 0, false } } },
@@ -967,6 +1014,27 @@ void Simulate()
             const float d[3] = { p.pos[0] - hi.grip.pos[0], p.pos[1] - hi.grip.pos[1], p.pos[2] - hi.grip.pos[2] };
             LookQuat(d, hi.grip.rot);
         }
+        break;
+    }
+    case Src::Button:
+    {
+        // the nearest machine button, the fingertip (9 cm ahead of the grip) on it, short of it by arg centimetres
+        float best = 1e30f;
+        for (const Machine &mc : s_machines)
+        {
+            float t[3];
+            ToTracking(mc.button, t);
+            const float d = (t[0] - hi.grip.pos[0]) * (t[0] - hi.grip.pos[0]) + (t[2] - hi.grip.pos[2]) * (t[2] - hi.grip.pos[2]);
+            if (d < best)
+            {
+                best = d;
+                target[0] = t[0];
+                target[1] = t[1];
+                target[2] = t[2] + 0.09f + st.arg * 0.01f;
+            }
+        }
+        hi.grip.rot[0] = hi.grip.rot[1] = hi.grip.rot[2] = 0.0f;
+        hi.grip.rot[3] = 1.0f;
         break;
     }
     case Src::Lift:
@@ -1356,6 +1424,299 @@ void AddHandGuns(int localClientNum)
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// the machines: a perk machine's or the Pack-a-Punch's button, pressed with a fingertip (an empty hand), or the
+// Pack-a-Punch reached into and gripped. Each press is the player's "use" of that machine on the host (bo1_vruse,
+// game_mp/player_use_mp.cpp), so the game's own rules decide, the same for VR and flatscreen players.
+
+void ScanMachines(int localClientNum)
+{
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    const snapshot_s *snap = cg->snap;
+    cgs_t *cgs = CG_GetLocalClientStaticGlobals(localClientNum);
+    if (!snap || !cgs)
+        return;
+    std::vector<Machine> found;
+    for (int i = 0; i < snap->numEntities; ++i)
+    {
+        const entityState_s &es = snap->entities[i];
+        if ((int)es.eType != 6 || es.index.brushmodel <= 0 || es.index.brushmodel >= 512)
+            continue;
+        const XModel *m = cgs->gameModels[es.index.brushmodel];
+        const char *name = m && m->name ? (const char *)m->name : "";
+        if (strncmp(name, "zombie_vending_", 15))
+            continue;
+        const centity_s *cent = CG_GetEntity(localClientNum, (unsigned)es.number);
+        Machine mc;
+        mc.ent = es.number;
+        mc.pap = strstr(name, "packapunch") != nullptr;
+        // the button: on the face of the machine nearest the player (its front: the back is against a wall), at
+        // chest height, a little proud of the face
+        float axis[3][3];
+        AnglesToAxis(cent->pose.angles, axis);
+        const float *o = cent->pose.origin;
+        const float *eye = s_viewOrg;
+        float best = 1e30f;
+        for (int a = 0; a < 2; ++a)
+            for (int sgn = -1; sgn <= 1; sgn += 2)
+            {
+                const float ext = sgn > 0 ? m->maxs[a] : m->mins[a];
+                float c[3];
+                for (int k = 0; k < 3; ++k)
+                    c[k] = o[k] + axis[a][k] * (ext + sgn * 1.0f);
+                c[2] = o[2] + (mc.pap ? 38.0f : 44.0f);
+                const float dx = c[0] - eye[0], dy = c[1] - eye[1], d2 = dx * dx + dy * dy;
+                if (d2 < best)
+                {
+                    best = d2;
+                    memcpy(mc.button, c, sizeof(c));
+                }
+            }
+        for (const Machine &old : s_machines)
+            if (old.ent == mc.ent)
+            {
+                mc.glow = old.glow;
+                mc.lastPress = old.lastPress;
+                mc.armed = old.armed;
+            }
+        found.push_back(mc);
+    }
+    // a machine gone (out of the snapshot): its glow too
+    for (const Machine &old : s_machines)
+    {
+        bool still = false;
+        for (const Machine &f : found)
+            still |= f.ent == old.ent;
+        if (!still && old.glow)
+            FX_ThroughWithEffect(localClientNum, old.glow, true);
+    }
+    s_machines.swap(found);
+}
+
+void MachineButtons(int localClientNum)
+{
+    static int s_frame;
+    if (s_frame++ % 15 == 0)
+        ScanMachines(localClientNum);
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    static const FxEffectDef *s_glowFx;
+    static bool s_tried;
+    if (!s_tried)
+    {
+        s_tried = true;
+        s_glowFx = FxNamed("misc/fx_theater_mode_camera_head_glow_white");
+    }
+    for (Machine &mc : s_machines)
+    {
+        // the nearest fingertip of an empty hand (a hand holding a gun can grip the Pack-a-Punch's: taking the gun)
+        float nearest = 1e30f;
+        bool gripPress = false;
+        for (int h = 0; h < 2; ++h)
+        {
+            const HandView &v = s_out.hands[h];
+            const bool empty = v.item < 0;
+            if (!empty && !mc.pap)
+                continue;
+            const float tipLocal[3] = { 0.0f, 0.0f, empty ? -0.09f : 0.0f };
+            float tip[3], w[3];
+            const Pose &g = v.pose;
+            RotateByQuat(g.rot, tipLocal, tip);
+            for (int k = 0; k < 3; ++k)
+                tip[k] += g.pos[k];
+            ToWorld(tip, w);
+            const float d[3] = { w[0] - mc.button[0], w[1] - mc.button[1], w[2] - mc.button[2] };
+            const float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            nearest = std::min(nearest, dist);
+            if (mc.pap && dist < 8.0f && s_in.hand[h].squeeze > 0.7f && empty)
+                gripPress = true;
+        }
+        // the button glows while a hand is near it
+        const bool near = nearest < 30.0f;
+        if (near && !mc.glow && s_glowFx)
+        {
+            const float axis[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+            mc.glow = FX_PlayOrientedEffect(localClientNum, s_glowFx, cg->time, mc.button, axis);
+        }
+        else if (!near && mc.glow)
+        {
+            FX_ThroughWithEffect(localClientNum, mc.glow, true);
+            mc.glow = 0;
+        }
+        if (nearest > 8.0f)
+            mc.armed = true;
+        if (mc.armed && (nearest < 3.5f || gripPress) && cg->time - mc.lastPress > 1200)
+        {
+            mc.armed = false;
+            mc.lastPress = cg->time;
+            char cmd[96];
+            snprintf(cmd, sizeof(cmd), "bo1_vruse %.1f %.1f %.1f", mc.button[0], mc.button[1], mc.button[2]);
+            CL_AddReliableCommand(localClientNum, cmd);
+            for (int h = 0; h < 2; ++h)
+                if (s_out.hands[h].item < 0)
+                    s_out.haptic[h] = std::max(s_out.haptic[h], 0.6f);
+            Com_Printf(8, "[vr] pressed the %s's button (entity %d)\n", mc.pap ? "Pack-a-Punch" : "perk machine", mc.ent);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the arms: the game's own first-person arms model (the hands the player's weapons are held with), one copy for each
+// hand not shown by the game's view model, showing that side's forearm and hand only, the wrist where the controller
+// is (the left always: the view model's left arm is hidden in VR, cgame/cg_weapons.cpp; the right while the game's
+// view model isn't in it)
+struct ArmObj
+{
+    const XModel *model = nullptr;
+    unsigned char wrist = 0;
+    bool ok = false;
+    cpose_t pose;
+};
+ArmObj s_arm[2];
+constexpr unsigned kArmHandle[2] = { MAX_CL_ENTNUM - 3, MAX_CL_ENTNUM - 4 };
+
+const XModel *ArmsModel(int localClientNum)
+{
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    const unsigned w = cg->predictedPlayerState.weapon;
+    if (w)
+    {
+        weaponInfo_s *wi = CG_GetLocalClientWeaponInfo(localClientNum, (int)w);
+        if (wi && wi->handModel)
+            return wi->handModel;
+        const WeaponDef *d = BG_GetWeaponDef(w);
+        if (d && d->handXModel)
+            return d->handXModel;
+    }
+    return nullptr;
+}
+
+const char *BoneName(const XModel *m, int b)
+{
+    return SL_ConvertToString(m->boneNames[b], SCRIPTINSTANCE_SERVER);
+}
+
+// a bone of one side's forearm or hand (CoD rigs: j_elbow_le, j_wrist_le, j_wristtwist_le, j_index_le_1 ...)
+bool ForearmBone(const char *n, bool left)
+{
+    if (!strstr(n, left ? "_le" : "_ri"))
+        return false;
+    return !strstr(n, "shoulder") && !strstr(n, "clavicle");
+}
+
+void FreeArm(int localClientNum, int h)
+{
+    if (s_arm[h].ok && Com_GetClientDObj(kArmHandle[h], localClientNum))
+        Com_SafeClientDObjFree(kArmHandle[h], localClientNum);
+    s_arm[h].ok = false;
+    s_arm[h].model = nullptr;
+}
+
+void AddArms(int localClientNum)
+{
+    const XModel *model = ArmsModel(localClientNum);
+    for (int h = 0; h < 2; ++h)
+    {
+        ArmObj &a = s_arm[h];
+        const bool want = model && s_have && s_in.hand[h].tracked && !(h == 1 && s_out.gunHandForActive == 1);
+        if (!want)
+        {
+            FreeArm(localClientNum, h);
+            continue;
+        }
+        DObj *obj = Com_GetClientDObj(kArmHandle[h], localClientNum);
+        if (a.model != model || !obj)
+        {
+            FreeArm(localClientNum, h);
+            DObjModel_s dm = {};
+            dm.model = (XModel *)model;
+            obj = Com_ClientDObjCreate(&dm, 1, nullptr, kArmHandle[h], localClientNum);
+            if (!obj)
+                continue;
+            a.model = model;
+            a.ok = true;
+            memset(&a.pose, 0, sizeof(a.pose));
+            a.pose.eType = 21;
+            a.pose.localClientNum = (unsigned char)localClientNum;
+            // everything but this side's forearm and hand hidden
+            unsigned bits[5] = {};
+            int shown = 0;
+            a.wrist = 0;
+            for (int b = 0; b < model->numBones && b < 160; ++b)
+            {
+                const char *n = BoneName(model, b);
+                if (ForearmBone(n, h == 0))
+                {
+                    ++shown;
+                    if (!strcmp(n, h == 0 ? "j_wrist_le" : "j_wrist_ri"))
+                        a.wrist = (unsigned char)b;
+                }
+                else
+                    bits[b >> 5] |= 0x80000000u >> (b & 31);
+            }
+            DObjSetHidePartBits(obj, bits);
+            Com_Printf(8, "[vr] %s arm: %s, %d bones (%d shown), wrist %d (%s)\n", h == 0 ? "left" : "right",
+                       (const char *)model->name, (int)model->numBones, shown, (int)a.wrist, BoneName(model, a.wrist));
+        }
+        // the wrist (its base pose in the model) where the controller holds it: the model placed so it lands there,
+        // a few inches behind the grip, the forearm running back along the controller
+        const DObjAnimMat *base = XModelGetBasePose(model);
+        const DObjAnimMat &wm = base[a.wrist];
+        float q[4] = { wm.quat[0], wm.quat[1], wm.quat[2], wm.quat[3] };
+        const float ql = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+        if (ql < 1e-6f)
+            continue;
+        for (float &c : q)
+            c /= ql;
+        float rw[3][3];
+        UnitQuatToAxis(q, rw);
+        const HandView &v = s_out.hands[h];
+        float ah[3][3], ph[3];
+        RotToWorldAxes(v.pose.rot, ah);
+        ToWorld(v.pose.pos, ph);
+        const float *corr = ArmOffsetDvar()->current.vector;
+        float pw[3];
+        for (int k = 0; k < 3; ++k)
+            pw[k] = ph[k] + ah[0][k] * corr[0] + ah[1][k] * (h == 0 ? corr[1] : -corr[1]) + ah[2][k] * corr[2];
+        // the wrist's axes are the hand's (rolled by vr_armRoll: palm in): the model's axes from them
+        float roll = ArmRollDvar()->current.value * 3.14159265f / 180.0f * (h == 0 ? 1.0f : -1.0f);
+        float aw[3][3];
+        for (int k = 0; k < 3; ++k)
+        {
+            aw[0][k] = ah[0][k];
+            aw[1][k] = ah[1][k] * cosf(roll) + ah[2][k] * sinf(roll);
+            aw[2][k] = ah[2][k] * cosf(roll) - ah[1][k] * sinf(roll);
+        }
+        float am[3][3];
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < 3; ++k)
+                am[j][k] = rw[0][j] * aw[0][k] + rw[1][j] * aw[1][k] + rw[2][j] * aw[2][k];
+        for (int k = 0; k < 3; ++k)
+            a.pose.origin[k] = pw[k] - (wm.trans[0] * am[0][k] + wm.trans[1] * am[1][k] + wm.trans[2] * am[2][k]);
+        AxisToAngles(am, a.pose.angles);
+        DObjLock(obj);
+        DObjClearSkel(obj);
+        DObjUnlock(obj);
+        // the fingers closed as far as the grip is squeezed (or round what the hand holds)
+        const float curl = std::max(s_in.hand[h].squeeze, v.item >= 0 ? 0.85f : 0.0f) * ArmCurlDvar()->current.value;
+        if (curl > 0.0f)
+            for (int b = 0; b < model->numBones && b < 160; ++b)
+            {
+                const char *n = BoneName(model, b);
+                if (!ForearmBone(n, h == 0) || !(strstr(n, "index") || strstr(n, "mid") || strstr(n, "ring") ||
+                                                 strstr(n, "pinky") || strstr(n, "thumb")))
+                    continue;
+                int pb[5];
+                DObjGetHierarchyBits(obj, (unsigned char)b, pb);
+                const float trans[3] = { 0.0f, 0.0f, 0.0f };
+                const float ang[3] = { 0.0f, 0.0f, strstr(n, "thumb") ? curl * 0.5f : curl };
+                DObjSetLocalTag(obj, pb, (unsigned char)b, trans, ang);
+            }
+        float lighting[3] = { a.pose.origin[0], a.pose.origin[1], a.pose.origin[2] };
+        R_AddDObjToScene(obj, &a.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
+                         0.0f, 1.0f);
+    }
+}
+
 void BuildDrawList()
 {
     s_draw.clear();
@@ -1430,8 +1791,11 @@ bool BodyFrame(int localClientNum, float dt)
     if (!(StereoMode() == 1 && HandsDvar()->current.integer))
     {
         for (int h = 0; h < 2; ++h)
+        {
             if (s_handGun[h].weapon)
                 FreeHandGun(localClientNum, h);
+            FreeArm(localClientNum, h);
+        }
         return false;
     } // (the headset's controllers: OpenXR's actions fill s_in here)
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
@@ -1499,8 +1863,41 @@ bool BodyFrame(int localClientNum, float dt)
         }
         if (s_t == 1120)
             StartScript("bothfire");
-        if (s_t > 1300 && s_t % 120 == 0 && s_script < 0)
-            StartScript("rightfire"); // (and on: the right trigger now and then, in last stand too once downed)
+        if (s_t > 1300 && s_t < 1500 && s_t % 120 == 0 && s_script < 0)
+            StartScript("rightfire");
+        if (s_t == 1500 && !s_machines.empty())
+        {
+            // to the nearest machine, facing its button an arm's length away
+            const Machine *best = nullptr;
+            float bd = 1e30f;
+            for (const Machine &mc : s_machines)
+            {
+                const float dx = mc.button[0] - s_viewOrg[0], dy = mc.button[1] - s_viewOrg[1];
+                Com_Printf(8, "[vr] machine %d (%s) button at %.0f %.0f %.0f\n", mc.ent, mc.pap ? "Pack-a-Punch" : "perk",
+                           mc.button[0], mc.button[1], mc.button[2]);
+                if (dx * dx + dy * dy < bd)
+                {
+                    bd = dx * dx + dy * dy;
+                    best = &mc;
+                }
+            }
+            const centity_s *mcent = CG_GetEntity(localClientNum, (unsigned)best->ent);
+            float out[2] = { best->button[0] - mcent->pose.origin[0], best->button[1] - mcent->pose.origin[1] };
+            const float l = sqrtf(out[0] * out[0] + out[1] * out[1]);
+            if (l > 1.0f)
+            {
+                out[0] /= l;
+                out[1] /= l;
+                const float yaw = atan2f(-out[1], -out[0]) * 180.0f / 3.14159265f;
+                char cmd[128];
+                snprintf(cmd, sizeof(cmd), "setviewpos %.0f %.0f %.0f %.0f\n", best->button[0] + out[0] * 22.0f,
+                         best->button[1] + out[1] * 22.0f, mcent->pose.origin[2], yaw);
+                Cbuf_AddText(localClientNum, cmd);
+                Com_Printf(8, "[vr] to the machine: %s", cmd);
+            }
+        }
+        if (s_t == 1600)
+            StartScript("press");
     }
     if (HandsDvar()->current.integer == 2 && s_script < 0)
     {
@@ -1521,6 +1918,8 @@ bool BodyFrame(int localClientNum, float dt)
     OffFireFrame(localClientNum);
     HoverHighlight(localClientNum);
     AddHandGuns(localClientNum);
+    AddArms(localClientNum);
+    MachineButtons(localClientNum);
     BuildDrawList();
     // the gun in use relative to the head (shots go where it points: cl_input_mp.cpp, cg_view_mp.cpp)
     s_aimValid = false;
@@ -1567,6 +1966,16 @@ void SetGunBones(DObj *obj, const HandView &v, int slot)
         DObjSetLocalTag(obj, partBits, bone, trans, angles);
         return;
     }
+}
+
+void HideViewModelArm(DObj *obj, unsigned *partBits)
+{
+    if (!obj || !obj->models || !obj->models[0])
+        return;
+    const XModel *m = obj->models[0];
+    for (int b = 0; b < m->numBones && b < 160; ++b)
+        if (strstr(BoneName(m, b), "_le"))
+            partBits[b >> 5] |= 0x80000000u >> (b & 31);
 }
 
 bool HandsActive()
@@ -1722,3 +2131,24 @@ void AddPropDrawSurfs()
     }
 }
 } // namespace bo1vr
+
+// a VR player's shot with a gun that isn't their weapon in use (cgame_mp/cg_servercmds_mp.cpp "bo1_vrshot"): its sound
+// (the third-person one) and its world flash where the shooter is, for every other player, VR or flatscreen
+void CG_VrRemoteShot(int localClientNum, int clientNum, int weapon, const float *muzzle)
+{
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    if (clientNum == cg->predictedPlayerState.clientNum || weapon <= 0)
+        return;
+    const WeaponDef *d = BG_GetWeaponDef((unsigned)weapon);
+    if (!d)
+        return;
+    // the shooter's model's right hand would be better; their eye (the server's muzzle point) is close enough to hear
+    float org[3] = { muzzle[0], muzzle[1], muzzle[2] - 6.0f };
+    if (d->fireSound)
+        CG_PlaySound(localClientNum, org, 0, false, 1.0f, (const char *)d->fireSound);
+    if (d->worldFlashEffect)
+    {
+        const float axis[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+        FX_PlayOrientedEffect(localClientNum, d->worldFlashEffect, cg->time, org, axis);
+    }
+}

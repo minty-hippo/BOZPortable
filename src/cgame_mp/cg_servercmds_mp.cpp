@@ -888,6 +888,15 @@ void __cdecl CG_DeployServerCommand(int localClientNum)
             TheaterYT_Go(inMs);
         return;
     }
+    if ( !strcmp(cmd, "bo1_vrshot") )
+    {
+        // a VR player fired a gun that isn't their weapon in use (game/g_weapon.cpp G_VrFire): everyone else hears it
+        // and sees its flash at that player (their own client already did)
+        extern void CG_VrRemoteShot(int localClientNum, int clientNum, int weapon, const float *muzzle);
+        const float muzzle[3] = { (float)atof(Cmd_Argv(3)), (float)atof(Cmd_Argv(4)), (float)atof(Cmd_Argv(5)) };
+        CG_VrRemoteShot(localClientNum, atoi(Cmd_Argv(1)), atoi(Cmd_Argv(2)), muzzle);
+        return;
+    }
     if ( !strcmp(cmd, "bo1_round") )
     {
         // the match's round, for the launcher's Discord status

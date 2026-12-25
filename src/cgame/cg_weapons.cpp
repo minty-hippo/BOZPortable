@@ -1036,6 +1036,8 @@ void __cdecl ChangeViewmodelDobj(
                 }
                 if (dwOnViewModel)
                     CG_SetWeaponHidePartBits(weapVariantDefDW, viewModelInfo, viewModelInfo->viewModelDObj, 2);
+                if (bo1vr::HandsActive()) // VR: the left arm is the left hand's own (vr/bo1_vr_game.cpp)
+                    bo1vr::HideViewModelArm(viewModelInfo->viewModelDObj, (unsigned *)viewModelInfo->partBits);
                 DObjSetHidePartBits(viewModelInfo->viewModelDObj, viewModelInfo->partBits);
                 if (updateClientInfo)
                     DObjUpdateClientInfo(viewModelInfo->viewModelDObj, 0.050000001, 0);
