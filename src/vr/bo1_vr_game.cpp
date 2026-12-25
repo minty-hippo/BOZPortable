@@ -1852,18 +1852,14 @@ void AddArms(int localClientNum)
                        s_viewOrg[2]);
         if (s_n % 600 == 1 && a.otherRoot)
         {
-            // (testing: where the arm not shown has gone, from the eye: ahead, right, up, inches)
+            // (testing: where the arm not shown has gone, in the model (its own wrist's rest: 14 ahead, 8 to its side, 14 down)
             const int ow = FindBone(obj, h == 0 ? "j_wrist_ri" : "j_wrist_le");
             const DObjAnimMat *om = ow >= 0 ? CG_DObjGetLocalBoneMatrix(&a.pose, obj, ow) : nullptr;
-            if (om)
-            {
-                const float d[3] = { om->trans[0] - s_viewOrg[0], om->trans[1] - s_viewOrg[1], om->trans[2] - s_viewOrg[2] };
-                Com_Printf(8, "[vr] %s arm's other wrist from the eye: %.0f ahead %.0f right %.0f up (frame %d)\n",
-                           h == 0 ? "left" : "right", d[0] * s_viewAxis[0][0] + d[1] * s_viewAxis[0][1] + d[2] * s_viewAxis[0][2],
-                           -(d[0] * s_viewAxis[1][0] + d[1] * s_viewAxis[1][1] + d[2] * s_viewAxis[1][2]),
-                           d[0] * s_viewAxis[2][0] + d[1] * s_viewAxis[2][1] + d[2] * s_viewAxis[2][2],
-                           ArmAwayFrameDvar()->current.integer);
-            }
+            const DObjAnimMat *mm = CG_DObjGetLocalBoneMatrix(&a.pose, obj, a.wrist);
+            if (om && mm)
+                Com_Printf(8, "[vr] %s arm: other wrist %.1f %.1f %.1f, own wrist %.1f %.1f %.1f (frame %d)\n",
+                           h == 0 ? "left" : "right", om->trans[0], om->trans[1], om->trans[2], mm->trans[0], mm->trans[1],
+                           mm->trans[2], ArmAwayFrameDvar()->current.integer);
         }
         float lighting[3] = { a.pose.origin[0], a.pose.origin[1], a.pose.origin[2] };
         R_AddDObjToScene(obj, &a.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
