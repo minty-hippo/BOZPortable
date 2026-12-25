@@ -84,6 +84,12 @@ void DrawForearm(int lc, const cg_s *cg, const ScreenPlacement *sp, Material *wh
             continue;
         const float inch = std::max(4.0f, std::min(60.0f, sqrtf((x2 - x) * (x2 - x) + (y2 - y) * (y2 - y))));
         const float w = inch * 2.4f, h = inch * 1.3f;
+        {
+            // inside its own eye's half (the preview's two halves side by side)
+            const float aspect = cg->refdef.height > 0 ? (float)cg->refdef.width / (float)cg->refdef.height : 16.0f / 9.0f;
+            const float half = 480.0f * aspect * 0.5f, lo = eye ? 0.0f : -half, hi = eye ? half : 0.0f;
+            x = std::max(lo + w * 0.5f + 2.0f, std::min(hi - w * 0.5f - 2.0f, x));
+        }
         static const float kBack[4] = { 0.02f, 0.02f, 0.02f, 0.7f };
         UI_DrawHandlePic(sp, x - w * 0.5f, y - h * 0.5f, w, h, 2, 2, kBack, white);
         // points
