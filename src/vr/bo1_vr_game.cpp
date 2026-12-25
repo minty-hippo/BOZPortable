@@ -1162,6 +1162,19 @@ const std::vector<Script> &Scripts()
             { 12, 0, Src::GunPart, 1, 1, 0, false },
             { 3, 0, Src::Stay, 0, 0, 0, false },
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "support", {                                            // the off hand onto the gun's foregrip: resting (soft), shots, gripped (firm), shots
+            { 20, 0, Src::GunPart, 2, 0, 0, false },
+            { 150, 0, Src::Stay, 0, 0, 0, false },
+            { 6, 2, Src::Stay, 0, 0, 1, false }, { 14, 2, Src::Stay, 0, 0, 0, false },
+            { 6, 2, Src::Stay, 0, 0, 1, false }, { 14, 2, Src::Stay, 0, 0, 0, false },
+            { 6, 2, Src::Stay, 0, 0, 1, false }, { 14, 2, Src::Stay, 0, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 150, 0, Src::Stay, 0, 1, 0, false },
+            { 6, 2, Src::Stay, 0, 1, 1, false }, { 14, 2, Src::Stay, 0, 1, 0, false },
+            { 6, 2, Src::Stay, 0, 1, 1, false }, { 14, 2, Src::Stay, 0, 1, 0, false },
+            { 6, 2, Src::Stay, 0, 1, 1, false }, { 14, 2, Src::Stay, 0, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 20, 0, Src::Rest, 0, 0, 0, false } } },
         { "rightfire", {
             { 20, 1, Src::Stay, 0, 1, 1, false },
             { 3, 1, Src::Stay, 0, 1, 0, false } } },
@@ -1668,7 +1681,10 @@ void Apply(int localClientNum)
         // the left-handed gun (drawn without the game's animated model) the flash and the empty case
         const WeaponDef *wd = e.slot >= 0 && e.slot < 3 && s_slotWeapon[e.slot] > 0 ? BG_GetWeaponDef(s_slotWeapon[e.slot]) : nullptr;
         const int gunHand = e.type == BodyEventType::RoundEjected ? 1 - e.hand : e.hand;
-        if (wd && (e.type == BodyEventType::RoundEjected || (e.type == BodyEventType::Fire && e.hand == 0 && e.slot == s_in.activeSlot && !e.dwLeft)) &&
+        // (a round going off: every gun but the game's own in the right hand, whose animated model ejects its cases)
+        const bool shotHere = e.type == BodyEventType::Shot &&
+                              !(e.hand == 1 && s_out.gunHandForActive == 1 && e.slot == s_in.activeSlot && !e.dwLeft);
+        if (wd && (e.type == BodyEventType::RoundEjected || shotHere) &&
             s_out.hands[gunHand].item >= 0 && s_out.hands[gunHand].kind == ItemKind::Gun)
         {
             const Pose &g = s_out.hands[gunHand].pose;
@@ -1687,7 +1703,7 @@ void Apply(int localClientNum)
             }
             if (wd->viewShellEjectEffect)
                 FX_PlayOrientedEffect(localClientNum, wd->viewShellEjectEffect, cg->time, wp, ej);
-            if (e.type == BodyEventType::Fire && wd->viewFlashEffect)
+            if (shotHere && wd->viewFlashEffect)
             {
                 float muzzle[3], local[3] = { 0.0f, gp.port[1], gp.foregrip[2] - 0.15f };
                 GunPoint(g, true, local, muzzle);
@@ -1818,9 +1834,10 @@ void Apply(int localClientNum)
                                               "magazine in (reload)", "shell in", "racked", "live round ejected",
                                               "grenade taken", "pin pulled", "grenade thrown", "soda drunk",
                                               "dropped", "grabbed", "pull started", "holstered", "melee",
-                                              "holster reached", "opened", "closed", "alt mode", "mine set down" };
+                                              "holster reached", "opened", "closed", "alt mode", "mine set down",
+                                              "shot" };
         static_assert(sizeof(kNames) / sizeof(kNames[0]) == (size_t)BodyEventType::Count, "an event without a name");
-        if (e.type != BodyEventType::ZoneEnter && (int)e.type < (int)BodyEventType::Count)
+        if (e.type != BodyEventType::ZoneEnter && e.type != BodyEventType::Shot && (int)e.type < (int)BodyEventType::Count)
             Com_Printf(8, "[vr] %s (hand %d, %d)\n", kNames[(int)e.type], e.hand, e.slot);
     }
 }
@@ -1870,7 +1887,7 @@ void HoverHighlight(int localClientNum)
 // the gun in use (the weapon's hidden parts hidden, its camo and options, its slide / bolt / pump moving), not a bare
 // model. Client object handles past the networked entity numbers' range (1536 the view model, 1537.. mod entities).
 } // namespace
-void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot);
+void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle = true);
 namespace
 {
 struct HandGun
@@ -2351,6 +2368,14 @@ void AddArms(int localClientNum)
                 a.curlIndex = fold(trig);
                 a.curlGrip = fold(sq);
                 a.curlThumb = thumb ? curl * 0.6f : -open * 0.5f;
+                if (v.hold > 0.0f)
+                {
+                    // on a gun's foregrip: the fingers wrap the handguard, resting (a soft hold) or closed (firm)
+                    const float wrap = curl * (v.firmHold ? 0.85f : 0.45f) * v.hold;
+                    a.curlGrip = std::max(a.curlGrip * (1.0f - v.hold), wrap);
+                    a.curlIndex = std::max(a.curlIndex * (1.0f - v.hold), wrap * 0.8f);
+                    a.curlThumb = std::max(a.curlThumb * (1.0f - v.hold), curl * 0.4f * v.hold);
+                }
             }
             if (StereoMode() != 2)
                 a.curlIndex = a.curlGrip = a.curlThumb = a.curl;
@@ -2918,10 +2943,11 @@ bool BodyFrame(int localClientNum, float dt)
 
 // a gun's moving part (the slide, bolt, pump or charging handle) where the hand works it, or locked back while an
 // empty pistol's slide is
-void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot)
+void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle)
 {
     const GunProfile &gp = GetGunProfile(s_in.gunType[slot]);
-    float back = v.slideBack;
+    // worked by hand, or cycling as a round goes off (the game's own animated gun cycles itself: cycle false)
+    float back = std::max(v.slideBack, cycle ? v.cycle : 0.0f);
     if (!v.chambered && s_in.gunType[slot] == GunType::Pistol)
         back = 1.0f;
     if (back <= 0.0f || gp.slideTravel <= 0.0f)
@@ -3083,7 +3109,7 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
         if (s_out.gunHandForActive == 1)
         {
             const HandView &v = s_out.hands[1];
-            SetGunBones(obj, partBits, v, v.data >= 0 && v.data < 3 ? v.data : 0);
+            SetGunBones(obj, partBits, v, v.data >= 0 && v.data < 3 ? v.data : 0, false);
             const int clav = FindBone(obj, "j_clavicle_le");
             if (clav >= 0)
                 SwingAway(obj, partBits, clav);

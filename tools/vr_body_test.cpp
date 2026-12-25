@@ -739,6 +739,62 @@ int main()
         CHECK(Count(r.out, BodyEventType::Melee) == 1);
         r.Step(5);
         CHECK(Count(r.out, BodyEventType::Melee) == 0);
+    {
+        // the left hand eases onto the pistol's foregrip: none far away, soft near it, firm squeezing; a shot kicks
+        // the gun, less with a hold
+        auto kick = [](int holdMode) {
+            Rig r;
+            r.in.clipAmmo = r.in.clip[0] = 8;
+            r.Step(5);
+            float fg[3];
+            r.GunPart(1, GetGunProfile(GunType::Pistol).foregrip, fg);
+            if (holdMode >= 1)
+            {
+                r.HandAt(0, fg);
+                if (holdMode == 2)
+                    r.Squeeze(0, true);
+                r.Step(60);
+            }
+            float rest[4];
+            memcpy(rest, r.out.hands[1].pose.rot, sizeof(rest));
+            r.in.hand[1].trigger = 1.0f;
+            r.Step();
+            r.in.clip[0] = 7;
+            r.Clear();
+            float most = 0.0f;
+            for (int i = 0; i < 20; ++i)
+            {
+                r.Step();
+                const float *q = r.out.hands[1].pose.rot;
+                const float d = fabsf(q[0] * rest[0] + q[1] * rest[1] + q[2] * rest[2] + q[3] * rest[3]);
+                most = fmaxf(most, 2.0f * acosf(fminf(1.0f, d)));
+            }
+            CHECK(r.N(BodyEventType::Shot) == 1);
+            if (holdMode >= 1)
+            {
+                CHECK(r.out.hands[0].hold > 0.9f);
+                CHECK(r.out.hands[0].firmHold == (holdMode == 2));
+            }
+            else
+                CHECK(r.out.hands[0].hold == 0.0f);
+            r.Step(60);
+            return most;
+        };
+        const float free = kick(0), soft = kick(1), firm = kick(2);
+        printf("kick: one hand %.1f deg, soft %.1f, firm %.1f\n", free * 57.3f, soft * 57.3f, firm * 57.3f);
+        CHECK(free > 0.04f);
+        CHECK(soft < free * 0.8f);
+        CHECK(firm < soft * 0.8f);
+        // halfway there: halfway eased
+        Rig r;
+        r.Step(5);
+        float fg[3];
+        r.GunPart(1, GetGunProfile(GunType::Pistol).foregrip, fg);
+        fg[0] -= 0.105f;
+        r.HandAt(0, fg);
+        r.Step(60);
+        CHECK(r.out.hands[0].hold > 0.2f && r.out.hands[0].hold < 0.8f);
+    }
     }
     printf("%s (%d failures)\n", s_fails ? "FAILED" : "all passed", s_fails);
     return s_fails ? 1 : 0;

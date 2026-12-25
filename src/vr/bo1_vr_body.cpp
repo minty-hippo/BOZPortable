@@ -112,7 +112,121 @@ float AlongBack(const Pose &gunGrip, const float p[3])
     RotateByQuat(gunGrip.rot, kBack, back);
     return Dot(p, back) - Dot(gunGrip.pos, back);
 }
+void QMul(const float a[4], const float b[4], float o[4])
+{
+    o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+}
+
+// a to b by t, the short way (normalized lerp: close enough for the small turns here)
+void QNlerp(const float a[4], const float b[4], float t, float o[4])
+{
+    const float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    const float sb = d < 0.0f ? -1.0f : 1.0f;
+    float l = 0.0f;
+    for (int i = 0; i < 4; ++i)
+    {
+        o[i] = a[i] * (1.0f - t) + b[i] * t * sb;
+        l += o[i] * o[i];
+    }
+    l = sqrtf(l);
+    for (int i = 0; i < 4; ++i)
+        o[i] = l > 1e-6f ? o[i] / l : (i == 3 ? 1.0f : 0.0f);
+}
+
+float SmoothStep(float edge0, float edge1, float x)
+{
+    float t = (x - edge0) / (edge1 - edge0);
+    t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+    return t * t * (3.0f - 2.0f * t);
+}
+
+const GunRecoil kRecoil[(int)GunType::Count] = {
+    { 7.0f, 0.025f, true },   // pistol
+    { 3.0f, 0.015f, true },   // smg
+    { 4.0f, 0.020f, true },   // rifle
+    { 3.5f, 0.020f, true },   // mg
+    { 12.0f, 0.050f, false }, // pump shotgun
+    { 8.0f, 0.035f, true },   // auto shotgun
+    { 10.0f, 0.045f, false }, // bolt sniper
+    { 9.0f, 0.040f, false },  // launcher
+    { 5.0f, 0.020f, false },  // wonder
+    { 11.0f, 0.030f, false }, // revolver
+    { 13.0f, 0.050f, false }, // break shotgun
+};
+constexpr float kCycleTime = 0.07f; // a slide's trip back and forward as a round goes off
+constexpr float kRecoilOmega = 28.0f; // the kick's spring (rad/s), damped to settle in a few tenths of a second
 } // namespace
+
+const GunRecoil &GetGunRecoil(GunType t)
+{
+    return kRecoil[(int)t < (int)GunType::Count ? (int)t : 0];
+}
+
+// rounds gone from a held gun since the last frame (the game counts its rounds): each one kicks the gun in its hand,
+// less with the other hand holding it, and cycles its slide
+void Body::Shots(const BodyInput &in, BodyOutput &out)
+{
+    const float dt = std::fmin(in.dt, 1.0f / 30.0f);
+    for (int h = 0; h < 2; ++h)
+    {
+        HandState &hs = m_hand[h];
+        // the springs (two steps a frame)
+        const float k = kRecoilOmega * kRecoilOmega, c = 2.0f * 0.75f * kRecoilOmega;
+        for (int st = 0; st < 2; ++st)
+        {
+            const float d = dt * 0.5f;
+            hs.climbVel += (-k * hs.climb - c * hs.climbVel) * d;
+            hs.climb += hs.climbVel * d;
+            hs.backVel += (-k * hs.back - c * hs.backVel) * d;
+            hs.back += hs.backVel * d;
+        }
+        hs.cycleT += dt;
+    }
+    for (int s = 0; s < 3; ++s)
+    {
+        if (in.slotId[s] != m_shotSlotId[s])
+        {
+            m_shotSlotId[s] = in.slotId[s];
+            m_shotClip[s] = in.clip[s];
+            m_shotDual[s] = in.dualClip[s];
+            continue;
+        }
+        for (int left = 0; left < 2; ++left)
+        {
+            int &last = left ? m_shotDual[s] : m_shotClip[s];
+            const int now = left ? in.dualClip[s] : in.clip[s];
+            const int fired = last >= 0 ? last - now : 0;
+            last = now;
+            if (fired <= 0 || fired > 3)
+                continue; // (none, or a magazine taken out)
+            const int g = GunForSlot(s, left != 0);
+            if (g < 0 || items[g].where != 1)
+                continue;
+            const int h = items[g].hand;
+            HandState &hs = m_hand[h];
+            if (!hs.triggering && !hs.firing)
+                continue; // (not this hand's shot)
+            const HandState &os = m_hand[1 - h];
+            const GunRecoil &r = GetGunRecoil(in.gunType[s]);
+            const float scale = os.hold > 0.01f && os.item < 0
+                                    ? (os.firm ? cfg.recoilFirm : cfg.recoilFree + (cfg.recoilSoft - cfg.recoilFree) * os.hold)
+                                    : cfg.recoilFree;
+            // (an impulse that peaks near the gun's own climb and travel)
+            hs.climbVel += r.climbDeg * kPi / 180.0f * scale * kRecoilOmega * 2.2f * (float)fired;
+            hs.backVel += r.back * scale * kRecoilOmega * 2.2f * (float)fired;
+            if (r.cycles)
+                hs.cycleT = 0.0f;
+            Haptic(out, h, 0.45f + 0.45f * scale);
+            if (os.hold > 0.01f && os.item < 0)
+                Haptic(out, 1 - h, 0.25f + 0.35f * scale * os.hold);
+            BodyEvent e = { BodyEventType::Shot, h, s, { 0, 0, 0 }, left != 0 };
+            out.events.push_back(e);
+        }
+    }
+}
 
 const GunProfile &GetGunProfile(GunType t)
 {
@@ -983,6 +1097,35 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         out.pulling.push_back(p);
     }
 
+    // the other hand easing onto a held gun's foregrip (no button: a soft hold; squeezing there: a firm one)
+    for (int h = 0; h < 2; ++h)
+    {
+        const int o = 1 - h;
+        HandState &os = m_hand[o];
+        float target = 0.0f;
+        bool firm = false;
+        const HandState &hs = m_hand[h];
+        if (hs.item >= 0 && items[hs.item].kind == ItemKind::Gun && in.hand[h].tracked && in.hand[o].tracked &&
+            os.item < 0 && !os.onPin && (os.onSlide == -1 || os.onSlide == -2))
+        {
+            const Item &it = items[hs.item];
+            const GunProfile &gp = GetGunProfile(in.gunType[it.data >= 0 && it.data < 3 ? it.data : 0]);
+            float fg[3];
+            GunPoint(in.hand[h].grip, h == 0, gp.foregrip, fg);
+            target = SmoothStep(cfg.holdReach, cfg.holdSnap, Dist(in.hand[o].grip.pos, fg));
+            firm = os.onSlide == -2;
+            if (firm)
+                target = 1.0f;
+        }
+        if (os.item >= 0 || !in.hand[o].tracked)
+            target = 0.0f;
+        os.hold += (target - os.hold) * std::fmin(1.0f, cfg.holdRate * in.dt);
+        if (os.hold < 0.005f && target == 0.0f)
+            os.hold = 0.0f;
+        os.firm = firm && os.hold > 0.0f;
+    }
+    Shots(in, out);
+
     // what the hands show
     out.gunHandForActive = -1;
     for (int h = 0; h < 2; ++h)
@@ -1029,6 +1172,62 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 v.twoHanded = true;
             }
         }
+        if (!v.twoHanded && os.hold > 0.0f && os.item < 0 && in.hand[o].tracked)
+        {
+            // a soft hold: the gun half turned towards the line from its grip to the other hand
+            const Pose &g = in.hand[h].grip, &f = in.hand[o].grip;
+            float z[3] = { g.pos[0] - f.pos[0], g.pos[1] - f.pos[1], g.pos[2] - f.pos[2] };
+            if (Len(z) > 0.05f)
+            {
+                Normalize(z);
+                float up[3], x[3], y[3], two[4];
+                RotateByQuat(g.rot, kUp, up);
+                Cross(up, z, x);
+                Normalize(x);
+                Cross(z, x, y);
+                QuatFromAxes(x, y, z, two);
+                float blended[4];
+                QNlerp(g.rot, two, 0.5f * os.hold, blended);
+                memcpy(v.pose.rot, blended, sizeof(blended));
+            }
+        }
+        v.hold = os.item < 0 ? os.hold : 0.0f;
+        v.firmHold = os.firm;
+        // the kick: the muzzle up about the gun's own right, the gun back along its barrel
+        if (hs.climb != 0.0f || hs.back != 0.0f)
+        {
+            const float qx[4] = { sinf(hs.climb * 0.5f), 0.0f, 0.0f, cosf(hs.climb * 0.5f) };
+            float r[4], back[3];
+            QMul(v.pose.rot, qx, r);
+            memcpy(v.pose.rot, r, sizeof(r));
+            RotateByQuat(v.pose.rot, kBack, back);
+            for (int k = 0; k < 3; ++k)
+                v.pose.pos[k] += back[k] * hs.back;
+        }
+        v.cycle = hs.cycleT < kCycleTime ? sinf(kPi * hs.cycleT / kCycleTime) : 0.0f;
+    }
+    // the empty hand on a gun: drawn eased onto its foregrip (as the gun is drawn, kick and all), the back of the hand
+    // turned out and down under the handguard
+    for (int h = 0; h < 2; ++h)
+    {
+        const int o = 1 - h;
+        HandView &gv = out.hands[h], &ov = out.hands[o];
+        if (gv.item < 0 || gv.kind != ItemKind::Gun || ov.item >= 0 || m_hand[o].hold <= 0.0f)
+            continue;
+        const GunProfile &gp = GetGunProfile(in.gunType[gv.data >= 0 && gv.data < 3 ? gv.data : 0]);
+        float fg[3];
+        GunPoint(gv.pose, h == 0, gp.foregrip, fg);
+        const float roll = (o == 0 ? 1.0f : -1.0f) * 110.0f * kPi / 180.0f;
+        const float qz[4] = { 0.0f, 0.0f, sinf(roll * 0.5f), cosf(roll * 0.5f) };
+        float target[4], rot[4];
+        QMul(gv.pose.rot, qz, target);
+        const float w = m_hand[o].hold;
+        QNlerp(ov.pose.rot, target, w, rot);
+        for (int k = 0; k < 3; ++k)
+            ov.pose.pos[k] += (fg[k] - ov.pose.pos[k]) * w;
+        memcpy(ov.pose.rot, rot, sizeof(rot));
+        ov.hold = w;
+        ov.firmHold = m_hand[o].firm;
     }
 }
 } // namespace bo1vr

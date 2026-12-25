@@ -142,6 +142,7 @@ enum class BodyEventType : uint8_t
     Closed,
     AltMode,       // A / X on a gun with a second mode (an underbarrel launcher or shotgun): switch to it and back
     MinePlaced,    // a mine let go of low down, near the floor: planted there (pos: where)
+    Shot,          // a round went off from a gun in a hand (its rounds went down): the kick, the case (slot; dwLeft)
     Count
 };
 
@@ -170,7 +171,20 @@ struct BodyConfig
     float drinkTime = 0.6f;
     float squeezeOn = 0.7f, squeezeOff = 0.35f;
     float triggerOn = 0.6f, triggerOff = 0.3f;
+    // the other hand near a held gun's foregrip eases onto it: from holdReach away (none) to holdSnap (on it); not
+    // squeezing it rests there (a soft hold: half steadied), squeezing grips it (a firm hold: steadied)
+    float holdReach = 0.16f, holdSnap = 0.05f, holdRate = 9.0f;
+    // the kick of a shot, as a share of the gun's own: one-handed, a soft hold, a firm hold
+    float recoilFree = 1.0f, recoilSoft = 0.6f, recoilFirm = 0.3f;
 };
+
+// a gun's kick: the muzzle's climb (degrees) and how far it comes back (metres); a slide or bolt that cycles itself
+struct GunRecoil
+{
+    float climbDeg, back;
+    bool cycles;
+};
+const GunRecoil &GetGunRecoil(GunType t);
 
 // where a gun's parts are, from its grip (metres, the gun's frame: x right, y up, -z along the barrel); right-handed
 struct GunProfile
@@ -199,7 +213,10 @@ struct HandView
     bool twoHanded = false;
     bool pinPulled = false;
     bool dwLeft = false, open = false, chambered = true, magIn = true;
-    float slideBack = 0.0f; // 0..1, for drawing the slide back
+    float slideBack = 0.0f; // 0..1, for drawing the slide back (worked by hand)
+    float cycle = 0.0f;     // 0..1, the slide / bolt cycling itself as a round goes off
+    float hold = 0.0f;      // an empty hand: how far it has eased onto the other hand's gun (0..1); a gun: its support
+    bool firmHold = false;  // ... gripped (squeezing), not resting
     int hover = -1;      // a thing in the world it points at (highlighted)
 };
 
@@ -283,6 +300,11 @@ private:
         bool onPin = false;
         float pinStart[3] = {};
         float drinkTime = 0.0f;
+        // on the other hand's gun's foregrip (eased: 0..1), and gripping it
+        float hold = 0.0f;
+        bool firm = false;
+        // the held gun's kick: the muzzle's climb (radians) and how far back (metres), as springs; its slide cycling
+        float climb = 0.0f, climbVel = 0.0f, back = 0.0f, backVel = 0.0f, cycleT = 1.0f;
     };
     HandState m_hand[2];
     float m_torsoYaw = 0.0f;
@@ -292,6 +314,8 @@ private:
     int m_lastSlotClip[3] = { -1, -1, -1 }, m_lastDualClip[3] = { -1, -1, -1 };
     int m_lastSlotId[3] = { 0, 0, 0 };
     float m_selectCooldown = 0.0f;
+    int m_shotClip[3] = { -1, -1, -1 }, m_shotDual[3] = { -1, -1, -1 }, m_shotSlotId[3] = { 0, 0, 0 };
+    void Shots(const BodyInput &in, BodyOutput &out);
     int GunForSlot(int slot, bool dwLeft) const;
     int Clip(const BodyInput &in, const Item &g) const;
 
