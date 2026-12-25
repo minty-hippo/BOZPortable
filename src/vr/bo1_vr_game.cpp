@@ -1305,7 +1305,7 @@ void Simulate()
                 const float q[4] = { sinf(0.44f), 0.0f, 0.0f, cosf(0.44f) };
                 memcpy(hi.grip.rot, q, sizeof(q));
                 target[0] = -0.05f;
-                target[1] = 1.58f; // (high: the preview's view doesn't look down at it)
+                target[1] = 1.66f; // (high: the preview's view doesn't look down at it)
                 target[2] = -0.34f;
             }
             else if (st.arg == 3)
@@ -2716,7 +2716,7 @@ bool ForearmPanel(int localClientNum, float pos[3], float right[3], float up[3])
         for (int i = 0; i < 3; ++i)
             out[i] += p.pos[i];
     };
-    const float kWatch[3] = { 0.0f, 0.045f, 0.10f }; // on top of the forearm, a hand's width toward the elbow
+    const float kWatch[3] = { 0.0f, 0.045f, 0.075f }; // on top of the wrist, where a watch is
     float w[3];
     PoseTransform(g, kWatch, w);
     float toEye[3] = { s_in.head.pos[0] - w[0], s_in.head.pos[1] - w[1], s_in.head.pos[2] - w[2] };
@@ -2737,7 +2737,7 @@ bool ForearmPanel(int localClientNum, float pos[3], float right[3], float up[3])
         return false;
     // the panel's axes: across the forearm and along it, in the world
     float along[3], ax[3], wa[3], wx[3];
-    const float kAlong[3] = { 0.0f, 0.045f, 0.0f }, kAcross[3] = { 0.03f, 0.045f, 0.10f };
+    const float kAlong[3] = { 0.0f, 0.045f, 0.075f - 0.0254f }, kAcross[3] = { 0.0254f, 0.045f, 0.075f };
     PoseTransform(g, kAlong, along);
     PoseTransform(g, kAcross, ax);
     ToWorld(w, pos);
