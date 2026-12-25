@@ -1163,7 +1163,9 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             if (os.onSlide == hs.item)
                 v.slideBack = os.slideBack;
             const GunProfile &gp = ProfileFor(in, it.data >= 0 && it.data < 3 ? it.data : 0);
-            if (os.onSlide == -2 || gp.pumpIsForegrip)
+            // (a long gun: its foregrip well ahead of the grip; a pistol's other hand only cups the grip, steadying
+            // it without turning it)
+            if ((os.onSlide == -2 || gp.pumpIsForegrip) && -gp.foregrip[2] > 0.10f)
             {
                 // two-handed: pointed from the gun hand to the other
                 const Pose &g = in.hand[h].grip, &f = in.hand[o].grip;
@@ -1178,7 +1180,8 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 v.twoHanded = true;
             }
         }
-        if (!v.twoHanded && os.hold > 0.0f && os.item < 0 && in.hand[o].tracked)
+        if (!v.twoHanded && os.hold > 0.0f && os.item < 0 && in.hand[o].tracked &&
+            -ProfileFor(in, it.data).foregrip[2] > 0.10f)
         {
             // a soft hold: the gun half turned towards the line from its grip to the other hand
             const Pose &g = in.hand[h].grip, &f = in.hand[o].grip;
