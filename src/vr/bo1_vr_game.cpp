@@ -50,6 +50,7 @@
 #include <cgame_mp/cg_ents_mp.h>
 #include <cgame_mp/cg_pose_mp.h>
 #include <cgame_mp/cg_newDraw_mp.h>
+int G_VrRound(); // game_sp/g_sp_headless_labs.cpp
 #include <clientscript/scr_const.h>
 
 #include <chrono>
@@ -2787,8 +2788,7 @@ void BuildVrUi(int localClientNum)
                 tp[k] = pos[k] + wu[k] * 0.35f;
             UiText(tp, wr, wu, 0.045f, kPts, pts, true);
             // the round, above, in the chalk's red
-            extern int G_VrRound();
-            const int round = G_VrRound();
+            const int round = ::G_VrRound();
             if (round > 0)
             {
                 char rt[24];
