@@ -2359,6 +2359,17 @@ const XModel *ArmsModel(int localClientNum)
 int FindBone(const DObj *obj, const char *name);
 namespace
 {
+// a bone of one side (CoD rigs: j_wrist_le, j_index_ri_1 ...): "_le" / "_ri" at the end or followed by "_" (not
+// inside a word: j_ringpalm_le is a left bone)
+bool SideBone(const char *n, bool left)
+{
+    const char *tag = left ? "_le" : "_ri";
+    for (const char *p = strstr(n, tag); p; p = strstr(p + 1, tag))
+        if (p[3] == 0 || p[3] == '_')
+            return true;
+    return false;
+}
+
 const char *BoneName(const XModel *m, int b)
 {
     return SL_ConvertToString(m->boneNames[b], SCRIPTINSTANCE_SERVER);
@@ -2367,7 +2378,7 @@ const char *BoneName(const XModel *m, int b)
 // a bone of one side's forearm or hand (CoD rigs: j_elbow_le, j_wrist_le, j_wristtwist_le, j_index_le_1 ...)
 bool ForearmBone(const char *n, bool left)
 {
-    if (!strstr(n, left ? "_le" : "_ri"))
+    if (!SideBone(n, left))
         return false;
     return !strstr(n, "shoulder") && !strstr(n, "clavicle");
 }
@@ -2417,8 +2428,8 @@ void AddArms(int localClientNum)
             for (int b = 0; b < model->numBones && b < 160; ++b)
             {
                 const char *n = BoneName(model, b);
-                const bool mine = strstr(n, h == 0 ? "_le" : "_ri") != nullptr;
-                const bool other = strstr(n, h == 0 ? "_ri" : "_le") != nullptr;
+                const bool mine = SideBone(n, h == 0);
+                const bool other = SideBone(n, h != 0);
                 // (the arms are one surface: hiding a bone hides both; the other arm is moved away instead, below)
                 (void)other;
                 if (mine)
@@ -3326,7 +3337,7 @@ void HideViewModelArm(DObj *obj, unsigned *partBits)
     for (int b = 0; b < m->numBones && b < 160; ++b)
     {
         const char *n = BoneName(m, b);
-        if (strstr(n, "_le") || strstr(n, "_ri"))
+        if (SideBone(n, true) || SideBone(n, false))
         {
             partBits[b >> 5] |= 0x80000000u >> (b & 31);
             ++hidden;
@@ -3504,15 +3515,14 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                 // (pulling its joints together left its hand's mesh whole around them, a second hand by the
                 // shoulder: the joints move, not the skin around each; so the whole other arm is sent far off
                 // instead, each of its roots (an other-side bone whose parent isn't) moved a long way down)
-                const char *otherSide = h == 0 ? "_ri" : "_le";
                 char rootNames[160] = "";
                 for (int b = 0; b < m->numBones && b < 160; ++b)
                 {
                     const char *n = BoneName(m, b);
-                    if (!strstr(n, otherSide))
+                    if (!SideBone(n, h != 0))
                         continue;
                     const int parent = b < m->numRootBones ? -1 : b - m->parentList[b - m->numRootBones];
-                    if (parent >= 0 && parent < m->numBones && strstr(BoneName(m, parent), otherSide))
+                    if (parent >= 0 && parent < m->numBones && SideBone(BoneName(m, parent), h != 0))
                         continue;
                     const float trans[3] = { 0.0f, 0.0f, -60000.0f };
                     const float ang[3] = { 0.0f, 0.0f, 0.0f };
@@ -3529,7 +3539,7 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                     for (int b = m->numRootBones; b < m->numBones && b < 160; ++b)
                     {
                         const char *n = BoneName(m, b);
-                        if (!strstr(n, h == 0 ? "_le" : "_ri") ||
+                        if (!SideBone(n, h == 0) ||
                             !(strstr(n, "shoulder") || !strcmp(n, h == 0 ? "j_elbow_le" : "j_elbow_ri")))
                             continue;
                         const float *lt = (const float *)m->localTrans + 3 * (b - m->numRootBones);
