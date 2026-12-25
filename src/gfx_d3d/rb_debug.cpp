@@ -787,9 +787,10 @@ void RB_DrawVrUi()
     }
     // (the sizes are in the debug font's pixels: a larger font's steps scaled down to match, for sharper glyphs)
     extern Font_s *g_vrUiFont;
-    Font_s *font = g_vrUiFont && g_vrUiFont->pixelHeight > 0 ? g_vrUiFont : backEnd.debugFont;
-    const float k = font != backEnd.debugFont && backEnd.debugFont && backEnd.debugFont->pixelHeight > 0
-                        ? (float)backEnd.debugFont->pixelHeight / (float)font->pixelHeight
+    Font_s *debugFont = backEnd.debugFont;
+    Font_s *font = g_vrUiFont && g_vrUiFont->pixelHeight > 0 ? g_vrUiFont : debugFont;
+    const float k = font != debugFont && debugFont && debugFont->pixelHeight > 0
+                        ? (float)debugFont->pixelHeight / (float)font->pixelHeight
                         : 1.0f;
     for (const bo1vr::VrUiText &t : texts)
     {
