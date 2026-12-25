@@ -567,8 +567,15 @@ bool FrameBegin(bool &render)
     if (!s_xr.running)
         return false;
     XrFrameState fs = { XR_TYPE_FRAME_STATE };
+    static int s_n;
+    const bool log = ++s_n <= 20;
+    if (log)
+        Com_Printf(8, "[xr] frame %d: waiting (state %d)\n", s_n, (int)s_xr.state);
     if (!Check(s_xr.waitFrame(s_xr.session, nullptr, &fs), "xrWaitFrame"))
         return false;
+    if (log)
+        Com_Printf(8, "[xr] frame %d: waited, shouldRender %d, period %lld\n", s_n, (int)fs.shouldRender,
+                   (long long)fs.predictedDisplayPeriod);
     if (!Check(s_xr.beginFrame(s_xr.session, nullptr), "xrBeginFrame"))
         return false;
     s_xr.displayTime = fs.predictedDisplayTime;
@@ -629,7 +636,7 @@ void FrameEnd(bool withImages, const View eyes[2])
     }
     Check(s_xr.endFrame(s_xr.session, &ei), "xrEndFrame");
     static int s_n;
-    if (++s_n % 600 == 1)
+    if (++s_n % 600 == 1 || s_n <= 20)
         Com_Printf(8, "[xr] frame %d: %s\n", s_n, withImages ? "eyes submitted" : "no images");
 }
 } // namespace bo1xr
