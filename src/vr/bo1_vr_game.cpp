@@ -2366,9 +2366,9 @@ bool BodyFrame(int localClientNum, float dt)
         // (testing: the forearm's health and points, the knife)
         static int s_t9;
         ++s_t9;
-        if (s_t9 == 450)
+        if (s_t9 == 700)
             StartScript("watch");
-        if (s_t9 == 520)
+        if (s_t9 == 760)
             StartScript("knife");
     }
     if (HandsDvar()->current.integer == 8 && s_script < 0)

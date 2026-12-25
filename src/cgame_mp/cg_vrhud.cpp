@@ -71,6 +71,10 @@ void DrawForearm(int lc, const cg_s *cg, const ScreenPlacement *sp, Material *wh
     const int points = cg->clientNum >= 0 && cg->clientNum < 32 ? cg->bgs.clientinfo[cg->clientNum].score.score : 0;
     char pts[32];
     snprintf(pts, sizeof(pts), "%d", points);
+    static int s_n;
+    if (++s_n % 120 == 1)
+        Com_Printf(8, "[vr] forearm: health %.0f%%, %s points (at %.0f %.0f %.0f)\n", health * 100.0f, pts, pos[0], pos[1],
+                   pos[2]);
     for (int eye = 0; eye < 2; ++eye)
     {
         // its size on the eye: the panel's 1 in axis, projected
