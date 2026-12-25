@@ -9,6 +9,7 @@
 #include <vector>
 
 struct refdef_s;
+struct cpose_t;
 struct DObj;
 
 namespace bo1vr
@@ -82,6 +83,8 @@ bool GunAimAngles(const float head[3], float out[3]);
 bool HeadFromAim(float angles[3]);
 // the game's gun model's moving parts (the slide / bolt / pump) where the other hand holds them
 void UpdateViewModelBones(DObj *obj);
+// the hands' bone changes, as the engine works out a skeleton (cgame_mp/cg_pose_mp.cpp): true for the hands' own objects
+bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits);
 // the hands are in use (tracked or simulated): the guns are held by them, not by the game's view model alone
 bool HandsActive();
 // the view model's left arm hidden (its hand model is the first model: the left hand is drawn on its own)

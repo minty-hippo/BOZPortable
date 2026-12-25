@@ -1403,7 +1403,7 @@ void HoverHighlight(int localClientNum)
 // the gun in use (the weapon's hidden parts hidden, its camo and options, its slide / bolt / pump moving), not a bare
 // model. Client object handles past the networked entity numbers' range (1536 the view model, 1537.. mod entities).
 } // namespace
-void SetGunBones(DObj *obj, const HandView &v, int slot);
+void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot);
 namespace
 {
 struct HandGun
@@ -1411,6 +1411,8 @@ struct HandGun
     int weapon = 0;
     unsigned char model = 0;
     bool drawn = false;
+    HandView view; // (for its moving part: GunControllers)
+    int slot = 0;
     cpose_t pose;
 };
 HandGun s_handGun[2];
@@ -1485,7 +1487,8 @@ void AddHandGuns(int localClientNum)
         DObjLock(obj);
         DObjClearSkel(obj);
         DObjUnlock(obj);
-        SetGunBones(obj, v, slot);
+        g.view = v;
+        g.slot = slot;
         const WeaponVariantDef *ovd = BG_GetWeaponVariantDef((unsigned)(v.dwLeft ? s_slotWeapon[slot] : w));
         const int textureOverride = held && ovd ? CG_SetupWeaponOptionsRender(localClientNum, nullptr, ovd, held->options,
                                                                              &g.pose.constantSet, nullptr)
@@ -1652,6 +1655,7 @@ struct ArmObj
 {
     const XModel *model = nullptr;
     unsigned char wrist = 0, elbow = 0, knuckle = 0, otherRoot = 0;
+    float curl = 0.0f;
     bool ok = false;
     cpose_t pose;
 };
@@ -1822,34 +1826,13 @@ void AddArms(int localClientNum)
         DObjLock(obj);
         DObjClearSkel(obj);
         DObjUnlock(obj);
-        if (a.otherRoot && ArmHideDvar()->current.enabled)
-        {
-            // the other arm far away (out of sight below the world)
-            int pb[5];
-            DObjGetHierarchyBits(obj, a.otherRoot, pb);
-            const float none[3] = { 0.0f, 0.0f, 0.0f };
-            DObjSetLocalTag(obj, pb, a.otherRoot, none, AwayAngles());
-        }
-        // the fingers closed as far as the grip is squeezed (or round what the hand holds)
-        // (the model's own pose is a grip on a gun: holding anything, it stays; an empty hand opens as the grip is let
-        // go, and closes past it into a fist as it is squeezed)
+        // the fingers: the model's own pose is a grip on a gun; holding anything it stays, an empty hand opens as the
+        // grip is let go and closes past it into a fist as it is squeezed (applied as the skeleton is worked out:
+        // ArmControllers)
         const float sq = s_in.hand[h].squeeze;
-        const float curl = v.item >= 0 ? 0.0f
-                                       : (sq < 0.5f ? -ArmOpenDvar()->current.value * (1.0f - sq * 2.0f)
-                                                    : ArmCurlDvar()->current.value * (sq - 0.5f) * 2.0f);
-        if (curl != 0.0f)
-            for (int b = 0; b < model->numBones && b < 160; ++b)
-            {
-                const char *n = BoneName(model, b);
-                if (!ForearmBone(n, h == 0) || !(strstr(n, "index") || strstr(n, "mid") || strstr(n, "ring") ||
-                                                 strstr(n, "pinky") || strstr(n, "thumb")))
-                    continue;
-                int pb[5];
-                DObjGetHierarchyBits(obj, (unsigned char)b, pb);
-                const float trans[3] = { 0.0f, 0.0f, 0.0f };
-                const float ang[3] = { 0.0f, 0.0f, strstr(n, "thumb") ? curl * 0.5f : curl };
-                DObjSetLocalTag(obj, pb, (unsigned char)b, trans, ang);
-            }
+        a.curl = v.item >= 0 ? 0.0f
+                             : (sq < 0.5f ? -ArmOpenDvar()->current.value * (1.0f - sq * 2.0f)
+                                          : ArmCurlDvar()->current.value * (sq - 0.5f) * 2.0f);
         static int s_n;
         if (++s_n % 600 == 1)
             Com_Printf(8, "[vr] %s arm at %.0f %.0f %.0f angles %.0f %.0f %.0f (wrist %.1f %.1f %.1f; view %.0f %.0f %.0f)\n",
@@ -2089,7 +2072,7 @@ bool BodyFrame(int localClientNum, float dt)
 
 // a gun's moving part (the slide, bolt, pump or charging handle) where the hand works it, or locked back while an
 // empty pistol's slide is
-void SetGunBones(DObj *obj, const HandView &v, int slot)
+void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot)
 {
     const GunProfile &gp = GetGunProfile(s_in.gunType[slot]);
     float back = v.slideBack;
@@ -2105,8 +2088,6 @@ void SetGunBones(DObj *obj, const HandView &v, int slot)
         unsigned char bone = 254;
         if (!str || !DObjGetBoneIndex(obj, str, &bone, -1))
             continue;
-        int partBits[5];
-        DObjGetHierarchyBits(obj, bone, partBits);
         const float trans[3] = { -back * gp.slideTravel * kIn, 0.0f, 0.0f };
         const float angles[3] = { 0.0f, 0.0f, 0.0f };
         DObjSetLocalTag(obj, partBits, bone, trans, angles);
@@ -2129,24 +2110,72 @@ bool HandsActive()
 
 void UpdateViewModelBones(DObj *obj)
 {
-    if (!s_have || !obj || s_out.gunHandForActive != 1)
-        return;
-    const HandView &v = s_out.hands[1];
-    SetGunBones(obj, v, v.data >= 0 && v.data < 3 ? v.data : 0);
-    // the view model's left arm away: the left hand is its own (AddArms)
-    if (obj->models && obj->models[0])
+    (void)obj; // (now done as the skeleton is worked out: DoControllers)
+}
+
+// an arm not shown, swung away
+void SwingAway(const DObj *obj, int *partBits, int bone)
+{
+    const float none[3] = { 0.0f, 0.0f, 0.0f };
+    DObjSetLocalTag(obj, partBits, (unsigned)bone, none, AwayAngles());
+}
+
+int FindBone(const DObj *obj, const char *name)
+{
+    const XModel *m = obj && obj->models ? (const XModel *)obj->models[0] : nullptr;
+    for (int b = 0; m && b < m->numBones && b < 160; ++b)
+        if (!strcmp(BoneName(m, b), name))
+            return b;
+    return -1;
+}
+
+// the hands' bone changes, made as the engine works out a skeleton (cgame_mp/cg_pose_mp.cpp CG_DoControllers: the
+// only time a bone can be set; partBits: the bones being worked out): the game's view model (its slide, its left arm
+// away), the hands' own guns (their slides) and the arms (the other arm away, the fingers)
+bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
+{
+    if (!s_have || !obj)
+        return false;
+    cg_s *cg = CG_GetLocalClientGlobals(s_lc);
+    if (pose == &cg->viewModelPose)
     {
-        const XModel *m = obj->models[0];
-        for (int b = 0; b < m->numBones && b < 160; ++b)
-            if (!strcmp(BoneName(m, b), "j_clavicle_le"))
-            {
-                int pb[5];
-                DObjGetHierarchyBits(obj, (unsigned char)b, pb);
-                const float none[3] = { 0.0f, 0.0f, 0.0f };
-                DObjSetLocalTag(obj, pb, (unsigned char)b, none, AwayAngles());
-                break;
-            }
+        if (s_out.gunHandForActive == 1)
+        {
+            const HandView &v = s_out.hands[1];
+            SetGunBones(obj, partBits, v, v.data >= 0 && v.data < 3 ? v.data : 0);
+            const int clav = FindBone(obj, "j_clavicle_le");
+            if (clav >= 0)
+                SwingAway(obj, partBits, clav);
+        }
+        return false; // (the game's own controllers too)
     }
+    for (int h = 0; h < 2; ++h)
+    {
+        if (pose == &s_handGun[h].pose)
+        {
+            SetGunBones(obj, partBits, s_handGun[h].view, s_handGun[h].slot);
+            return true;
+        }
+        if (pose == &s_arm[h].pose)
+        {
+            const ArmObj &a = s_arm[h];
+            if (a.otherRoot && ArmHideDvar()->current.enabled)
+                SwingAway(obj, partBits, a.otherRoot);
+            if (a.curl != 0.0f && a.model)
+                for (int b = 0; b < a.model->numBones && b < 160; ++b)
+                {
+                    const char *n = BoneName(a.model, b);
+                    if (!ForearmBone(n, h == 0) || !(strstr(n, "index") || strstr(n, "mid") || strstr(n, "ring") ||
+                                                     strstr(n, "pinky") || strstr(n, "thumb")))
+                        continue;
+                    const float trans[3] = { 0.0f, 0.0f, 0.0f };
+                    const float ang[3] = { 0.0f, 0.0f, strstr(n, "thumb") ? a.curl * 0.5f : a.curl };
+                    DObjSetLocalTag(obj, partBits, (unsigned)b, trans, ang);
+                }
+            return true;
+        }
+    }
+    return false;
 }
 
 void HudLabels(int localClientNum, std::vector<HudLabel> &out)

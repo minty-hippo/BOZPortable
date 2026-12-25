@@ -1,4 +1,5 @@
 #include "cg_pose_mp.h"
+#include <vr/bo1_vr.h>
 #include <xanim/dobj_utils.h>
 #include <ragdoll/ragdoll_controller.h>
 #include "cg_local_mp.h"
@@ -124,6 +125,9 @@ void __cdecl CG_DoControllers(const cpose_t *pose, const DObj *obj, int *partBit
     int savedregs; // [esp+38h] [ebp+0h] BYREF
 
     DObjGetSetBones(obj, setPartBits);
+    // VR: the hands' bones (their guns' slides, the arms' fingers, the view model's left arm): vr/bo1_vr_game.cpp
+    if ( bo1vr::DoControllers(pose, obj, partBits) )
+        return;
     switch ( pose->eType )
     {
         case 1u:
