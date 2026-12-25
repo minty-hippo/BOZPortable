@@ -2149,7 +2149,8 @@ void AddArms(int localClientNum)
         // grip is let go and closes past it into a fist as it is squeezed (applied as the skeleton is worked out:
         // ArmControllers)
         const float sq = s_in.hand[h].squeeze;
-        a.curl = v.item >= 0 ? 0.0f
+        a.curl = v.item >= 0 ? (v.kind == ItemKind::Gun ? 0.0f : ArmCurlDvar()->current.value * 0.7f) // (a knife, a
+                                                                                                    // grenade: a fist)
                              : (sq < 0.5f ? -ArmOpenDvar()->current.value * (1.0f - sq * 2.0f)
                                           : ArmCurlDvar()->current.value * (sq - 0.5f) * 2.0f);
         static int s_n;
@@ -2178,8 +2179,55 @@ void BuildDrawList()
         AxisToQuat(axis, d.quat);
         s_draw.push_back(d);
     };
+    auto addKnife = [](const XModel *m, const Pose &p) {
+        // a knife model's own axes aren't a gun's: its length (the longest side) along the hand's forward, the blade
+        // toward the end away from the model's origin (where the game holds it), its width up (an edge to slash with),
+        // and its handle in the fist
+        if (!m || s_draw.size() >= 64)
+            return;
+        float mins[3], maxs[3];
+        XModelGetBounds(m, mins, maxs);
+        float ext[3];
+        for (int i = 0; i < 3; ++i)
+            ext[i] = maxs[i] - mins[i];
+        const int la = ext[0] >= ext[1] && ext[0] >= ext[2] ? 0 : ext[1] >= ext[2] ? 1 : 2;
+        int wb = (la + 1) % 3, wc = (la + 2) % 3;
+        if (ext[wc] > ext[wb])
+            std::swap(wb, wc);
+        const float sign = maxs[la] >= -mins[la] ? 1.0f : -1.0f;
+        float axis[3][3];
+        RotToWorldAxes(p.rot, axis); // forward, left, up
+        float dir[3][3];
+        for (int k = 0; k < 3; ++k)
+        {
+            dir[la][k] = axis[0][k] * sign;
+            dir[wb][k] = axis[2][k];
+        }
+        const float cyc = (wb == (la + 1) % 3) ? 1.0f : -1.0f;
+        dir[wc][0] = cyc * (dir[la][1] * dir[wb][2] - dir[la][2] * dir[wb][1]);
+        dir[wc][1] = cyc * (dir[la][2] * dir[wb][0] - dir[la][0] * dir[wb][2]);
+        dir[wc][2] = cyc * (dir[la][0] * dir[wb][1] - dir[la][1] * dir[wb][0]);
+        // the point held: an inch and a half into the handle, mid-width
+        float held[3];
+        for (int i = 0; i < 3; ++i)
+            held[i] = (mins[i] + maxs[i]) * 0.5f;
+        held[la] = (sign > 0.0f ? mins[la] : maxs[la]) + sign * 1.5f;
+        DrawItem d;
+        d.model = m;
+        ToWorld(p.pos, d.pos);
+        for (int i = 0; i < 3; ++i)
+            for (int k = 0; k < 3; ++k)
+                d.pos[k] -= held[i] * dir[i][k];
+        AxisToQuat(dir, d.quat);
+        s_draw.push_back(d);
+    };
     auto addItem = [&](ItemKind kind, int data, const Pose &p) {
         const XModel *m = ModelFor(kind, data);
+        if (kind == ItemKind::Knife)
+        {
+            addKnife(m, p);
+            return;
+        }
         if (!IsRoundStack(kind, data))
         {
             add(m, p);
