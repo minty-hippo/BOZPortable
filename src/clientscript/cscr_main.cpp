@@ -540,6 +540,7 @@ void __cdecl Scr_EndLoadScripts(scriptInstance_t inst)
     G_SP_MeasureFields(inst);
     { void GScr_ModScriptPerfFields(scriptInstance_t); GScr_ModScriptPerfFields(inst); } // mod (L43) bo1_mod_scriptperf
     G_SP_HeadlessRoundFields(inst); // f2 test switch bo1_testclient_round (headless only)
+    { void G_VrRoundFields(scriptInstance_t); G_VrRoundFields(inst); } // the headset's round display
     if (scrShowVarUseage->current.enabled)
         Com_Printf(
             25,

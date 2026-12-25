@@ -1067,6 +1067,7 @@ void __cdecl VM_Notify(
     }
     G_SP_MeasureNotify(inst, notifyListOwnerId, stringValue, top);
     G_SP_HeadlessRoundNotify(inst, notifyListOwnerId, stringValue); // f2 test switch bo1_testclient_round
+    { void G_VrRoundNotify(scriptInstance_t, unsigned int); G_VrRoundNotify(inst, notifyListOwnerId); }
     if (inst == SCRIPTINSTANCE_SERVER && (stringValue == scr_const.death || stringValue == scr_const.disconnect))
         VM_Notify(SCRIPTINSTANCE_SERVER, notifyListOwnerId, scr_const.death_or_disconnect, top);
     notifyListId = FindVariable(inst, notifyListOwnerId, VARIABLELIST_NOTIFY_NAME(inst));

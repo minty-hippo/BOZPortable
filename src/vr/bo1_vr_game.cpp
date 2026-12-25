@@ -49,6 +49,7 @@
 #include <cgame/cg_drawtools.h>
 #include <cgame_mp/cg_ents_mp.h>
 #include <cgame_mp/cg_pose_mp.h>
+#include <cgame_mp/cg_newDraw_mp.h>
 #include <clientscript/scr_const.h>
 
 #include <chrono>
@@ -2649,6 +2650,49 @@ void UiLine(const float a[3], const float b[3], const float color[4])
     s_uiLinesBuild.push_back(l);
 }
 
+// the game's use (a wall weapon, a door, the box, its weapon, a power switch) by reaching for it: with the game's use
+// hint up (the player at one and facing it), an empty hand held out from the body and gripped holds use, as long as
+// it stays gripped
+bool s_useHold;
+
+void UseByReach(int localClientNum)
+{
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    const bool hint = (cg->cursorHintIcon == 1 || cg->cursorHintIcon == 2) && cg->cursorHintString >= 0;
+    int by = -1;
+    for (int h = 0; h < 2; ++h)
+    {
+        const HandInput &hi = s_in.hand[h];
+        const HandView &v = s_out.hands[h];
+        if (!hi.tracked || v.item >= 0 || v.hold > 0.0f || v.hover >= 0 || hi.squeeze < (s_useHold ? 0.35f : 0.7f))
+            continue;
+        const float d[3] = { hi.grip.pos[0] - s_in.head.pos[0], hi.grip.pos[1] - s_in.head.pos[1],
+                             hi.grip.pos[2] - s_in.head.pos[2] };
+        if (d[0] * d[0] + d[2] * d[2] > 0.35f * 0.35f) // (held out, not at a holster)
+            by = h;
+    }
+    const bool want = by >= 0 && (hint || s_useHold);
+    if (want && !s_useHold)
+    {
+        Cbuf_AddText(localClientNum, "+activate\n");
+        Com_Printf(8, "[vr] use by reaching (hand %d)\n", by);
+#if defined(BO1Z_HAS_OPENXR)
+        if (StereoMode() == 2)
+            bo1xr::Haptic(by, 0.5f, 0.06f);
+#endif
+    }
+    else if (!want && s_useHold)
+        Cbuf_AddText(localClientNum, "-activate\n");
+    s_useHold = want;
+    static bool s_hintWas;
+    if (hint != s_hintWas)
+    {
+        const char *t = hint ? CG_GetUseString(localClientNum) : nullptr;
+        Com_Printf(8, "[vr] use hint %s%s\n", hint ? "up: " : "gone", t ? t : "");
+        s_hintWas = hint;
+    }
+}
+
 void BuildVrUi(int localClientNum)
 {
     s_uiTextsBuild.clear();
@@ -2697,6 +2741,36 @@ void BuildVrUi(int localClientNum)
                     UiLine(p0, p1, c);
                 }
         }
+        // the game's use hint (a wall weapon, a door, the box, a perk): in front, a little under the eyes, and how to
+        // use it here (reach out and grip, an empty hand)
+        if ((cg->cursorHintIcon == 1 || cg->cursorHintIcon == 2) && cg->cursorHintString >= 0)
+        {
+            const char *text = CG_GetUseString(localClientNum);
+            if (text && *text)
+            {
+                char clean[256];
+                size_t n = 0;
+                for (const char *c = text; *c && n + 1 < sizeof(clean); ++c)
+                {
+                    if (*c == '^' && c[1])
+                    {
+                        ++c; // (colour codes)
+                        continue;
+                    }
+                    clean[n++] = *c;
+                }
+                clean[n] = 0;
+                const float *fw = s_viewAxis[0];
+                float hp[3];
+                for (int k = 0; k < 3; ++k)
+                    hp[k] = s_viewOrg[k] + fw[k] * 28.0f - up[k] * 5.0f;
+                static const float kHint[4] = { 1.0f, 1.0f, 1.0f, 0.95f }, kHow[4] = { 0.6f, 0.85f, 1.0f, 0.9f };
+                UiText(hp, right, up, 0.035f, kHint, clean, true);
+                for (int k = 0; k < 3; ++k)
+                    hp[k] -= up[k] * 0.9f;
+                UiText(hp, right, up, 0.028f, kHow, s_useHold ? "using" : "reach out and grip", true);
+            }
+        }
         // the left wrist
         float pos[3], wr[3], wu[3];
         if (ForearmPanel(localClientNum, pos, wr, wu))
@@ -2712,6 +2786,18 @@ void BuildVrUi(int localClientNum)
             for (int k = 0; k < 3; ++k)
                 tp[k] = pos[k] + wu[k] * 0.35f;
             UiText(tp, wr, wu, 0.045f, kPts, pts, true);
+            // the round, above, in the chalk's red
+            extern int G_VrRound();
+            const int round = G_VrRound();
+            if (round > 0)
+            {
+                char rt[24];
+                snprintf(rt, sizeof(rt), "ROUND %d", round);
+                static const float kRound[4] = { 0.85f, 0.08f, 0.05f, 1.0f };
+                for (int k = 0; k < 3; ++k)
+                    tp[k] = pos[k] + wu[k] * 0.95f;
+                UiText(tp, wr, wu, 0.04f, kRound, rt, true);
+            }
             // health: a bar of lines, its trough grey, its fill green to red
             const float hp = std::max(0.0f, std::min(1.0f, health));
             const float col[4] = { hp < 0.5f ? 1.0f : 2.0f - hp * 2.0f, hp > 0.5f ? 1.0f : hp * 2.0f, 0.15f, 1.0f };
@@ -3006,6 +3092,7 @@ bool BodyFrame(int localClientNum, float dt)
         }
         s_aimValid = true;
     }
+    UseByReach(localClientNum);
     BuildVrUi(localClientNum);
     return true;
 }

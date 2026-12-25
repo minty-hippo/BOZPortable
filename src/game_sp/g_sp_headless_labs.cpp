@@ -1,3 +1,4 @@
+#include <atomic>
 // TEST SWITCH (headless only): bo1_testclient_labs.
 //
 // Five's special enemies live on the labs floor: the nova crawler (quad) spawners belong to the zones
@@ -296,4 +297,33 @@ void G_SP_HeadlessRoundNotify(scriptInstance_t inst, unsigned int owner, unsigne
     Com_Printf(16, "TEST SWITCH bo1_testclient_round: level.round_number %d -> %d\n",
         value.intValue, g_headlessRound->current.integer);
     value.intValue = g_headlessRound->current.integer;
+}
+
+// the zombies round, for the headset's wrist (vr/bo1_vr_game.cpp): level.round_number, read on the server's thread at
+// each of the level's notifies (the key captured as the scripts load, as above), kept for any thread to read
+static unsigned int g_vrRoundKey;
+static std::atomic<int> g_vrRound{ 0 };
+
+void G_VrRoundFields(scriptInstance_t inst)
+{
+    if (inst != SCRIPTINSTANCE_SERVER)
+        return;
+    g_vrRoundKey = 0;
+    g_vrRound = 0;
+    const unsigned int string = SL_FindString("round_number", inst);
+    g_vrRoundKey = string ? gScrCompilePub[inst].canonicalStrings[string] : 0;
+}
+
+void G_VrRoundNotify(scriptInstance_t inst, unsigned int owner)
+{
+    if (inst != SCRIPTINSTANCE_SERVER || !g_vrRoundKey || owner != gScrVarPub[inst].levelId)
+        return;
+    const unsigned int id = FindVariable(inst, owner, g_vrRoundKey);
+    if (id && GetValueType(inst, id) == VAR_INTEGER)
+        g_vrRound = GetVariableValueAddress(inst, id)->u.intValue;
+}
+
+int G_VrRound()
+{
+    return g_vrRound.load();
 }
