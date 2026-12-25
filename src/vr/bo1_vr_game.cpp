@@ -3318,6 +3318,33 @@ bool BodyFrame(int localClientNum, float dt)
     }
     UseByReach(localClientNum);
     BuildVrUi(localClientNum);
+    if (StereoMode() == 2)
+    {
+        // the game's own view model's arms kept hidden every frame (the game sets its hide bits again as its weapon's
+        // parts change, without them: its left arm stood by the gun, a second pair of hands)
+        ViewModelInfo *vmi = CG_GetLocalClientViewModelInfo(localClientNum);
+        DObj *vm = vmi ? (DObj *)vmi->viewModelDObj.get() : nullptr;
+        if (vm && vm->models && vm->models[0])
+        {
+            unsigned bits[5] = {}, want[5];
+            DObjGetHidePartBits(vm, bits);
+            memcpy(want, bits, sizeof(want));
+            const XModel *m = (const XModel *)vm->models[0];
+            for (int b = 0; b < m->numBones && b < 160; ++b)
+            {
+                const char *n = BoneName(m, b);
+                if (SideBone(n, true) || SideBone(n, false))
+                    want[b >> 5] |= 0x80000000u >> (b & 31);
+            }
+            if (memcmp(bits, want, sizeof(bits)))
+            {
+                DObjSetHidePartBits(vm, want);
+                static int s_n;
+                if (s_n++ < 10)
+                    Com_Printf(8, "[vr] the game's arms (%s) hidden again\n", m->name ? (const char *)m->name : "?");
+            }
+        }
+    }
     return true;
 }
 
@@ -3540,44 +3567,17 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                 // knot at the other shoulder, turned back behind it
                 const XModel *m = a.model;
                 int folded = 0;
-                // (pulling its joints together left its hand's mesh whole around them, a second hand by the
-                // shoulder: the joints move, not the skin around each; so the whole other arm is sent far off
-                // instead, each of its roots (an other-side bone whose parent isn't) moved a long way down)
-                char rootNames[160] = "";
-                for (int b = 0; b < m->numBones && b < 160; ++b)
-                {
-                    const char *n = BoneName(m, b);
-                    if (!SideBone(n, h != 0))
-                        continue;
-                    const int parent = b < m->numRootBones ? -1 : b - m->parentList[b - m->numRootBones];
-                    if (parent >= 0 && parent < m->numBones && SideBone(BoneName(m, parent), h != 0))
-                        continue;
-                    const float trans[3] = { 0.0f, 0.0f, -60000.0f };
-                    const float ang[3] = { 0.0f, 0.0f, 0.0f };
-                    DObjSetLocalTag(obj, partBits, (unsigned)b, trans, ang);
-                    ++folded;
-                    if (strlen(rootNames) + strlen(n) + 2 < sizeof(rootNames))
-                    {
-                        strcat(rootNames, " ");
-                        strcat(rootNames, n);
-                    }
-                }
-                // forearms only: this arm's shoulder and elbow pulled back onto the clavicle (AddArms places it so)
-                if (UpperArmsFolded())
-                    for (int b = m->numRootBones; b < m->numBones && b < 160; ++b)
-                    {
-                        const char *n = BoneName(m, b);
-                        if (!SideBone(n, h == 0) ||
-                            !(strstr(n, "shoulder") || !strcmp(n, h == 0 ? "j_elbow_le" : "j_elbow_ri")))
-                            continue;
-                        const float *lt = (const float *)m->localTrans + 3 * (b - m->numRootBones);
-                        const float trans[3] = { -lt[0], -lt[1], -lt[2] };
-                        const float ang[3] = { 0.0f, 0.0f, 0.0f };
-                        DObjSetLocalTag(obj, partBits, (unsigned)b, trans, ang);
-                    }
+                // (pulling its joints together left its hand's mesh whole around each joint, and sending it far off
+                // stretched the skin it shares with the torso: it's swung back instead, behind the model's origin,
+                // which the hand's placement puts by the player's head)
+                if (a.otherRoot)
+                    SwingAway(obj, partBits, a.otherRoot);
+                folded = a.otherRoot ? 1 : 0;
+                char rootNames[64];
+                snprintf(rootNames, sizeof(rootNames), " %s", a.otherRoot ? BoneName(m, a.otherRoot) : "none");
                 static int s_n[2];
                 if (s_n[h]++ % 600 == 0)
-                    Com_Printf(8, "[vr] %s arm: the other arm's %d roots sent off:%s (%d root bones in the model) (%s)\n",
+                    Com_Printf(8, "[vr] %s arm: the other arm swung away (%d):%s (%d root bones in the model) (%s)\n",
                                h ? "right" : "left", folded, rootNames, (int)m->numRootBones,
                                m->name ? (const char *)m->name : "?");
             }
