@@ -1587,7 +1587,7 @@ void MachineButtons(int localClientNum)
 struct ArmObj
 {
     const XModel *model = nullptr;
-    unsigned char wrist = 0, elbow = 0, knuckle = 0;
+    unsigned char wrist = 0, elbow = 0, knuckle = 0, otherRoot = 0;
     bool ok = false;
     cpose_t pose;
 };
@@ -1596,6 +1596,11 @@ constexpr unsigned kArmHandle[2] = { MAX_CL_ENTNUM - 3, MAX_CL_ENTNUM - 4 };
 
 const XModel *ArmsModel(int localClientNum)
 {
+    // the hands of the game's own view model (the player's character's), else the weapon's
+    ViewModelInfo *vmi = CG_GetLocalClientViewModelInfo(localClientNum);
+    const DObj *vm = vmi ? (const DObj *)vmi->viewModelDObj.get() : nullptr;
+    if (vm && vm->models && vm->models[0])
+        return vm->models[0];
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     const unsigned w = cg->predictedPlayerState.weapon;
     if (w)
@@ -1662,16 +1667,19 @@ void AddArms(int localClientNum)
             int shown = 0;
             a.wrist = 0;
             // the other arm hidden (its bones: hiding the body's bones would hide this arm's skin, which shares them)
-            a.elbow = a.knuckle = 0;
+            a.elbow = a.knuckle = a.otherRoot = 0;
             for (int b = 0; b < model->numBones && b < 160; ++b)
             {
                 const char *n = BoneName(model, b);
                 const bool mine = strstr(n, h == 0 ? "_le" : "_ri") != nullptr;
                 const bool other = strstr(n, h == 0 ? "_ri" : "_le") != nullptr;
-                if (other)
-                    bits[b >> 5] |= 0x80000000u >> (b & 31);
-                else if (mine)
+                // (the arms are one surface: hiding a bone hides both; the other arm is moved away instead, below)
+                (void)other;
+                if (mine)
                     ++shown;
+                if (!strcmp(n, h == 0 ? "j_clavicle_ri" : "j_clavicle_le") ||
+                    (!a.otherRoot && !strcmp(n, h == 0 ? "j_shoulder_ri" : "j_shoulder_le")))
+                    a.otherRoot = (unsigned char)b;
                 if (!strcmp(n, h == 0 ? "j_wrist_le" : "j_wrist_ri"))
                     a.wrist = (unsigned char)b;
                 else if (!strcmp(n, h == 0 ? "j_elbow_le" : "j_elbow_ri"))
@@ -1750,6 +1758,15 @@ void AddArms(int localClientNum)
         DObjLock(obj);
         DObjClearSkel(obj);
         DObjUnlock(obj);
+        if (a.otherRoot && ArmHideDvar()->current.enabled)
+        {
+            // the other arm far away (out of sight below the world)
+            int pb[5];
+            DObjGetHierarchyBits(obj, a.otherRoot, pb);
+            const float away[3] = { 0.0f, 0.0f, -20000.0f };
+            const float none[3] = { 0.0f, 0.0f, 0.0f };
+            DObjSetLocalTag(obj, pb, a.otherRoot, away, none);
+        }
         // the fingers closed as far as the grip is squeezed (or round what the hand holds)
         const float curl = std::max(s_in.hand[h].squeeze, v.item >= 0 ? 0.85f : 0.0f) * ArmCurlDvar()->current.value;
         if (curl > 0.0f)
@@ -1951,7 +1968,7 @@ bool BodyFrame(int localClientNum, float dt)
                 const float yaw = atan2f(-out[1], -out[0]) * 180.0f / 3.14159265f;
                 char cmd[128];
                 snprintf(cmd, sizeof(cmd), "setviewpos %.0f %.0f %.0f %.0f\n", best->button[0] + out[0] * 22.0f,
-                         best->button[1] + out[1] * 22.0f, mcent->pose.origin[2], yaw);
+                         best->button[1] + out[1] * 22.0f, mcent->pose.origin[2] + 24.0f, yaw);
                 Cbuf_AddText(localClientNum, cmd);
                 Com_Printf(8, "[vr] to the machine: %s", cmd);
             }
