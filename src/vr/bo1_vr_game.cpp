@@ -3005,6 +3005,23 @@ bool XrSimulated()
 
 bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
 {
+    {
+        // (testing: what the scene asks about, to see the arms' objects among them)
+        static int s_calls, s_noHave, s_logged;
+        ++s_calls;
+        if (!s_have)
+            ++s_noHave;
+        const XModel *mm = obj && obj->models ? (const XModel *)obj->models[0] : nullptr;
+        if (mm && s_logged < 40 && (mm == s_arm[0].model || mm == s_arm[1].model || (s_calls % 2000) == 0))
+        {
+            ++s_logged;
+            Com_Printf(8, "[vr] controllers asked: %s (%d models) eType %d pose %p (arms' %p %p) have %d; %d calls, %d "
+                          "without hands\n",
+                       mm->name ? (const char *)mm->name : "?", (int)obj->numModels, pose ? (int)pose->eType : -1,
+                       (const void *)pose, (const void *)&s_arm[0].pose, (const void *)&s_arm[1].pose, (int)s_have,
+                       s_calls, s_noHave);
+        }
+    }
     if (!s_have || !obj)
         return false;
     cg_s *cg = CG_GetLocalClientGlobals(s_lc);
