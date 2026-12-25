@@ -433,6 +433,8 @@ void DumpWeapons()
 // a gun's parts from its own model (its bones in the model's rest pose, the origin at the grip; inches, x forward, y
 // left, z up): the foregrip under the barrel a little over halfway to the muzzle (tag_flash), the ejection port at
 // tag_brass. Pistols and revolvers keep their kind's (the other hand cups the grip); cached by weapon
+const char *BoneName(const XModel *m, int b);
+
 bool MeasureGun(unsigned w, GunType type, GunProfile &out)
 {
     static std::map<unsigned, std::pair<bool, GunProfile>> s_cache;
