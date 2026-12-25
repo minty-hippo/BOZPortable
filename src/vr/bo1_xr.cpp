@@ -258,6 +258,20 @@ struct Xr
     PFN_xrEndSession endSession;
 };
 Xr s_xr;
+std::mutex *s_queueMx;
+struct QueueLock
+{
+    QueueLock()
+    {
+        if (s_queueMx)
+            s_queueMx->lock();
+    }
+    ~QueueLock()
+    {
+        if (s_queueMx)
+            s_queueMx->unlock();
+    }
+};
 
 bool Check(XrResult r, const char *what)
 {
@@ -344,6 +358,11 @@ bool Init(const char *gameDir)
                XR_VERSION_MAJOR(gr.minApiVersionSupported), XR_VERSION_MINOR(gr.minApiVersionSupported),
                XR_VERSION_MAJOR(gr.maxApiVersionSupported), XR_VERSION_MINOR(gr.maxApiVersionSupported));
     return true;
+}
+
+void SetQueueLock(std::mutex *m)
+{
+    s_queueMx = m;
 }
 
 bool Enabled()
@@ -568,7 +587,7 @@ bool FrameBegin(bool &render)
         return false;
     XrFrameState fs = { XR_TYPE_FRAME_STATE };
     static int s_n;
-    const bool log = ++s_n <= 20;
+    const bool log = ++s_n <= 5;
     if (log)
         Com_Printf(8, "[xr] frame %d: waiting (state %d)\n", s_n, (int)s_xr.state);
     if (!Check(s_xr.waitFrame(s_xr.session, nullptr, &fs), "xrWaitFrame"))
@@ -576,8 +595,11 @@ bool FrameBegin(bool &render)
     if (log)
         Com_Printf(8, "[xr] frame %d: waited, shouldRender %d, period %lld\n", s_n, (int)fs.shouldRender,
                    (long long)fs.predictedDisplayPeriod);
-    if (!Check(s_xr.beginFrame(s_xr.session, nullptr), "xrBeginFrame"))
-        return false;
+    {
+        QueueLock q;
+        if (!Check(s_xr.beginFrame(s_xr.session, nullptr), "xrBeginFrame"))
+            return false;
+    }
     s_xr.displayTime = fs.predictedDisplayTime;
     s_xr.lastDisplayTime = fs.predictedDisplayTime;
     if (fs.predictedDisplayPeriod > 0)
@@ -591,6 +613,7 @@ bool AcquireEye(int eye, EyeImage &out)
     if (eye < 0 || eye > 1 || !s_xr.sc[eye])
         return false;
     uint32_t idx = 0;
+    QueueLock q;
     if (!Check(s_xr.acquire(s_xr.sc[eye], nullptr, &idx), "xrAcquireSwapchainImage"))
         return false;
     s_xr.acquired[eye] = true;
@@ -607,6 +630,7 @@ bool AcquireEye(int eye, EyeImage &out)
 
 void FrameEnd(bool withImages, const View eyes[2])
 {
+    QueueLock q;
     for (int e = 0; e < 2; ++e)
         if (s_xr.acquired[e])
         {
@@ -636,7 +660,8 @@ void FrameEnd(bool withImages, const View eyes[2])
     }
     Check(s_xr.endFrame(s_xr.session, &ei), "xrEndFrame");
     static int s_n;
-    if (++s_n % 600 == 1 || s_n <= 20)
+    ++s_n;
+    if (s_n % 120 == 0 || s_n <= 5)
         Com_Printf(8, "[xr] frame %d: %s\n", s_n, withImages ? "eyes submitted" : "no images");
 }
 } // namespace bo1xr

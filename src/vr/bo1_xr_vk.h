@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 #include <vulkan/vulkan.h>
 
 namespace bo1xr
@@ -24,6 +25,8 @@ bool Enabled();
 VkResult CreateVkInstance(const VkInstanceCreateInfo *ci, VkInstance *out);
 VkPhysicalDevice PhysicalDevice(VkInstance inst);
 VkResult CreateVkDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci, VkDevice *out);
+// the renderer's lock on its queue: held while the runtime may use the queue too (begin / end frame, its images)
+void SetQueueLock(std::mutex *m);
 // the session on the renderer's device and queue
 bool CreateSession(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, uint32_t queueFamily, uint32_t queueIndex);
 // the runtime's events (the session's state): once a frame, from the render thread

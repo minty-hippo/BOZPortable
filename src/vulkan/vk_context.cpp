@@ -1111,6 +1111,8 @@ bool EnsureContext()
 #if defined(BO1Z_HAS_OPENXR)
     // VR: the headset's session on this device, on the draws' queue (its images are written by the draws)
     if (xr)
+        bo1xr::SetQueueLock(&g_queueMx);
+    if (xr)
         Log("VR session: %s", bo1xr::CreateSession(g_vk.instance, g_vk.phys, g_vk.dev, g_vk.queueFamily, 0) ? "made" : "failed");
 #endif
     g_vk.pushDescriptorSet = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(g_vk.dev, "vkCmdPushDescriptorSetKHR");
