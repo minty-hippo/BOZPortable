@@ -296,6 +296,26 @@ void Report(const std::string &outPath, int seconds)
         }
     }
     fclose(f);
+    // every sample's place in the game's own code, for symbolizing offline (the game has no exported symbols):
+    // "<thread> <pc> <game>" as offsets into the game's file (0: not in it)
+    const std::string rawPath = outPath.substr(0, outPath.rfind('.')) + "_raw.txt";
+    if (FILE *r = fopen(rawPath.c_str(), "w"))
+    {
+        Dl_info gi{};
+        const uintptr_t base = dladdr((void *)&Report, &gi) ? (uintptr_t)gi.dli_fbase : 0;
+        for (int t = 0; t < n; ++t)
+        {
+            ThreadSamples &ts = *s_threads[t];
+            const int cnt = ts.count.load();
+            for (int i = 0; i < cnt; ++i)
+            {
+                const uintptr_t pc = ts.pc[i] >= s_gameLo && ts.pc[i] < s_gameHi ? ts.pc[i] - base : 0;
+                const uintptr_t g = ts.game[i] >= s_gameLo && ts.game[i] < s_gameHi ? ts.game[i] - base : 0;
+                fprintf(r, "%d %zx %zx\n", (int)ts.tid, (size_t)pc, (size_t)g);
+            }
+        }
+        fclose(r);
+    }
 }
 
 void RunProfile(const std::string &dir)
