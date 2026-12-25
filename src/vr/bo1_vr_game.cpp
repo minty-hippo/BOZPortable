@@ -162,6 +162,16 @@ const dvar_s *ArmCurlDvar()
     return d;
 }
 
+const dvar_s *XrSimDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_xrSim", false, 0,
+                               "VR testing in the headset's mode without anyone in it: the head and the controllers "
+                               "simulated (vr_previewHands' poses and gestures), the headset's own ignored");
+    return d;
+}
+
 const dvar_s *HandsDvar()
 {
     static const dvar_s *d;
@@ -1206,8 +1216,15 @@ const dvar_s *GripAnglesDvar();
 bo1xr::Controllers s_xrc;
 
 // the headset's head and controllers into the body's input; the sticks' clicks and the menu into the game's commands
+void Simulate();
+
 void XrInput(int localClientNum)
 {
+    if (XrSimDvar()->current.enabled)
+    {
+        Simulate();
+        return;
+    }
     XrUpdate(false);
     Pose head;
     if (XrHead(head))
@@ -2981,6 +2998,11 @@ int FindBone(const DObj *obj, const char *name)
 // the hands' bone changes, made as the engine works out a skeleton (cgame_mp/cg_pose_mp.cpp CG_DoControllers: the
 // only time a bone can be set; partBits: the bones being worked out): the game's view model (its slide, its left arm
 // away), the hands' own guns (their slides) and the arms (the other arm away, the fingers)
+bool XrSimulated()
+{
+    return XrSimDvar()->current.enabled;
+}
+
 bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
 {
     if (!s_have || !obj)

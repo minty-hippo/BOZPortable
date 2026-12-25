@@ -232,6 +232,26 @@ bool XrUpdate(bool force)
     if (s_xrHave && !force)
         return true;
     s_xrHave = bo1xr::LocateViews(s_xrEyes, s_xrHead);
+    if (XrSimulated())
+    {
+        // (testing: a still head standing in the room's middle, looking ahead; the eyes 64 mm apart)
+        if (!s_xrHave)
+            for (bo1xr::View &e : s_xrEyes)
+            {
+                e.tanLeft = e.tanDown = -1.0f;
+                e.tanRight = e.tanUp = 1.0f;
+            }
+        s_xrHead = {};
+        s_xrHead.pos[1] = 1.7f;
+        s_xrHead.rot[3] = 1.0f;
+        for (int e = 0; e < 2; ++e)
+        {
+            memcpy(s_xrEyes[e].pos, s_xrHead.pos, sizeof(s_xrHead.pos));
+            s_xrEyes[e].pos[0] = e ? 0.032f : -0.032f;
+            memcpy(s_xrEyes[e].rot, s_xrHead.rot, sizeof(s_xrHead.rot));
+        }
+        s_xrHave = true;
+    }
     return s_xrHave;
 }
 

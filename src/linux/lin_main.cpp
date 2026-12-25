@@ -30,6 +30,34 @@ extern void Com_Init(char* commandLine);
 #endif
 extern void Com_Frame();
 extern void Com_Quit_f();
+extern void __cdecl Cbuf_AddText(int localClientNum, const char *text);
+
+// testing from outside: a "cmd.txt" in the game folder (BO1_GAME_DIR) is run as console commands and removed (looked
+// for twice a second), so a session reached over ssh can drive the game (screenshots, dvars, gestures)
+static void Lin_CommandFile()
+{
+    static unsigned s_frames;
+    static std::string s_path;
+    if (++s_frames % 30)
+        return;
+    if (s_path.empty())
+    {
+        const char *gd = getenv("BO1_GAME_DIR");
+        if (!gd || !*gd)
+            return;
+        s_path = std::string(gd) + "/cmd.txt";
+    }
+    FILE *f = fopen(s_path.c_str(), "rb");
+    if (!f)
+        return;
+    char buf[2048];
+    const size_t n = fread(buf, 1, sizeof(buf) - 2, f);
+    fclose(f);
+    remove(s_path.c_str());
+    buf[n] = '\n';
+    buf[n + 1] = 0;
+    Cbuf_AddText(0, buf);
+}
 
 SDL_Window* g_sdlWindow     = nullptr;
 
@@ -486,6 +514,7 @@ bo1_start_game:
         Lin_HangHeartbeat();
         Lin_PumpEvents();
         Lin_LobbyFrame();
+        Lin_CommandFile();
         Com_Frame();
     }
 
