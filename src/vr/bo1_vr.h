@@ -63,6 +63,8 @@ void NoteView(const void *frameData, int viewIndex);
 int EyeOfView(const void *frameData, int viewIndex);
 // the render thread: the eye of the view it is drawing now (-1: not an eye)
 void SetBackendEye(int eye);
+// the second eye drawn with the first's shadow maps (vr_shareShadows), not drawing its own
+bool ShareEyeShadows();
 int BackendEye();
 
 // foveated rendering for the view being drawn (eye -1: the flat view): the focus (0..1 of the view, from the top left)

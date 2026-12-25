@@ -6123,6 +6123,7 @@ void __cdecl RB_Draw3D()
             // BOZportable splitscreen: every local player's view was generated into this frame's view list; draw
             // them all (retail PC only ever had the one view at viewInfoIndex).
             int eyesCopied = 0;
+            int eye0View = -1; // VR: the first eye's view (its shadow maps serve the second: vr_shareShadows)
             for ( v = 0; v < data->viewInfoCount; ++v )
             {
                 viewInfoa = &data->viewInfo[v];
@@ -6131,9 +6132,20 @@ void __cdecl RB_Draw3D()
                 v0 = va("RB_Draw3D c=%d v=%d/%d", viewInfoa->localClientNum, v, data->viewInfoCount);
                 {
                     PROF_SCOPED_RUNTIME_NAME(v0);
+                    const int viewEye = bo1vr::EyeOfView(data, v);
+                    int shadowsOf = v;
+                    extern bool g_rbReuseShadowMaps;
+                    g_rbReuseShadowMaps = false;
+                    if ( viewEye == 0 )
+                        eye0View = v;
+                    else if ( viewEye == 1 && eye0View >= 0 && eye0View < 4 && bo1vr::ShareEyeShadows() )
+                    {
+                        shadowsOf = eye0View;
+                        g_rbReuseShadowMaps = true;
+                    }
                     if ( data->viewInfoCount > 1 && v < 4 )
                     {
-                        const GfxViewShadowState &vs = data->viewShadows[v];
+                        const GfxViewShadowState &vs = data->viewShadows[shadowsOf];
                         backEndData->sunShadow = vs.sunShadow;
                         backEndData->spotShadowCount = vs.spotShadowCount;
                         memcpy(backEndData->spotShadows, vs.spotShadows, sizeof(backEndData->spotShadows));
@@ -6166,6 +6178,10 @@ void __cdecl RB_Draw3D()
                     if ( eye >= 0 && eye < 2 && RB_VrCopyEyeOut(eye) )
                         eyesCopied |= 1 << eye;
                 }
+            }
+            {
+                extern bool g_rbReuseShadowMaps;
+                g_rbReuseShadowMaps = false;
             }
             if ( eyesCopied == 3 )
             {

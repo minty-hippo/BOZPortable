@@ -261,6 +261,8 @@ bool __cdecl RB_ShouldDrawCoronas()
     return !R_StereoActivated() && !r_reflectionProbeGenerate->current.enabled;
 }
 
+bool g_rbReuseShadowMaps; // VR: this view draws with the shadow maps an earlier view drew (rb_backend.cpp)
+
 void __cdecl RB_Draw3DInternal(GfxViewInfo *viewInfo)
 {
   if ( !rgp.world
@@ -1295,7 +1297,8 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
       viewInfo->cullViewInfo.sceneViewport = oldSceneViewport;
     return;
   }
-  if ( dynamicShadowType == SHADOW_MAP )
+  // VR: the second eye uses the first eye's shadow maps, already drawn this frame (rb_backend.cpp: RB_Draw3D)
+  if ( dynamicShadowType == SHADOW_MAP && !g_rbReuseShadowMaps )
   {
     if ( Com_BitCheckAssert(data->shadowableLightHasShadowMap, rgp.world->sunPrimaryLightIndex, 32) )
       RB_SunShadowMaps(data, viewInfo);

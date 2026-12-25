@@ -50,6 +50,17 @@ const dvar_s *FoveationDvar()
     return d;
 }
 
+const dvar_s *s_shareShadows; // (registered on the main thread: RenderStereo)
+
+const dvar_s *ShareShadowsDvar()
+{
+    if (!s_shareShadows)
+        s_shareShadows = _Dvar_RegisterBool("vr_shareShadows", true, 1u,
+                                            "VR: the second eye drawn with the first eye's shadow maps (the sun's and the "
+                                            "spot lights'; the eyes are a few centimetres apart), not its own");
+    return s_shareShadows;
+}
+
 const dvar_s *FovInnerDvar()
 {
     static const dvar_s *d;
@@ -396,8 +407,14 @@ void XrHeadFrame(const float vieworg[3], const float (*viewaxis)[3], float org[3
 }
 #endif
 
+bool ShareEyeShadows()
+{
+    return s_shareShadows && s_shareShadows->current.enabled;
+}
+
 bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, int))
 {
+    ShareShadowsDvar();
     s_twoViews = false;
     StereoViews views;
     if (!fd || !GetStereoViews(fd, views))
