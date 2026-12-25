@@ -109,6 +109,21 @@ const dvar_s *ArmHideDvar()
         d = _Dvar_RegisterBool("vr_armHide", true, 0, "VR: the arms model shows only each hand's forearm and hand (off: all of it, for testing)");
     return d;
 }
+// an unwanted arm (the arms model is one surface: hiding its bones hides both arms; moving one away stretches the
+// skin it shares with the body into slivers) swung half a turn at the clavicle: the arms are modelled from the
+// camera, so it then points back behind the head, out of sight
+const dvar_s *ArmAwayDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterVec3("vr_armAway", 0.0f, 180.0f, 0.0f, -360.0f, 360.0f, 0,
+                               "VR: the turn of an arm not shown (pitch yaw roll at its clavicle, degrees)");
+    return d;
+}
+const float *AwayAngles()
+{
+    return ArmAwayDvar()->current.vector;
+}
 const dvar_s *ArmRollDvar()
 {
     static const dvar_s *d;
@@ -1812,9 +1827,8 @@ void AddArms(int localClientNum)
             // the other arm far away (out of sight below the world)
             int pb[5];
             DObjGetHierarchyBits(obj, a.otherRoot, pb);
-            const float away[3] = { 0.0f, 0.0f, -20000.0f };
             const float none[3] = { 0.0f, 0.0f, 0.0f };
-            DObjSetLocalTag(obj, pb, a.otherRoot, away, none);
+            DObjSetLocalTag(obj, pb, a.otherRoot, none, AwayAngles());
         }
         // the fingers closed as far as the grip is squeezed (or round what the hand holds)
         // (the model's own pose is a grip on a gun: holding anything, it stays; an empty hand opens as the grip is let
@@ -2128,9 +2142,8 @@ void UpdateViewModelBones(DObj *obj)
             {
                 int pb[5];
                 DObjGetHierarchyBits(obj, (unsigned char)b, pb);
-                const float away[3] = { 0.0f, 0.0f, -20000.0f };
                 const float none[3] = { 0.0f, 0.0f, 0.0f };
-                DObjSetLocalTag(obj, pb, (unsigned char)b, away, none);
+                DObjSetLocalTag(obj, pb, (unsigned char)b, none, AwayAngles());
                 break;
             }
     }
