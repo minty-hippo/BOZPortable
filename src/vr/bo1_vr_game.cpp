@@ -46,6 +46,9 @@
 #include <client_mp/cl_main_mp.h>
 #include <xanim/xmodel_utils.h>
 #include <cgame/cg_world.h>
+#include <cgame/cg_drawtools.h>
+#include <cgame_mp/cg_ents_mp.h>
+#include <clientscript/scr_const.h>
 
 #include <cmath>
 #include <cstdio>
@@ -77,6 +80,7 @@ Body s_body;
 BodyInput s_in;
 BodyOutput s_out;
 bool s_have;
+int s_lc; // the local client the hands are for
 // the gun in use relative to the head: its forward / left / up, each as (forward, left, up) of the head
 float s_aimRel[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
 bool s_aimValid;
@@ -112,12 +116,22 @@ const dvar_s *ArmRollDvar()
         d = _Dvar_RegisterFloat("vr_armRoll", 0.0f, -180.0f, 180.0f, 0, "VR: the hands' roll on the controllers, degrees");
     return d;
 }
+const dvar_s *ArmOpenDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_armOpen", 45.0f, -120.0f, 120.0f, 0,
+                                "VR: how far an empty, open hand's fingers straighten from the arms model's gun grip, "
+                                "degrees per joint");
+    return d;
+}
 const dvar_s *ArmCurlDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterFloat("vr_armCurl", 55.0f, -120.0f, 120.0f, 0,
-                                "VR: how far the fingers close on a full grip, degrees per joint");
+        d = _Dvar_RegisterFloat("vr_armCurl", 30.0f, -120.0f, 120.0f, 0,
+                                "VR: how much further than the arms model's gun grip an empty hand's fist closes, degrees "
+                                "per joint");
     return d;
 }
 
@@ -1803,8 +1817,13 @@ void AddArms(int localClientNum)
             DObjSetLocalTag(obj, pb, a.otherRoot, away, none);
         }
         // the fingers closed as far as the grip is squeezed (or round what the hand holds)
-        const float curl = std::max(s_in.hand[h].squeeze, v.item >= 0 ? 0.85f : 0.0f) * ArmCurlDvar()->current.value;
-        if (curl > 0.0f)
+        // (the model's own pose is a grip on a gun: holding anything, it stays; an empty hand opens as the grip is let
+        // go, and closes past it into a fist as it is squeezed)
+        const float sq = s_in.hand[h].squeeze;
+        const float curl = v.item >= 0 ? 0.0f
+                                       : (sq < 0.5f ? -ArmOpenDvar()->current.value * (1.0f - sq * 2.0f)
+                                                    : ArmCurlDvar()->current.value * (sq - 0.5f) * 2.0f);
+        if (curl != 0.0f)
             for (int b = 0; b < model->numBones && b < 160; ++b)
             {
                 const char *n = BoneName(model, b);
@@ -1893,6 +1912,7 @@ void BuildDrawList()
 
 bool BodyFrame(int localClientNum, float dt)
 {
+    s_lc = localClientNum;
     static bool s_registered;
     if (!s_registered)
     {
@@ -2196,11 +2216,36 @@ bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], floa
         return false;
     }
     const Pose &w = s_out.hands[s_out.gunHandForActive].pose;
-    ToWorld(w.pos, origin);
-    RotToWorldAxes(w.rot, axis);
+    float hand[3], ha[3][3];
+    ToWorld(w.pos, hand);
+    RotToWorldAxes(w.rot, ha);
     const float *g = GunOffsetDvar()->current.vector;
     for (int i = 0; i < 3; ++i)
-        origin[i] += axis[0][i] * g[0] + axis[1][i] * g[1] + axis[2][i] * g[2];
+        hand[i] += ha[0][i] * g[0] + ha[1][i] * g[1] + ha[2][i] * g[2];
+    memcpy(origin, hand, sizeof(hand));
+    memcpy(axis, ha, sizeof(ha));
+    // the game's view model holds its gun at tag_weapon, somewhere ahead of and below its own origin (where the
+    // camera would be) and moving with its animations: placed so that tag_weapon is in the hand, the gun is where
+    // the hand is and as the other guns are held (AddHandGuns), not floating off by the view model's offset
+    cg_s *cg = CG_GetLocalClientGlobals(s_lc);
+    ViewModelInfo *vmi = CG_GetLocalClientViewModelInfo(s_lc);
+    DObj *vm = vmi ? (DObj *)vmi->viewModelDObj.get() : nullptr;
+    unsigned char bone = 254;
+    if (vm && DObjGetBoneIndex(vm, scr_const.tag_weapon, &bone, -1))
+    {
+        const DObjAnimMat *m = CG_DObjGetLocalBoneMatrix(&cg->viewModelPose, vm, bone);
+        if (m)
+        {
+            float tm[3][3];
+            ConvertQuatToMat(m, tm);
+            // the tag's axes (tm, in the model) to be the hand's: the model's axes are tm^T times the hand's
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 3; ++k)
+                    axis[j][k] = tm[0][j] * ha[0][k] + tm[1][j] * ha[1][k] + tm[2][j] * ha[2][k];
+            for (int k = 0; k < 3; ++k)
+                origin[k] = hand[k] - (m->trans[0] * axis[0][k] + m->trans[1] * axis[1][k] + m->trans[2] * axis[2][k]);
+        }
+    }
     return true;
 }
 
