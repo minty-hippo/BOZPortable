@@ -2610,6 +2610,51 @@ void XrSetEyes(IDirect3DSurface9 *l, IDirect3DSurface9 *r)
     s_xrEye[1] = r ? static_cast<Surface *>(r)->m_img : nullptr;
 }
 
+bool Device::XrCopyInto(Image &src, const bo1xr::EyeImage &ei, const char *what)
+{
+    std::shared_ptr<Image> &dst = s_xrImages[ei.image];
+    if (!dst)
+    {
+        dst = std::make_shared<Image>();
+        dst->image = ei.image;
+        dst->external = true;
+        dst->format = ei.format;
+        dst->w = ei.w;
+        dst->h = ei.h;
+        dst->renderTarget = true;
+        dst->usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    }
+    VkCommandBuffer cb = MainCmd();
+    VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = ei.image;
+    b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    di.imageMemoryBarrierCount = 1;
+    di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cb, &di);
+    const RECT sr = { 0, 0, (LONG)src.w, (LONG)src.h };
+    const RECT dr = { 0, 0, (LONG)ei.w, (LONG)ei.h };
+    // the game's picture is gamma-encoded: read through an sRGB view and written through one, it lands unchanged
+    const bool ok = src.samples == 1 && DrawCopy(src, 0, sr, *dst, 0, 0, dr, true, true);
+    static int s_log;
+    if (s_log++ < 4)
+        Log("VR: %s %ux%u (format %d, sRGB view %s) into the headset's %ux%u (format %d): %s", what, src.w, src.h,
+            (int)src.format, src.HasSrgb() ? "yes" : "no", ei.w, ei.h, (int)ei.format, ok ? "ok" : "failed");
+    cb = MainCmd();
+    b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    b.dstAccessMask = 0;
+    b.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    vkCmdPipelineBarrier2(cb, &di);
+    return ok;
+}
+
 bool Device::XrCopyEyes()
 {
     if (!s_xrEye[0] || !s_xrEye[1] || !bo1xr::TakeRenderedViews(s_xrViews))
@@ -2617,53 +2662,19 @@ bool Device::XrCopyEyes()
     for (int e = 0; e < 2; ++e)
     {
         bo1xr::EyeImage ei;
-        if (!bo1xr::AcquireEye(e, ei))
-            return false;
-        std::shared_ptr<Image> &dst = s_xrImages[ei.image];
-        if (!dst)
-        {
-            dst = std::make_shared<Image>();
-            dst->image = ei.image;
-            dst->external = true;
-            dst->format = ei.format;
-            dst->w = ei.w;
-            dst->h = ei.h;
-            dst->renderTarget = true;
-            dst->usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        }
-        VkCommandBuffer cb = MainCmd();
-        VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-        b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        b.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
-        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.image = ei.image;
-        b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-        VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-        di.imageMemoryBarrierCount = 1;
-        di.pImageMemoryBarriers = &b;
-        vkCmdPipelineBarrier2(cb, &di);
-        Image &src = *s_xrEye[e];
-        const RECT sr = { 0, 0, (LONG)src.w, (LONG)src.h };
-        const RECT dr = { 0, 0, (LONG)ei.w, (LONG)ei.h };
-        // the game's picture is gamma-encoded: read through an sRGB view and written through one, it lands unchanged
-        const bool ok = DrawCopy(src, 0, sr, *dst, 0, 0, dr, true, true);
-        static int s_log;
-        if (s_log++ < 2)
-            Log("VR: eye %d %ux%u (format %d, sRGB view %s) into the headset's %ux%u (format %d): %s", e, src.w, src.h,
-                (int)src.format, src.HasSrgb() ? "yes" : "no", ei.w, ei.h, (int)ei.format, ok ? "ok" : "failed");
-        cb = MainCmd();
-        b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-        b.dstAccessMask = 0;
-        b.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-        b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        vkCmdPipelineBarrier2(cb, &di);
-        if (!ok)
+        if (!bo1xr::AcquireEye(e, ei) || !XrCopyInto(*s_xrEye[e], ei, e ? "right eye" : "left eye"))
             return false;
     }
     return true;
+}
+
+bool Device::XrCopyScreen()
+{
+    // a frame without eyes (a loading screen, a menu): the whole picture on the flat screen
+    if (!m_backBuffer || !m_backBuffer->m_img)
+        return false;
+    bo1xr::EyeImage ei;
+    return bo1xr::AcquireScreen(ei) && XrCopyInto(*m_backBuffer->m_img, ei, "screen");
 }
 #endif
 
@@ -2716,6 +2727,8 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         {
             xrFrame = true;
             eyes = render && XrCopyEyes();
+            if (render && !eyes)
+                XrCopyScreen();
         }
         s_xrEye[0] = s_xrEye[1] = nullptr;
         const uint64_t value = g_recording.load();
@@ -2723,8 +2736,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         if (xrFrame)
         {
             // the runtime may take the images once their commands are on the queue (the same queue: in order)
-            if (eyes)
-                PresentDrain();
+            PresentDrain();
             bo1xr::FrameEnd(eyes, s_xrViews);
         }
         {

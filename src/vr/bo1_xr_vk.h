@@ -67,6 +67,8 @@ struct EyeImage
     uint32_t w, h;
 };
 bool AcquireEye(int eye, EyeImage &out);
+// the flat screen's next image (loading screens, menus: frames without eyes)
+bool AcquireScreen(EyeImage &out);
 // the views the images were drawn from (the oldest pushed): false none
 bool TakeRenderedViews(View eyes[2]);
 // the eyes' images back to the runtime (their commands submitted and done), and the frame ended (with them, or none)

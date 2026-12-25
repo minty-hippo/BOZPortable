@@ -11,6 +11,11 @@
 #include <thread>
 #include <unordered_map>
 
+namespace bo1xr
+{
+struct EyeImage; // (VR: vr/bo1_xr_vk.h)
+}
+
 namespace bo1vk
 {
 void DbgSeq(const char *line);
@@ -290,6 +295,8 @@ class Device final : public IDirect3DDevice9
                   const RECT &d, bool linear, bool srcSrgb = false);
     // VR: this frame's eyes into the headset's images (OpenXR), around the frame's submission (Present)
     bool XrCopyEyes();
+    bool XrCopyScreen();
+    bool XrCopyInto(Image &src, const bo1xr::EyeImage &ei, const char *what);
     void ClearRect(Surface *s, const RECT *r, const float rgba[4]);
 
     // swap chain

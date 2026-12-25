@@ -1162,7 +1162,7 @@ void __cdecl R_SetWndParms(GfxWindowParms *wndParms)
     {
         // VR: each eye is drawn at this size (square, as the headset's views are), whatever the desktop's: the window
         // isn't what's seen
-        static const dvar_t *s_eye = _Dvar_RegisterInt("vr_eyeSize", 1344, 640, 4096, 1u,
+        static const dvar_t *s_eye = _Dvar_RegisterInt("vr_eyeSize", 1216, 640, 4096, 1u,
                                                        "VR: the size each eye is drawn at (pixels, square)");
         wndParms->displayWidth = wndParms->displayHeight = s_eye->current.integer & ~1;
     }

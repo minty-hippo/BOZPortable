@@ -265,6 +265,12 @@ struct Xr
              haptic = XR_NULL_HANDLE;
     XrPath hand[2] = {};
     XrSpace gripSpace[2] = {};
+    bool refreshExt = false;
+    // the flat picture (loading screens, menus) on a screen in front of the player while there are no eyes
+    XrSwapchain quad = XR_NULL_HANDLE;
+    std::vector<VkImage> quadImages;
+    uint32_t quadW = 1024, quadH = 1024;
+    bool quadAcquired = false;
     std::atomic<int64_t> lastLocateTime{ 0 };
 };
 Xr s_xr;
@@ -330,6 +336,11 @@ bool Init(const char *gameDir)
         return false;
     }
     std::vector<const char *> enable = { XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME };
+    if (has(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME))
+    {
+        enable.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+        s_xr.refreshExt = true;
+    }
     XrInstanceCreateInfo ci = { XR_TYPE_INSTANCE_CREATE_INFO };
     snprintf(ci.applicationInfo.applicationName, sizeof(ci.applicationInfo.applicationName), "BOZportable");
     snprintf(ci.applicationInfo.engineName, sizeof(ci.applicationInfo.engineName), "BOZportable");
@@ -587,6 +598,48 @@ bool CreateSession(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, uint32_
         enumImages(s_xr.sc[e], ni, &ni, reinterpret_cast<XrSwapchainImageBaseHeader *>(imgs.data()));
         for (const auto &im : imgs)
             s_xr.images[e].push_back(im.image);
+    }
+    {
+        XrSwapchainCreateInfo sc = { XR_TYPE_SWAPCHAIN_CREATE_INFO };
+        sc.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        sc.format = s_xr.format;
+        sc.sampleCount = 1;
+        sc.width = s_xr.quadW;
+        sc.height = s_xr.quadH;
+        sc.faceCount = sc.arraySize = sc.mipCount = 1;
+        if (Check(makeSc(s_xr.session, &sc, &s_xr.quad), "xrCreateSwapchain (screen)"))
+        {
+            uint32_t ni = 0;
+            enumImages(s_xr.quad, 0, &ni, nullptr);
+            std::vector<XrSwapchainImageVulkan2KHR> imgs(ni, { XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR });
+            enumImages(s_xr.quad, ni, &ni, reinterpret_cast<XrSwapchainImageBaseHeader *>(imgs.data()));
+            for (const auto &im : imgs)
+                s_xr.quadImages.push_back(im.image);
+        }
+    }
+    // the display's rate: BO1_VR_HZ, else 90
+    if (s_xr.refreshExt)
+    {
+        auto enumRates = Fn<PFN_xrEnumerateDisplayRefreshRatesFB>(s_xr.inst, "xrEnumerateDisplayRefreshRatesFB");
+        auto setRate = Fn<PFN_xrRequestDisplayRefreshRateFB>(s_xr.inst, "xrRequestDisplayRefreshRateFB");
+        uint32_t nr = 0;
+        if (enumRates && setRate && enumRates(s_xr.session, 0, &nr, nullptr) == XR_SUCCESS && nr)
+        {
+            std::vector<float> rates(nr);
+            enumRates(s_xr.session, nr, &nr, rates.data());
+            const char *env = getenv("BO1_VR_HZ");
+            const float want = env && *env ? (float)atof(env) : 90.0f;
+            float best = rates[0];
+            std::string list;
+            for (float r : rates)
+            {
+                list += " " + std::to_string((int)(r + 0.5f));
+                if (fabsf(r - want) < fabsf(best - want))
+                    best = r;
+            }
+            const XrResult r = setRate(s_xr.session, best);
+            Com_Printf(8, "[xr] refresh rates:%s; asked for %.0f Hz: %d\n", list.c_str(), best, (int)r);
+        }
     }
     Com_Printf(8, "[xr] session: format %d, %u images an eye\n", (int)s_xr.format, (unsigned)s_xr.images[0].size());
     // the runtime's events, and its frames while the game isn't shown, on a thread of their own
@@ -867,9 +920,44 @@ bool AcquireEye(int eye, EyeImage &out)
     return true;
 }
 
+bool AcquireScreen(EyeImage &out)
+{
+    if (!s_xr.quad || s_xr.quadImages.empty())
+        return false;
+    uint32_t idx = 0;
+    QueueLock q;
+    if (!Check(s_xr.acquire(s_xr.quad, nullptr, &idx), "xrAcquireSwapchainImage (screen)"))
+        return false;
+    s_xr.quadAcquired = true;
+    XrSwapchainImageWaitInfo wi = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+    wi.timeout = XR_INFINITE_DURATION;
+    if (!Check(s_xr.waitImage(s_xr.quad, &wi), "xrWaitSwapchainImage (screen)"))
+        return false;
+    out.image = s_xr.quadImages[idx];
+    out.format = s_xr.format;
+    out.w = s_xr.quadW;
+    out.h = s_xr.quadH;
+    return true;
+}
+
 void FrameEnd(bool withImages, const View eyes[2])
 {
     QueueLock q;
+    // the flat screen: two metres ahead of where the session began, at eye height, 1.8 m across
+    XrCompositionLayerQuad quadLayer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
+    const bool screen = s_xr.quadAcquired;
+    if (screen)
+    {
+        s_xr.release(s_xr.quad, nullptr);
+        s_xr.quadAcquired = false;
+        quadLayer.space = s_xr.local;
+        quadLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        quadLayer.subImage.swapchain = s_xr.quad;
+        quadLayer.subImage.imageRect = { { 0, 0 }, { (int32_t)s_xr.quadW, (int32_t)s_xr.quadH } };
+        quadLayer.pose.orientation.w = 1.0f;
+        quadLayer.pose.position = { 0.0f, 0.0f, -2.0f };
+        quadLayer.size = { 1.8f, 1.8f * (float)s_xr.quadH / (float)s_xr.quadW };
+    }
     for (int e = 0; e < 2; ++e)
         if (s_xr.acquired[e])
         {
@@ -894,6 +982,12 @@ void FrameEnd(bool withImages, const View eyes[2])
         layer.space = s_xr.local;
         layer.viewCount = 2;
         layer.views = pv;
+        ei.layerCount = 1;
+        ei.layers = layers;
+    }
+    else if (screen)
+    {
+        layers[0] = reinterpret_cast<XrCompositionLayerBaseHeader *>(&quadLayer);
         ei.layerCount = 1;
         ei.layers = layers;
     }
