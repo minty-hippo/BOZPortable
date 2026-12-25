@@ -70,6 +70,18 @@ enum class ReloadType : uint8_t
                   // top and the bolt closes itself (M1 Garand); no topping off
 };
 
+// where a gun's parts are, from its grip (metres, the gun's frame: x right, y up, -z along the barrel); right-handed
+struct GunProfile
+{
+    float foregrip[3];
+    float magwell[3];   // or the loading port / breech
+    float slide[3];     // what the other hand pulls back (pump: the foregrip)
+    float slideTravel;  // how far it goes back
+    float port[3];      // where empty cases and live rounds fly out
+    bool hasSlide;
+    bool tubeFed;       // shells one at a time
+    bool pumpIsForegrip;
+};
 struct BodyInput
 {
     Pose head = { { 0, 1.7f, 0 }, { 0, 0, 0, 1 } };
@@ -93,6 +105,10 @@ struct BodyInput
     int grenades = 2; // the game's frag grenades left (the chest pouch is empty without)
     int tacticals = 0;
     int mines = 0; // the placeable mines carried
+    // each slot's gun's parts where its own model has them (its muzzle, its ejection port: the foregrip under the
+    // barrel, the cases out of the port), else its kind's (GetGunProfile)
+    GunProfile profile[3] = {};
+    bool hasProfile[3] = { false, false, false };
     bool hasAlt[3] = { false, false, false }; // a slot's weapon has a second mode (A / X switches) // the tactical (monkey bomb ...) left: the left of the chest; no pin, thrown as it is let go
 };
 
@@ -186,19 +202,9 @@ struct GunRecoil
 };
 const GunRecoil &GetGunRecoil(GunType t);
 
-// where a gun's parts are, from its grip (metres, the gun's frame: x right, y up, -z along the barrel); right-handed
-struct GunProfile
-{
-    float foregrip[3];
-    float magwell[3];   // or the loading port / breech
-    float slide[3];     // what the other hand pulls back (pump: the foregrip)
-    float slideTravel;  // how far it goes back
-    float port[3];      // where empty cases and live rounds fly out
-    bool hasSlide;
-    bool tubeFed;       // shells one at a time
-    bool pumpIsForegrip;
-};
 const GunProfile &GetGunProfile(GunType t);
+// a slot's gun's: its own model's where measured, else its kind's
+const GunProfile &ProfileFor(const BodyInput &in, int slot);
 // the kind of gun a reload type is drawn as, where they differ
 bool ReloadUsesShells(ReloadType r);
 // a part's point in the tracking space, for a gun held in a hand (the left hand mirrors it)

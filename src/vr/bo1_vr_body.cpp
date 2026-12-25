@@ -228,6 +228,12 @@ void Body::Shots(const BodyInput &in, BodyOutput &out)
     }
 }
 
+const GunProfile &ProfileFor(const BodyInput &in, int slot)
+{
+    slot = slot >= 0 && slot < 3 ? slot : 0;
+    return in.hasProfile[slot] ? in.profile[slot] : GetGunProfile(in.gunType[slot]);
+}
+
 const GunProfile &GetGunProfile(GunType t)
 {
     return kProfiles[(int)t < (int)GunType::Count ? (int)t : 0];
@@ -545,7 +551,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
 
         // the gun in the other hand, and where its parts are
         const int og = oi.tracked && m_hand[o].item >= 0 && items[m_hand[o].item].kind == ItemKind::Gun ? m_hand[o].item : -1;
-        const GunProfile *op = og >= 0 ? &GetGunProfile(in.gunType[items[og].data >= 0 && items[og].data < 3 ? items[og].data : 0]) : nullptr;
+        const GunProfile *op = og >= 0 ? &ProfileFor(in, items[og].data) : nullptr;
         float oSlide[3] = {}, oForegrip[3] = {}, oMagwell[3] = {};
         if (op)
         {
@@ -861,7 +867,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             if (it.kind == ItemKind::Gun)
             {
                 const int slot = it.data >= 0 && it.data < 3 ? it.data : 0;
-                const GunProfile &gp = GetGunProfile(in.gunType[slot]);
+                const GunProfile &gp = ProfileFor(in, slot);
                 const ReloadType rt = in.reload[slot];
                 const int rounds = Clip(in, it) + it.pending;
                 if (hs.triggering && !twas)
@@ -1109,7 +1115,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             os.item < 0 && !os.onPin && (os.onSlide == -1 || os.onSlide == -2))
         {
             const Item &it = items[hs.item];
-            const GunProfile &gp = GetGunProfile(in.gunType[it.data >= 0 && it.data < 3 ? it.data : 0]);
+            const GunProfile &gp = ProfileFor(in, it.data >= 0 && it.data < 3 ? it.data : 0);
             float fg[3];
             GunPoint(in.hand[h].grip, h == 0, gp.foregrip, fg);
             target = SmoothStep(cfg.holdReach, cfg.holdSnap, Dist(in.hand[o].grip.pos, fg));
@@ -1156,7 +1162,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         {
             if (os.onSlide == hs.item)
                 v.slideBack = os.slideBack;
-            const GunProfile &gp = GetGunProfile(in.gunType[it.data >= 0 && it.data < 3 ? it.data : 0]);
+            const GunProfile &gp = ProfileFor(in, it.data >= 0 && it.data < 3 ? it.data : 0);
             if (os.onSlide == -2 || gp.pumpIsForegrip)
             {
                 // two-handed: pointed from the gun hand to the other
@@ -1214,7 +1220,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         HandView &gv = out.hands[h], &ov = out.hands[o];
         if (gv.item < 0 || gv.kind != ItemKind::Gun || ov.item >= 0 || m_hand[o].hold <= 0.0f)
             continue;
-        const GunProfile &gp = GetGunProfile(in.gunType[gv.data >= 0 && gv.data < 3 ? gv.data : 0]);
+        const GunProfile &gp = ProfileFor(in, gv.data >= 0 && gv.data < 3 ? gv.data : 0);
         float fg[3];
         GunPoint(gv.pose, h == 0, gp.foregrip, fg);
         const float roll = (o == 0 ? 1.0f : -1.0f) * 110.0f * kPi / 180.0f;

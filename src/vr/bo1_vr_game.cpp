@@ -430,6 +430,61 @@ void DumpWeapons()
     }
 }
 
+// a gun's parts from its own model (its bones in the model's rest pose, the origin at the grip; inches, x forward, y
+// left, z up): the foregrip under the barrel a little over halfway to the muzzle (tag_flash), the ejection port at
+// tag_brass. Pistols and revolvers keep their kind's (the other hand cups the grip); cached by weapon
+bool MeasureGun(unsigned w, GunType type, GunProfile &out)
+{
+    static std::map<unsigned, std::pair<bool, GunProfile>> s_cache;
+    auto it = s_cache.find(w);
+    if (it != s_cache.end())
+    {
+        out = it->second.second;
+        return it->second.first;
+    }
+    out = GetGunProfile(type);
+    bool ok = false;
+    const WeaponDef *d = BG_GetWeaponDef(w);
+    const XModel *m = d && d->gunXModel ? (const XModel *)d->gunXModel[0] : nullptr;
+    if (m && type != GunType::Pistol && type != GunType::Revolver)
+    {
+        const DObjAnimMat *base = XModelGetBasePose(m);
+        int flash = -1, brass = -1;
+        for (int b = 0; b < m->numBones && b < 160; ++b)
+        {
+            const char *n = BoneName(m, b);
+            if (!strcmp(n, "tag_flash"))
+                flash = b;
+            else if (!strcmp(n, "tag_brass"))
+                brass = b;
+        }
+        auto toBody = [](const float *t, float o[3]) {
+            o[0] = -t[1] * 0.0254f;
+            o[1] = t[2] * 0.0254f;
+            o[2] = -t[0] * 0.0254f;
+        };
+        if (base && flash >= 0 && base[flash].trans[0] > 8.0f)
+        {
+            const float *f = base[flash].trans;
+            const float fg[3] = { f[0] * 0.55f, 0.0f, f[2] - 1.8f };
+            toBody(fg, out.foregrip);
+            ok = true;
+        }
+        if (base && brass >= 0)
+        {
+            toBody(base[brass].trans, out.port);
+            ok = true;
+        }
+        const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
+        Com_Printf(8, "[vr] %s's parts from its model %s: foregrip %.2f %.2f %.2f, port %.2f %.2f %.2f%s\n",
+                   v && v->szInternalName ? (const char *)v->szInternalName : "?", m->name ? (const char *)m->name : "?",
+                   out.foregrip[0], out.foregrip[1], out.foregrip[2], out.port[0], out.port[1], out.port[2],
+                   ok ? "" : " (its kind's)");
+    }
+    s_cache[w] = { ok, out };
+    return ok;
+}
+
 void ReadGame(int localClientNum)
 {
     // (once a map)
@@ -480,11 +535,13 @@ void ReadGame(int localClientNum)
         s_in.slotId[s] = (int)w;
         s_in.slotEmpty[s] = w == 0;
         s_slotLeftWeapon[s] = 0;
+        s_in.hasProfile[s] = false;
         if (!w)
             continue;
         count = s + 1;
         const WeaponDef *d = BG_GetWeaponDef(w);
         Classify(w, s_in.gunType[s], s_in.reload[s]);
+        s_in.hasProfile[s] = MeasureGun(w, s_in.gunType[s], s_in.profile[s]);
         const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
         s_in.clip[s] = BG_GetAmmoInClip(ps, w);
         s_in.hasAlt[s] = v && v->altWeaponIndex > 0;
@@ -1413,7 +1470,7 @@ void Simulate()
             if (phase == 3)
             {
                 // the left hand on the right hand's gun's foregrip
-                const GunProfile &gp = GetGunProfile(in.gunType[in.activeSlot >= 0 && in.activeSlot < 3 ? in.activeSlot : 0]);
+                const GunProfile &gp = ProfileFor(in, in.activeSlot >= 0 && in.activeSlot < 3 ? in.activeSlot : 0);
                 GunPoint(in.hand[1].grip, false, gp.foregrip, in.hand[0].grip.pos);
                 memcpy(in.hand[0].grip.rot, in.hand[1].grip.rot, sizeof(float) * 4);
                 in.hand[0].squeeze = 1.0f;
@@ -1436,7 +1493,7 @@ void Simulate()
     const float t = std::fmin(1.0f, (s_stepFrame + 1) / (float)st.frames);
     float target[3];
     memcpy(target, hi.grip.pos, sizeof(target));
-    const GunProfile &gp = GetGunProfile(in.gunType[in.activeSlot >= 0 && in.activeSlot < 3 ? in.activeSlot : 0]);
+    const GunProfile &gp = ProfileFor(in, in.activeSlot >= 0 && in.activeSlot < 3 ? in.activeSlot : 0);
     switch (st.src)
     {
     case Src::Stay: break;
@@ -1589,7 +1646,7 @@ void OffShot(int localClientNum, int hand)
     const WeaponDef *d = BG_GetWeaponDef(f.weapon);
     if (!d)
         return;
-    const GunProfile &gp = GetGunProfile(s_in.gunType[f.slot]);
+    const GunProfile &gp = ProfileFor(s_in, f.slot);
     float muzzle[3], wp[3], local[3] = { 0.0f, gp.port[1], gp.foregrip[2] - 0.15f };
     GunPoint(g, hand == 0, local, muzzle);
     ToWorld(muzzle, wp);
@@ -1688,7 +1745,7 @@ void Apply(int localClientNum)
             s_out.hands[gunHand].item >= 0 && s_out.hands[gunHand].kind == ItemKind::Gun)
         {
             const Pose &g = s_out.hands[gunHand].pose;
-            const GunProfile &gp = GetGunProfile(s_in.gunType[e.slot]);
+            const GunProfile &gp = ProfileFor(s_in, e.slot);
             float port[3], axis[3][3], wp[3];
             GunPoint(g, gunHand == 0, gp.port, port);
             ToWorld(port, wp);
@@ -2945,7 +3002,7 @@ bool BodyFrame(int localClientNum, float dt)
 // empty pistol's slide is
 void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle)
 {
-    const GunProfile &gp = GetGunProfile(s_in.gunType[slot]);
+    const GunProfile &gp = ProfileFor(s_in, slot);
     // worked by hand, or cycling as a round goes off (the game's own animated gun cycles itself: cycle false)
     float back = std::max(v.slideBack, cycle ? v.cycle : 0.0f);
     if (!v.chambered && s_in.gunType[slot] == GunType::Pistol)
