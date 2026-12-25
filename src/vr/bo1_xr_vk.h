@@ -43,7 +43,8 @@ void PushRenderedViews(const View eyes[2]);
 
 // the render thread, each frame: wait for the runtime's slot, begin; render: whether the runtime wants this frame's
 // images
-bool FrameBegin(bool &render);
+bool FrameBegin(bool &render);      // (only while the headset shows the game)
+bool FrameBeginAny(bool &render);   // (any time: the keep-alive frames)
 // the next image of an eye's swap chain (acquired, waited on); its size and format
 struct EyeImage
 {

@@ -223,8 +223,10 @@ void Probe(const char *gameDir)
 #include "bo1_xr_vk.h"
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <mutex>
+#include <thread>
 
 namespace
 {
@@ -259,6 +261,9 @@ struct Xr
 };
 Xr s_xr;
 std::mutex *s_queueMx;
+// one frame at a time: the render thread's (while the headset shows the game) or the keep-alive thread's (while it
+// doesn't: a frame there can wait a long time, and the render thread can hold the game's locks)
+std::mutex s_frameMx;
 struct QueueLock
 {
     QueueLock()
@@ -467,6 +472,21 @@ bool CreateSession(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, uint32_
             s_xr.images[e].push_back(im.image);
     }
     Com_Printf(8, "[xr] session: format %d, %u images an eye\n", (int)s_xr.format, (unsigned)s_xr.images[0].size());
+    // the runtime's events, and its frames while the game isn't shown, on a thread of their own
+    std::thread([] {
+        for (;;)
+        {
+            PollEvents();
+            if (s_xr.running && !Visible())
+            {
+                bool render = false;
+                if (FrameBeginAny(render))
+                    FrameEnd(false, nullptr);
+            }
+            else
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }).detach();
     return true;
 }
 
@@ -588,8 +608,24 @@ bool TakeRenderedViews(View eyes[2])
 bool FrameBegin(bool &render)
 {
     render = false;
+    return Visible() && FrameBeginAny(render);
+}
+
+bool FrameBeginAny(bool &render)
+{
+    render = false;
     if (!s_xr.running)
         return false;
+    s_frameMx.lock();
+    struct Unlock
+    {
+        bool keep = false;
+        ~Unlock()
+        {
+            if (!keep)
+                s_frameMx.unlock();
+        }
+    } unlock;
     XrFrameState fs = { XR_TYPE_FRAME_STATE };
     static int s_n;
     const bool log = ++s_n <= 5;
@@ -610,6 +646,7 @@ bool FrameBegin(bool &render)
     if (fs.predictedDisplayPeriod > 0)
         s_xr.period = fs.predictedDisplayPeriod;
     render = fs.shouldRender == XR_TRUE;
+    unlock.keep = true; // (held to FrameEnd)
     return true;
 }
 
@@ -664,6 +701,7 @@ void FrameEnd(bool withImages, const View eyes[2])
         ei.layers = layers;
     }
     Check(s_xr.endFrame(s_xr.session, &ei), "xrEndFrame");
+    s_frameMx.unlock();
     static int s_n;
     ++s_n;
     if (s_n % 120 == 0 || s_n <= 5)
