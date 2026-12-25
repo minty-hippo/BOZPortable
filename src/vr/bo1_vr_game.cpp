@@ -2721,13 +2721,19 @@ bool ForearmPanel(int localClientNum, float pos[3], float right[3], float up[3])
     PoseTransform(g, kWatch, w);
     float toEye[3] = { s_in.head.pos[0] - w[0], s_in.head.pos[1] - w[1], s_in.head.pos[2] - w[2] };
     const float dist = sqrtf(toEye[0] * toEye[0] + toEye[1] * toEye[1] + toEye[2] * toEye[2]);
-    if (dist < 0.12f || dist > 0.60f || w[1] < s_in.head.pos[1] - 0.45f)
+    if (dist < 0.12f || dist > 0.50f || w[1] < s_in.head.pos[1] - 0.33f)
         return false;
-    float top[3];
-    const float kUp[3] = { 0.0f, 1.0f, 0.0f };
+    // not a gun in that hand, nor that hand steadying the other's
+    if ((s_out.hands[0].item >= 0 && s_out.hands[0].kind == ItemKind::Gun) || s_out.hands[1].twoHanded)
+        return false;
+    float top[3], back[3], fwd[3];
+    const float kUp[3] = { 0.0f, 1.0f, 0.0f }, kBackAx[3] = { 0.0f, 0.0f, 1.0f }, kFwd[3] = { 0.0f, 0.0f, -1.0f };
     RotateByQuat(g.rot, kUp, top);
+    RotateByQuat(g.rot, kBackAx, back);
+    RotateByQuat(s_in.head.rot, kFwd, fwd);
     const float facing = (top[0] * toEye[0] + top[1] * toEye[1] + top[2] * toEye[2]) / dist;
-    if (facing < 0.35f)
+    // turned to the eyes, and across the view rather than pointing ahead (a hand reaching out isn't a look at it)
+    if (facing < 0.55f || fabsf(back[0] * fwd[0] + back[1] * fwd[1] + back[2] * fwd[2]) > 0.75f)
         return false;
     // the panel's axes: across the forearm and along it, in the world
     float along[3], ax[3], wa[3], wx[3];
