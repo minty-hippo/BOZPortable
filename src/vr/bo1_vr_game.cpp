@@ -409,6 +409,14 @@ void ListModelsHit(XAssetHeader h, void *data)
         Com_Printf(8, "[vr] model: %s\n", (const char *)m->name);
 }
 
+void ListFxHit(XAssetHeader h, void *data)
+{
+    const FxEffectDef *f = h.fx;
+    const char *needle = (const char *)data;
+    if (f && f->name && strstr((const char *)f->name, needle))
+        Com_Printf(8, "[vr] fx: %s\n", (const char *)f->name);
+}
+
 void ListModels(const char *needle)
 {
     DB_EnumXAssets_FastFile(ASSET_TYPE_XMODEL, ListModelsHit, (void *)needle, false);
@@ -692,8 +700,8 @@ const std::vector<Script> &Scripts()
             { 3, 0, Src::Stay, 0, 1, 0, false },                  // take one
             { 10, 0, Src::Rest, 0, 1, 0, false },
             { 3, 0, Src::Stay, 0, 1, 1, false },                  // the trigger pulls the pin
-            { 5, 0, Src::Lift, 30, 1, 0, false },                 // up and out
-            { 2, 0, Src::Lift, 30, 0, 0, false },                 // let go moving: thrown
+            { 5, 0, Src::Lift, 60, 1, 0, false },                 // up and out (10 m/s, a real throw)
+            { 2, 0, Src::Lift, 60, 0, 0, false },                 // let go moving: thrown
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "drop", {
             { 16, 1, Src::Rest, 0, 1, 0, false },                 // (looking down)
@@ -914,8 +922,10 @@ void Simulate()
             hi.vel[0] = h == 1 ? 3.5f : -3.5f;
         else
         {
-            hi.vel[1] = 3.0f;
-            hi.vel[2] = -4.0f;
+            // a throw: 5 m/s up and out at arg 30, faster for more (a real overarm throw is 8-12 m/s)
+            const float k = st.arg / 30.0f;
+            hi.vel[1] = 3.0f * k;
+            hi.vel[2] = -4.0f * k;
             target[1] = s_stepFrom[h][1] + st.arg * 0.01f;
             target[2] = s_stepFrom[h][2] - st.arg * 0.01f;
         }
@@ -1251,8 +1261,10 @@ bool BodyFrame(int localClientNum, float dt)
         ++s_t;
         if (s_t == 30)
         {
-            for (const char *n : { "mag", "clip", "ammo", "bullet", "shell", "box", "round", "cartridge", "battery", "can" })
+            for (const char *n : { "viewhands", "arms", "hand" })
                 ListModels(n);
+            for (const char *n : { "powerup", "glow", "light", "sparkle", "highlight", "teleport" })
+                DB_EnumXAssets_FastFile(ASSET_TYPE_FX, ListFxHit, (void *)n, false);
         }
         if (s_t == 60)
         {
