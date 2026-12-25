@@ -2810,12 +2810,18 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
     for (int h = 0; h < 2; ++h)
     {
         // (by the object: the scene keeps its own copy of the pose it was given, so the pose isn't ours)
-        if (pose == &s_handGun[h].pose || (s_handGun[h].weapon && obj == s_handGun[h].obj))
+        // (the scene works with its own copies of the pose and the object: known by the pose's place, a copy of ours)
+        auto samePose = [&](const cpose_t &mine) {
+            return pose && pose->eType == mine.eType && pose->origin[0] == mine.origin[0] &&
+                   pose->origin[1] == mine.origin[1] && pose->origin[2] == mine.origin[2] &&
+                   pose->angles[1] == mine.angles[1];
+        };
+        if (pose == &s_handGun[h].pose || (s_handGun[h].weapon && (obj == s_handGun[h].obj || samePose(s_handGun[h].pose))))
         {
             SetGunBones(obj, partBits, s_handGun[h].view, s_handGun[h].slot);
             return true;
         }
-        if (pose == &s_arm[h].pose || (s_arm[h].ok && obj == s_arm[h].obj))
+        if (pose == &s_arm[h].pose || (s_arm[h].ok && (obj == s_arm[h].obj || samePose(s_arm[h].pose))))
         {
             const ArmObj &a = s_arm[h];
             if (StereoMode() == 2 && a.model)
