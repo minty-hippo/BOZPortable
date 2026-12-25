@@ -97,6 +97,13 @@ const dvar_s *ArmOffsetDvar()
     }
     return d;
 }
+const dvar_s *ArmHideDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_armHide", true, 0, "VR: the arms model shows only each hand's forearm and hand (off: all of it, for testing)");
+    return d;
+}
 const dvar_s *ArmRollDvar()
 {
     static const dvar_s *d;
@@ -1659,6 +1666,8 @@ void AddArms(int localClientNum)
                 else
                     bits[b >> 5] |= 0x80000000u >> (b & 31);
             }
+            if (!ArmHideDvar()->current.enabled)
+                memset(bits, 0, sizeof(bits));
             DObjSetHidePartBits(obj, bits);
             Com_Printf(8, "[vr] %s arm: %s, %d bones (%d shown), wrist %d (%s)\n", h == 0 ? "left" : "right",
                        (const char *)model->name, (int)model->numBones, shown, (int)a.wrist, BoneName(model, a.wrist));
@@ -1717,6 +1726,12 @@ void AddArms(int localClientNum)
                 const float ang[3] = { 0.0f, 0.0f, strstr(n, "thumb") ? curl * 0.5f : curl };
                 DObjSetLocalTag(obj, pb, (unsigned char)b, trans, ang);
             }
+        static int s_n;
+        if (++s_n % 600 == 1)
+            Com_Printf(8, "[vr] %s arm at %.0f %.0f %.0f angles %.0f %.0f %.0f (wrist %.1f %.1f %.1f; view %.0f %.0f %.0f)\n",
+                       h == 0 ? "left" : "right", a.pose.origin[0], a.pose.origin[1], a.pose.origin[2], a.pose.angles[0],
+                       a.pose.angles[1], a.pose.angles[2], wm.trans[0], wm.trans[1], wm.trans[2], s_viewOrg[0], s_viewOrg[1],
+                       s_viewOrg[2]);
         float lighting[3] = { a.pose.origin[0], a.pose.origin[1], a.pose.origin[2] };
         R_AddDObjToScene(obj, &a.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
                          0.0f, 1.0f);
