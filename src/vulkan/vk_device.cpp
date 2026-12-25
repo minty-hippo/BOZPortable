@@ -2698,6 +2698,34 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
     }
     if ((m_frame & 15) == 0)
         FullscreenFocusCheck();
+#if defined(BO1Z_HAS_OPENXR)
+    if (bo1xr::Enabled())
+    {
+        // VR: the frame goes to the headset, not the window (a window the headset's compositor hides never has its
+        // presents taken: the game would stop). The runtime paces it (xrWaitFrame); the eyes are copied into its
+        // images, and the frame is ended once they are drawn
+        EndPass();
+        bo1xr::PollEvents();
+        bool render = false, xrFrame = false, eyes = false;
+        if (bo1xr::Running() && bo1xr::FrameBegin(render))
+        {
+            xrFrame = true;
+            eyes = render && XrCopyEyes();
+        }
+        s_xrEye[0] = s_xrEye[1] = nullptr;
+        const uint64_t value = g_recording.load();
+        Submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
+        if (xrFrame)
+        {
+            if (eyes)
+                WaitCompleted(value);
+            bo1xr::FrameEnd(eyes, s_xrViews);
+        }
+        else
+            std::this_thread::sleep_for(std::chrono::milliseconds(8)); // (no session yet: no spinning)
+        return D3D_OK;
+    }
+#endif
 #if defined(__ANDROID__)
     if (s_appHidden.load())
     {
@@ -2826,30 +2854,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         g_ft.ended[g_ft.cur] = true;
     }
     const uint64_t frameValue = g_recording.load();
-#if defined(BO1Z_HAS_OPENXR)
-    // VR: the headset's frame (its pacing, then the eyes into its images, ended once they are drawn)
-    bool xrFrame = false, xrEyes = false;
-    bo1xr::PollEvents();
-    {
-        bool render = false;
-        if (bo1xr::Running() && bo1xr::FrameBegin(render))
-        {
-            xrFrame = true;
-            xrEyes = render && XrCopyEyes();
-        }
-    }
-    s_xrEye[0] = s_xrEye[1] = nullptr;
-    const uint64_t xrValue = g_recording.load();
-#endif
     Submit(acquire, m_scDone[idx]);
-#if defined(BO1Z_HAS_OPENXR)
-    if (xrFrame)
-    {
-        if (xrEyes)
-            WaitCompleted(xrValue);
-        bo1xr::FrameEnd(xrEyes, s_xrViews);
-    }
-#endif
     if (g_ft.pool)
     {
         // the next frame's start, at the head of its commands (its slot's last use, eight frames ago, read first)
