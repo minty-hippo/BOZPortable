@@ -1292,7 +1292,7 @@ const dvar_s *GripAnglesDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterVec3("vr_gripAngles", -90.0f, 0.0f, 0.0f, -180.0f, 180.0f, 0,
+        d = _Dvar_RegisterVec3("vr_gripAngles", -45.0f, 0.0f, 0.0f, -180.0f, 180.0f, 0,
                                "VR: the controllers' grip pose turned into the hands' (pitch, yaw, roll, degrees)");
     return d;
 }
@@ -2689,12 +2689,20 @@ void HideViewModelArm(DObj *obj, unsigned *partBits)
     if (StereoMode() != 2 || !partBits)
         return;
     const XModel *m = (const XModel *)obj->models[0];
+    int hidden = 0;
     for (int b = 0; b < m->numBones && b < 160; ++b)
     {
         const char *n = BoneName(m, b);
         if (strstr(n, "_le") || strstr(n, "_ri"))
+        {
             partBits[b >> 5] |= 0x80000000u >> (b & 31);
+            ++hidden;
+        }
     }
+    static int s_n;
+    if (s_n++ % 600 == 0)
+        Com_Printf(8, "[vr] the game's arms (%s, %d models): %d bones hidden of %d\n", m->name ? (const char *)m->name : "?",
+                   (int)obj->numModels, hidden, (int)m->numBones);
 }
 
 bool HandsActive()
@@ -2799,6 +2807,7 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                 // onto its parent (the arms are one surface, so hiding its bones would hide this arm too), down to a
                 // knot at the other shoulder, turned back behind it
                 const XModel *m = a.model;
+                int folded = 0;
                 for (int b = m->numRootBones; b < m->numBones && b < 160; ++b)
                 {
                     const char *n = BoneName(m, b);
@@ -2808,7 +2817,12 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                     const float trans[3] = { -lt[0], -lt[1], -lt[2] };
                     const float ang[3] = { 0.0f, 0.0f, 0.0f };
                     DObjSetLocalTag(obj, partBits, (unsigned)b, trans, ang);
+                    ++folded;
                 }
+                static int s_n;
+                if (s_n++ % 600 == 0)
+                    Com_Printf(8, "[vr] %s arm: %d bones of the other arm folded (%s)\n", h ? "right" : "left", folded,
+                               m->name ? (const char *)m->name : "?");
             }
             else if (a.otherRoot && ArmHideDvar()->current.enabled)
                 SwingAway(obj, partBits, a.otherRoot);
