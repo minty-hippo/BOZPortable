@@ -2159,6 +2159,22 @@ bool BodyFrame(int localClientNum, float dt)
         }
         if (s_t6 == 900)
             StartScript("leftbolt");
+        // then the launchers and the ray gun, each from the left shoulder, two pulls (the second dry but for the ray gun)
+        static const char *const kNext[] = { "china_lake_zm", "knife_ballistic_zm", "ray_gun_zm" };
+        static const char *const kPrev[] = { "l96a1_zm", "china_lake_zm", "knife_ballistic_zm" };
+        for (int i = 0; i < 3; ++i)
+        {
+            if (s_t6 == 1080 + i * 280)
+            {
+                char c[64];
+                snprintf(c, sizeof(c), "bo1_vrtesttake %s", kPrev[i]);
+                CL_AddReliableCommand(localClientNum, c);
+                snprintf(c, sizeof(c), "bo1_vrtestgive %s", kNext[i]);
+                CL_AddReliableCommand(localClientNum, c);
+            }
+            if (s_t6 == 1160 + i * 280)
+                StartScript("leftbolt");
+        }
     }
     if (HandsDvar()->current.integer == 2 && s_script < 0)
     {
