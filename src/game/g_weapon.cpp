@@ -683,6 +683,15 @@ void G_VrFire(gentity_s *ent, int weapon, float pitch, float yaw)
     float muzzle[3];
     G_GetPlayerViewOrigin(ps, muzzle);
     FireWeapon(ent, level.time, 0);
+    // a wonder weapon whose effect is a script answering "weapon_fired" (the Thundergun's blast, Winter's Howl's frost,
+    // the Wave Gun, the Shrink Ray, the V-R11) checks GetCurrentWeapon() and aims from the player's view: its threads
+    // run now, while this gun is the one in use and aimed where the hand points (as the anim pass's ScriptPump does)
+    {
+        const char *fired = BG_WeaponName(w);
+        if ( fired && (strstr(fired, "thundergun") || strstr(fired, "freezegun") || strstr(fired, "microwavegun")
+                       || strstr(fired, "shrink_ray") || strstr(fired, "humangun")) )
+            Scr_RunCurrentThreads(SCRIPTINSTANCE_SERVER);
+    }
     // the shot heard and seen by every other player (flatscreen or VR): the game's own shot event is only made for
     // the weapon in use
     for ( int c = 0; c < level.maxclients; ++c )

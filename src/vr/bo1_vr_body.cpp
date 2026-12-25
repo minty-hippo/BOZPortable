@@ -64,11 +64,12 @@ void PoseTransform(const Pose &p, const float local[3], float out[3])
 
 // the holsters, in the body's frame (metres from the head: x right, y up, z back)
 const float kZones[Body::ZoneCount][3] = {
-    { 0.00f, -0.30f, -0.10f }, // chest: grenades
+    { 0.06f, -0.30f, -0.10f }, // chest: grenades
     { -0.19f, -0.62f, 0.00f }, // left hip: magazines / shells
     { 0.19f, -0.62f, 0.00f },  // right hip: magazines / shells, and the third weapon
     { -0.17f, -0.10f, 0.14f }, // over the left shoulder: the second weapon
     { 0.17f, -0.10f, 0.14f },  // over the right shoulder: the first weapon
+    { -0.10f, -0.30f, -0.10f }, // the left of the chest: the tactical
 };
 
 const Body::Zone kSlotZone[3] = { Body::ZoneShoulderRight, Body::ZoneShoulderLeft, Body::ZoneHipRight };
@@ -209,9 +210,14 @@ void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out,
         it.where = 0; // back in its pouch
         return;
     }
+    if (it.kind == ItemKind::Grenade && it.data == 1 && zone == ZoneChestLeft)
+    {
+        it.where = 0; // a tactical back in its pouch
+        return;
+    }
     if (it.kind == ItemKind::Grenade && it.pinPulled)
     {
-        it.where = 0; // the lever flies: the game throws it
+        it.where = 0; // the lever flies (a tactical: let go): the game throws it
         Push(out, BodyEventType::GrenadeThrow, hand, item, hi.vel);
         return;
     }
@@ -507,12 +513,15 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                         hs.item = holstered;
                         Haptic(out, h, 0.6f);
                     }
-                    else if (at == ZoneChest && in.grenades > 0)
+                    else if ((at == ZoneChest && in.grenades > 0) || (at == ZoneChestLeft && in.tacticals > 0))
                     {
-                        hs.item = NewItem(ItemKind::Grenade, 0);
+                        // a lethal (data 0: its pin pulled by the other hand) or a tactical (data 1: no pin)
+                        const bool tactical = at == ZoneChestLeft;
+                        hs.item = NewItem(ItemKind::Grenade, tactical ? 1 : 0);
                         items[hs.item].where = 1;
                         items[hs.item].hand = h;
-                        Push(out, BodyEventType::GrenadeTaken, h);
+                        items[hs.item].pinPulled = tactical;
+                        Push(out, BodyEventType::GrenadeTaken, h, tactical ? 1 : 0);
                         Haptic(out, h, 0.6f);
                     }
                     else if (at == ZoneHipLeft || at == ZoneHipRight)

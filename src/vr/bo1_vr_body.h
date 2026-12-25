@@ -87,6 +87,7 @@ struct BodyInput
     int slotId[3] = { 0, 0, 0 };
     bool slotEmpty[3] = { false, false, false };
     int grenades = 2; // the game's frag grenades left (the chest pouch is empty without)
+    int tacticals = 0; // the tactical (monkey bomb ...) left: the left of the chest; no pin, thrown as it is let go
 };
 
 enum class ItemKind : uint8_t
@@ -225,6 +226,7 @@ public:
         ZoneHipRight,
         ZoneShoulderLeft,
         ZoneShoulderRight,
+        ZoneChestLeft, // the tactical (a monkey bomb, a Gersh device, a QED, dolls)
         ZoneCount
     };
     void ZonePoint(const Pose &head, Zone z, float out[3]) const;

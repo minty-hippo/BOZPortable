@@ -272,6 +272,7 @@ void WorldAxesToRot(const float (*axis)[3], float q[4])
 
 int s_slotWeapon[3];
 int s_slotLeftWeapon[3]; // a dual-wield weapon's left gun's weapon
+int s_tacticalWeapon;    // the tactical the player has (a monkey bomb ...), 0: none
 // the game's weapon in use when it is none of the guns on the body (the last-stand pistol, a gun's alternate mode such
 // as an underbarrel launcher, a scripted weapon): the gun in the right hand fires it, and its label shows it
 int s_specialWeapon;
@@ -336,8 +337,39 @@ void Classify(unsigned weapon, GunType &type, ReloadType &reload)
         reload = ReloadType::TubeAuto; // a round at a time (a few rifles)
 }
 
+// (testing: every weapon the map has, as the game defines it and as the hands treat it)
+void DumpWeapons()
+{
+    static const char *const kType[] = { "Pistol", "Smg", "Rifle", "Mg", "PumpShotgun", "AutoShotgun", "BoltSniper",
+                                         "Launcher", "Wonder", "Revolver", "BreakShotgun" };
+    static const char *const kReload[] = { "Magazine", "MagazineBolt", "TubePump", "TubeAuto", "BreakAction", "Revolver",
+                                           "SingleRound", "Cell" };
+    for (unsigned w = 1; w < BG_GetNumWeapons(); ++w)
+    {
+        const WeaponDef *d = BG_GetWeaponDef(w);
+        const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
+        if (!d || !v || !v->szInternalName)
+            continue;
+        GunType t;
+        ReloadType r;
+        Classify(w, t, r);
+        Com_Printf(8, "[vr] weapon %3u %-28s class %2d type %d inv %d fire %d clip %3d bolt %d seg %d dw %d offhand %d "
+                      "projectile %s -> %s / %s\n",
+                   w, (const char *)v->szInternalName, (int)d->weapClass, (int)d->weapType, (int)d->inventoryType,
+                   (int)d->fireType, v->iClipSize, (int)d->bBoltAction, (int)d->bSegmentedReload, (int)d->bDualWield,
+                   (int)d->offhandClass, d->projectileModel ? (const char *)d->projectileModel->name : "-",
+                   kType[(int)t], kReload[(int)r]);
+    }
+}
+
 void ReadGame(int localClientNum)
 {
+    static bool s_dumped;
+    if (!s_dumped)
+    {
+        s_dumped = true;
+        DumpWeapons();
+    }
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     playerState_s *ps = &cg->predictedPlayerState;
     // the primaries, each kept in the slot it first took (a new one takes a free slot, so the guns already on the body
@@ -417,6 +449,21 @@ void ReadGame(int localClientNum)
     // the gun in use's rounds (not the weapon the game holds this moment: a grenade being thrown has none)
     s_in.clipAmmo = s_in.clip[s_in.activeSlot >= 0 && s_in.activeSlot < 3 ? s_in.activeSlot : 0];
     s_in.grenades = ps->offHandIndex > 0 ? BG_WeaponAmmo(ps, ps->offHandIndex) : 0;
+    // the tactical: an offhand that isn't a frag (the monkey bomb, Gersh device, QED, Matryoshka dolls)
+    s_tacticalWeapon = 0;
+    s_in.tacticals = 0;
+    for (int i = 0; i < 15; ++i)
+    {
+        const unsigned w = ps->heldWeapons[i].weapon;
+        const WeaponDef *d = w ? BG_GetWeaponDef(w) : nullptr;
+        if (d && d->inventoryType == WEAPINVENTORY_OFFHAND && d->offhandClass != OFFHAND_CLASS_FRAG_GRENADE &&
+            d->offhandClass != OFFHAND_CLASS_NONE && (int)w != ps->offHandIndex)
+        {
+            s_tacticalWeapon = (int)w;
+            s_in.tacticals = BG_WeaponAmmo(ps, w);
+            break;
+        }
+    }
 }
 
 // a perk the player just got (the host's bo1_teamperks, as the second screen reads it)
@@ -572,6 +619,15 @@ const XModel *RoundModel(int slot)
 {
     const GunType t = s_in.gunType[slot >= 0 && slot < 3 ? slot : 0];
     const ReloadType r = s_in.reload[slot >= 0 && slot < 3 ? slot : 0];
+    // a launcher's round is its rocket / grenade, the crossbow's its bolt, the ballistic knife's its blade: the model
+    // the weapon fires
+    if (t == GunType::Launcher)
+    {
+        const int w = s_slotWeapon[slot >= 0 && slot < 3 ? slot : 0];
+        const WeaponDef *d = w > 0 ? BG_GetWeaponDef((unsigned)w) : nullptr;
+        if (d && d->projectileModel)
+            return (const XModel *)d->projectileModel;
+    }
     if (t == GunType::PumpShotgun || t == GunType::AutoShotgun || t == GunType::BreakShotgun || r == ReloadType::TubePump)
         return ModelNamed("fx_shotgun_shell");
     if (t == GunType::Pistol || t == GunType::Smg || t == GunType::Revolver)
@@ -592,7 +648,15 @@ const XModel *ModelFor(ItemKind kind, int data)
     case ItemKind::Pin: return nullptr;
     case ItemKind::Magazine: return d && d->worldClipModel ? (const XModel *)d->worldClipModel : RoundModel(slot);
     case ItemKind::Shell: return RoundModel(slot);
-    case ItemKind::Grenade: return GrenadeModel();
+    case ItemKind::Grenade:
+        if (data == 1)
+        {
+            // the tactical's own model (the monkey, the Gersh device ...)
+            const WeaponDef *td = s_tacticalWeapon > 0 ? BG_GetWeaponDef((unsigned)s_tacticalWeapon) : nullptr;
+            if (td && td->worldModel && td->worldModel[0])
+                return (const XModel *)td->worldModel[0];
+        }
+        return GrenadeModel();
     case ItemKind::Soda: return SodaModel(data);
     default: return nullptr; // pins: too small to draw
     }
@@ -1338,8 +1402,10 @@ void Apply(int localClientNum)
             char cmd[96];
             snprintf(cmd, sizeof(cmd), "bo1_vrthrow %.0f %.0f %.0f", v[0] * k, v[1] * k, v[2] * k);
             CL_AddReliableCommand(localClientNum, cmd);
-            Cbuf_AddText(localClientNum, "+frag\n");
-            Later(20, "-frag\n");
+            // a lethal is the game's frag throw, a tactical (monkey bomb, Gersh device, QED, dolls) its tactical one
+            const bool tactical = e.slot >= 0 && e.slot < (int)s_body.items.size() && s_body.items[e.slot].data == 1;
+            Cbuf_AddText(localClientNum, tactical ? "+smoke\n" : "+frag\n");
+            Later(20, tactical ? "-smoke\n" : "-frag\n");
             {
                 const playerState_s *ps = &cg->predictedPlayerState;
                 const WeaponVariantDef *ov = ps->offHandIndex > 0 ? BG_GetWeaponVariantDef(ps->offHandIndex) : nullptr;

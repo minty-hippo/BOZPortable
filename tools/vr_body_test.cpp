@@ -379,6 +379,31 @@ int main()
         CHECK(gunFor(1) < 0);
     }
     {
+        // a tactical (a monkey bomb): from the left of the chest, no pin, thrown as it is let go; put back, it stays
+        Rig r;
+        r.in.tacticals = 1;
+        r.HandTo(0, Body::ZoneChestLeft);
+        r.Squeeze(0, true);
+        CHECK(r.body.HeldItem(0) >= 0 && r.body.items[r.body.HeldItem(0)].kind == ItemKind::Grenade &&
+              r.body.items[r.body.HeldItem(0)].data == 1);
+        r.Clear();
+        r.Squeeze(0, false);
+        CHECK(r.N(BodyEventType::GrenadeThrow) == 0); // back in its pouch
+        r.HandTo(0, Body::ZoneChestLeft);
+        r.Squeeze(0, true);
+        r.Rest(0);
+        r.Step();
+        r.in.hand[0].vel[2] = -5.0f;
+        r.Clear();
+        r.Squeeze(0, false);
+        CHECK(r.N(BodyEventType::GrenadeThrow) == 1);
+        // none left: the pouch is empty
+        Rig e;
+        e.HandTo(0, Body::ZoneChestLeft);
+        e.Squeeze(0, true);
+        CHECK(e.body.HeldItem(0) < 0);
+    }
+    {
         // a bolt action: the bolt worked after every shot
         Rig r;
         r.in.gunType[0] = GunType::BoltSniper;
