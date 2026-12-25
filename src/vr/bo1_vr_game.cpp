@@ -1305,8 +1305,8 @@ void Simulate()
                 const float q[4] = { sinf(0.44f), 0.0f, 0.0f, cosf(0.44f) };
                 memcpy(hi.grip.rot, q, sizeof(q));
                 target[0] = -0.05f;
-                target[1] = 1.45f;
-                target[2] = -0.30f;
+                target[1] = 1.58f; // (high: the preview's view doesn't look down at it)
+                target[2] = -0.34f;
             }
             else if (st.arg == 3)
             {
