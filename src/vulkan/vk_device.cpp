@@ -2679,6 +2679,99 @@ bool Device::XrCopyScreen()
 }
 #endif
 
+void Device::FrameStats()
+{
+    if (m_frame % 300 == 0)
+    {
+        Log("frame %llu: %.2f ms avg (%.0f fps), worst %.1f ms, %u hitches over 50 ms", (unsigned long long)m_frame,
+            m_frameMsSum / 300.0, 300000.0 / std::max(1.0, m_frameMsSum), m_frameMsMax, m_hitches);
+        if (g_ft.n)
+            Log("frame %llu: GPU %.2f ms per frame avg, worst %.2f ms (%u frames timed); scene %ux%u; foveated passes %.1f per frame",
+                (unsigned long long)m_frame, g_ft.msSum / g_ft.n, g_ft.msMax, g_ft.n, m_pp.BackBufferWidth,
+                m_pp.BackBufferHeight, m_fovPasses / 300.0);
+        m_fovPasses = 0;
+        g_ft.msSum = g_ft.msMax = 0.0;
+        g_ft.n = 0;
+        m_frameMsSum = m_frameMsMax = 0.0;
+        m_hitches = 0;
+        Log("frame %llu: occlusion queries %u read, %u not ready, %u flushes; %u submissions; per frame: draws %.2f ms CPU, "
+            "waiting for the GPU at Present %.2f ms", (unsigned long long)m_frame, m_qReads, m_qNotReady, m_qFlushes,
+            m_submits, m_drawNs / 300.0 / 1e6, m_presentWaitNs / 300.0 / 1e6);
+        Log("frame %llu: GPU waits %llu (%.2f ms per frame); %llu memory allocations, %llu buffers, %llu images made",
+            (unsigned long long)m_frame, (unsigned long long)g_statWaits.exchange(0), g_statWaitNs.exchange(0) / 300.0 / 1e6,
+            (unsigned long long)g_statAllocs.exchange(0), (unsigned long long)g_statBuffers.exchange(0),
+            (unsigned long long)g_statImages.exchange(0));
+        Log("frame %llu: per frame: acquire %.2f ms, waiting for the presenter %.2f ms (presents themselves %.2f ms), "
+            "submit %.2f ms; %.1f rendering scopes (%.1f ended for new targets, %.1f for an sRGB switch), %.1f barriers",
+            (unsigned long long)m_frame, m_acquireMs / 300.0, m_presentMs / 300.0, m_presentNsAcc.exchange(0) / 300.0 / 1e6,
+            m_submitNs / 300.0 / 1e6,
+            m_passes / 300.0, m_passBreaksTarget / 300.0, m_passBreaksSrgb / 300.0, m_barriers / 300.0);
+        m_passes = m_passBreaksTarget = m_passBreaksSrgb = m_barriers = 0;
+        m_acquireMs = m_presentMs = 0.0;
+        m_submitNs = 0;
+        m_drawNs = m_presentWaitNs = 0;
+        m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
+        Log("frame %llu: %.0f draws per frame joined to the one before", (unsigned long long)m_frame, m_mergedDraws / 300.0);
+        m_mergedDraws = 0;
+        Log("frame %llu: pipeline choice reused for %llu draws; device lock found held by another thread %llu times",
+            (unsigned long long)m_frame, (unsigned long long)m_fastHits, (unsigned long long)g_devMx.TakeContended());
+        m_fastHits = 0;
+        if (g_vkDrawProf)
+        {
+            uint64_t sum = 0;
+            for (int k = 0; k < 6; ++k)
+                sum += m_prof[k];
+            const double dn = (double)std::max<uint64_t>(1, m_profDraws);
+            Log("frame %llu: draw profile (ticks per draw): lock %.0f, pipeline choice %.0f, pass+bind %.0f, dynamic state "
+                "%.0f, constants+textures %.0f, vertices+draw %.0f; total %.0f",
+                (unsigned long long)m_frame, m_prof[0] / dn, m_prof[1] / dn, m_prof[5] / dn, m_prof[2] / dn, m_prof[3] / dn,
+                m_prof[4] / dn, sum / dn);
+            Log("frame %llu: constants+textures: uploads %.0f, texture descriptors %.0f, push %.0f; %.2f pushes and %.1f "
+                "descriptor writes per draw",
+                (unsigned long long)m_frame, m_prof[6] / dn, m_prof[7] / dn, m_prof[8] / dn, m_profPushes / dn,
+                m_profWrites / dn);
+            memset(m_prof, 0, sizeof(m_prof));
+            {
+                std::vector<std::pair<const void *, TargetDraws>> v(m_profTargets.begin(), m_profTargets.end());
+                std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.second.draws > b.second.draws; });
+                std::string l;
+                for (size_t i = 0; i < v.size() && i < 8; ++i)
+                {
+                    char b[96];
+                    snprintf(b, sizeof(b), " %.0f %s%ux%u fmt %u;", v[i].second.draws / 300.0,
+                             v[i].second.depthOnly ? "depth " : "", v[i].second.w, v[i].second.h, v[i].second.fmt);
+                    l += b;
+                }
+                Log("frame %llu: draws per frame by target:%s", (unsigned long long)m_frame, l.c_str());
+                m_profTargets.clear();
+                std::vector<std::pair<uint64_t, KindDraws>> k(m_profKinds.begin(), m_profKinds.end());
+                std::sort(k.begin(), k.end(), [](const auto &a, const auto &b) { return a.second.draws > b.second.draws; });
+                std::string kl;
+                for (size_t i = 0; i < k.size() && i < 10; ++i)
+                {
+                    const uint64_t c = k[i].first;
+                    char b[120];
+                    snprintf(b, sizeof(b), " %.0f@%ux%u stride %u streams %x%s%s (%.0f tris);", k[i].second.draws / 300.0,
+                             (unsigned)(c >> 52 & 0xFFF), (unsigned)(c >> 40 & 0xFFF), (unsigned)(c >> 32 & 0xFF),
+                             (unsigned)(c >> 24 & 0xFF), (c >> 16 & 1) ? " UP" : "", (c >> 17 & 1) ? " idx" : "",
+                             (double)k[i].second.prims / (double)std::max<uint64_t>(1, k[i].second.draws));
+                    kl += b;
+                }
+                Log("frame %llu: draws per frame by kind:%s", (unsigned long long)m_frame, kl.c_str());
+                m_profKinds.clear();
+            }
+            m_profDraws = m_profPushes = m_profWrites = 0;
+        }
+        Log("frame %llu: %llu draws; dropped: %llu compiling, %llu failed, %llu no shader info, %llu no target, %llu no "
+            "stream, %llu no pass; pipelines %u / %u built",
+            (unsigned long long)m_frame, (unsigned long long)m_draws, (unsigned long long)m_dropCompiling,
+            (unsigned long long)m_dropFailed, (unsigned long long)m_dropInfo, (unsigned long long)m_dropTarget,
+            (unsigned long long)m_dropStream, (unsigned long long)m_dropPass, (unsigned)m_jobsDone.load(),
+            (unsigned)m_jobsTotal.load());
+        m_draws = m_dropCompiling = m_dropFailed = m_dropInfo = m_dropTarget = m_dropStream = m_dropPass = 0;
+    }
+}
+
 HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
     DEVLOCK;
@@ -2790,6 +2883,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             std::this_thread::sleep_for(std::chrono::milliseconds(8)); // (no session yet: no spinning)
         else if (!xrFrame && !bo1xr::Visible() && !bo1vr::XrSimulated()) // (testing: frames as if shown)
             std::this_thread::sleep_for(std::chrono::milliseconds(4)); // (not shown: a gentle pace, the GPU kept cool)
+        FrameStats();
         return D3D_OK;
     }
 #endif
@@ -2986,95 +3080,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         if (ms > 50.0)
             ++m_hitches;
     }
-    if (m_frame % 300 == 0)
-    {
-        Log("frame %llu: %.2f ms avg (%.0f fps), worst %.1f ms, %u hitches over 50 ms", (unsigned long long)m_frame,
-            m_frameMsSum / 300.0, 300000.0 / std::max(1.0, m_frameMsSum), m_frameMsMax, m_hitches);
-        if (g_ft.n)
-            Log("frame %llu: GPU %.2f ms per frame avg, worst %.2f ms (%u frames timed); scene %ux%u; foveated passes %.1f per frame",
-                (unsigned long long)m_frame, g_ft.msSum / g_ft.n, g_ft.msMax, g_ft.n, m_pp.BackBufferWidth,
-                m_pp.BackBufferHeight, m_fovPasses / 300.0);
-        m_fovPasses = 0;
-        g_ft.msSum = g_ft.msMax = 0.0;
-        g_ft.n = 0;
-        m_frameMsSum = m_frameMsMax = 0.0;
-        m_hitches = 0;
-        Log("frame %llu: occlusion queries %u read, %u not ready, %u flushes; %u submissions; per frame: draws %.2f ms CPU, "
-            "waiting for the GPU at Present %.2f ms", (unsigned long long)m_frame, m_qReads, m_qNotReady, m_qFlushes,
-            m_submits, m_drawNs / 300.0 / 1e6, m_presentWaitNs / 300.0 / 1e6);
-        Log("frame %llu: GPU waits %llu (%.2f ms per frame); %llu memory allocations, %llu buffers, %llu images made",
-            (unsigned long long)m_frame, (unsigned long long)g_statWaits.exchange(0), g_statWaitNs.exchange(0) / 300.0 / 1e6,
-            (unsigned long long)g_statAllocs.exchange(0), (unsigned long long)g_statBuffers.exchange(0),
-            (unsigned long long)g_statImages.exchange(0));
-        Log("frame %llu: per frame: acquire %.2f ms, waiting for the presenter %.2f ms (presents themselves %.2f ms), "
-            "submit %.2f ms; %.1f rendering scopes (%.1f ended for new targets, %.1f for an sRGB switch), %.1f barriers",
-            (unsigned long long)m_frame, m_acquireMs / 300.0, m_presentMs / 300.0, m_presentNsAcc.exchange(0) / 300.0 / 1e6,
-            m_submitNs / 300.0 / 1e6,
-            m_passes / 300.0, m_passBreaksTarget / 300.0, m_passBreaksSrgb / 300.0, m_barriers / 300.0);
-        m_passes = m_passBreaksTarget = m_passBreaksSrgb = m_barriers = 0;
-        m_acquireMs = m_presentMs = 0.0;
-        m_submitNs = 0;
-        m_drawNs = m_presentWaitNs = 0;
-        m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
-        Log("frame %llu: %.0f draws per frame joined to the one before", (unsigned long long)m_frame, m_mergedDraws / 300.0);
-        m_mergedDraws = 0;
-        Log("frame %llu: pipeline choice reused for %llu draws; device lock found held by another thread %llu times",
-            (unsigned long long)m_frame, (unsigned long long)m_fastHits, (unsigned long long)g_devMx.TakeContended());
-        m_fastHits = 0;
-        if (g_vkDrawProf)
-        {
-            uint64_t sum = 0;
-            for (int k = 0; k < 6; ++k)
-                sum += m_prof[k];
-            const double dn = (double)std::max<uint64_t>(1, m_profDraws);
-            Log("frame %llu: draw profile (ticks per draw): lock %.0f, pipeline choice %.0f, pass+bind %.0f, dynamic state "
-                "%.0f, constants+textures %.0f, vertices+draw %.0f; total %.0f",
-                (unsigned long long)m_frame, m_prof[0] / dn, m_prof[1] / dn, m_prof[5] / dn, m_prof[2] / dn, m_prof[3] / dn,
-                m_prof[4] / dn, sum / dn);
-            Log("frame %llu: constants+textures: uploads %.0f, texture descriptors %.0f, push %.0f; %.2f pushes and %.1f "
-                "descriptor writes per draw",
-                (unsigned long long)m_frame, m_prof[6] / dn, m_prof[7] / dn, m_prof[8] / dn, m_profPushes / dn,
-                m_profWrites / dn);
-            memset(m_prof, 0, sizeof(m_prof));
-            {
-                std::vector<std::pair<const void *, TargetDraws>> v(m_profTargets.begin(), m_profTargets.end());
-                std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.second.draws > b.second.draws; });
-                std::string l;
-                for (size_t i = 0; i < v.size() && i < 8; ++i)
-                {
-                    char b[96];
-                    snprintf(b, sizeof(b), " %.0f %s%ux%u fmt %u;", v[i].second.draws / 300.0,
-                             v[i].second.depthOnly ? "depth " : "", v[i].second.w, v[i].second.h, v[i].second.fmt);
-                    l += b;
-                }
-                Log("frame %llu: draws per frame by target:%s", (unsigned long long)m_frame, l.c_str());
-                m_profTargets.clear();
-                std::vector<std::pair<uint64_t, KindDraws>> k(m_profKinds.begin(), m_profKinds.end());
-                std::sort(k.begin(), k.end(), [](const auto &a, const auto &b) { return a.second.draws > b.second.draws; });
-                std::string kl;
-                for (size_t i = 0; i < k.size() && i < 10; ++i)
-                {
-                    const uint64_t c = k[i].first;
-                    char b[120];
-                    snprintf(b, sizeof(b), " %.0f@%ux%u stride %u streams %x%s%s (%.0f tris);", k[i].second.draws / 300.0,
-                             (unsigned)(c >> 52 & 0xFFF), (unsigned)(c >> 40 & 0xFFF), (unsigned)(c >> 32 & 0xFF),
-                             (unsigned)(c >> 24 & 0xFF), (c >> 16 & 1) ? " UP" : "", (c >> 17 & 1) ? " idx" : "",
-                             (double)k[i].second.prims / (double)std::max<uint64_t>(1, k[i].second.draws));
-                    kl += b;
-                }
-                Log("frame %llu: draws per frame by kind:%s", (unsigned long long)m_frame, kl.c_str());
-                m_profKinds.clear();
-            }
-            m_profDraws = m_profPushes = m_profWrites = 0;
-        }
-        Log("frame %llu: %llu draws; dropped: %llu compiling, %llu failed, %llu no shader info, %llu no target, %llu no "
-            "stream, %llu no pass; pipelines %u / %u built",
-            (unsigned long long)m_frame, (unsigned long long)m_draws, (unsigned long long)m_dropCompiling,
-            (unsigned long long)m_dropFailed, (unsigned long long)m_dropInfo, (unsigned long long)m_dropTarget,
-            (unsigned long long)m_dropStream, (unsigned long long)m_dropPass, (unsigned)m_jobsDone.load(),
-            (unsigned)m_jobsTotal.load());
-        m_draws = m_dropCompiling = m_dropFailed = m_dropInfo = m_dropTarget = m_dropStream = m_dropPass = 0;
-    }
+    FrameStats();
     return D3D_OK;
 }
 

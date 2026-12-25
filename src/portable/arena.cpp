@@ -395,8 +395,14 @@ namespace bo1mem
         // Per-thread direct-mapped cache in front of the interning table. Interned values are permanent, so a hit is
         // always valid. The renderer re-encodes the same driver objects (textures, buffers) every draw.
         struct ExtCacheEntry { const void *p; uint32_t v; };
-        thread_local ExtCacheEntry t_extCache[512];
-        inline size_t ExtSlot(const void *p) { return (((uintptr_t)p >> 4) ^ ((uintptr_t)p >> 13)) & 511; }
+        // (8192 entries, hashed multiplicatively: the renderer's thread encodes thousands of textures and buffers a
+        // frame, and 512 slots thrashed, sending a fifth of its time to the locked table)
+        constexpr size_t kExtSlots = 8192;
+        thread_local ExtCacheEntry t_extCache[kExtSlots];
+        inline size_t ExtSlot(const void *p)
+        {
+            return (size_t)(((uint64_t)(uintptr_t)p * 0x9E3779B97F4A7C15ull) >> 51) & (kExtSlots - 1);
+        }
     }
 
     uint32_t Ptr32_EncodeExternal(const void *p)
