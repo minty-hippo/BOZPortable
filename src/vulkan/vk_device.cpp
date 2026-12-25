@@ -2723,6 +2723,11 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             s_vis = (int)bo1xr::Visible();
             Log("VR: the headset %s", s_vis ? "shows the game" : "doesn't show the game");
         }
+        // (timing: the runtime's wait, the wait for the GPU, the GPU's own time; logged every 300 frames)
+        static double s_beginMs, s_gpuWaitMs, s_frameMs;
+        static int s_timed;
+        static auto s_last = std::chrono::steady_clock::now();
+        const auto b0 = std::chrono::steady_clock::now();
         if (bo1xr::FrameBegin(render))
         {
             xrFrame = true;
@@ -2730,9 +2735,24 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             if (render && !eyes)
                 XrCopyScreen();
         }
+        s_beginMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b0).count();
         s_xrEye[0] = s_xrEye[1] = nullptr;
+        if (FrameTimerReady() && g_ft.started[g_ft.cur])
+        {
+            vkCmdWriteTimestamp2(MainCmd(), VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_ft.pool, 2 * g_ft.cur + 1);
+            g_ft.ended[g_ft.cur] = true;
+        }
         const uint64_t value = g_recording.load();
         Submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
+        if (g_ft.pool)
+        {
+            g_ft.cur = (g_ft.cur + 1) % 8;
+            FrameTimerCollect(g_ft.cur);
+            VkCommandBuffer nc = MainCmd();
+            vkCmdResetQueryPool(nc, g_ft.pool, 2 * g_ft.cur, 2);
+            vkCmdWriteTimestamp2(nc, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, g_ft.pool, 2 * g_ft.cur);
+            g_ft.started[g_ft.cur] = true;
+        }
         if (xrFrame)
         {
             // the runtime may take the images once their commands are on the queue (the same queue: in order)
@@ -2745,7 +2765,25 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             static int s_vi;
             s_vals[s_vi] = value;
             s_vi = (s_vi + 1) % 3;
+            const auto w0 = std::chrono::steady_clock::now();
             WaitCompleted(s_vals[s_vi]);
+            s_gpuWaitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
+        }
+        {
+            const auto now = std::chrono::steady_clock::now();
+            s_frameMs += std::chrono::duration<double, std::milli>(now - s_last).count();
+            s_last = now;
+            if (++s_timed == 300)
+            {
+                Log("VR frames: %.2f ms avg (%.0f fps); waiting for the runtime %.2f ms, for the GPU %.2f ms; GPU %.2f ms "
+                    "per frame, worst %.2f",
+                    s_frameMs / 300.0, 300000.0 / std::max(1.0, s_frameMs), s_beginMs / 300.0, s_gpuWaitMs / 300.0,
+                    g_ft.n ? g_ft.msSum / g_ft.n : 0.0, g_ft.msMax);
+                s_timed = 0;
+                s_beginMs = s_gpuWaitMs = s_frameMs = 0.0;
+                g_ft.msSum = g_ft.msMax = 0.0;
+                g_ft.n = 0;
+            }
         }
         if (!xrFrame && !bo1xr::Running())
             std::this_thread::sleep_for(std::chrono::milliseconds(8)); // (no session yet: no spinning)

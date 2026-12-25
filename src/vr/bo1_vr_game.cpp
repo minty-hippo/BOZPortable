@@ -183,6 +183,14 @@ const dvar_s *XrSimPitchDvar()
     return d;
 }
 
+const dvar_s *ArmShowDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterInt("vr_armShow", 3, 0, 3, 0, "VR testing: the arms drawn (1 the left, 2 the right, 3 both)");
+    return d;
+}
+
 const dvar_s *HandsDvar()
 {
     static const dvar_s *d;
@@ -2182,7 +2190,7 @@ void AddArms(int localClientNum)
     {
         ArmObj &a = s_arm[h];
         // (the right hand holding the game's gun: its arm is the game's own, but in the headset, where those are hidden)
-        const bool want = model && s_have && s_in.hand[h].tracked &&
+        const bool want = model && s_have && s_in.hand[h].tracked && (ArmShowDvar()->current.integer & (1 << h)) &&
                           !(h == 1 && s_out.gunHandForActive == 1 && StereoMode() != 2);
         if (!want)
         {
@@ -3083,8 +3091,8 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                     armOf = h;
                 }
             }
-        static int s_n;
-        if (s_n++ % 900 == 0)
+        static int s_n[3];
+        if (s_n[armOf + 1]++ % 900 == 0)
             Com_Printf(8, "[vr] arm object %p: hand %d (%.1f in from it)\n", (const void *)obj, armOf, sqrtf(best));
     }
     if (pose == &cg->viewModelPose || (obj == s_viewModelObj && obj->numModels > 1))
@@ -3134,8 +3142,8 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                     DObjSetLocalTag(obj, partBits, (unsigned)b, trans, ang);
                     ++folded;
                 }
-                static int s_n;
-                if (s_n++ % 600 == 0)
+                static int s_n[2];
+                if (s_n[h]++ % 600 == 0)
                     Com_Printf(8, "[vr] %s arm: %d bones of the other arm folded (%s)\n", h ? "right" : "left", folded,
                                m->name ? (const char *)m->name : "?");
             }
