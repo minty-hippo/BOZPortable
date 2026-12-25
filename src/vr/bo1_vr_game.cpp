@@ -125,10 +125,10 @@ const dvar_s *HandsDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 4, 0,
+        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 5, 0,
                               "VR groundwork: 1 simulates the controllers (with vr_preview), vr_simGesture plays a "
                               "gesture; 2 plays every gesture in turn; 3 throws one grenade; 4 a test of two guns (gives an "
-                              "MP40, frags and the dual-wield CZ75)");
+                              "MP40, frags and the dual-wield CZ75); 5 the hands held up to look at (open, fists, a gun, two-handed)");
     return d;
 }
 
@@ -953,6 +953,41 @@ void Simulate()
             in.hand[h].trigger = 0.0f;
             // a hand keeps its grip on what it holds (letting go would drop it)
             in.hand[h].squeeze = s_body.HeldItem(h) >= 0 ? 1.0f : 0.0f;
+        }
+        if (HandsDvar()->current.integer == 5)
+        {
+            // (testing the hands: both held up in front of the eyes, turning slowly; 3 s each: open, fists, the right
+            // hand's gun with the left open, the left hand on its foregrip)
+            static int s_f;
+            ++s_f;
+            const int phase = (s_f / 180) % 4;
+            const float t = s_f / 60.0f;
+            for (int h = 0; h < 2; ++h)
+            {
+                const float side = h == 0 ? -1.0f : 1.0f;
+                const float p[3] = { side * 0.13f, 1.55f, -0.36f };
+                memcpy(in.hand[h].grip.pos, p, sizeof(p));
+                // turning: a yaw towards the middle and a roll that sweeps back and forth
+                const float yawH = -side * 0.25f, roll = 0.6f * sinf(t * 0.9f + h);
+                const float qy[4] = { 0.0f, sinf(yawH * 0.5f), 0.0f, cosf(yawH * 0.5f) };
+                const float qr[4] = { 0.0f, 0.0f, sinf(roll * 0.5f), cosf(roll * 0.5f) };
+                // q = qy * qr
+                float *q = in.hand[h].grip.rot;
+                q[3] = qy[3] * qr[3] - qy[0] * qr[0] - qy[1] * qr[1] - qy[2] * qr[2];
+                q[0] = qy[3] * qr[0] + qy[0] * qr[3] + qy[1] * qr[2] - qy[2] * qr[1];
+                q[1] = qy[3] * qr[1] - qy[0] * qr[2] + qy[1] * qr[3] + qy[2] * qr[0];
+                q[2] = qy[3] * qr[2] + qy[0] * qr[1] - qy[1] * qr[0] + qy[2] * qr[3];
+                const bool holds = s_body.HeldItem(h) >= 0;
+                in.hand[h].squeeze = holds ? 1.0f : phase == 1 ? 1.0f : 0.0f;
+            }
+            if (phase == 3)
+            {
+                // the left hand on the right hand's gun's foregrip
+                const GunProfile &gp = GetGunProfile(in.gunType[in.activeSlot >= 0 && in.activeSlot < 3 ? in.activeSlot : 0]);
+                GunPoint(in.hand[1].grip, false, gp.foregrip, in.hand[0].grip.pos);
+                memcpy(in.hand[0].grip.rot, in.hand[1].grip.rot, sizeof(float) * 4);
+                in.hand[0].squeeze = 1.0f;
+            }
         }
         return;
     }
