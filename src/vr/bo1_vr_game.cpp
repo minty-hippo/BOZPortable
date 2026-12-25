@@ -1199,6 +1199,8 @@ void LookQuat(const float dir[3], float q[4])
         q[i] = r[i] / rl;
 }
 
+void QuatMulLocal(const float a[4], const float b[4], float o[4]);
+const dvar_s *GripAnglesDvar();
 #if defined(BO1Z_HAS_OPENXR)
 bo1xr::Controllers s_xrc;
 
@@ -1220,7 +1222,17 @@ void XrInput(int localClientNum)
         if (c.active[h])
         {
             memcpy(hi.grip.pos, c.grip[h].pos, sizeof(hi.grip.pos));
-            memcpy(hi.grip.rot, c.grip[h].rot, sizeof(hi.grip.rot));
+            // the runtime's grip pose to the hands' (-z out of the front of the fist, as a gun's barrel; y up through
+            // the back of the hand): turned by vr_gripAngles (pitch, yaw, roll, degrees)
+            const float *ga = GripAnglesDvar()->current.vector;
+            const float k = 3.14159265f / 360.0f;
+            const float qx[4] = { sinf(ga[0] * k), 0.0f, 0.0f, cosf(ga[0] * k) };
+            const float qy[4] = { 0.0f, sinf(ga[1] * k), 0.0f, cosf(ga[1] * k) };
+            const float qz[4] = { 0.0f, 0.0f, sinf(ga[2] * k), cosf(ga[2] * k) };
+            float t1[4], t2[4];
+            QuatMulLocal(c.grip[h].rot, qx, t1);
+            QuatMulLocal(t1, qy, t2);
+            QuatMulLocal(t2, qz, hi.grip.rot);
             memcpy(hi.vel, c.vel[h], sizeof(hi.vel));
         }
         hi.trigger = c.trigger[h];
@@ -1244,6 +1256,20 @@ void XrInput(int localClientNum)
     edge(c.menu, s_menu, "togglemenu\n", nullptr);
     s_xrc = c;
     static int s_n;
+    if (s_n % 300 == 0 && c.active[1])
+    {
+        // (the right controller's axes as the runtime gives them, relative to the head: for vr_gripAngles)
+        float ax[3][3];
+        static const float kAx[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, -1 } };
+        for (int a = 0; a < 3; ++a)
+        {
+            float v[3];
+            RotateByQuat(c.grip[1].rot, kAx[a], v);
+            InvRot(s_in.head.rot, v, ax[a]);
+        }
+        Com_Printf(8, "[vr] right grip in the head's frame: x %.2f %.2f %.2f, y %.2f %.2f %.2f, -z %.2f %.2f %.2f\n",
+                   ax[0][0], ax[0][1], ax[0][2], ax[1][0], ax[1][1], ax[1][2], ax[2][0], ax[2][1], ax[2][2]);
+    }
     if (++s_n % 300 == 1)
         Com_Printf(8, "[vr] controllers: %s; left %s (%.2f %.2f %.2f) trigger %.2f grip %.2f, right %s (%.2f %.2f %.2f) "
                       "trigger %.2f grip %.2f; head %.2f %.2f %.2f\n",
@@ -1253,6 +1279,23 @@ void XrInput(int localClientNum)
                    s_in.head.pos[2]);
 }
 #endif
+
+void QuatMulLocal(const float a[4], const float b[4], float o[4])
+{
+    o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+}
+
+const dvar_s *GripAnglesDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterVec3("vr_gripAngles", -90.0f, 0.0f, 0.0f, -180.0f, 180.0f, 0,
+                               "VR: the controllers' grip pose turned into the hands' (pitch, yaw, roll, degrees)");
+    return d;
+}
 
 const dvar_s *TurnDvar()
 {
@@ -2750,7 +2793,24 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
         if (pose == &s_arm[h].pose)
         {
             const ArmObj &a = s_arm[h];
-            if (a.otherRoot && ArmHideDvar()->current.enabled)
+            if (StereoMode() == 2 && a.model)
+            {
+                // the headset (looked around in): the other arm folded away entirely, each of its bones pulled back
+                // onto its parent (the arms are one surface, so hiding its bones would hide this arm too), down to a
+                // knot at the other shoulder, turned back behind it
+                const XModel *m = a.model;
+                for (int b = m->numRootBones; b < m->numBones && b < 160; ++b)
+                {
+                    const char *n = BoneName(m, b);
+                    if (!strstr(n, h == 0 ? "_ri" : "_le"))
+                        continue;
+                    const float *lt = (const float *)m->localTrans + 3 * (b - m->numRootBones);
+                    const float trans[3] = { -lt[0], -lt[1], -lt[2] };
+                    const float ang[3] = { 0.0f, 0.0f, 0.0f };
+                    DObjSetLocalTag(obj, partBits, (unsigned)b, trans, ang);
+                }
+            }
+            else if (a.otherRoot && ArmHideDvar()->current.enabled)
                 SwingAway(obj, partBits, a.otherRoot);
             if (a.curl != 0.0f && a.model)
                 for (int b = 0; b < a.model->numBones && b < 160; ++b)
