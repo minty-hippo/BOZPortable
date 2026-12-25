@@ -828,7 +828,7 @@ gentity_s *__cdecl Weapon_Throw_Grenade(gentity_s *ent, int grenType, unsigned _
         aiFuseTime = wp->weapDef->aiFuseTime;
     fuseTime = aiFuseTime;
     if ( ent->client && ent->s.number >= 0 && ent->s.number < 64 && s_vrThrowTime[ent->s.number]
-         && level.time - s_vrThrowTime[ent->s.number] < 2000 )
+         && level.time - s_vrThrowTime[ent->s.number] < 4000 )
     {
         // VR: thrown the way the hand threw it
         Com_Printf(0, "bo1_vrthrow: client %d's grenade thrown at %.0f %.0f %.0f (the game's: %.0f %.0f %.0f)\n",
@@ -839,6 +839,14 @@ gentity_s *__cdecl Weapon_Throw_Grenade(gentity_s *ent, int grenType, unsigned _
         vTossVel[2] = s_vrThrow[ent->s.number][2];
         s_vrThrowTime[ent->s.number] = 0;
     }
+    else if ( ent->client && ent->s.number >= 0 && ent->s.number < 64 && s_vrThrowTime[ent->s.number] )
+    {
+        Com_Printf(0, "bo1_vrthrow: client %d's grenade (%s) came %d ms after the hand threw it, too late\n", ent->s.number,
+                   (const char *)BG_GetWeaponVariantDef(ent->s.weapon)->szInternalName, level.time - s_vrThrowTime[ent->s.number]);
+        s_vrThrowTime[ent->s.number] = 0;
+    }
+    else if ( ent->client )
+        Com_Printf(0, "bo1_vrthrow: client %d threw %s without a hand throw\n", ent->s.number, (const char *)BG_GetWeaponVariantDef(ent->s.weapon)->szInternalName);
     m = G_FireGrenade(ent, wp->muzzleTrace, vTossVel, grenType, grenModel, 1, aiFuseTime);
     Vec3Normalize(vTossVel);
     fAddVel = (float)((float)(ent->client->ps.velocity[0] * vTossVel[0])
