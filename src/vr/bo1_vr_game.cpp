@@ -199,6 +199,15 @@ bool UpperArmsFolded()
     return StereoMode() == 2 && !UpperArmsDvar()->current.enabled;
 }
 
+const dvar_s *TorsoAwayDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_armTorsoAway", false, 0,
+                               "VR testing: each arm's other arm sent off with the torso (else swung back behind the head)");
+    return d;
+}
+
 const dvar_s *ArmShowDvar()
 {
     static const dvar_s *d;
@@ -3587,7 +3596,7 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                         theirs = b;
                 }
                 const float zero[3] = { 0.0f, 0.0f, 0.0f };
-                if (torso >= 0 && mine >= 0 && theirs >= 0 &&
+                if (TorsoAwayDvar()->current.enabled && torso >= 0 && mine >= 0 && theirs >= 0 &&
                     m->parentList[mine - m->numRootBones] == mine - torso)
                 {
                     const float back[3] = { -kAway[0], -kAway[1], -kAway[2] };
