@@ -1306,7 +1306,7 @@ void __cdecl ClientCommand(int clientNum)
             char name[64] = {};
             SV_Cmd_ArgvBuffer(1, name, sizeof(name));
             const int w = BG_FindWeaponIndexForName(name);
-            if ( hands && hands->current.integer == 4 && w > 0 )
+            if ( hands && hands->current.integer >= 4 && w > 0 )
             {
                 BG_TakePlayerWeapon(&ent->client->ps, w);
                 Com_Printf(0, "bo1_vrtesttake: %s\n", name);
@@ -1320,7 +1320,7 @@ void __cdecl ClientCommand(int clientNum)
             char name[64] = {};
             SV_Cmd_ArgvBuffer(1, name, sizeof(name));
             const int w = BG_FindWeaponIndexForName(name);
-            if ( hands && hands->current.integer == 4 && w > 0 )
+            if ( hands && hands->current.integer >= 4 && w > 0 )
             {
                 G_GivePlayerWeapon(&ent->client->ps, w, 0, 0);
                 Add_Ammo(ent, w, 0, 998, 1);

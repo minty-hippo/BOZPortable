@@ -690,7 +690,10 @@ void G_VrFire(gentity_s *ent, int weapon, float pitch, float yaw)
         const char *fired = BG_WeaponName(w);
         if ( fired && (strstr(fired, "thundergun") || strstr(fired, "freezegun") || strstr(fired, "microwavegun")
                        || strstr(fired, "shrink_ray") || strstr(fired, "humangun")) )
+        {
             Scr_RunCurrentThreads(SCRIPTINSTANCE_SERVER);
+            Com_Printf(0, "bo1_vrfire: %s's scripts run with it in use\n", fired);
+        }
     }
     // the shot heard and seen by every other player (flatscreen or VR): the game's own shot event is only made for
     // the weapon in use

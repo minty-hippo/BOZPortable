@@ -681,6 +681,13 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     Haptic(out, h, 0.4f);
                 }
                 // A / X: a break-action or a revolver opens (its spent cases fall out) and closes
+                if (hi.buttonA && !hs.aWas && !it.dwLeft && in.hasAlt[slot] && rt != ReloadType::BreakAction &&
+                    rt != ReloadType::Revolver)
+                {
+                    BodyEvent e = { BodyEventType::AltMode, h, slot, { 0, 0, 0 }, false };
+                    out.events.push_back(e);
+                    Haptic(out, h, 0.3f);
+                }
                 if (hi.buttonA && !hs.aWas && (rt == ReloadType::BreakAction || rt == ReloadType::Revolver))
                 {
                     it.open = !it.open;

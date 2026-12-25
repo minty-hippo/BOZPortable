@@ -87,7 +87,8 @@ struct BodyInput
     int slotId[3] = { 0, 0, 0 };
     bool slotEmpty[3] = { false, false, false };
     int grenades = 2; // the game's frag grenades left (the chest pouch is empty without)
-    int tacticals = 0; // the tactical (monkey bomb ...) left: the left of the chest; no pin, thrown as it is let go
+    int tacticals = 0;
+    bool hasAlt[3] = { false, false, false }; // a slot's weapon has a second mode (A / X switches) // the tactical (monkey bomb ...) left: the left of the chest; no pin, thrown as it is let go
 };
 
 enum class ItemKind : uint8_t
@@ -133,6 +134,7 @@ enum class BodyEventType : uint8_t
     ZoneEnter,
     Opened,        // a break-action or revolver opened (spent cases out)
     Closed,
+    AltMode,       // A / X on a gun with a second mode (an underbarrel launcher or shotgun): switch to it and back
 };
 
 struct BodyEvent

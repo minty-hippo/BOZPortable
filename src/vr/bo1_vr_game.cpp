@@ -161,10 +161,11 @@ const dvar_s *HandsDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 5, 0,
+        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 6, 0,
                               "VR groundwork: 1 simulates the controllers (with vr_preview), vr_simGesture plays a "
                               "gesture; 2 plays every gesture in turn; 3 throws one grenade; 4 a test of two guns (gives an "
-                              "MP40, frags and the dual-wield CZ75); 5 the hands held up to look at (open, fists, a gun, two-handed)");
+                              "MP40, frags and the dual-wield CZ75); 5 the hands held up to look at (open, fists, a gun, two-handed); 6 special weapons (the Thundergun from the left hand, "
+                              "a monkey bomb, the L96A1's bolt)");
     return d;
 }
 
@@ -326,7 +327,10 @@ void Classify(unsigned weapon, GunType &type, ReloadType &reload)
     case WEAPCLASS_GRENADE:
         type = GunType::Launcher;
         // a pump-action launcher (China Lake) loads a round at a time and is pumped; the rest one round a shot
-        reload = d->bSegmentedReload && clipSize > 1 ? ReloadType::TubePump : ReloadType::SingleRound;
+        // a magazine of them (the upgraded LAW's ten); one round a shot (the LAW, the M72's, a grenade launcher's)
+        reload = d->bSegmentedReload && clipSize > 1 ? ReloadType::TubePump
+                 : clipSize > 1                       ? ReloadType::Magazine
+                                                      : ReloadType::SingleRound;
         return;
     case WEAPCLASS_RIFLE: type = d->bBoltAction ? GunType::BoltSniper : GunType::Rifle; break;
     default: type = GunType::Wonder; reload = ReloadType::Cell; return;
@@ -417,6 +421,7 @@ void ReadGame(int localClientNum)
         Classify(w, s_in.gunType[s], s_in.reload[s]);
         const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
         s_in.clip[s] = BG_GetAmmoInClip(ps, w);
+        s_in.hasAlt[s] = v && v->altWeaponIndex > 0;
         s_in.clipSize[s] = v ? v->iClipSize : 1;
         s_in.dual[s] = d && d->bDualWield && d->dualWieldWeaponIndex;
         s_slotLeftWeapon[s] = s_in.dual[s] ? (int)d->dualWieldWeaponIndex : 0;
@@ -963,6 +968,21 @@ const std::vector<Script> &Scripts()
             { 20, 0, Src::Button, -1, 0, 0, false },
             { 20, 0, Src::Button, 8, 0, 0, false },
             { 15, 0, Src::Rest, 0, 0, 0, false } } },
+        { "monkey", {                                             // a tactical from the left of the chest, thrown
+            { 12, 0, Src::Zone, Body::ZoneChestLeft, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 10, 0, Src::Rest, 0, 1, 0, false },
+            { 5, 0, Src::Lift, 60, 1, 0, false },
+            { 2, 0, Src::Lift, 60, 0, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "leftbolt", {                                           // the left shoulder's gun, two pulls, no bolt worked
+            { 12, 0, Src::Zone, Body::ZoneShoulderLeft, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 12, 0, Src::Rest, 2, 1, 0, false },
+            { 30, 0, Src::Stay, 0, 1, 1, false },
+            { 20, 0, Src::Stay, 0, 1, 0, false },
+            { 30, 0, Src::Stay, 0, 1, 1, false },
+            { 20, 0, Src::Stay, 0, 1, 0, false } } },
         { "rightfire", {
             { 20, 1, Src::Stay, 0, 1, 1, false },
             { 3, 1, Src::Stay, 0, 1, 0, false } } },
@@ -1390,6 +1410,19 @@ void Apply(int localClientNum)
                 char cmd[64];
                 snprintf(cmd, sizeof(cmd), "bo1_vrreload %d %d", weapon, e.type == BodyEventType::ShellInsert ? 1 : -1);
                 CL_AddReliableCommand(localClientNum, cmd);
+            }
+            break;
+        case BodyEventType::AltMode:
+            // to the gun's second mode (its underbarrel), or back from it: the game's switch to that weapon
+            if (e.slot >= 0 && e.slot < 3 && s_slotWeapon[e.slot] > 0)
+            {
+                const WeaponVariantDef *av = BG_GetWeaponVariantDef((unsigned)s_slotWeapon[e.slot]);
+                const unsigned alt = av ? av->altWeaponIndex : 0;
+                const unsigned now = cg->predictedPlayerState.weapon;
+                const unsigned to = now == alt ? (unsigned)s_slotWeapon[e.slot] : alt;
+                if (to)
+                    CG_SelectWeaponIndex(localClientNum, to);
+                Com_Printf(8, "[vr] alt mode: %s\n", to == alt ? "on" : "off");
             }
             break;
         case BodyEventType::GrenadeThrow:
@@ -2104,6 +2137,28 @@ bool BodyFrame(int localClientNum, float dt)
         }
         if (s_t == 1600)
             StartScript("press");
+    }
+    if (HandsDvar()->current.integer == 6 && s_script < 0)
+    {
+        static int s_t6;
+        ++s_t6;
+        if (s_t6 == 60)
+            CL_AddReliableCommand(localClientNum, "bo1_vrtestgive thundergun_zm");
+        if (s_t6 == 200)
+            StartScript("dualfire");
+        if (s_t6 == 520)
+            StartScript("holsterleft");
+        if (s_t6 == 580)
+            CL_AddReliableCommand(localClientNum, "bo1_vrtestgive zombie_cymbal_monkey");
+        if (s_t6 == 640)
+            StartScript("monkey");
+        if (s_t6 == 800)
+        {
+            CL_AddReliableCommand(localClientNum, "bo1_vrtesttake thundergun_zm");
+            CL_AddReliableCommand(localClientNum, "bo1_vrtestgive l96a1_zm");
+        }
+        if (s_t6 == 900)
+            StartScript("leftbolt");
     }
     if (HandsDvar()->current.integer == 2 && s_script < 0)
     {
