@@ -2400,8 +2400,532 @@ void FreeArm(int localClientNum, int h)
     s_arm[h].model = nullptr;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// the headset's arms: ONE arms model (both arms, as the game's view model has them), standing at the head and turned
+// with the body, each arm reaching its controller (two-bone IK: the shoulder and the elbow turned, the elbow bending
+// down and out), each hand turned as its controller is and its fingers curled. (Two models, one per hand, each had to
+// get rid of its other arm, and no way of doing that left nothing in view.) Each set bone is given the turn that
+// takes it from where its parent leaves it to where it is wanted; how the engine reads a set bone's angles (in the
+// model's axes or the bone's own) is vr_ikMode's, and each frame's miss (the wrist and the knuckles from where they
+// were wanted) is logged.
+struct IkSet
+{
+    int bone;
+    float angles[3];
+};
+std::vector<IkSet> s_ikSets;
+bool s_ikActive;
+float s_ikWant[2][2][3]; // each hand's wanted wrist and middle knuckle, in the world
+bool s_ikWanted[2];
+
+const dvar_s *IkModeDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterInt("vr_ikMode", 0, 0, 2, 0,
+                              "VR: how a set arm bone's angles are read: 0 a turn in the model's axes after its parent's, "
+                              "1 a turn in the bone's own axes, 2 a turn in the model's axes from the rest pose");
+    return d;
+}
+
+const dvar_s *IkCurlAxisDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterInt("vr_ikCurlAxis", 2, 0, 2, 0, "VR: the finger joints' own axis they curl about (0 x, 1 y, 2 z)");
+    return d;
+}
+
+const dvar_s *IkCurlSignDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_ikCurlSign", 1.0f, -1.0f, 1.0f, 0, "VR: the fingers' curl's direction (1 or -1)");
+    return d;
+}
+
+const dvar_s *TwoArmModelsDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_armsTwoModels", false, 0,
+                               "VR: each hand its own arms model (the old way), not one model reaching both controllers");
+    return d;
+}
+
+const dvar_s *ArmDropDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterVec3("vr_armRoot", -2.0f, 0.0f, -2.0f, -40.0f, 40.0f, 0,
+                               "VR: the one arms model's origin from the eyes (forward, left, up; inches; turned with "
+                               "the body)");
+    return d;
+}
+
+namespace ik
+{
+void Sub(const float a[3], const float b[3], float o[3]) { for (int k = 0; k < 3; ++k) o[k] = a[k] - b[k]; }
+float Dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+float Len(const float a[3]) { return sqrtf(Dot(a, a)); }
+void Cross(const float a[3], const float b[3], float o[3])
+{
+    o[0] = a[1] * b[2] - a[2] * b[1];
+    o[1] = a[2] * b[0] - a[0] * b[2];
+    o[2] = a[0] * b[1] - a[1] * b[0];
+}
+bool Norm(float a[3])
+{
+    const float l = Len(a);
+    if (l < 1e-6f)
+        return false;
+    for (int k = 0; k < 3; ++k)
+        a[k] /= l;
+    return true;
+}
+// (rotations here act on column vectors; a bone's axes are rows)
+void Arc(const float u[3], const float v[3], float m[3][3])
+{
+    float ax[3];
+    Cross(u, v, ax);
+    const float c = Dot(u, v), sn = Len(ax);
+    if (sn < 1e-6f)
+    {
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                m[i][j] = i == j ? 1.0f : 0.0f;
+        return;
+    }
+    for (int k = 0; k < 3; ++k)
+        ax[k] /= sn;
+    const float t = 1.0f - c;
+    m[0][0] = c + ax[0] * ax[0] * t;
+    m[0][1] = ax[0] * ax[1] * t - ax[2] * sn;
+    m[0][2] = ax[0] * ax[2] * t + ax[1] * sn;
+    m[1][0] = ax[1] * ax[0] * t + ax[2] * sn;
+    m[1][1] = c + ax[1] * ax[1] * t;
+    m[1][2] = ax[1] * ax[2] * t - ax[0] * sn;
+    m[2][0] = ax[2] * ax[0] * t - ax[1] * sn;
+    m[2][1] = ax[2] * ax[1] * t + ax[0] * sn;
+    m[2][2] = c + ax[2] * ax[2] * t;
+}
+void Apply(const float m[3][3], const float v[3], float o[3])
+{
+    for (int i = 0; i < 3; ++i)
+        o[i] = m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2];
+}
+void Mul(const float a[3][3], const float b[3][3], float o[3][3])
+{
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            o[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+}
+void MulT(const float a[3][3], const float b[3][3], float o[3][3]) // a^T b
+{
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            o[i][j] = a[0][i] * b[0][j] + a[1][i] * b[1][j] + a[2][i] * b[2][j];
+}
+void MulBT(const float a[3][3], const float b[3][3], float o[3][3]) // a b^T
+{
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            o[i][j] = a[i][0] * b[j][0] + a[i][1] * b[j][1] + a[i][2] * b[j][2];
+}
+bool Frame(const float a[3], const float b[3], float f[3][3])
+{
+    memcpy(f[0], a, sizeof(float) * 3);
+    if (!Norm(f[0]))
+        return false;
+    const float d = Dot(b, f[0]);
+    for (int k = 0; k < 3; ++k)
+        f[1][k] = b[k] - d * f[0][k];
+    if (!Norm(f[1]))
+        return false;
+    Cross(f[0], f[1], f[2]);
+    return true;
+}
+void Turned(const float m[3][3], const float rest[3][3], float out[3][3])
+{
+    for (int r = 0; r < 3; ++r)
+        Apply(m, rest[r], out[r]);
+}
+} // namespace ik
+
+int BoneIndex(const XModel *m, const char *name)
+{
+    for (int b = 0; m && b < m->numBones && b < 160; ++b)
+        if (!strcmp(BoneName(m, b), name))
+            return b;
+    return -1;
+}
+
+// the solve's bones: their rest axes (rows, in the model) and the axes they're given
+struct IkPose
+{
+    const XModel *m;
+    const DObjAnimMat *base;
+    float got[160][3][3];
+    bool set[160];
+    void Rest(int b, float r[3][3]) const { UnitQuatToAxis(base[b].quat, r); }
+    int Parent(int b) const { return b < m->numRootBones ? -1 : b - m->parentList[b - m->numRootBones]; }
+    // where a bone's parent leaves it (rows): its rest axes, turned as its parent has been from its rest
+    void Inherited(int b, float out[3][3]) const
+    {
+        float r[3][3];
+        Rest(b, r);
+        int p = Parent(b);
+        while (p >= 0 && !set[p])
+            p = Parent(p); // (an unset bone between keeps its rest place under the nearest set one)
+        if (p < 0)
+        {
+            memcpy(out, r, sizeof(r));
+            return;
+        }
+        float pr[3][3], t[3][3];
+        Rest(p, pr);
+        ik::MulBT(r, pr, t); // r pr^T
+        ik::Mul(t, got[p], out);
+    }
+    void Set(int b, const float want[3][3])
+    {
+        float inh[3][3], x[3][3];
+        Inherited(b, inh);
+        switch (IkModeDvar()->current.integer)
+        {
+        case 1: // a turn in the bone's own axes: inh^T... as rows: want inh^T
+            ik::MulBT(want, inh, x);
+            break;
+        case 2:
+        {
+            float r[3][3];
+            Rest(b, r);
+            ik::MulT(r, want, x);
+            break;
+        }
+        default: // a turn in the model's axes, after the parent's: inh^T want
+            ik::MulT(inh, want, x);
+            break;
+        }
+        IkSet st;
+        st.bone = b;
+        AxisToAngles(x, st.angles);
+        s_ikSets.push_back(st);
+        memcpy(got[b], want, sizeof(float) * 9);
+        set[b] = true;
+    }
+};
+IkPose s_ikPose;
+
+// one arm onto its controller (model space, inches)
+bool ArmIk(IkPose &P, int h, const float wristT[3], const float hand[3][3], float curlIndex, float curlGrip, float curlThumb)
+{
+    const XModel *m = P.m;
+    const DObjAnimMat *base = P.base;
+    const char *sd = h == 0 ? "le" : "ri";
+    char n[48];
+    auto bone = [&](const char *fmt) {
+        snprintf(n, sizeof(n), fmt, sd);
+        return BoneIndex(m, n);
+    };
+    const int sh = bone("j_shoulder_%s"), el = bone("j_elbow_%s"), wr = bone("j_wrist_%s"), kn = bone("j_mid_%s_1"),
+              th = bone("j_thumb_%s_1");
+    if (sh < 0 || el < 0 || wr < 0 || kn < 0 || th < 0)
+        return false;
+    const float *S = base[sh].trans, *E0 = base[el].trans, *W0 = base[wr].trans;
+    float se[3], ew[3];
+    ik::Sub(E0, S, se);
+    ik::Sub(W0, E0, ew);
+    const float l1 = ik::Len(se), l2 = ik::Len(ew);
+    float sw[3];
+    ik::Sub(wristT, S, sw);
+    float d = ik::Len(sw);
+    if (d < 1e-3f || l1 < 0.1f || l2 < 0.1f)
+        return false;
+    float dir[3] = { sw[0] / d, sw[1] / d, sw[2] / d };
+    d = std::max(fabsf(l1 - l2) + 0.5f, std::min(d, l1 + l2 - 0.05f));
+    // the elbow: on the circle the two lengths allow, towards down, out and back
+    const float a = (l1 * l1 - l2 * l2 + d * d) / (2.0f * d);
+    const float r = sqrtf(std::max(0.0f, l1 * l1 - a * a));
+    float pole[3] = { -0.3f, h == 0 ? 0.5f : -0.5f, -1.0f };
+    const float pd = ik::Dot(pole, dir);
+    for (int k = 0; k < 3; ++k)
+        pole[k] -= pd * dir[k];
+    if (!ik::Norm(pole))
+        pole[2] = -1.0f;
+    float E[3], W[3];
+    for (int k = 0; k < 3; ++k)
+    {
+        E[k] = S[k] + dir[k] * a + pole[k] * r;
+        W[k] = S[k] + dir[k] * d;
+    }
+    float u[3], v[3], ms[3][3], restS[3][3], want[3][3];
+    memcpy(u, se, sizeof(u));
+    ik::Norm(u);
+    ik::Sub(E, S, v);
+    ik::Norm(v);
+    ik::Arc(u, v, ms);
+    P.Rest(sh, restS);
+    ik::Turned(ms, restS, want);
+    P.Set(sh, want);
+    // the elbow: the forearm as the shoulder's turn left it, onto the elbow-to-wrist line
+    float f0[3], f1[3], me2[3][3], me[3][3], restE[3][3];
+    ik::Apply(ms, ew, f0);
+    ik::Norm(f0);
+    ik::Sub(W, E, f1);
+    ik::Norm(f1);
+    ik::Arc(f0, f1, me2);
+    ik::Mul(me2, ms, me);
+    P.Rest(el, restE);
+    ik::Turned(me, restE, want);
+    P.Set(el, want);
+    // the hand: its rest frame (wrist to middle knuckle, the thumb's side) onto the controller's
+    float hb[3][3], kd[3], td[3], restW[3][3], mw[3][3];
+    ik::Sub(base[kn].trans, W0, kd);
+    ik::Sub(base[th].trans, W0, td);
+    if (!ik::Frame(kd, td, hb))
+        return false;
+    ik::MulT(hand, hb, mw); // hand^T hb: the rest hand's axes onto the controller's
+    P.Rest(wr, restW);
+    ik::Turned(mw, restW, want);
+    P.Set(wr, want);
+    // the fingers: each joint where its parent leaves it, curled about its own axis
+    static const char *const kFingers[] = { "j_index_%s_%d", "j_mid_%s_%d", "j_ring_%s_%d", "j_pinky_%s_%d", "j_thumb_%s_%d" };
+    const int ax = IkCurlAxisDvar()->current.integer;
+    const float sign = IkCurlSignDvar()->current.value;
+    for (int fi = 0; fi < 5; ++fi)
+    {
+        const float curl = (fi == 0 ? curlIndex : fi == 4 ? curlThumb : curlGrip) * sign;
+        for (int j = 1; j <= 3; ++j)
+        {
+            char fn[48];
+            snprintf(fn, sizeof(fn), kFingers[fi], sd, j);
+            const int fb = BoneIndex(m, fn);
+            if (fb < 0)
+                continue;
+            float inh[3][3];
+            P.Inherited(fb, inh);
+            if (fi == 4 && j == 1)
+            {
+                // (the thumb's root a little across the palm only)
+                P.Set(fb, inh);
+                continue;
+            }
+            const float c = curl * 3.14159265f / 180.0f, cs = cosf(c), sn = sinf(c);
+            const int a1 = (ax + 1) % 3, a2 = (ax + 2) % 3;
+            float out[3][3];
+            memcpy(out, inh, sizeof(out));
+            for (int k = 0; k < 3; ++k)
+            {
+                out[a1][k] = inh[a1][k] * cs + inh[a2][k] * sn;
+                out[a2][k] = -inh[a1][k] * sn + inh[a2][k] * cs;
+            }
+            P.Set(fb, out);
+        }
+    }
+    return true;
+}
+
+void AddArmsIk(int localClientNum)
+{
+    s_ikSets.clear();
+    s_ikActive = false;
+    s_ikWanted[0] = s_ikWanted[1] = false;
+    const XModel *model = ArmsModel(localClientNum);
+    FreeArm(localClientNum, 1);
+    ArmObj &a = s_arm[0];
+    if (!model || !s_have || (!s_in.hand[0].tracked && !s_in.hand[1].tracked))
+    {
+        FreeArm(localClientNum, 0);
+        return;
+    }
+    DObj *obj = Com_GetClientDObj(kArmHandle[0], localClientNum);
+    if (a.model != model || !obj)
+    {
+        FreeArm(localClientNum, 0);
+        DObjModel_s dm = {};
+        dm.model = (XModel *)model;
+        obj = Com_ClientDObjCreate(&dm, 1, nullptr, kArmHandle[0], localClientNum);
+        if (!obj)
+            return;
+        a.model = model;
+        a.ok = true;
+        memset(&a.pose, 0, sizeof(a.pose));
+        a.pose.eType = 21;
+        a.pose.localClientNum = (unsigned char)localClientNum;
+        const DObjAnimMat *b0 = XModelGetBasePose(model);
+        const int sl = BoneIndex(model, "j_shoulder_le"), sr = BoneIndex(model, "j_shoulder_ri");
+        Com_Printf(8, "[vr] arms: %s, one model for both hands (shoulders at %.1f %.1f %.1f and %.1f %.1f %.1f)\n",
+                   model->name ? (const char *)model->name : "?", sl >= 0 ? b0[sl].trans[0] : 0.0f,
+                   sl >= 0 ? b0[sl].trans[1] : 0.0f, sl >= 0 ? b0[sl].trans[2] : 0.0f, sr >= 0 ? b0[sr].trans[0] : 0.0f,
+                   sr >= 0 ? b0[sr].trans[1] : 0.0f, sr >= 0 ? b0[sr].trans[2] : 0.0f);
+    }
+    // the model at the head, turned with the body (its x the body's forward, z up)
+    float A[3][3];
+    {
+        const float y = (BodyYaw() + DeltaYaw()) * 3.14159265f / 180.0f;
+        A[0][0] = cosf(y); A[0][1] = sinf(y); A[0][2] = 0.0f;
+        A[1][0] = -sinf(y); A[1][1] = cosf(y); A[1][2] = 0.0f;
+        A[2][0] = 0.0f; A[2][1] = 0.0f; A[2][2] = 1.0f;
+    }
+    const float *rootOff = ArmDropDvar()->current.vector;
+    float O[3];
+    for (int k = 0; k < 3; ++k)
+        O[k] = s_viewOrg[k] + A[0][k] * rootOff[0] + A[1][k] * rootOff[1] + A[2][k] * rootOff[2];
+    Vec3Copy(O, a.pose.origin);
+    AxisToAngles(A, a.pose.angles);
+    IkPose &P = s_ikPose;
+    P.m = model;
+    P.base = XModelGetBasePose(model);
+    memset(P.set, 0, sizeof(P.set));
+    auto toModel = [&](const float w[3], float mo[3]) {
+        float dd[3] = { w[0] - O[0], w[1] - O[1], w[2] - O[2] };
+        ik::Apply(A, dd, mo);
+    };
+    const float curl = ArmCurlDvar()->current.value, open = ArmOpenDvar()->current.value;
+    auto fold = [&](float v) { return v < 0.5f ? -open * (1.0f - v * 2.0f) : curl * (v - 0.5f) * 2.0f; };
+    int done = 0;
+    for (int h = 0; h < 2; ++h)
+    {
+        const HandView &v = s_out.hands[h];
+        const HandInput &hi = s_in.hand[h];
+        if (!hi.tracked)
+            continue;
+        float ah[3][3], ph[3];
+        RotToWorldAxes(v.pose.rot, ah);
+        ToWorld(v.pose.pos, ph);
+        // the controller's hand: the fingers a little down from its forward (along a gun's grip), the thumb's side
+        // (the left of a right hand, the right of a left one) and a little up
+        const float kDown = 0.45f, side = h == 1 ? 1.0f : -1.0f;
+        float fw[3], tw[3], fm[3], tm[3], hand[3][3];
+        for (int k = 0; k < 3; ++k)
+        {
+            fw[k] = ah[0][k] * cosf(kDown) - ah[2][k] * sinf(kDown);
+            tw[k] = ah[1][k] * side + ah[2][k] * 0.5f;
+        }
+        ik::Apply(A, fw, fm);
+        ik::Apply(A, tw, tm);
+        if (!ik::Frame(fm, tm, hand))
+            continue;
+        const char *sd = h == 0 ? "le" : "ri";
+        char nb[32];
+        snprintf(nb, sizeof(nb), "j_wrist_%s", sd);
+        const int wr = BoneIndex(model, nb);
+        snprintf(nb, sizeof(nb), "j_mid_%s_1", sd);
+        const int kn = BoneIndex(model, nb);
+        snprintf(nb, sizeof(nb), "j_thumb_%s_1", sd);
+        const int th = BoneIndex(model, nb);
+        if (wr < 0 || kn < 0 || th < 0)
+            continue;
+        float hb[3][3], kd[3], td[3];
+        ik::Sub(P.base[kn].trans, P.base[wr].trans, kd);
+        ik::Sub(P.base[th].trans, P.base[wr].trans, td);
+        if (!ik::Frame(kd, td, hb))
+            continue;
+        // the palm (halfway to the knuckles) where the controller's grip is (and a gun in this hand has its grip)
+        float half[3] = { kd[0] * 0.5f, kd[1] * 0.5f, kd[2] * 0.5f }, local[3], palmNow[3], knNow[3], kl[3];
+        ik::Apply(hb, half, local);
+        ik::Apply(hb, kd, kl);
+        for (int k = 0; k < 3; ++k)
+        {
+            palmNow[k] = hand[0][k] * local[0] + hand[1][k] * local[1] + hand[2][k] * local[2];
+            knNow[k] = hand[0][k] * kl[0] + hand[1][k] * kl[1] + hand[2][k] * kl[2];
+        }
+        const float *g = GunOffsetDvar()->current.vector;
+        float Pw[3], Pm[3], wristT[3];
+        for (int k = 0; k < 3; ++k)
+            Pw[k] = ph[k] + ah[0][k] * g[0] + ah[1][k] * g[1] + ah[2][k] * g[2];
+        toModel(Pw, Pm);
+        for (int k = 0; k < 3; ++k)
+            wristT[k] = Pm[k] - palmNow[k];
+        // (where they're wanted, in the world, for the miss)
+        for (int k = 0; k < 3; ++k)
+        {
+            s_ikWant[h][0][k] = O[k] + A[0][k] * wristT[0] + A[1][k] * wristT[1] + A[2][k] * wristT[2];
+            const float kk2[3] = { wristT[0] + knNow[0], wristT[1] + knNow[1], wristT[2] + knNow[2] };
+            s_ikWant[h][1][k] = O[k] + A[0][k] * kk2[0] + A[1][k] * kk2[1] + A[2][k] * kk2[2];
+        }
+        float ci, cg, ct;
+        const float trig = hi.trigger;
+        bool thumb = false;
+#if defined(BO1Z_HAS_OPENXR)
+        thumb = s_xrc.thumbTouch[h];
+#endif
+        if (v.item >= 0 && v.kind == ItemKind::Gun)
+        {
+            ci = curl * (0.5f + 0.5f * trig);
+            cg = curl * 1.2f;
+            ct = curl * 0.6f;
+        }
+        else if (v.item >= 0)
+            ci = cg = ct = curl * 1.1f;
+        else
+        {
+            ci = fold(trig) * 0.6f;
+            cg = fold(hi.squeeze) * 0.6f;
+            ct = thumb ? curl * 0.4f : 0.0f;
+            if (v.hold > 0.0f)
+            {
+                const float wrap = curl * (v.firmHold ? 1.2f : 0.8f) * v.hold;
+                cg = std::max(cg * (1.0f - v.hold), wrap);
+                ci = std::max(ci * (1.0f - v.hold), wrap * 0.8f);
+            }
+        }
+        if (ArmIk(P, h, wristT, hand, ci, cg, ct))
+        {
+            s_ikWanted[h] = true;
+            ++done;
+        }
+    }
+    if (!done)
+    {
+        FreeArm(localClientNum, 0);
+        return;
+    }
+    s_ikActive = true;
+    a.obj = obj;
+    DObjLock(obj);
+    DObjClearSkel(obj);
+    DObjUnlock(obj);
+    {
+        int all[5] = { -1, -1, -1, -1, -1 };
+        CG_DObjCalcPose(&a.pose, obj, all);
+    }
+    // the miss: where the wrists and the knuckles came out against where they were wanted
+    {
+        static int s_n;
+        if (s_n++ % 300 == 0)
+            for (int h = 0; h < 2; ++h)
+            {
+                if (!s_ikWanted[h])
+                    continue;
+                float got[2][3];
+                const char *names[2] = { h ? "j_wrist_ri" : "j_wrist_le", h ? "j_mid_ri_1" : "j_mid_le_1" };
+                bool ok = true;
+                for (int i = 0; i < 2; ++i)
+                    ok = ok && CG_DObjGetWorldTagPos(&a.pose, obj, SL_FindString(names[i], SCRIPTINSTANCE_CLIENT), got[i]);
+                if (!ok)
+                    continue;
+                float e0[3], e1[3];
+                ik::Sub(got[0], s_ikWant[h][0], e0);
+                ik::Sub(got[1], s_ikWant[h][1], e1);
+                Com_Printf(8, "[vr] arms ik (mode %d): %s wrist off by %.2f in, knuckles by %.2f in (%d bones set)\n",
+                           IkModeDvar()->current.integer, h ? "right" : "left", ik::Len(e0), ik::Len(e1),
+                           (int)s_ikSets.size());
+            }
+    }
+    float lighting[3] = { s_viewOrg[0], s_viewOrg[1], s_viewOrg[2] - 20.0f };
+    R_AddDObjToScene(obj, &a.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr, 0.0f, 1.0f);
+}
+
 void AddArms(int localClientNum)
 {
+    if (StereoMode() == 2 && !TwoArmModelsDvar()->current.enabled)
+    {
+        AddArmsIk(localClientNum);
+        return;
+    }
+    s_ikActive = false;
     const XModel *model = ArmsModel(localClientNum);
     for (int h = 0; h < 2; ++h)
     {
@@ -3551,6 +4075,13 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                 SwingAway(obj, partBits, clav);
         }
         return false; // (the game's own controllers too)
+    }
+    if (s_ikActive && s_arm[0].ok && (pose == &s_arm[0].pose || armOf == 0 || obj == s_arm[0].obj))
+    {
+        const float none[3] = { 0.0f, 0.0f, 0.0f };
+        for (const IkSet &st : s_ikSets)
+            DObjSetLocalTag(obj, partBits, (unsigned)st.bone, none, st.angles);
+        return true;
     }
     for (int h = 0; h < 2; ++h)
     {
