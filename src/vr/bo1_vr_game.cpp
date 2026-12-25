@@ -54,6 +54,7 @@ char *__cdecl CL_GetConfigString(unsigned int configStringIndex);
 char *__cdecl Info_ValueForKey(char *s, const char *key);
 cg_s *__cdecl CG_GetLocalClientGlobals(int localClientNum);
 void __cdecl CL_AddReliableCommand(int localClientNum, const char *cmd);
+int __cdecl G_GetClientScore(unsigned int clientNum);
 struct PhysObjUserData;
 PhysObjUserData *__cdecl DynEntPieces_SpawnPhysObj(const char *modelName, int stype, const float *mins, const float *maxs,
                                                    const float *position, const float *quat, const float *velocity,
@@ -1298,6 +1299,19 @@ bool BodyFrame(int localClientNum, float dt)
     Vec3Copy(cg->refdef.vieworg, s_viewOrg);
     memcpy(s_viewAxis, cg->refdef.viewaxis, sizeof(s_viewAxis));
     ReadGame(localClientNum);
+    {
+        // (testing: every change of the player's points, with what was going on)
+        static int s_lastScore = -1;
+        const int score = com_sv_running && com_sv_running->current.enabled ? G_GetClientScore(0) : s_lastScore;
+        if (score != s_lastScore)
+        {
+            const playerState_s *ps = &cg->predictedPlayerState;
+            Com_Printf(8, "[vr] points %d -> %d (gesture %s, health %d, weapon %d state %d, pm_type %d)\n", s_lastScore,
+                       score, s_script >= 0 ? Scripts()[s_script].name : "none", ps->stats[0], (int)ps->weapon,
+                       (int)ps->weaponstate, (int)ps->pm_type);
+            s_lastScore = score;
+        }
+    }
     if (const char perk = NewPerk(localClientNum))
     {
         s_body.SpawnSoda(s_in, s_world, perk);
