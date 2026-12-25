@@ -76,7 +76,7 @@ if [ ! -f "$LOCAL/lib/libopenxr_loader.so.1" ]; then
   git clone --depth 1 --branch "$OPENXR_TAG" https://github.com/KhronosGroup/OpenXR-SDK.git "$T/openxr" </dev/null
   cmake -S "$T/openxr" -B "$T/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DBO1Z_SYSROOT="$SYSROOT" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$LOCAL" -DCMAKE_INSTALL_LIBDIR=lib -DDYNAMIC_LOADER=ON \
-    -DBUILD_TESTS=OFF -DBUILD_API_LAYERS=OFF -DBUILD_WITH_SYSTEM_JSONCPP=OFF -DBUILD_WITH_XLIB_HEADERS=OFF \
+    -DBUILD_TESTS=OFF -DBUILD_API_LAYERS=OFF -DBUILD_WITH_SYSTEM_JSONCPP=OFF \
     -DBUILD_WITH_XCB_HEADERS=OFF -DBUILD_WITH_WAYLAND_HEADERS=OFF
   cmake --build "$T/build" -j "$JOBS"
   cmake --install "$T/build"
