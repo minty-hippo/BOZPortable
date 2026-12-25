@@ -1293,7 +1293,7 @@ void OffFireFrame(int localClientNum)
         --s_watchThrow;
         const playerState_s *ps = &CG_GetLocalClientGlobals(localClientNum)->predictedPlayerState;
         const WeaponDef *td = s_tacticalWeapon > 0 ? BG_GetWeaponDef((unsigned)s_tacticalWeapon) : nullptr;
-        if (s_watchThrow % 5 == 0)
+        if (s_watchThrow % 15 == 0)
             Com_Printf(8, "[vr] tactical throw: offhand %d, state %d, tactical %d (slot %d, %d left)\n", ps->offHandIndex,
                        (int)ps->weaponstate, s_tacticalWeapon, td ? (int)td->offhandSlot : -1, s_in.tacticals);
     }
@@ -1450,7 +1450,7 @@ void Apply(int localClientNum)
             const bool tactical = e.slot >= 0 && e.slot < (int)s_body.items.size() && s_body.items[e.slot].data == 1;
             Cbuf_AddText(localClientNum, tactical ? "+smoke\n" : "+frag\n");
             if (tactical)
-                s_watchThrow = 30;
+                s_watchThrow = 180;
             Later(20, tactical ? "-smoke\n" : "-frag\n");
             {
                 const playerState_s *ps = &cg->predictedPlayerState;
