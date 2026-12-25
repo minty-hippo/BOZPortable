@@ -2345,6 +2345,23 @@ void AddArms(int localClientNum)
             if (!ArmHideDvar()->current.enabled)
                 memset(bits, 0, sizeof(bits));
             DObjSetHidePartBits(obj, bits);
+            {
+                std::string tags;
+                for (int b = 0; b < model->numBones && b < 160; ++b)
+                {
+                    const char *n = BoneName(model, b);
+                    if (!strncmp(n, "tag_", 4) || strstr(n, "wrist_") || strstr(n, "mid_le_1") || strstr(n, "mid_ri_1") ||
+                        strstr(n, "thumb_le_1") || strstr(n, "thumb_ri_1"))
+                    {
+                        const DObjAnimMat &bm = XModelGetBasePose(model)[b];
+                        char buf[160];
+                        snprintf(buf, sizeof(buf), " %s(%.1f %.1f %.1f q %.2f %.2f %.2f %.2f)", n, bm.trans[0], bm.trans[1],
+                                 bm.trans[2], bm.quat[0], bm.quat[1], bm.quat[2], bm.quat[3]);
+                        tags += buf;
+                    }
+                }
+                Com_Printf(8, "[vr] arm tags:%s\n", tags.c_str());
+            }
             Com_Printf(8, "[vr] %s arm: %s, %d bones (%d shown), wrist %d (%s)\n", h == 0 ? "left" : "right",
                        (const char *)model->name, (int)model->numBones, shown, (int)a.wrist, BoneName(model, a.wrist));
         }
