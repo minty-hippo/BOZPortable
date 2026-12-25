@@ -92,7 +92,8 @@ float s_aimRel[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
 bool s_aimValid;
 
 // this frame's game view (the head in the world): the mapping between the tracking space and the world
-float s_viewOrg[3], s_viewAxis[3][3];
+float s_viewOrg[3], s_viewAxis[3][3]; // the head as drawn (in the headset: the game's eyes moved by the headset's pose)
+float s_eyeOrg[3];                     // the game's own eyes
 
 // --------------------------------------------------------------------------------------------------------------------
 // dvars
@@ -893,7 +894,7 @@ public:
             }
             else
             {
-                const float floorZ = s_viewOrg[2] - 64.0f; // standing eye height above the floor
+                const float floorZ = s_eyeOrg[2] - 64.0f; // standing eye height above the floor
                 p.vel[2] -= 386.0f * dt;
                 for (int i = 0; i < 3; ++i)
                     p.pos[i] += p.vel[i] * dt;
@@ -1233,6 +1234,9 @@ void XrInput(int localClientNum)
     if (XrSimDvar()->current.enabled)
     {
         Simulate();
+        // (the headset's local space starts at the head: the simulated poses, around a head 1.7 m up, moved down)
+        for (int h = 0; h < 2; ++h)
+            s_in.hand[h].grip.pos[1] -= 1.7f;
         Pose head;
         if (XrHead(head))
             s_in.head = head;
@@ -2657,6 +2661,13 @@ bool BodyFrame(int localClientNum, float dt)
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     Vec3Copy(cg->refdef.vieworg, s_viewOrg);
     memcpy(s_viewAxis, cg->refdef.viewaxis, sizeof(s_viewAxis));
+    Vec3Copy(cg->refdef.vieworg, s_eyeOrg);
+#if defined(BO1Z_HAS_OPENXR)
+    // the headset: the head where it's drawn (the game's eyes turned by the body's yaw, then the headset's pose), so
+    // what's placed relative to the head (the hands) is where the eyes see it as the head moves from its start
+    if (StereoMode() == 2)
+        XrHeadFrame(cg->refdef.vieworg, cg->refdef.viewaxis, s_viewOrg, s_viewAxis);
+#endif
     ReadGame(localClientNum);
     {
         // (testing: every change of the player's points, with what was going on)

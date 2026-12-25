@@ -241,8 +241,7 @@ bool XrUpdate(bool force)
                 e.tanLeft = e.tanDown = -1.0f;
                 e.tanRight = e.tanUp = 1.0f;
             }
-        s_xrHead = {};
-        s_xrHead.pos[1] = 1.7f;
+        s_xrHead = {}; // (at the local space's start)
         const float hp = -XrSimPitch() * 3.14159265f / 360.0f;
         s_xrHead.rot[0] = sinf(hp);
         s_xrHead.rot[3] = cosf(hp);
@@ -354,6 +353,46 @@ bool ProjectForEye(const refdef_s *fd, int eye, const float world[3], float &u, 
     return true; // in front (u, v may be outside 0..1: off the eye's view)
 }
 
+#if defined(BO1Z_HAS_OPENXR)
+void XrHeadFrame(const float vieworg[3], const float (*viewaxis)[3], float org[3], float (*axis)[3])
+{
+    // the player's view turned only by its yaw (the head's own pitch and roll are the headset's), then the headset's
+    // head pose in its local space (its start: the player's eyes)
+    float fwd[3] = { viewaxis[0][0], viewaxis[0][1], 0.0f };
+    if (s_bodyYawSet)
+    {
+        const float y = (s_bodyYaw + s_deltaYaw) * 3.14159265f / 180.0f; // (in the world)
+        fwd[0] = cosf(y);
+        fwd[1] = sinf(y);
+    }
+    const float l = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
+    if (l > 1e-4f)
+    {
+        fwd[0] /= l;
+        fwd[1] /= l;
+    }
+    else
+    {
+        fwd[0] = 1.0f;
+        fwd[1] = 0.0f;
+    }
+    const float base[3][3] = { { fwd[0], fwd[1], 0.0f }, { -fwd[1], fwd[0], 0.0f }, { 0.0f, 0.0f, 1.0f } };
+    XrUpdate(false);
+    float off[3];
+    XrToGame(base, s_xrHead.pos, off);
+    for (int i = 0; i < 3; ++i)
+        org[i] = vieworg[i] + off[i];
+    static const float kBasis[3][3] = { { 0, 0, -1 }, { -1, 0, 0 }, { 0, 1, 0 } };
+    for (int a = 0; a < 3; ++a)
+    {
+        float v[3];
+        RotateByQuat(s_xrHead.rot, kBasis[a], v);
+        const float inch[3] = { v[0] / kInchesPerMetre, v[1] / kInchesPerMetre, v[2] / kInchesPerMetre };
+        XrToGame(base, inch, axis[a]);
+    }
+}
+#endif
+
 bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, int))
 {
     s_twoViews = false;
@@ -370,35 +409,7 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
         // the headset's head pose in its local space (its start: the player's eyes)
         memcpy(&s_headRefdef, fd, sizeof(refdef_s));
         refdef_s &h = s_headRefdef;
-        // (the body's yaw: the player's turning; else the view's own)
-        float fwd[3] = { fd->viewaxis[0][0], fd->viewaxis[0][1], 0.0f };
-        if (s_bodyYawSet)
-        {
-            const float y = (s_bodyYaw + s_deltaYaw) * 3.14159265f / 180.0f; // (in the world)
-            fwd[0] = cosf(y);
-            fwd[1] = sinf(y);
-        }
-        const float l = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
-        if (l > 1e-4f)
-        {
-            fwd[0] /= l;
-            fwd[1] /= l;
-        }
-        else
-            fwd[0] = 1.0f;
-        const float base[3][3] = { { fwd[0], fwd[1], 0.0f }, { -fwd[1], fwd[0], 0.0f }, { 0.0f, 0.0f, 1.0f } };
-        float off[3];
-        XrToGame(base, s_xrHead.pos, off);
-        for (int i = 0; i < 3; ++i)
-            h.vieworg[i] = fd->vieworg[i] + off[i];
-        static const float kBasis[3][3] = { { 0, 0, -1 }, { -1, 0, 0 }, { 0, 1, 0 } };
-        for (int a = 0; a < 3; ++a)
-        {
-            float v[3];
-            RotateByQuat(s_xrHead.rot, kBasis[a], v);
-            const float inch[3] = { v[0] / kInchesPerMetre, v[1] / kInchesPerMetre, v[2] / kInchesPerMetre };
-            XrToGame(base, inch, h.viewaxis[a]);
-        }
+        XrHeadFrame(fd->vieworg, fd->viewaxis, h.vieworg, h.viewaxis);
         fd = &h;
     }
 #endif
