@@ -241,14 +241,15 @@ bool XrUpdate(bool force)
                 e.tanLeft = e.tanDown = -1.0f;
                 e.tanRight = e.tanUp = 1.0f;
             }
-        s_xrHead = {}; // (at the local space's start)
+        s_xrHead = {};
+        s_xrHead.pos[1] = 1.7f; // (the simulated poses' head; drawn at the game's eyes: XrHeadFrame)
         const float hp = -XrSimPitch() * 3.14159265f / 360.0f;
         s_xrHead.rot[0] = sinf(hp);
         s_xrHead.rot[3] = cosf(hp);
         for (int e = 0; e < 2; ++e)
         {
             memcpy(s_xrEyes[e].pos, s_xrHead.pos, sizeof(s_xrHead.pos));
-            s_xrEyes[e].pos[0] = e ? 0.032f : -0.032f;
+            s_xrEyes[e].pos[0] += e ? 0.032f : -0.032f;
             memcpy(s_xrEyes[e].rot, s_xrHead.rot, sizeof(s_xrHead.rot));
         }
         s_xrHave = true;
@@ -379,7 +380,9 @@ void XrHeadFrame(const float vieworg[3], const float (*viewaxis)[3], float org[3
     const float base[3][3] = { { fwd[0], fwd[1], 0.0f }, { -fwd[1], fwd[0], 0.0f }, { 0.0f, 0.0f, 1.0f } };
     XrUpdate(false);
     float off[3];
-    XrToGame(base, s_xrHead.pos, off);
+    // (the local space starts at the head; the simulated head stands 1.7 m up in its own)
+    const float rel[3] = { s_xrHead.pos[0], s_xrHead.pos[1] - (XrSimulated() ? 1.7f : 0.0f), s_xrHead.pos[2] };
+    XrToGame(base, rel, off);
     for (int i = 0; i < 3; ++i)
         org[i] = vieworg[i] + off[i];
     static const float kBasis[3][3] = { { 0, 0, -1 }, { -1, 0, 0 }, { 0, 1, 0 } };

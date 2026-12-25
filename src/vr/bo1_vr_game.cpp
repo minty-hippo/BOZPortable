@@ -1234,9 +1234,6 @@ void XrInput(int localClientNum)
     if (XrSimDvar()->current.enabled)
     {
         Simulate();
-        // (the headset's local space starts at the head: the simulated poses, around a head 1.7 m up, moved down)
-        for (int h = 0; h < 2; ++h)
-            s_in.hand[h].grip.pos[1] -= 1.7f;
         Pose head;
         if (XrHead(head))
             s_in.head = head;
