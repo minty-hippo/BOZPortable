@@ -185,6 +185,20 @@ const dvar_s *XrSimPitchDvar()
     return d;
 }
 
+const dvar_s *UpperArmsDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_upperArms", false, 0,
+                               "VR: the arms drawn whole, upper arms and all (off: forearms and hands only)");
+    return d;
+}
+
+bool UpperArmsFolded()
+{
+    return StereoMode() == 2 && !UpperArmsDvar()->current.enabled;
+}
+
 const dvar_s *ArmShowDvar()
 {
     static const dvar_s *d;
@@ -2215,7 +2229,7 @@ void MachineButtons(int localClientNum)
 struct ArmObj
 {
     const XModel *model = nullptr;
-    unsigned char wrist = 0, elbow = 0, knuckle = 0, otherRoot = 0;
+    unsigned char wrist = 0, elbow = 0, knuckle = 0, otherRoot = 0, clavicle = 0;
     float curl = 0.0f;                                     // (all the fingers alike: the preview's)
     float curlIndex = 0.0f, curlGrip = 0.0f, curlThumb = 0.0f; // each finger its own (the headset's)
     bool ok = false;
@@ -2304,7 +2318,7 @@ void AddArms(int localClientNum)
             int shown = 0;
             a.wrist = 0;
             // the other arm hidden (its bones: hiding the body's bones would hide this arm's skin, which shares them)
-            a.elbow = a.knuckle = a.otherRoot = 0;
+            a.elbow = a.knuckle = a.otherRoot = a.clavicle = 0;
             for (int b = 0; b < model->numBones && b < 160; ++b)
             {
                 const char *n = BoneName(model, b);
@@ -2321,6 +2335,8 @@ void AddArms(int localClientNum)
                     a.wrist = (unsigned char)b;
                 else if (!strcmp(n, h == 0 ? "j_elbow_le" : "j_elbow_ri"))
                     a.elbow = (unsigned char)b;
+                else if (!strcmp(n, h == 0 ? "j_clavicle_le" : "j_clavicle_ri"))
+                    a.clavicle = (unsigned char)b;
                 else if (!strcmp(n, h == 0 ? "j_mid_le_1" : "j_mid_ri_1"))
                     a.knuckle = (unsigned char)b;
                 else if (!a.knuckle && !strcmp(n, h == 0 ? "j_index_le_1" : "j_index_ri_1"))
@@ -2336,7 +2352,16 @@ void AddArms(int localClientNum)
         // controller, the forearm (wrist to elbow) from the controller back and down towards the player's shoulder;
         // the wrist a little behind the grip (vr_armOffset)
         const DObjAnimMat *base = XModelGetBasePose(model);
-        const float *pw = base[a.wrist].trans, *pe = base[a.elbow].trans, *pk = base[a.knuckle].trans;
+        const float *pw0 = base[a.wrist].trans, *pe = base[a.elbow].trans, *pk = base[a.knuckle].trans;
+        // the headset: forearms only, the upper arm folded into the elbow (DoControllers: the shoulder and the elbow
+        // pulled back onto the clavicle), so everything from the elbow down sits further up the model by
+        // clavicle - elbow; placed by that (the upper arm, from the elbow back to a shoulder by the camera, read as a
+        // second pair of arms)
+        float shift[3] = { 0.0f, 0.0f, 0.0f };
+        if (UpperArmsFolded() && a.clavicle && a.elbow)
+            for (int k = 0; k < 3; ++k)
+                shift[k] = base[a.clavicle].trans[k] - pe[k];
+        const float pw[3] = { pw0[0] + shift[0], pw0[1] + shift[1], pw0[2] + shift[2] };
         float am_[3] = { pe[0] - pw[0], pe[1] - pw[1], pe[2] - pw[2] };
         float bm_[3] = { pk[0] - pw[0], pk[1] - pw[1], pk[2] - pw[2] };
         const HandView &v = s_out.hands[h];
@@ -2400,6 +2425,8 @@ void AddArms(int localClientNum)
             bool hide = false;
             if (WeaponPlacement(s_viewOrg, s_viewAxis, vo, va, &hide) && !hide)
             {
+                for (int k = 0; k < 3; ++k)
+                    vo[k] -= shift[0] * va[0][k] + shift[1] * va[1][k] + shift[2] * va[2][k];
                 Vec3Copy(vo, a.pose.origin);
                 AxisToAngles(va, a.pose.angles);
             }
@@ -3307,6 +3334,19 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                     DObjSetLocalTag(obj, partBits, (unsigned)b, trans, ang);
                     ++folded;
                 }
+                // forearms only: this arm's shoulder and elbow pulled back onto the clavicle (AddArms places it so)
+                if (UpperArmsFolded())
+                    for (int b = m->numRootBones; b < m->numBones && b < 160; ++b)
+                    {
+                        const char *n = BoneName(m, b);
+                        if (!strstr(n, h == 0 ? "_le" : "_ri") ||
+                            !(strstr(n, "shoulder") || !strcmp(n, h == 0 ? "j_elbow_le" : "j_elbow_ri")))
+                            continue;
+                        const float *lt = (const float *)m->localTrans + 3 * (b - m->numRootBones);
+                        const float trans[3] = { -lt[0], -lt[1], -lt[2] };
+                        const float ang[3] = { 0.0f, 0.0f, 0.0f };
+                        DObjSetLocalTag(obj, partBits, (unsigned)b, trans, ang);
+                    }
                 static int s_n[2];
                 if (s_n[h]++ % 600 == 0)
                     Com_Printf(8, "[vr] %s arm: %d bones of the other arm folded (%s)\n", h ? "right" : "left", folded,
