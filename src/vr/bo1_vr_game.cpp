@@ -161,7 +161,7 @@ const dvar_s *HandsDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 7, 0,
+        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 8, 0,
                               "VR groundwork: 1 simulates the controllers (with vr_preview), vr_simGesture plays a "
                               "gesture; 2 plays every gesture in turn; 3 throws one grenade; 4 a test of two guns (gives an "
                               "MP40, frags and the dual-wield CZ75); 5 the hands held up to look at (open, fists, a gun, two-handed); 6 special weapons (the Thundergun from the left hand, "
@@ -485,7 +485,7 @@ void ReadGame(int localClientNum)
     {
         const unsigned w = ps->heldWeapons[i].weapon;
         const WeaponDef *d = w ? BG_GetWeaponDef(w) : nullptr;
-        if (d && d->inventoryType == WEAPINVENTORY_ITEM && d->weapType == WEAPTYPE_GRENADE && BG_WeaponAmmo(ps, w) > 0)
+        if (d && d->inventoryType == WEAPINVENTORY_ITEM && d->offhandClass == OFFHAND_CLASS_GEAR && BG_WeaponAmmo(ps, w) > 0)
         {
             s_mineWeapon = (int)w;
             s_in.mines = BG_WeaponAmmo(ps, w);
@@ -1019,6 +1019,49 @@ const std::vector<Script> &Scripts()
             { 20, 0, Src::Stay, 0, 1, 0, false },
             { 30, 0, Src::Stay, 0, 1, 1, false },
             { 20, 0, Src::Stay, 0, 1, 0, false } } },
+        { "swapright", {                                          // the gun hand's pistol over the right shoulder, the left shoulder's gun taken
+            { 10, 1, Src::Zone, Body::ZoneShoulderRight, 1, 0, false },
+            { 2, 1, Src::Stay, 0, 0, 0, false },
+            { 10, 1, Src::Zone, Body::ZoneShoulderLeft, 0, 0, false },
+            { 3, 1, Src::Stay, 0, 1, 0, false },
+            { 10, 1, Src::Rest, 0, 1, 0, false } } },
+        { "stripper", {                                           // a bolt-action's bolt open, a stripper clip in at the top, the bolt home
+            { 10, 0, Src::GunPart, 1, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 6, 0, Src::Offset, 10, 1, 0, false },               // drawn back
+            { 3, 0, Src::Stay, 0, 0, 0, false },                  // let go: it stays open
+            { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },                  // a clip
+            { 12, 0, Src::GunPart, 1, 1, 0, false },              // to the top of the action
+            { 3, 0, Src::Stay, 0, 0, 0, false },                  // in
+            { 8, 0, Src::GunPart, 1, 0, 0, false },
+            { 4, 0, Src::Offset, 10, 0, 0, false },               // to the open bolt
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 6, 0, Src::GunPart, 1, 1, 0, false },               // pushed home
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "boltwork", {                                           // the bolt back and home (a spent case out, a round in)
+            { 10, 0, Src::GunPart, 1, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 6, 0, Src::Offset, 10, 1, 0, false },
+            { 6, 0, Src::GunPart, 1, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "pull8", {                                              // eight pulls of the gun hand's trigger
+            { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false },
+            { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false },
+            { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false },
+            { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false },
+            { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false },
+            { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false },
+            { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false },
+            { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false } } },
+        { "enbloc", {                                             // a clip from the hip into the open action
+            { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 12, 0, Src::GunPart, 1, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "rightfire", {
             { 20, 1, Src::Stay, 0, 1, 1, false },
             { 3, 1, Src::Stay, 0, 1, 0, false } } },
@@ -2234,6 +2277,30 @@ bool BodyFrame(int localClientNum, float dt)
             Com_Printf(8, "[vr] to the test map: %s\n", want);
             Cbuf_AddText(localClientNum, c);
         }
+    }
+    if (HandsDvar()->current.integer == 8 && s_script < 0)
+    {
+        // (testing, on Verruckt: the Kar98k's bolt and stripper clips, then the Garand emptied and reloaded)
+        static int s_t8;
+        ++s_t8;
+        static const struct
+        {
+            int t;
+            const char *what; // a script, or a command for the server
+        } kSteps[] = {
+            { 60, "bo1_vrtestgive zombie_kar98k" }, { 120, "swapright" }, { 200, "rightfire" }, { 260, "boltwork" },
+            { 340, "rightfire" }, { 400, "stripper" }, { 520, "rightfire" },
+            { 600, "bo1_vrtesttake zombie_kar98k" }, { 610, "bo1_vrtestgive zombie_m1garand" }, { 680, "swapright" },
+            { 760, "pull8" }, { 920, "rightfire" }, { 980, "enbloc" }, { 1060, "rightfire" },
+        };
+        for (const auto &k : kSteps)
+            if (s_t8 == k.t)
+            {
+                if (!strncmp(k.what, "bo1_", 4))
+                    CL_AddReliableCommand(localClientNum, k.what);
+                else
+                    StartScript(k.what);
+            }
     }
     if (HandsDvar()->current.integer == 6 && s_script < 0)
     {
