@@ -120,6 +120,13 @@ const dvar_s *ArmAwayDvar()
                                "VR: added to the half turn that swings an arm not shown away (pitch yaw roll, degrees)");
     return d;
 }
+const dvar_s *ArmAwayFrameDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterInt("vr_armAwayFrame", 0, 0, 1, 0, "VR: the frame an arm not shown is turned in (testing)");
+    return d;
+}
 const float *AwayAngles()
 {
     return ArmAwayDvar()->current.vector;
@@ -1683,6 +1690,10 @@ const XModel *ArmsModel(int localClientNum)
     return nullptr;
 }
 
+} // namespace
+int FindBone(const DObj *obj, const char *name);
+namespace
+{
 const char *BoneName(const XModel *m, int b)
 {
     return SL_ConvertToString(m->boneNames[b], SCRIPTINSTANCE_SERVER);
@@ -1839,6 +1850,21 @@ void AddArms(int localClientNum)
                        h == 0 ? "left" : "right", a.pose.origin[0], a.pose.origin[1], a.pose.origin[2], a.pose.angles[0],
                        a.pose.angles[1], a.pose.angles[2], pw[0], pw[1], pw[2], s_viewOrg[0], s_viewOrg[1],
                        s_viewOrg[2]);
+        if (s_n % 600 == 1 && a.otherRoot)
+        {
+            // (testing: where the arm not shown has gone, from the eye: ahead, right, up, inches)
+            const int ow = FindBone(obj, h == 0 ? "j_wrist_ri" : "j_wrist_le");
+            const DObjAnimMat *om = ow >= 0 ? CG_DObjGetLocalBoneMatrix(&a.pose, obj, ow) : nullptr;
+            if (om)
+            {
+                const float d[3] = { om->trans[0] - s_viewOrg[0], om->trans[1] - s_viewOrg[1], om->trans[2] - s_viewOrg[2] };
+                Com_Printf(8, "[vr] %s arm's other wrist from the eye: %.0f ahead %.0f right %.0f up (frame %d)\n",
+                           h == 0 ? "left" : "right", d[0] * s_viewAxis[0][0] + d[1] * s_viewAxis[0][1] + d[2] * s_viewAxis[0][2],
+                           -(d[0] * s_viewAxis[1][0] + d[1] * s_viewAxis[1][1] + d[2] * s_viewAxis[1][2]),
+                           d[0] * s_viewAxis[2][0] + d[1] * s_viewAxis[2][1] + d[2] * s_viewAxis[2][2],
+                           ArmAwayFrameDvar()->current.integer);
+            }
+        }
         float lighting[3] = { a.pose.origin[0], a.pose.origin[1], a.pose.origin[2] };
         R_AddDObjToScene(obj, &a.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
                          0.0f, 1.0f);
@@ -2124,9 +2150,11 @@ void SwingAway(const DObj *obj, int *partBits, int bone)
     const DObjAnimMat *base = XModelGetBasePose(m);
     const int parent = bone >= m->numRootBones ? bone - m->parentList[bone - m->numRootBones] : -1;
     float pm[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
-    if (parent >= 0 && parent < m->numBones)
+    // (the frame the controllers step turns a bone in: its parent's (0) or its own (1): vr_armAwayFrame, testing)
+    const int frameBone = ArmAwayFrameDvar()->current.integer == 1 ? bone : parent;
+    if (frameBone >= 0 && frameBone < m->numBones)
     {
-        float q[4] = { base[parent].quat[0], base[parent].quat[1], base[parent].quat[2], base[parent].quat[3] };
+        float q[4] = { base[frameBone].quat[0], base[frameBone].quat[1], base[frameBone].quat[2], base[frameBone].quat[3] };
         const float l = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
         if (l > 1e-6f)
         {
