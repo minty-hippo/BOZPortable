@@ -2049,10 +2049,8 @@ void HideViewModelArm(DObj *obj, unsigned *partBits)
 {
     if (!obj || !obj->models || !obj->models[0])
         return;
-    const XModel *m = obj->models[0];
-    for (int b = 0; b < m->numBones && b < 160; ++b)
-        if (strstr(BoneName(m, b), "_le"))
-            partBits[b >> 5] |= 0x80000000u >> (b & 31);
+    // (the arms are one surface: hiding the left arm's bones would hide both; UpdateViewModelBones moves it away)
+    (void)partBits;
 }
 
 bool HandsActive()
@@ -2066,6 +2064,21 @@ void UpdateViewModelBones(DObj *obj)
         return;
     const HandView &v = s_out.hands[1];
     SetGunBones(obj, v, v.data >= 0 && v.data < 3 ? v.data : 0);
+    // the view model's left arm away: the left hand is its own (AddArms)
+    if (obj->models && obj->models[0])
+    {
+        const XModel *m = obj->models[0];
+        for (int b = 0; b < m->numBones && b < 160; ++b)
+            if (!strcmp(BoneName(m, b), "j_clavicle_le"))
+            {
+                int pb[5];
+                DObjGetHierarchyBits(obj, (unsigned char)b, pb);
+                const float away[3] = { 0.0f, 0.0f, -20000.0f };
+                const float none[3] = { 0.0f, 0.0f, 0.0f };
+                DObjSetLocalTag(obj, pb, (unsigned char)b, away, none);
+                break;
+            }
+    }
 }
 
 void HudLabels(int localClientNum, std::vector<HudLabel> &out)
