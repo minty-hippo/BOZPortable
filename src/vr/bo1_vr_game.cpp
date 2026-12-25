@@ -2532,6 +2532,10 @@ void AddArms(int localClientNum)
             const float sideSign = h == 1 ? 1.0f : -1.0f;
             for (int k = 0; k < 3; ++k)
                 wt[k] = ah[1][k] * sideSign + ah[2][k] * 0.5f;
+            // (the fingers along a gun's grip, a little down from its barrel)
+            const float kDown = 0.45f;
+            for (int k = 0; k < 3; ++k)
+                bw_[k] = ah[0][k] * cosf(kDown) - ah[2][k] * sinf(kDown);
             if (!frame(bm_, mt, fm) || !frame(bw_, wt, fw))
                 continue;
         }
@@ -2547,28 +2551,23 @@ void AddArms(int localClientNum)
             wristW[k] = ph[k] - ah[0][k] * corr[0] + ah[1][k] * (h == 0 ? corr[1] : -corr[1]) + ah[2][k] * corr[2];
         for (int k = 0; k < 3; ++k)
             a.pose.origin[k] = wristW[k] - (pw[0] * am[0][k] + pw[1] * am[1][k] + pw[2] * am[2][k]);
-        if (StereoMode() == 2 && a.tag && !(h == 1 && s_out.gunHandForActive == 1))
+        if (StereoMode() == 2 && a.thumb && a.knuckle)
         {
-            // better still, the model's own weapon tag (where its hand holds a gun) on the hand's gun frame, as a
-            // gun in this hand is placed (AddHandGuns, WeaponPlacement): the hand closes on what it holds, and an
-            // empty hand sits where it would hold one
-            float tm[3][3];
-            ConvertQuatToMat(&base[a.tag], tm);
-            float tp[3];
-            for (int k = 0; k < 3; ++k)
-                tp[k] = base[a.tag].trans[k] + shift[k];
+            // the palm (halfway from the wrist to the knuckles) where the controller's grip is, and where a gun in
+            // this hand has its grip (AddHandGuns, WeaponPlacement: the gun's origin there, vr_gunOffset from it):
+            // the hand on the controller and on the gun it holds
             const float *g = GunOffsetDvar()->current.vector;
-            float P[3];
+            float P[3], palm[3];
             for (int k = 0; k < 3; ++k)
+            {
                 P[k] = ph[k] + ah[0][k] * g[0] + ah[1][k] * g[1] + ah[2][k] * g[2];
-            for (int j2 = 0; j2 < 3; ++j2)
-                for (int k = 0; k < 3; ++k)
-                    am[j2][k] = tm[0][j2] * ah[0][k] + tm[1][j2] * ah[1][k] + tm[2][j2] * ah[2][k];
+                palm[k] = pw[k] + (pk[k] + shift[k] - pw[k]) * 0.5f;
+            }
             for (int k = 0; k < 3; ++k)
-                a.pose.origin[k] = P[k] - (tp[0] * am[0][k] + tp[1] * am[1][k] + tp[2] * am[2][k]);
+                a.pose.origin[k] = P[k] - (palm[0] * am[0][k] + palm[1] * am[1][k] + palm[2] * am[2][k]);
         }
         AxisToAngles(am, a.pose.angles);
-        if (h == 1 && s_out.gunHandForActive == 1 && StereoMode() == 2)
+        if (h == 1 && s_out.gunHandForActive == 1 && StereoMode() == 2 && !(a.thumb && a.knuckle))
         {
             // the game's gun in this hand: the arm where the game's own arms would be (the gun sits on their
             // tag_weapon), so the hand closes on its grip
@@ -2606,9 +2605,10 @@ void AddArms(int localClientNum)
 #endif
             if (v.item >= 0 && v.kind == ItemKind::Gun)
             {
-                a.curlIndex = trig * curl * 0.6f;
-                a.curlGrip = 0.0f;
-                a.curlThumb = 0.0f;
+                // (the model's rest pose is an open hand: wrapped round the grip, the index on the trigger)
+                a.curlIndex = curl * (1.0f + 0.8f * trig);
+                a.curlGrip = curl * 2.2f;
+                a.curlThumb = curl * 1.2f;
             }
             else if (v.item >= 0)
                 a.curlIndex = a.curlGrip = a.curlThumb = curl * 0.7f;
