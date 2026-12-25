@@ -1284,8 +1284,19 @@ void OffShot(int localClientNum, int hand)
         FX_PlayOrientedEffect(localClientNum, d->viewShellEjectEffect, cg->time, wp, ej);
 }
 
+int s_watchThrow; // (testing: frames left to log the offhand after a tactical throw)
+
 void OffFireFrame(int localClientNum)
 {
+    if (s_watchThrow > 0)
+    {
+        --s_watchThrow;
+        const playerState_s *ps = &CG_GetLocalClientGlobals(localClientNum)->predictedPlayerState;
+        const WeaponDef *td = s_tacticalWeapon > 0 ? BG_GetWeaponDef((unsigned)s_tacticalWeapon) : nullptr;
+        if (s_watchThrow % 5 == 0)
+            Com_Printf(8, "[vr] tactical throw: offhand %d, state %d, tactical %d (slot %d, %d left)\n", ps->offHandIndex,
+                       (int)ps->weaponstate, s_tacticalWeapon, td ? (int)td->offhandSlot : -1, s_in.tacticals);
+    }
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     for (int h = 0; h < 2; ++h)
     {
@@ -1438,6 +1449,8 @@ void Apply(int localClientNum)
             // a lethal is the game's frag throw, a tactical (monkey bomb, Gersh device, QED, dolls) its tactical one
             const bool tactical = e.slot >= 0 && e.slot < (int)s_body.items.size() && s_body.items[e.slot].data == 1;
             Cbuf_AddText(localClientNum, tactical ? "+smoke\n" : "+frag\n");
+            if (tactical)
+                s_watchThrow = 30;
             Later(20, tactical ? "-smoke\n" : "-frag\n");
             {
                 const playerState_s *ps = &cg->predictedPlayerState;
