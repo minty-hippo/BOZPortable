@@ -2795,6 +2795,29 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
     if (!s_have || !obj)
         return false;
     cg_s *cg = CG_GetLocalClientGlobals(s_lc);
+    // the arms' objects, as the scene hands them over (its own copies): the arms' model on something that isn't the
+    // game's view model; which hand: the nearer of the two arms' places
+    const XModel *m0 = obj->models ? (const XModel *)obj->models[0] : nullptr;
+    int armOf = -1;
+    if (pose != &cg->viewModelPose && m0 && (m0 == s_arm[0].model || m0 == s_arm[1].model) && obj->numModels == 1 && pose)
+    {
+        float best = 1e30f;
+        for (int h = 0; h < 2; ++h)
+            if (s_arm[h].ok && s_arm[h].model == m0)
+            {
+                float d = 0.0f;
+                for (int k = 0; k < 3; ++k)
+                    d += (pose->origin[k] - s_arm[h].pose.origin[k]) * (pose->origin[k] - s_arm[h].pose.origin[k]);
+                if (d < best)
+                {
+                    best = d;
+                    armOf = h;
+                }
+            }
+        static int s_n;
+        if (s_n++ % 900 == 0)
+            Com_Printf(8, "[vr] arm object %p: hand %d (%.1f in from it)\n", (const void *)obj, armOf, sqrtf(best));
+    }
     if (pose == &cg->viewModelPose)
     {
         if (s_out.gunHandForActive == 1)
@@ -2821,7 +2844,7 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
             SetGunBones(obj, partBits, s_handGun[h].view, s_handGun[h].slot);
             return true;
         }
-        if (pose == &s_arm[h].pose || (s_arm[h].ok && (obj == s_arm[h].obj || samePose(s_arm[h].pose))))
+        if (pose == &s_arm[h].pose || armOf == h || (s_arm[h].ok && (obj == s_arm[h].obj || samePose(s_arm[h].pose))))
         {
             const ArmObj &a = s_arm[h];
             if (StereoMode() == 2 && a.model)
