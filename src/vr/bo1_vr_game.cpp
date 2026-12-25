@@ -2776,14 +2776,6 @@ int FindBone(const DObj *obj, const char *name)
 // away), the hands' own guns (their slides) and the arms (the other arm away, the fingers)
 bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
 {
-    {
-        // (testing: which of the hands' objects get their bones worked out)
-        static int s_n;
-        if (s_n++ % 2000 == 0)
-            Com_Printf(8, "[vr] controllers: pose %p (arms %p %p, view model %p), have %d\n", (const void *)pose,
-                       (const void *)&s_arm[0].pose, (const void *)&s_arm[1].pose,
-                       (const void *)&CG_GetLocalClientGlobals(s_lc)->viewModelPose, (int)s_have);
-    }
     if (!s_have || !obj)
         return false;
     cg_s *cg = CG_GetLocalClientGlobals(s_lc);
@@ -2801,12 +2793,13 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
     }
     for (int h = 0; h < 2; ++h)
     {
-        if (pose == &s_handGun[h].pose)
+        // (by the object: the scene keeps its own copy of the pose it was given, so the pose isn't ours)
+        if (pose == &s_handGun[h].pose || (s_handGun[h].weapon && obj == Com_GetClientDObj(kHandGunHandle[h], s_lc)))
         {
             SetGunBones(obj, partBits, s_handGun[h].view, s_handGun[h].slot);
             return true;
         }
-        if (pose == &s_arm[h].pose)
+        if (pose == &s_arm[h].pose || (s_arm[h].ok && obj == Com_GetClientDObj(kArmHandle[h], s_lc)))
         {
             const ArmObj &a = s_arm[h];
             if (StereoMode() == 2 && a.model)
