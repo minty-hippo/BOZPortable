@@ -1372,6 +1372,17 @@ void __cdecl ClientCommand(int clientNum)
             G_VrSetThrow(ent->s.number, v);
             return;
         }
+        if ( !I_stricmp(cmd, "bo1_vrplant") )
+        {
+            // VR: where the player's hand set a mine down (world inches), for the mine they plant next
+            char b[3][32] = {};
+            for ( int i = 0; i < 3; ++i )
+                SV_Cmd_ArgvBuffer(1 + i, b[i], sizeof(b[i]));
+            extern void G_VrSetPlant(gentity_s *ent, const float *pos);
+            const float p[3] = { (float)atof(b[0]), (float)atof(b[1]), (float)atof(b[2]) };
+            G_VrSetPlant(ent, p);
+            return;
+        }
         if ( !I_stricmp(cmd, "bo1_yt_leave") )
         {
             Scr_Notify(ent, GScr_AllocString("bo1_yt_leave"), 0);

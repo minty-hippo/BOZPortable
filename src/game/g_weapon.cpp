@@ -629,6 +629,28 @@ void G_VrSetThrow(int clientNum, const float *vel)
     Com_Printf(0, "bo1_vrthrow: client %d's next grenade: %.0f %.0f %.0f\n", clientNum, v[0], v[1], v[2]);
 }
 
+// VR: where the player's hand put a mine down (the client's bo1_vrplant), for the mine planted within 4 s
+static float s_vrPlant[64][3];
+static int s_vrPlantTime[64];
+
+void G_VrSetPlant(gentity_s *ent, const float *pos)
+{
+    if ( !ent || !ent->client || ent->s.number < 0 || ent->s.number >= 64 )
+        return;
+    // within an arm's reach of the player's feet: no further than a flatscreen player's own plant
+    const float *o = ent->client->ps.origin;
+    const float dx = pos[0] - o[0], dy = pos[1] - o[1], dz = pos[2] - o[2];
+    if ( dx * dx + dy * dy > 48.0f * 48.0f || dz < -24.0f || dz > 36.0f )
+    {
+        Com_Printf(0, "bo1_vrplant: client %d's mine too far from them (%.0f %.0f %.0f)\n", ent->s.number, dx, dy, dz);
+        return;
+    }
+    s_vrPlant[ent->s.number][0] = pos[0];
+    s_vrPlant[ent->s.number][1] = pos[1];
+    s_vrPlant[ent->s.number][2] = pos[2];
+    s_vrPlantTime[ent->s.number] = level.time ? level.time : 1;
+}
+
 // VR: whether the player has this weapon (held, or a dual-wield weapon's left gun)
 static bool G_VrHasWeapon(playerState_s *ps, unsigned int weapon)
 {
@@ -849,6 +871,19 @@ gentity_s *__cdecl Weapon_Throw_Grenade(gentity_s *ent, int grenType, unsigned _
         vTossVel[1] = s_vrThrow[ent->s.number][1];
         vTossVel[2] = s_vrThrow[ent->s.number][2];
         s_vrThrowTime[ent->s.number] = 0;
+    }
+    else if ( ent->client && ent->s.number >= 0 && ent->s.number < 64 && s_vrPlantTime[ent->s.number] &&
+              level.time - s_vrPlantTime[ent->s.number] < 4000 && wp->weapDef->inventoryType == WEAPINVENTORY_ITEM )
+    {
+        // VR: a mine set down where the hand put it
+        Com_Printf(0, "bo1_vrplant: client %d's mine planted at %.0f %.0f %.0f\n", ent->s.number,
+                   s_vrPlant[ent->s.number][0], s_vrPlant[ent->s.number][1], s_vrPlant[ent->s.number][2]);
+        wp->muzzleTrace[0] = s_vrPlant[ent->s.number][0];
+        wp->muzzleTrace[1] = s_vrPlant[ent->s.number][1];
+        wp->muzzleTrace[2] = s_vrPlant[ent->s.number][2] + 2.0f;
+        vTossVel[0] = vTossVel[1] = 0.0f;
+        vTossVel[2] = -20.0f;
+        s_vrPlantTime[ent->s.number] = 0;
     }
     else if ( ent->client && ent->s.number >= 0 && ent->s.number < 64 && s_vrThrowTime[ent->s.number] )
     {

@@ -274,6 +274,9 @@ void WorldAxesToRot(const float (*axis)[3], float q[4])
 int s_slotWeapon[3];
 int s_slotLeftWeapon[3]; // a dual-wield weapon's left gun's weapon
 int s_tacticalWeapon;    // the tactical the player has (a monkey bomb ...), 0: none
+int s_mineWeapon;        // the mine the player has (a claymore ...), 0: none
+int s_minePrev;          // the weapon in use before a mine went down, back to it after
+int s_minePlantAt;       // frames into a plant (0: none)
 // the game's weapon in use when it is none of the guns on the body (the last-stand pistol, a gun's alternate mode such
 // as an underbarrel launcher, a scripted weapon): the gun in the right hand fires it, and its label shows it
 int s_specialWeapon;
@@ -475,6 +478,20 @@ void ReadGame(int localClientNum)
     // the tactical: an offhand that isn't a frag (the monkey bomb, Gersh device, QED, Matryoshka dolls)
     s_tacticalWeapon = 0;
     s_in.tacticals = 0;
+    // the mine: a placeable item (claymore, Bouncing Betty, Spikemore)
+    s_mineWeapon = 0;
+    s_in.mines = 0;
+    for (int i = 0; i < 15; ++i)
+    {
+        const unsigned w = ps->heldWeapons[i].weapon;
+        const WeaponDef *d = w ? BG_GetWeaponDef(w) : nullptr;
+        if (d && d->inventoryType == WEAPINVENTORY_ITEM && d->weapType == WEAPTYPE_GRENADE && BG_WeaponAmmo(ps, w) > 0)
+        {
+            s_mineWeapon = (int)w;
+            s_in.mines = BG_WeaponAmmo(ps, w);
+            break;
+        }
+    }
     for (int i = 0; i < 15; ++i)
     {
         const unsigned w = ps->heldWeapons[i].weapon;
@@ -672,10 +689,11 @@ const XModel *ModelFor(ItemKind kind, int data)
     case ItemKind::Magazine: return d && d->worldClipModel ? (const XModel *)d->worldClipModel : RoundModel(slot);
     case ItemKind::Shell: return RoundModel(slot);
     case ItemKind::Grenade:
-        if (data == 1)
+        if (data == 1 || data == 2)
         {
-            // the tactical's own model (the monkey, the Gersh device ...)
-            const WeaponDef *td = s_tacticalWeapon > 0 ? BG_GetWeaponDef((unsigned)s_tacticalWeapon) : nullptr;
+            // the tactical's own model (the monkey, the Gersh device ...), the mine's (the claymore ...)
+            const int gw = data == 1 ? s_tacticalWeapon : s_mineWeapon;
+            const WeaponDef *td = gw > 0 ? BG_GetWeaponDef((unsigned)gw) : nullptr;
             if (td && td->worldModel && td->worldModel[0])
                 return (const XModel *)td->worldModel[0];
         }
@@ -1304,6 +1322,26 @@ void OffShot(int localClientNum, int hand)
 
 void OffFireFrame(int localClientNum)
 {
+    if (s_minePlantAt > 0)
+    {
+        // a mine going down: the trigger once the mine weapon is up, then back to the gun (4 s at the most)
+        const playerState_s *ps = &CG_GetLocalClientGlobals(localClientNum)->predictedPlayerState;
+        const int t = s_minePlantAt++;
+        if (s_mineWeapon > 0 && (int)ps->weapon == s_mineWeapon && ps->weaponstate == WEAPON_READY && t < 1000)
+        {
+            Cbuf_AddText(localClientNum, "+attack\n");
+            Later(6, "-attack\n");
+            s_minePlantAt = 1000;
+        }
+        else if (t >= 1000 && t < 1240 && ps->weaponstate == WEAPON_READY && (int)ps->weapon != s_mineWeapon)
+            s_minePlantAt = 0; // the game went back to the gun itself
+        else if ((t >= 1060 && ps->weaponstate == WEAPON_READY) || (t > 240 && t < 1000) || t >= 1240)
+        {
+            if (s_minePrev > 0 && (int)ps->weapon != s_minePrev)
+                CG_SelectWeaponIndex(localClientNum, (unsigned)s_minePrev);
+            s_minePlantAt = 0;
+        }
+    }
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     for (int h = 0; h < 2; ++h)
     {
@@ -1419,6 +1457,21 @@ void Apply(int localClientNum)
         case BodyEventType::SelectSlot:
             if (e.slot >= 0 && e.slot < 3 && s_slotWeapon[e.slot] > 0)
                 CG_SelectWeaponIndex(localClientNum, (unsigned)s_slotWeapon[e.slot]);
+            break;
+        case BodyEventType::MinePlaced:
+            if (s_mineWeapon > 0)
+            {
+                // where it was set down to the server, then the game's own plant: the mine weapon up, fired
+                float p[3];
+                ToWorld(e.vel, p);
+                char cmd[96];
+                snprintf(cmd, sizeof(cmd), "bo1_vrplant %.0f %.0f %.0f", p[0], p[1], p[2]);
+                CL_AddReliableCommand(localClientNum, cmd);
+                s_minePrev = (int)cg->predictedPlayerState.weapon;
+                CG_SelectWeaponIndex(localClientNum, (unsigned)s_mineWeapon);
+                s_minePlantAt = 1;
+                Com_Printf(8, "[vr] mine set down at %.0f %.0f %.0f\n", p[0], p[1], p[2]);
+            }
             break;
         case BodyEventType::MagEject:
             if (weapon > 0 && e.slot >= 0 && e.slot < 3 && s_in.reload[e.slot] == ReloadType::EnBloc)

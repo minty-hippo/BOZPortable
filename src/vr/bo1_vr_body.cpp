@@ -70,6 +70,7 @@ const float kZones[Body::ZoneCount][3] = {
     { -0.17f, -0.10f, 0.14f }, // over the left shoulder: the second weapon
     { 0.17f, -0.10f, 0.14f },  // over the right shoulder: the first weapon
     { -0.10f, -0.30f, -0.10f }, // the left of the chest: the tactical
+    { 0.0f, -0.60f, -0.16f },  // the front of the belt: mines
 };
 
 const Body::Zone kSlotZone[3] = { Body::ZoneShoulderRight, Body::ZoneShoulderLeft, Body::ZoneHipRight };
@@ -214,6 +215,18 @@ void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out,
         ((it.kind == ItemKind::Magazine || it.kind == ItemKind::Shell) && (zone == ZoneHipLeft || zone == ZoneHipRight)))
     {
         it.where = 0; // back in its pouch
+        return;
+    }
+    if (it.kind == ItemKind::Grenade && it.data == 2)
+    {
+        // a mine: planted if let go of low (within half a metre of the floor, the floor ~1.6 m under the eyes),
+        // else back in its pouch
+        it.where = 0;
+        if (hi.grip.pos[1] < in.head.pos[1] - 1.1f)
+        {
+            Push(out, BodyEventType::MinePlaced, hand, item, hi.grip.pos);
+            Haptic(out, hand, 0.6f);
+        }
         return;
     }
     if (it.kind == ItemKind::Grenade && it.data == 1 && zone == ZoneChestLeft)
@@ -492,7 +505,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             }
             // 2. the pin of the grenade in the other hand
             else if (m_hand[o].item >= 0 && items[m_hand[o].item].kind == ItemKind::Grenade &&
-                     !items[m_hand[o].item].pinPulled)
+                     items[m_hand[o].item].data != 2 && !items[m_hand[o].item].pinPulled)
             {
                 float pin[3];
                 PoseTransform(oi.grip, kPin, pin);
@@ -546,6 +559,15 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                         items[hs.item].hand = h;
                         items[hs.item].pinPulled = tactical;
                         Push(out, BodyEventType::GrenadeTaken, h, tactical ? 1 : 0);
+                        Haptic(out, h, 0.6f);
+                    }
+                    else if (at == ZoneBelt && in.mines > 0)
+                    {
+                        // a mine (data 2)
+                        hs.item = NewItem(ItemKind::Grenade, 2);
+                        items[hs.item].where = 1;
+                        items[hs.item].hand = h;
+                        Push(out, BodyEventType::GrenadeTaken, h, 2);
                         Haptic(out, h, 0.6f);
                     }
                     else if (at == ZoneHipLeft || at == ZoneHipRight)
@@ -788,7 +810,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     Haptic(out, h, it.open ? 0.4f : 0.6f);
                 }
             }
-            else if (it.kind == ItemKind::Grenade && hs.triggering && !twas && !it.pinPulled)
+            else if (it.kind == ItemKind::Grenade && it.data != 2 && hs.triggering && !twas && !it.pinPulled)
             {
                 // the pin pulled with the holding hand's trigger (one-handed): it falls
                 it.pinPulled = true;

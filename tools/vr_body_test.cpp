@@ -432,6 +432,29 @@ int main()
         CHECK(Count(r.out, BodyEventType::Fire) == 1);
     }
     {
+        // a mine from the belt: let go of up high it goes back; low down, planted
+        Rig r;
+        r.in.mines = 2;
+        r.Step();
+        r.HandTo(0, Body::ZoneBelt);
+        r.Squeeze(0, true);
+        CHECK(r.body.HeldItem(0) >= 0);
+        r.Rest(0);
+        r.Step();
+        r.Clear();
+        r.Squeeze(0, false);
+        CHECK(r.N(BodyEventType::MinePlaced) == 0 && r.N(BodyEventType::ItemDropped) == 0);
+        r.HandTo(0, Body::ZoneBelt);
+        r.Squeeze(0, true);
+        r.Trigger(0, true); // no pin
+        r.Trigger(0, false);
+        const float low[3] = { -0.1f, 0.3f, -0.4f };
+        r.HandAt(0, low);
+        r.Clear();
+        r.Squeeze(0, false);
+        CHECK(r.N(BodyEventType::MinePlaced) == 1 && r.N(BodyEventType::PinPulled) == 0);
+    }
+    {
         // a stripper-clip bolt action (Kar98k): fired, the bolt back stays open, a clip in at the top, pushed home
         Rig r;
         r.in.gunType[0] = GunType::BoltSniper;

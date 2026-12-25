@@ -92,6 +92,7 @@ struct BodyInput
     bool slotEmpty[3] = { false, false, false };
     int grenades = 2; // the game's frag grenades left (the chest pouch is empty without)
     int tacticals = 0;
+    int mines = 0; // the placeable mines carried
     bool hasAlt[3] = { false, false, false }; // a slot's weapon has a second mode (A / X switches) // the tactical (monkey bomb ...) left: the left of the chest; no pin, thrown as it is let go
 };
 
@@ -128,6 +129,7 @@ enum class BodyEventType : uint8_t
     RoundEjected,  // a live round flew out of the port
     GrenadeTaken,
     PinPulled,
+    MinePlaced,    // a mine let go of low down, near the floor: planted there (pos: where)
     GrenadeThrow,  // pin out, let go: thrown with vel (the game's +frag / -frag)
     SodaDrunk,     // data: the perk's letter
     ItemDropped,
@@ -233,6 +235,7 @@ public:
         ZoneShoulderLeft,
         ZoneShoulderRight,
         ZoneChestLeft, // the tactical (a monkey bomb, a Gersh device, a QED, dolls)
+        ZoneBelt,      // the front of the belt: mines (claymores, Bouncing Betties, Spikemores)
         ZoneCount
     };
     void ZonePoint(const Pose &head, Zone z, float out[3]) const;
