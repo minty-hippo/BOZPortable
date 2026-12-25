@@ -55,7 +55,7 @@ const dvar_s *s_shareShadows; // (registered on the main thread: RenderStereo)
 const dvar_s *ShareShadowsDvar()
 {
     if (!s_shareShadows)
-        s_shareShadows = _Dvar_RegisterBool("vr_shareShadows", true, 1u,
+        s_shareShadows = _Dvar_RegisterBool("vr_shareShadows", true, 0,
                                             "VR: the second eye drawn with the first eye's shadow maps (the sun's and the "
                                             "spot lights'; the eyes are a few centimetres apart), not its own");
     return s_shareShadows;

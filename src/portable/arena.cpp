@@ -70,6 +70,7 @@ namespace bo1mem
         uint32_t g_extCount;
         size_t g_extCommittedBytes;
         bool g_coversImage;
+        bool g_arenaFirst; // the window covers the image from the arena's start (the arena placed before the image)
 
 #if !defined(_WIN32)
         size_t OsPageSize()
@@ -329,6 +330,26 @@ namespace bo1mem
                 if (ReserveAt(hint, ARENA_BYTES, &base))
                     g_coversImage = true;
             }
+#if !defined(_WIN32) && !defined(__APPLE__)
+            // else the arena before the image, the window starting at the arena: a large image (its zeroed data) and
+            // the heap growing after it can leave no room after it within the window (the Steam Frame's SteamOS), and
+            // then every pointer into the image's data was interned, a locked table lookup the renderer made thousands
+            // of times a frame
+            if (!base && imgEnd - imgStart < WINDOW_SIZE - ARENA_BYTES)
+            {
+                const uintptr_t lowest = imgEnd - WINDOW_SIZE; // (the window's end at the image's end)
+                for (uintptr_t hint = (imgStart - ARENA_BYTES - kHintStep) & ~(kHintAlign - 1);
+                     hint >= lowest && hint > kHintStep && !base; hint -= kHintStep)
+                    if (ReserveAt(hint, ARENA_BYTES, &base))
+                    {
+                        g_coversImage = true;
+                        g_arenaFirst = true;
+                    }
+            }
+#endif
+            if (!base)
+                fprintf(stderr, "[arena] no room for the arena beside the image %p..%p within the window\n",
+                        (void *)imgStart, (void *)imgEnd);
         }
         if (!base && !OsReserve(&base, ARENA_BYTES))
         {
@@ -337,7 +358,7 @@ namespace bo1mem
         }
         g_arenaBase = (uint8_t *)base;
 #if !defined(_WIN32)
-        if (!g_coversImage)
+        if (!g_coversImage || g_arenaFirst)
         {
             // The window starts at the arena here, not at the executable image as on Windows. Decompiled code that
             // reads through a stale or garbage Ptr32 with a small value (e.g. marking the menus of a map that was just
@@ -358,9 +379,9 @@ namespace bo1mem
         g_ext = (void **)ext;
         g_ptr32Ext = g_ext;
         // Publish the window base last: Ptr32_Encode's fast path tests it.
-        g_ptrBase = g_coversImage ? (uint8_t *)imgStart : g_arenaBase;
+        g_ptrBase = g_coversImage && !g_arenaFirst ? (uint8_t *)imgStart : g_arenaBase;
         fprintf(stderr, "[arena] window %p (%s), arena %p..%p, image %p..%p\n", (void *)g_ptrBase,
-            g_coversImage ? "image + arena" : "arena only; image pointers are interned", (void *)g_arenaBase,
+            g_arenaFirst ? "arena + image" : g_coversImage ? "image + arena" : "arena only; image pointers are interned", (void *)g_arenaBase,
             (void *)(g_arenaBase + ARENA_BYTES), (void *)imgStart, (void *)imgEnd);
         return true;
     }
