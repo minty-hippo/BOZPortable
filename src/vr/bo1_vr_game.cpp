@@ -417,6 +417,25 @@ void ListFxHit(XAssetHeader h, void *data)
         Com_Printf(8, "[vr] fx: %s\n", (const char *)f->name);
 }
 
+// a loaded effect by name (nullptr if the map has none by that name)
+struct FxSearch
+{
+    const char *name;
+    const FxEffectDef *found;
+};
+void FindFxHit(XAssetHeader h, void *data)
+{
+    FxSearch *s = (FxSearch *)data;
+    if (!s->found && h.fx && h.fx->name && !strcmp((const char *)h.fx->name, s->name))
+        s->found = h.fx;
+}
+const FxEffectDef *FxNamed(const char *name)
+{
+    FxSearch search = { name, nullptr };
+    DB_EnumXAssets_FastFile(ASSET_TYPE_FX, FindFxHit, &search, false);
+    return search.found;
+}
+
 void ListModels(const char *needle)
 {
     DB_EnumXAssets_FastFile(ASSET_TYPE_XMODEL, ListModelsHit, (void *)needle, false);
@@ -1163,6 +1182,46 @@ void Apply(int localClientNum)
 }
 
 // what is drawn besides the gun in use and the props: held things, things flying to a hand
+// the glow on a thing a hand points at (the telekinetic grab's highlight): a small light on it while pointed at
+unsigned s_hoverFx[2];
+int s_hoverFxItem[2] = { -1, -1 };
+
+void HoverHighlight(int localClientNum)
+{
+    static const FxEffectDef *s_glow;
+    static bool s_tried;
+    if (!s_tried)
+    {
+        s_tried = true;
+        for (const char *n : { "misc/fx_theater_mode_camera_head_glow_white", "misc/fx_zombie_powerup_solo_on",
+                               "misc/fx_zombie_powerup_on" })
+            if ((s_glow = FxNamed(n)) != nullptr)
+            {
+                Com_Printf(8, "[vr] highlight: %s\n", n);
+                break;
+            }
+    }
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    for (int h = 0; h < 2; ++h)
+    {
+        const int want = s_have ? s_out.hands[h].hover : -1;
+        auto it = want >= 0 ? s_props.find(want) : s_props.end();
+        const int now = it != s_props.end() ? want : -1;
+        if (now == s_hoverFxItem[h])
+            continue;
+        if (s_hoverFx[h])
+            FX_ThroughWithEffect(localClientNum, s_hoverFx[h], true);
+        s_hoverFx[h] = 0;
+        s_hoverFxItem[h] = now;
+        if (now >= 0 && s_glow)
+        {
+            const float axis[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+            float org[3] = { it->second.pos[0], it->second.pos[1], it->second.pos[2] + 3.0f };
+            s_hoverFx[h] = FX_PlayOrientedEffect(localClientNum, s_glow, cg->time, org, axis);
+        }
+    }
+}
+
 void BuildDrawList()
 {
     s_draw.clear();
@@ -1300,6 +1359,7 @@ bool BodyFrame(int localClientNum, float dt)
     s_body.Update(s_in, s_world, s_out);
     Apply(localClientNum);
     OffFireFrame(localClientNum);
+    HoverHighlight(localClientNum);
     BuildDrawList();
     // the gun in use relative to the head (shots go where it points: cl_input_mp.cpp, cg_view_mp.cpp)
     s_aimValid = false;
