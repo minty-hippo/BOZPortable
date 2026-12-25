@@ -308,6 +308,19 @@ void Classify(unsigned weapon, GunType &type, ReloadType &reload)
         reload = ReloadType::BreakAction;
         return;
     }
+    // the World War II maps' rifles: the Kar98k and the Type 99 fed by stripper clips, the Garand by en-bloc clips
+    if (strstr(name, "kar98k") || strstr(name, "type99_rifle") || strstr(name, "springfield") || strstr(name, "mosin"))
+    {
+        type = GunType::BoltSniper;
+        reload = ReloadType::StripperBolt;
+        return;
+    }
+    if (strstr(name, "m1garand") && d->weapClass == WEAPCLASS_RIFLE)
+    {
+        type = GunType::Rifle;
+        reload = ReloadType::EnBloc;
+        return;
+    }
     if (strstr(name, "crossbow") || strstr(name, "knife_ballistic"))
     {
         type = GunType::Launcher;
@@ -347,7 +360,7 @@ void DumpWeapons()
     static const char *const kType[] = { "Pistol", "Smg", "Rifle", "Mg", "PumpShotgun", "AutoShotgun", "BoltSniper",
                                          "Launcher", "Wonder", "Revolver", "BreakShotgun" };
     static const char *const kReload[] = { "Magazine", "MagazineBolt", "TubePump", "TubeAuto", "BreakAction", "Revolver",
-                                           "SingleRound", "Cell" };
+                                           "SingleRound", "Cell", "StripperBolt", "EnBloc" };
     for (unsigned w = 1; w < BG_GetNumWeapons(); ++w)
     {
         const WeaponDef *d = BG_GetWeaponDef(w);
@@ -1407,13 +1420,25 @@ void Apply(int localClientNum)
             if (e.slot >= 0 && e.slot < 3 && s_slotWeapon[e.slot] > 0)
                 CG_SelectWeaponIndex(localClientNum, (unsigned)s_slotWeapon[e.slot]);
             break;
+        case BodyEventType::MagEject:
+            if (weapon > 0 && e.slot >= 0 && e.slot < 3 && s_in.reload[e.slot] == ReloadType::EnBloc)
+            {
+                // an en-bloc clip out: whatever it still held goes back to the reserve (the game has no clip out)
+                char cmd[64];
+                snprintf(cmd, sizeof(cmd), "bo1_vrreload %d -2", weapon);
+                CL_AddReliableCommand(localClientNum, cmd);
+            }
+            break;
         case BodyEventType::MagInsert:
         case BodyEventType::ShellInsert:
             if (weapon > 0)
             {
                 // loaded by hand: the rounds go in at once (the server moves them from the reserve), no animation
                 char cmd[64];
-                snprintf(cmd, sizeof(cmd), "bo1_vrreload %d %d", weapon, e.type == BodyEventType::ShellInsert ? 1 : -1);
+                // a stripper clip: five rounds (no more than there is room for)
+                const bool strip = e.slot >= 0 && e.slot < 3 && s_in.reload[e.slot] == ReloadType::StripperBolt;
+                snprintf(cmd, sizeof(cmd), "bo1_vrreload %d %d", weapon,
+                         e.type == BodyEventType::ShellInsert ? 1 : strip ? 5 : -1);
                 CL_AddReliableCommand(localClientNum, cmd);
             }
             break;

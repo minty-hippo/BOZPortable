@@ -64,6 +64,10 @@ enum class ReloadType : uint8_t
     Revolver,     // the cylinder out, a speedloader, the cylinder in
     SingleRound,  // a round (rocket, bolt, grenade, blade) into the breech after every shot
     Cell,         // a cell / battery into the slot; nothing to rack
+    StripperBolt, // a bolt-action fed from the top: the bolt drawn back stays open, a stripper clip (or a round) in,
+                  // the bolt pushed home chambers (Kar98k, Type 99); worked after every shot
+    EnBloc,       // an en-bloc clip: it pings out with the last round and the bolt stays open; a full clip in from the
+                  // top and the bolt closes itself (M1 Garand); no topping off
 };
 
 struct BodyInput

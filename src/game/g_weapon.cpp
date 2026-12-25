@@ -767,6 +767,17 @@ void G_VrReload(gentity_s *ent, int weapon, int count)
         return;
     // no faster than hands can load (a magazine, or a round at a time): in a match with flatscreen players this is
     // not a faster reload than theirs to be had by sending commands
+    if ( count == -2 )
+    {
+        // an en-bloc clip let out part-spent: its rounds back to the reserve
+        const int left = BG_GetAmmoInClip(ps, w);
+        if ( left > 0 )
+        {
+            BG_AddAmmoToClip(ps, BG_ClipForWeapon(w), -left);
+            BG_AddAmmoToPool(ps, w, left);
+        }
+        return;
+    }
     static int s_lastLoad[64];
     const int n = ent->s.number;
     if ( n >= 0 && n < 64 )

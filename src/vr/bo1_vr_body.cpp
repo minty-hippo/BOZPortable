@@ -167,6 +167,12 @@ int Body::Clip(const BodyInput &in, const Item &g) const
     return s == in.activeSlot ? in.clipAmmo : in.clip[s]; // the weapon in use: the game's live count
 }
 
+// loaded from the top, through the action (near the bolt) rather than into a magwell
+bool TopLoaded(ReloadType r)
+{
+    return r == ReloadType::StripperBolt || r == ReloadType::EnBloc;
+}
+
 bool ReloadUsesShells(ReloadType r)
 {
     return r == ReloadType::TubePump || r == ReloadType::TubeAuto || r == ReloadType::BreakAction ||
@@ -396,6 +402,16 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             GunPoint(oi.grip, o == 0, op->foregrip, oForegrip);
             GunPoint(oi.grip, o == 0, op->magwell, oMagwell);
         }
+        // an open bolt-action's bolt: back where it was left
+        float oBolt[3] = { oSlide[0], oSlide[1], oSlide[2] };
+        if (op && items[og].open && in.reload[items[og].data >= 0 && items[og].data < 3 ? items[og].data : 0] ==
+                                        ReloadType::StripperBolt)
+        {
+            float back[3];
+            RotateByQuat(oi.grip.rot, kBack, back);
+            for (int k = 0; k < 3; ++k)
+                oBolt[k] += back[k] * op->slideTravel;
+        }
 
         // which holster the hand is at
         int at = -1;
@@ -452,12 +468,20 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         if (hs.squeezing && !was && hs.item < 0)
         {
             // 1. a part of the gun in the other hand: its slide (or bolt, charging handle), its foregrip (or pump)
-            if (op && op->hasSlide && !op->pumpIsForegrip && Dist(hi.grip.pos, oSlide) < cfg.partReach)
+            if (op && op->hasSlide && !op->pumpIsForegrip && Dist(hi.grip.pos, oBolt) < cfg.partReach)
             {
                 hs.onSlide = og;
                 hs.slideBack = 0.0f;
                 hs.slideWentBack = false;
                 hs.slideStart = AlongBack(oi.grip, hi.grip.pos);
+                const Item &g = items[og];
+                if (g.open && in.reload[g.data >= 0 && g.data < 3 ? g.data : 0] == ReloadType::StripperBolt)
+                {
+                    // an open bolt: grabbed where it is, all the way back
+                    hs.slideBack = 1.0f;
+                    hs.slideWentBack = true;
+                    hs.slideStart -= op->slideTravel;
+                }
             }
             else if (op && Dist(hi.grip.pos, oForegrip) < cfg.foregripReach)
             {
@@ -557,7 +581,22 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         else if (!hs.squeezing && was)
         {
             // let go: of a slide (it springs forward: racked if it went back), a pin, a thing, a pull
-            if (hs.onSlide >= 0 && hs.slideWentBack && og == hs.onSlide)
+            if (hs.onSlide >= 0 && hs.slideWentBack && og == hs.onSlide &&
+                in.reload[items[hs.onSlide].data >= 0 && items[hs.onSlide].data < 3 ? items[hs.onSlide].data : 0] ==
+                    ReloadType::StripperBolt)
+            {
+                // a bolt-action's bolt stays where it was let go of: open if it was still back, else closed
+                Item &g = items[hs.onSlide];
+                if (hs.slideBack < 0.5f && g.open)
+                {
+                    g.open = false;
+                    g.chambered = Clip(in, g) + g.pending > 0;
+                    Push(out, BodyEventType::Closed, h, g.data);
+                    Push(out, BodyEventType::Rack, h, g.data);
+                    Haptic(out, h, 0.7f);
+                }
+            }
+            else if (hs.onSlide >= 0 && hs.slideWentBack && og == hs.onSlide)
             {
                 Item &g = items[hs.onSlide];
                 if (g.chambered)
@@ -590,12 +629,37 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         {
             const float travel = AlongBack(oi.grip, hi.grip.pos) - hs.slideStart;
             hs.slideBack = op->slideTravel > 0.0f ? std::fmin(1.0f, std::fmax(0.0f, travel / op->slideTravel)) : 0.0f;
+            const bool stripper =
+                in.reload[items[hs.onSlide].data >= 0 && items[hs.onSlide].data < 3 ? items[hs.onSlide].data : 0] ==
+                ReloadType::StripperBolt;
             if (hs.slideBack > 0.85f && !hs.slideWentBack)
             {
                 hs.slideWentBack = true;
                 Haptic(out, h, 0.3f);
+                Item &g = items[hs.onSlide];
+                if (stripper && !g.open)
+                {
+                    // the bolt drawn back: the case (or the round) out, open for a clip
+                    if (g.chambered)
+                        Push(out, BodyEventType::RoundEjected, h, g.data);
+                    g.chambered = false;
+                    g.open = true;
+                    Push(out, BodyEventType::Opened, h, g.data);
+                }
             }
-            if (hs.slideWentBack && hs.slideBack < 0.2f)
+            if (stripper && hs.slideWentBack && hs.slideBack < 0.2f)
+            {
+                // pushed home: a round chambered
+                Item &g = items[hs.onSlide];
+                g.open = false;
+                g.chambered = Clip(in, g) + g.pending > 0;
+                Push(out, BodyEventType::Closed, h, g.data);
+                Push(out, BodyEventType::Rack, h, g.data);
+                Haptic(out, h, 0.7f);
+                Haptic(out, o, 0.4f);
+                hs.slideWentBack = false;
+            }
+            else if (hs.slideWentBack && hs.slideBack < 0.2f)
             {
                 Item &g = items[hs.onSlide];
                 if (g.chambered)
@@ -649,8 +713,25 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                         out.events.push_back(e);
                         hs.firing = true;
                         // worked by hand after every shot: the bolt, the pump; a single-shot weapon's next round
-                        if (rt == ReloadType::MagazineBolt || rt == ReloadType::TubePump || rt == ReloadType::SingleRound)
+                        if (rt == ReloadType::MagazineBolt || rt == ReloadType::TubePump || rt == ReloadType::SingleRound ||
+                            rt == ReloadType::StripperBolt)
                             it.chambered = false;
+                        // the Garand's last round: the clip pings out, the bolt stays open
+                        if (rt == ReloadType::EnBloc && rounds <= 1)
+                        {
+                            it.magIn = false;
+                            it.open = true;
+                            it.chambered = false;
+                            const int clipItem = NewItem(ItemKind::Magazine, slot);
+                            items[clipItem].where = 3;
+                            items[clipItem].empty = true;
+                            Pose cp = hi.grip;
+                            GunPoint(hi.grip, h == 0, gp.slide, cp.pos);
+                            const float up[3] = { hi.vel[0] * 0.5f, hi.vel[1] + 2.5f, hi.vel[2] * 0.5f };
+                            world.Spawn(clipItem, ItemKind::Magazine, slot, cp, up);
+                            BodyEvent pe = { BodyEventType::MagEject, h, slot, { 0, 0, 0 }, it.dwLeft };
+                            out.events.push_back(pe);
+                        }
                     }
                     else
                     {
@@ -666,10 +747,17 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     hs.firing = false;
                 }
                 // B / Y: the magazine drops out and falls (guns loaded a round at a time have none)
-                const bool hasMag = rt == ReloadType::Magazine || rt == ReloadType::MagazineBolt || rt == ReloadType::Cell;
+                const bool hasMag = rt == ReloadType::Magazine || rt == ReloadType::MagazineBolt || rt == ReloadType::Cell ||
+                                    rt == ReloadType::EnBloc;
                 if (hi.buttonB && !hs.bWas && it.magIn && hasMag)
                 {
                     it.magIn = false;
+                    if (rt == ReloadType::EnBloc)
+                    {
+                        // the clip latch: a part-spent clip out, the bolt held open
+                        it.open = true;
+                        it.chambered = false;
+                    }
                     const int mag = NewItem(ItemKind::Magazine, slot);
                     items[mag].where = 3;
                     Pose mp = hi.grip;
@@ -713,8 +801,9 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 Push(out, BodyEventType::PinPulled, h, hs.item);
                 Haptic(out, h, 0.8f);
             }
-            else if ((it.kind == ItemKind::Magazine || it.kind == ItemKind::Shell) && op &&
-                     Dist(hi.grip.pos, oMagwell) < cfg.partReach)
+            else if ((it.kind == ItemKind::Magazine || it.kind == ItemKind::Shell) && op && !it.empty &&
+                     Dist(hi.grip.pos, TopLoaded(in.reload[items[og].data >= 0 && items[og].data < 3 ? items[og].data : 0])
+                                           ? oSlide : oMagwell) < cfg.partReach)
             {
                 // into the gun in the other hand, as its kind of reload takes it
                 Item &g = items[og];
@@ -729,6 +818,21 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     g.magIn = true;
                     if (rt == ReloadType::Cell)
                         g.chambered = true; // nothing to rack
+                    in_ = true;
+                }
+                else if (it.kind == ItemKind::Magazine && rt == ReloadType::EnBloc && !g.magIn)
+                {
+                    g.magIn = true; // the bolt closes on it
+                    g.open = false;
+                    g.chambered = true;
+                    in_ = true;
+                }
+                else if (rt == ReloadType::StripperBolt && g.open && rounds < in.clipSize[gs])
+                {
+                    // a stripper clip (five) or a round, in through the open bolt
+                    const int n = it.kind == ItemKind::Magazine ? std::min(5, in.clipSize[gs] - rounds) : 1;
+                    g.pending += n;
+                    ev = it.kind == ItemKind::Magazine ? BodyEventType::MagInsert : BodyEventType::ShellInsert;
                     in_ = true;
                 }
                 else if (it.kind == ItemKind::Magazine && rt == ReloadType::Revolver && g.open && !g.magIn)

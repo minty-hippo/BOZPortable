@@ -432,6 +432,97 @@ int main()
         CHECK(Count(r.out, BodyEventType::Fire) == 1);
     }
     {
+        // a stripper-clip bolt action (Kar98k): fired, the bolt back stays open, a clip in at the top, pushed home
+        Rig r;
+        r.in.gunType[0] = GunType::BoltSniper;
+        r.in.reload[0] = ReloadType::StripperBolt;
+        r.in.clipSize[0] = 5;
+        r.in.clipAmmo = 1;
+        r.Step();
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1);
+        r.Trigger(1, false);
+        r.in.clipAmmo = 0;
+        const GunProfile &gp = GetGunProfile(GunType::BoltSniper);
+        float p[3], back[3];
+        r.GunPart(1, gp.slide, p);
+        r.HandAt(0, p);
+        r.Squeeze(0, true);
+        const float kBack[3] = { 0.0f, 0.0f, gp.slideTravel };
+        RotateByQuat(r.in.hand[1].grip.rot, kBack, back);
+        for (int i = 0; i < 3; ++i)
+            p[i] += back[i];
+        r.Clear();
+        r.HandAt(0, p);
+        CHECK(r.N(BodyEventType::Opened) == 1);
+        r.Squeeze(0, false); // let go back there: it stays open
+        CHECK(r.N(BodyEventType::Rack) == 0);
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::DryFire) == 1);
+        r.Trigger(1, false);
+        // a stripper clip from the hip, in through the top
+        r.HandTo(0, Body::ZoneHipLeft);
+        r.Squeeze(0, true);
+        CHECK(r.body.HeldItem(0) >= 0);
+        r.GunPart(1, gp.slide, p);
+        r.Clear();
+        r.HandAt(0, p);
+        r.Squeeze(0, false);
+        CHECK(r.N(BodyEventType::MagInsert) == 1);
+        r.in.clipAmmo = 5; // the game counted them
+        // the bolt grabbed open and pushed home
+        r.GunPart(1, gp.slide, p);
+        for (int i = 0; i < 3; ++i)
+            p[i] += back[i];
+        r.HandAt(0, p);
+        r.Squeeze(0, true);
+        r.GunPart(1, gp.slide, p);
+        r.Clear();
+        r.HandAt(0, p);
+        CHECK(r.N(BodyEventType::Closed) == 1 && r.N(BodyEventType::Rack) == 1);
+        r.Squeeze(0, false);
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1);
+    }
+    {
+        // an en-bloc rifle (M1 Garand): the last round pings the clip out, a full one in closes the bolt
+        Rig r;
+        r.in.gunType[0] = GunType::Rifle;
+        r.in.reload[0] = ReloadType::EnBloc;
+        r.in.clipSize[0] = 8;
+        r.in.clipAmmo = 1;
+        r.Step();
+        r.Clear();
+        r.Trigger(1, true);
+        CHECK(r.N(BodyEventType::Fire) == 1 && r.N(BodyEventType::MagEject) == 1);
+        r.Trigger(1, false);
+        r.in.clipAmmo = 0;
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::DryFire) == 1);
+        r.Trigger(1, false);
+        const GunProfile &gp = GetGunProfile(GunType::Rifle);
+        r.HandTo(0, Body::ZoneHipLeft);
+        r.Squeeze(0, true);
+        float p[3];
+        r.GunPart(1, gp.slide, p);
+        r.Clear();
+        r.HandAt(0, p);
+        r.Squeeze(0, false);
+        CHECK(r.N(BodyEventType::MagInsert) == 1);
+        r.in.clipAmmo = 8;
+        r.Trigger(1, true);
+        CHECK(Count(r.out, BodyEventType::Fire) == 1); // no rack: the bolt closed on the clip
+        r.Trigger(1, false);
+        // no topping off: a second clip doesn't go in
+        r.HandTo(0, Body::ZoneHipLeft);
+        r.Squeeze(0, true);
+        r.GunPart(1, gp.slide, p);
+        r.Clear();
+        r.HandAt(0, p);
+        r.Squeeze(0, false);
+        CHECK(r.N(BodyEventType::MagInsert) == 0);
+    }
+    {
         // a break-action: opened, a shell into each barrel (no third), closed
         Rig r;
         r.in.gunType[0] = GunType::BreakShotgun;
