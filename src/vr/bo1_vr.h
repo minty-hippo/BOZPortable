@@ -140,6 +140,8 @@ bool XrUpdate(bool force);
 bool XrHead(Pose &head);
 // testing (vr_xrSim): the head and the controllers simulated in the headset's mode
 bool XrSimulated();
+// the player whose shots are as accurate as the gun aimed down its sights (the headset's: the gun in the hand aims)
+bool GunAccurate(int clientNum);
 float XrSimPitch();
 // the head as the headset draws it: the game's view (vieworg, viewaxis) turned by the body's yaw, then the headset's pose
 void XrHeadFrame(const float vieworg[3], const float (*viewaxis)[3], float org[3], float (*axis)[3]);

@@ -5,6 +5,7 @@
 #include <physics/phys_render.h>
 #include "r_debug.h"
 #include <vr/bo1_vr.h>
+#include <gfx_d3d/r_font.h>
 #include <client_mp/cl_main_mp.h>
 #include <vector>
 
@@ -784,12 +785,19 @@ void RB_DrawVrUi()
         }
         RB_DrawDebugLines(l, n, verts);
     }
+    // (the sizes are in the debug font's pixels: a larger font's steps scaled down to match, for sharper glyphs)
+    extern Font_s *g_vrUiFont;
+    Font_s *font = g_vrUiFont && g_vrUiFont->pixelHeight > 0 ? g_vrUiFont : backEnd.debugFont;
+    const float k = font != backEnd.debugFont && backEnd.debugFont && backEnd.debugFont->pixelHeight > 0
+                        ? (float)backEnd.debugFont->pixelHeight / (float)font->pixelHeight
+                        : 1.0f;
     for (const bo1vr::VrUiText &t : texts)
     {
         GfxColor color;
         R_ConvertColorToBytes(t.color, (unsigned __int8 *)&color);
-        const float down[3] = { -t.up[0], -t.up[1], -t.up[2] };
-        RB_DrawTextInSpace(t.text, backEnd.debugFont, t.pos, t.right, down, color.packed);
+        const float right[3] = { t.right[0] * k, t.right[1] * k, t.right[2] * k };
+        const float down[3] = { -t.up[0] * k, -t.up[1] * k, -t.up[2] * k };
+        RB_DrawTextInSpace(t.text, font, t.pos, right, down, color.packed);
     }
     if ( tess.indexCount )
         RB_EndTessSurface();

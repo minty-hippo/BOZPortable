@@ -2738,7 +2738,7 @@ void BuildVrUi(int localClientNum)
         {
             float d[3] = { l.pos[0] - s_viewOrg[0], l.pos[1] - s_viewOrg[1], l.pos[2] - s_viewOrg[2] };
             const float dist = std::max(6.0f, sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
-            const float px = dist * 0.0012f; // (about 0.9 degrees a line)
+            const float px = dist * 0.0016f; // (about 1.2 degrees a line)
             static const float kName[4] = { 1.0f, 1.0f, 1.0f, 0.9f }, kAmmo[4] = { 1.0f, 0.86f, 0.35f, 1.0f },
                                kLow[4] = { 1.0f, 0.3f, 0.25f, 1.0f };
             UiText(l.pos, right, up, px, kName, l.name, true);
@@ -2793,10 +2793,10 @@ void BuildVrUi(int localClientNum)
                 for (int k = 0; k < 3; ++k)
                     hp[k] = s_viewOrg[k] + fw[k] * 28.0f - up[k] * 5.0f;
                 static const float kHint[4] = { 1.0f, 1.0f, 1.0f, 0.95f }, kHow[4] = { 0.6f, 0.85f, 1.0f, 0.9f };
-                UiText(hp, right, up, 0.035f, kHint, clean, true);
+                UiText(hp, right, up, 0.05f, kHint, clean, true);
                 for (int k = 0; k < 3; ++k)
-                    hp[k] -= up[k] * 0.9f;
-                UiText(hp, right, up, 0.028f, kHow, s_useHold ? "using" : "reach out and grip", true);
+                    hp[k] -= up[k] * 1.2f;
+                UiText(hp, right, up, 0.04f, kHow, s_useHold ? "using" : "reach out and grip", true);
             }
         }
         // the left wrist
@@ -2813,7 +2813,7 @@ void BuildVrUi(int localClientNum)
             float tp[3];
             for (int k = 0; k < 3; ++k)
                 tp[k] = pos[k] + wu[k] * 0.35f;
-            UiText(tp, wr, wu, 0.045f, kPts, pts, true);
+            UiText(tp, wr, wu, 0.06f, kPts, pts, true);
             // the round, above, in the chalk's red
             const int round = ::G_VrRound();
             if (round > 0)
@@ -2822,7 +2822,7 @@ void BuildVrUi(int localClientNum)
                 snprintf(rt, sizeof(rt), "ROUND %d", round);
                 static const float kRound[4] = { 0.85f, 0.08f, 0.05f, 1.0f };
                 for (int k = 0; k < 3; ++k)
-                    tp[k] = pos[k] + wu[k] * 0.95f;
+                    tp[k] = pos[k] + wu[k] * 1.2f;
                 UiText(tp, wr, wu, 0.04f, kRound, rt, true);
             }
             // health: a bar of lines, its trough grey, its fill green to red
@@ -3252,6 +3252,11 @@ int FindBone(const DObj *obj, const char *name)
 bool XrSimulated()
 {
     return XrSimDvar()->current.enabled;
+}
+
+bool GunAccurate(int clientNum)
+{
+    return clientNum == 0 && StereoMode() == 2;
 }
 
 float XrSimPitch()

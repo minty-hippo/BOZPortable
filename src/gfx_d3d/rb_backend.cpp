@@ -6665,9 +6665,12 @@ void __cdecl RB_InitSingleCodeImage(
     rg.codeImageNames[codeTexture] = name;
 }
 
+Font_s *g_vrUiFont; // VR: the headset HUD's text (rb_debug.cpp RB_DrawVrUi): a large font, sharper than the debug one
+
 void __cdecl RB_RegisterBackendAssets()
 {
     backEnd.debugFont = R_RegisterFont("fonts/smalldevfont", 1);
+    g_vrUiFont = R_RegisterFont("fonts/bigFont", 1);
 }
 
 //void __cdecl RB_SaveScreen_BlendBlurred(const GfxBlendSaveScreenBlurredParam *p, const GfxViewInfo *viewInfo)

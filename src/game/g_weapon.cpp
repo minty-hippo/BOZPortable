@@ -1,5 +1,6 @@
 #include <portable/bo1_diag.h>
 #include "g_weapon.h"
+#include <vr/bo1_vr.h>
 #include <qcommon/common.h>
 #include <game_mp/g_main_mp.h>
 #include <server/sv_world.h>
@@ -1472,6 +1473,10 @@ void __cdecl FireWeapon(gentity_s *ent, int gametime, int shotCount)
             fAimSpreadAmount = (float)((float)(maxSpread - wp.weapDef->fAdsSpread) * aimSpreadScale) + wp.weapDef->fAdsSpread;
         else
             fAimSpreadAmount = (float)((float)(maxSpread - minSpread) * aimSpreadScale) + minSpread;
+        // VR: the shot goes where the gun in the hand points, as accurate as the gun aimed down its sights (no hip
+        // spread: the player aims the gun itself)
+        if ( bo1vr::GunAccurate(ent->s.number) )
+            fAimSpreadAmount = wp.weapDef->fAdsSpread;
         if ( wp.weapDef->weapType )
         {
             switch ( wp.weapDef->weapType )

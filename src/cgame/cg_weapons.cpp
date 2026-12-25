@@ -5411,6 +5411,11 @@ void __cdecl DrawBulletImpacts(
             else
                 AngleVectors(ci->playerAngles, orient.axis[0], orient.axis[1], orient.axis[2]);
 LABEL_94:
+            if ( bo1vr::GunAccurate(ent->nextState.number) )
+            {
+                ads = 1; // VR: as accurate as aimed down the sights, wherever the hand points (g_weapon.cpp)
+                aimSpreadScale = 0.0f;
+            }
             if ( ads )
                 aimSpreadAmount = (float)((float)(maxSpread - weaponDef->fAdsSpread) * aimSpreadScale) + weaponDef->fAdsSpread;
             else
