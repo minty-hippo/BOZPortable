@@ -195,6 +195,9 @@ void WorldAxesToRot(const float (*axis)[3], float q[4])
 
 int s_slotWeapon[3];
 int s_slotLeftWeapon[3]; // a dual-wield weapon's left gun's weapon
+// the game's weapon in use when it is none of the guns on the body (the last-stand pistol, a gun's alternate mode such
+// as an underbarrel launcher, a scripted weapon): the gun in the right hand fires it, and its label shows it
+int s_specialWeapon;
 
 // how a weapon is held and reloaded (from its class, its flags and, for a few, its name)
 void Classify(unsigned weapon, GunType &type, ReloadType &reload)
@@ -313,6 +316,27 @@ void ReadGame(int localClientNum)
             s_in.activeSlot = s;
     }
     s_in.weaponCount = count > 0 ? count : 1;
+    s_specialWeapon = 0;
+    if (ps->weapon)
+    {
+        bool known = false;
+        for (int s = 0; s < 3; ++s)
+            known |= (int)ps->weapon == s_slotWeapon[s] || (int)ps->weapon == s_slotLeftWeapon[s];
+        const WeaponDef *ad = BG_GetWeaponDef(ps->weapon);
+        if (!known && ad && (ad->inventoryType == WEAPINVENTORY_PRIMARY || ad->inventoryType == WEAPINVENTORY_ALTMODE))
+            s_specialWeapon = (int)ps->weapon;
+    }
+    static int s_lastSpecial;
+    if (s_specialWeapon != s_lastSpecial)
+    {
+        const WeaponVariantDef *sv = s_specialWeapon ? BG_GetWeaponVariantDef((unsigned)s_specialWeapon) : nullptr;
+        Com_Printf(8, "[vr] special weapon in use: %s\n", sv && sv->szInternalName ? (const char *)sv->szInternalName : "none");
+        s_lastSpecial = s_specialWeapon;
+    }
+    // the right hand's gun counts the special weapon's rounds meanwhile (it fires when that has rounds)
+    const HandView &rh = s_out.hands[1];
+    if (s_specialWeapon && rh.item >= 0 && rh.kind == ItemKind::Gun && !rh.dwLeft && rh.data >= 0 && rh.data < 3)
+        s_in.clip[rh.data] = BG_GetAmmoInClip(ps, (unsigned)s_specialWeapon);
     // the gun in use's rounds (not the weapon the game holds this moment: a grenade being thrown has none)
     s_in.clipAmmo = s_in.clip[s_in.activeSlot >= 0 && s_in.activeSlot < 3 ? s_in.activeSlot : 0];
     s_in.grenades = ps->offHandIndex > 0 ? BG_WeaponAmmo(ps, ps->offHandIndex) : 0;
@@ -778,6 +802,9 @@ const std::vector<Script> &Scripts()
             { 10, 0, Src::Rest, 0, 1, 0, false },
             { 30, 2, Src::Rest, 0, 1, 1, false },
             { 3, 2, Src::Rest, 0, 1, 0, false } } },
+        { "rightfire", {
+            { 20, 1, Src::Stay, 0, 1, 1, false },
+            { 3, 1, Src::Stay, 0, 1, 0, false } } },
         { "melee", {
             { 3, 0, Src::Lift, -1, 0, 0, false },
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
@@ -1105,7 +1132,10 @@ void Apply(int localClientNum)
         const int st = (int)eps->weaponstate;
         const bool gameReady = st == WEAPON_READY || st == WEAPON_FIRING || st == WEAPON_CONT_FIRE_IN ||
                                st == WEAPON_CONT_FIRE_LOOP || st == WEAPON_CONT_FIRE_OUT;
-        const bool gameGun = inUse && e.slot >= 0 && e.slot < 3 && (int)eps->weapon == s_slotWeapon[e.slot] && gameReady;
+        // (a special weapon in use: the right hand's gun is it)
+        const bool special = s_specialWeapon && e.hand == 1 && !e.dwLeft;
+        const bool gameGun =
+            special || (inUse && e.slot >= 0 && e.slot < 3 && (int)eps->weapon == s_slotWeapon[e.slot] && gameReady);
         const int weapon = e.slot >= 0 && e.slot < 3 ? (e.dwLeft ? s_slotLeftWeapon[e.slot] : s_slotWeapon[e.slot]) : 0;
         switch (e.type)
         {
@@ -1127,7 +1157,7 @@ void Apply(int localClientNum)
             }
             break;
         case BodyEventType::FireRelease:
-            if (inUse)
+            if (inUse || special)
                 Later(1, "-attack\n");
             s_offFire[e.hand].held = false;
             break;
@@ -1360,6 +1390,8 @@ bool BodyFrame(int localClientNum, float dt)
         }
         if (s_t == 1120)
             StartScript("bothfire");
+        if (s_t > 1300 && s_t % 120 == 0 && s_script < 0)
+            StartScript("rightfire"); // (and on: the right trigger now and then, in last stand too once downed)
     }
     if (HandsDvar()->current.integer == 2 && s_script < 0)
     {
@@ -1448,7 +1480,9 @@ void HudLabels(int localClientNum, std::vector<HudLabel> &out)
         const HandView &v = s_out.hands[h];
         if (v.item < 0 || v.kind != ItemKind::Gun || v.data < 0 || v.data >= 3)
             continue;
-        const int w = v.dwLeft ? s_slotLeftWeapon[v.data] : s_slotWeapon[v.data];
+        const int w = h == 1 && s_specialWeapon && !v.dwLeft ? s_specialWeapon
+                      : v.dwLeft                             ? s_slotLeftWeapon[v.data]
+                                                             : s_slotWeapon[v.data];
         if (w <= 0)
             continue;
         HudLabel l = {};
@@ -1460,7 +1494,7 @@ void HudLabels(int localClientNum, std::vector<HudLabel> &out)
         const WeaponVariantDef *vd = BG_GetWeaponVariantDef(w);
         const char *name = vd && vd->szDisplayName ? SEH_StringEd_GetString((char *)(const char *)vd->szDisplayName) : nullptr;
         // a dual-wield weapon's guns told apart by hand
-        const bool pair = s_slotLeftWeapon[v.data] > 0;
+        const bool pair = s_slotLeftWeapon[v.data] > 0 && w != s_specialWeapon;
         snprintf(l.name, sizeof(l.name), "%s%s",
                  name && *name ? name : vd && vd->szInternalName ? (const char *)vd->szInternalName : "?",
                  pair ? (v.dwLeft ? " (L)" : " (R)") : "");
