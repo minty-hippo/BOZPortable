@@ -1102,7 +1102,7 @@ const std::vector<Script> &Scripts()
             { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false } } },
         { "watch", {                                              // the left forearm raised to look at, a while
             { 15, 0, Src::Rest, 4, 0, 0, false },
-            { 280, 0, Src::Stay, 0, 0, 0, false },
+            { 1100, 0, Src::Stay, 0, 0, 0, false },
             { 15, 0, Src::Rest, 0, 0, 0, false } } },
         { "knife", {                                              // the knife from the waist, two slashes, back
             { 12, 0, Src::Zone, Body::ZoneKnife, 0, 0, false },
@@ -2366,7 +2366,7 @@ bool BodyFrame(int localClientNum, float dt)
         // (testing: the forearm's health and points, the knife)
         static int s_t9;
         ++s_t9;
-        if (s_t9 == 700)
+        if (s_t9 == 200)
             StartScript("watch");
         if (s_t9 == 760)
             StartScript("knife");
