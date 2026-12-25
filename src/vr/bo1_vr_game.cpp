@@ -48,6 +48,7 @@
 #include <cgame/cg_world.h>
 #include <cgame/cg_drawtools.h>
 #include <cgame_mp/cg_ents_mp.h>
+#include <cgame_mp/cg_pose_mp.h>
 #include <clientscript/scr_const.h>
 
 #include <chrono>
@@ -1940,6 +1941,10 @@ void AddHandGuns(int localClientNum)
                                                                              &g.pose.constantSet, nullptr)
                                                 : -1;
         g.obj = obj;
+        {
+            int all[5] = { -1, -1, -1, -1, -1 };
+            CG_DObjCalcPose(&g.pose, obj, all); // (as the arms': AddArms)
+        }
         float lighting[3] = { g.pose.origin[0], g.pose.origin[1], g.pose.origin[2] };
         R_AddDObjToScene(obj, &g.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
                          &g.pose.constantSet, nullptr, 0.0f, 1.0f);
@@ -2336,6 +2341,12 @@ void AddArms(int localClientNum)
                        a.pose.angles[1], a.pose.angles[2], pw[0], pw[1], pw[2], s_viewOrg[0], s_viewOrg[1],
                        s_viewOrg[2]);
         a.obj = obj;
+        // the skeleton worked out here, with this pose (the scene asks the controllers about its own copies, which
+        // aren't known as the arms'; it uses this one, already made this frame)
+        {
+            int all[5] = { -1, -1, -1, -1, -1 };
+            CG_DObjCalcPose(&a.pose, obj, all);
+        }
         float lighting[3] = { a.pose.origin[0], a.pose.origin[1], a.pose.origin[2] };
         R_AddDObjToScene(obj, &a.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
                          0.0f, 1.0f);
@@ -2902,8 +2913,11 @@ void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot)
     }
 }
 
+const DObj *s_viewModelObj; // the game's view model (arms and gun), as last seen
+
 void HideViewModelArm(DObj *obj, unsigned *partBits)
 {
+    s_viewModelObj = obj;
     if (!obj || !obj->models || !obj->models[0])
         return;
     // (the arms are one surface: hiding the left arm's bones would hide both; UpdateViewModelBones moves it away)
@@ -3029,7 +3043,7 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
     // game's view model; which hand: the nearer of the two arms' places
     const XModel *m0 = obj->models ? (const XModel *)obj->models[0] : nullptr;
     int armOf = -1;
-    if (pose != &cg->viewModelPose && m0 && (m0 == s_arm[0].model || m0 == s_arm[1].model) && obj->numModels == 1 && pose)
+    if (pose != &cg->viewModelPose && obj != s_viewModelObj && m0 && (m0 == s_arm[0].model || m0 == s_arm[1].model) && obj->numModels == 1 && pose)
     {
         float best = 1e30f;
         for (int h = 0; h < 2; ++h)
@@ -3048,7 +3062,7 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
         if (s_n++ % 900 == 0)
             Com_Printf(8, "[vr] arm object %p: hand %d (%.1f in from it)\n", (const void *)obj, armOf, sqrtf(best));
     }
-    if (pose == &cg->viewModelPose)
+    if (pose == &cg->viewModelPose || (obj == s_viewModelObj && obj->numModels > 1))
     {
         if (s_out.gunHandForActive == 1)
         {
