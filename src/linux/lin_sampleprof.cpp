@@ -309,8 +309,19 @@ void Report(const std::string &outPath, int seconds)
             const int cnt = ts.count.load();
             for (int i = 0; i < cnt; ++i)
             {
-                const uintptr_t pc = ts.pc[i] >= s_gameLo && ts.pc[i] < s_gameHi ? ts.pc[i] - base : 0;
-                const uintptr_t g = ts.game[i] >= s_gameLo && ts.game[i] < s_gameHi ? ts.game[i] - base : 0;
+                auto inGame = [&](uintptr_t a) -> uintptr_t {
+                    Dl_info di{};
+                    return a && dladdr((void *)a, &di) && (uintptr_t)di.dli_fbase == base ? a - base : 0;
+                };
+                // (the game's caller: the walked one, else the link register's)
+                const uintptr_t pc = inGame(ts.pc[i]);
+                uintptr_t g = inGame(ts.game[i]);
+                if (!g && !pc)
+                {
+                    g = inGame(ts.lr[i]);
+                    for (int k = 0; !g && k < kChain; ++k)
+                        g = inGame(ts.chain[i][k]);
+                }
                 fprintf(r, "%d %zx %zx\n", (int)ts.tid, (size_t)pc, (size_t)g);
             }
         }
