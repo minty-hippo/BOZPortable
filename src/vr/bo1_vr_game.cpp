@@ -189,7 +189,7 @@ const dvar_s *UpperArmsDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterBool("vr_upperArms", false, 0,
+        d = _Dvar_RegisterBool("vr_upperArms", true, 0,
                                "VR: the arms drawn whole, upper arms and all (off: forearms and hands only)");
     return d;
 }
@@ -3501,13 +3501,19 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                 // knot at the other shoulder, turned back behind it
                 const XModel *m = a.model;
                 int folded = 0;
+                // (pulling its joints together left its hand's mesh whole around them, a second hand by the
+                // shoulder: the joints move, not the skin around each; so the whole other arm is sent far off
+                // instead, each of its roots (an other-side bone whose parent isn't) moved a long way down)
+                const char *otherSide = h == 0 ? "_ri" : "_le";
                 for (int b = m->numRootBones; b < m->numBones && b < 160; ++b)
                 {
                     const char *n = BoneName(m, b);
-                    if (!strstr(n, h == 0 ? "_ri" : "_le"))
+                    if (!strstr(n, otherSide))
                         continue;
-                    const float *lt = (const float *)m->localTrans + 3 * (b - m->numRootBones);
-                    const float trans[3] = { -lt[0], -lt[1], -lt[2] };
+                    const int parent = b - m->parentList[b - m->numRootBones];
+                    if (parent >= 0 && parent < m->numBones && strstr(BoneName(m, parent), otherSide))
+                        continue;
+                    const float trans[3] = { 0.0f, 0.0f, -60000.0f };
                     const float ang[3] = { 0.0f, 0.0f, 0.0f };
                     DObjSetLocalTag(obj, partBits, (unsigned)b, trans, ang);
                     ++folded;
