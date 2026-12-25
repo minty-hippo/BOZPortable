@@ -1325,11 +1325,106 @@ bo1xr::Controllers s_xrc;
 // the headset's head and controllers into the body's input; the sticks' clicks and the menu into the game's commands
 void Simulate();
 
+// testing: the headset's poses recorded as they're played (main/vr_poses.txt: a line a frame, the head and each
+// controller's hand pose, trigger and grip), and played back in vr_xrSim ("vr_replay <frame>" holds that frame), so
+// what was seen in the headset can be looked at again from here
+struct PoseFrame
+{
+    float head[7];
+    float grip[2][7];
+    float trig[2], sq[2];
+    int tracked[2];
+};
+std::vector<PoseFrame> s_replay;
+int s_replayAt = -1;
+cmd_function_s s_replayCmd;
+
+void Replay_f()
+{
+    if (Cmd_Argc() < 2)
+        return;
+    s_replayAt = atoi(Cmd_Argv(1));
+    if (s_replayAt >= 0 && s_replay.empty())
+    {
+        const char *gd = getenv("BO1_GAME_DIR");
+        const std::string path = std::string(gd && *gd ? gd : ".") + "/main/vr_poses.txt";
+        if (FILE *f = fopen(path.c_str(), "r"))
+        {
+            PoseFrame p;
+            while (fscanf(f, "%f %f %f %f %f %f %f", &p.head[0], &p.head[1], &p.head[2], &p.head[3], &p.head[4],
+                          &p.head[5], &p.head[6]) == 7)
+            {
+                bool ok = true;
+                for (int h = 0; h < 2 && ok; ++h)
+                    ok = fscanf(f, " %d %f %f %f %f %f %f %f %f %f", &p.tracked[h], &p.grip[h][0], &p.grip[h][1],
+                                &p.grip[h][2], &p.grip[h][3], &p.grip[h][4], &p.grip[h][5], &p.grip[h][6], &p.trig[h],
+                                &p.sq[h]) == 10;
+                if (!ok)
+                    break;
+                s_replay.push_back(p);
+            }
+            fclose(f);
+        }
+        Com_Printf(8, "[vr] replay: %d frames from %s\n", (int)s_replay.size(), path.c_str());
+    }
+    if (s_replayAt >= (int)s_replay.size())
+        s_replayAt = s_replay.empty() ? -1 : (int)s_replay.size() - 1;
+}
+
+void RecordPoses()
+{
+    static FILE *s_f;
+    static size_t s_bytes;
+    static bool s_failed;
+    if (s_failed || s_bytes > (40u << 20))
+        return;
+    if (!s_f)
+    {
+        const char *gd = getenv("BO1_GAME_DIR");
+        const std::string path = std::string(gd && *gd ? gd : ".") + "/main/vr_poses.txt";
+        s_f = fopen(path.c_str(), "w");
+        if (!s_f)
+        {
+            s_failed = true;
+            return;
+        }
+    }
+    const Pose &hd = s_in.head;
+    int n = fprintf(s_f, "%.4f %.4f %.4f %.4f %.4f %.4f %.4f", hd.pos[0], hd.pos[1], hd.pos[2], hd.rot[0], hd.rot[1],
+                    hd.rot[2], hd.rot[3]);
+    for (int h = 0; h < 2; ++h)
+    {
+        const HandInput &hi = s_in.hand[h];
+        n += fprintf(s_f, " %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.2f %.2f", hi.tracked ? 1 : 0, hi.grip.pos[0],
+                     hi.grip.pos[1], hi.grip.pos[2], hi.grip.rot[0], hi.grip.rot[1], hi.grip.rot[2], hi.grip.rot[3],
+                     hi.trigger, hi.squeeze);
+    }
+    n += fprintf(s_f, "\n");
+    s_bytes += n > 0 ? (size_t)n : 0;
+    static int s_flush;
+    if (++s_flush % 72 == 0)
+        fflush(s_f);
+}
+
 void XrInput(int localClientNum)
 {
     if (XrSimDvar()->current.enabled)
     {
         Simulate();
+        if (s_replayAt >= 0 && s_replayAt < (int)s_replay.size())
+        {
+            const PoseFrame &p = s_replay[s_replayAt];
+            for (int h = 0; h < 2; ++h)
+            {
+                HandInput &hi = s_in.hand[h];
+                hi.tracked = p.tracked[h] != 0;
+                memcpy(hi.grip.pos, p.grip[h], sizeof(float) * 3);
+                memcpy(hi.grip.rot, p.grip[h] + 3, sizeof(float) * 4);
+                hi.trigger = p.trig[h];
+                hi.squeeze = p.sq[h];
+                memset(hi.vel, 0, sizeof(hi.vel));
+            }
+        }
         Pose head;
         if (XrHead(head))
             s_in.head = head;
@@ -2229,7 +2324,7 @@ void MachineButtons(int localClientNum)
 struct ArmObj
 {
     const XModel *model = nullptr;
-    unsigned char wrist = 0, elbow = 0, knuckle = 0, otherRoot = 0, clavicle = 0;
+    unsigned char wrist = 0, elbow = 0, knuckle = 0, otherRoot = 0, clavicle = 0, thumb = 0, tag = 0;
     float curl = 0.0f;                                     // (all the fingers alike: the preview's)
     float curlIndex = 0.0f, curlGrip = 0.0f, curlThumb = 0.0f; // each finger its own (the headset's)
     bool ok = false;
@@ -2318,7 +2413,7 @@ void AddArms(int localClientNum)
             int shown = 0;
             a.wrist = 0;
             // the other arm hidden (its bones: hiding the body's bones would hide this arm's skin, which shares them)
-            a.elbow = a.knuckle = a.otherRoot = a.clavicle = 0;
+            a.elbow = a.knuckle = a.otherRoot = a.clavicle = a.thumb = a.tag = 0;
             for (int b = 0; b < model->numBones && b < 160; ++b)
             {
                 const char *n = BoneName(model, b);
@@ -2337,6 +2432,11 @@ void AddArms(int localClientNum)
                     a.elbow = (unsigned char)b;
                 else if (!strcmp(n, h == 0 ? "j_clavicle_le" : "j_clavicle_ri"))
                     a.clavicle = (unsigned char)b;
+                else if (!strcmp(n, h == 0 ? "j_thumb_le_1" : "j_thumb_ri_1"))
+                    a.thumb = (unsigned char)b;
+                else if (!strcmp(n, h == 0 ? "tag_weapon_left" : "tag_weapon") ||
+                         (h == 1 && !a.tag && !strcmp(n, "tag_weapon_right")))
+                    a.tag = (unsigned char)b;
                 else if (!strcmp(n, h == 0 ? "j_mid_le_1" : "j_mid_ri_1"))
                     a.knuckle = (unsigned char)b;
                 else if (!a.knuckle && !strcmp(n, h == 0 ? "j_index_le_1" : "j_index_ri_1"))
@@ -2421,7 +2521,21 @@ void AddArms(int localClientNum)
             return true;
         };
         float fm[3][3], fw[3][3];
-        if (!frame(am_, bm_, fm) || !frame(aw_, bw_, fw))
+        if (StereoMode() == 2 && a.thumb && a.knuckle)
+        {
+            // the headset: the hand rigidly on the controller, turned as it is turned (the forearm follows the
+            // hand): the model's hand (wrist to middle knuckle, and the thumb's side) onto the controller's (its
+            // forward, and the thumb's side: the left of a right hand, the right of a left one, and a little up)
+            const float *pt = base[a.thumb].trans;
+            float mt[3] = { pt[0] + shift[0] - pw[0], pt[1] + shift[1] - pw[1], pt[2] + shift[2] - pw[2] };
+            float wt[3];
+            const float sideSign = h == 1 ? 1.0f : -1.0f;
+            for (int k = 0; k < 3; ++k)
+                wt[k] = ah[1][k] * sideSign + ah[2][k] * 0.5f;
+            if (!frame(bm_, mt, fm) || !frame(bw_, wt, fw))
+                continue;
+        }
+        else if (!frame(am_, bm_, fm) || !frame(aw_, bw_, fw))
             continue;
         float am[3][3]; // the model's axes in the world: am[j] = sum_i fw[i] * fm[i][j]
         for (int j2 = 0; j2 < 3; ++j2)
@@ -2433,6 +2547,26 @@ void AddArms(int localClientNum)
             wristW[k] = ph[k] - ah[0][k] * corr[0] + ah[1][k] * (h == 0 ? corr[1] : -corr[1]) + ah[2][k] * corr[2];
         for (int k = 0; k < 3; ++k)
             a.pose.origin[k] = wristW[k] - (pw[0] * am[0][k] + pw[1] * am[1][k] + pw[2] * am[2][k]);
+        if (StereoMode() == 2 && a.tag && !(h == 1 && s_out.gunHandForActive == 1))
+        {
+            // better still, the model's own weapon tag (where its hand holds a gun) on the hand's gun frame, as a
+            // gun in this hand is placed (AddHandGuns, WeaponPlacement): the hand closes on what it holds, and an
+            // empty hand sits where it would hold one
+            float tm[3][3];
+            ConvertQuatToMat(&base[a.tag], tm);
+            float tp[3];
+            for (int k = 0; k < 3; ++k)
+                tp[k] = base[a.tag].trans[k] + shift[k];
+            const float *g = GunOffsetDvar()->current.vector;
+            float P[3];
+            for (int k = 0; k < 3; ++k)
+                P[k] = ph[k] + ah[0][k] * g[0] + ah[1][k] * g[1] + ah[2][k] * g[2];
+            for (int j2 = 0; j2 < 3; ++j2)
+                for (int k = 0; k < 3; ++k)
+                    am[j2][k] = tm[0][j2] * ah[0][k] + tm[1][j2] * ah[1][k] + tm[2][j2] * ah[2][k];
+            for (int k = 0; k < 3; ++k)
+                a.pose.origin[k] = P[k] - (tp[0] * am[0][k] + tp[1] * am[1][k] + tp[2] * am[2][k]);
+        }
         AxisToAngles(am, a.pose.angles);
         if (h == 1 && s_out.gunHandForActive == 1 && StereoMode() == 2)
         {
@@ -2875,6 +3009,9 @@ bool BodyFrame(int localClientNum, float dt)
     {
         s_registered = true;
         Cmd_AddCommandInternal("vr_simGesture", SimGesture_f, &s_simGestureCmd);
+#if defined(BO1Z_HAS_OPENXR)
+        Cmd_AddCommandInternal("vr_replay", Replay_f, &s_replayCmd);
+#endif
     }
     s_have = false;
     if (!((StereoMode() == 1 && HandsDvar()->current.integer) || StereoMode() == 2))
@@ -3098,7 +3235,11 @@ bool BodyFrame(int localClientNum, float dt)
     }
 #if defined(BO1Z_HAS_OPENXR)
     if (StereoMode() == 2)
+    {
         XrInput(localClientNum);
+        if (!XrSimDvar()->current.enabled)
+            RecordPoses();
+    }
     else
 #endif
         Simulate();
@@ -3269,6 +3410,21 @@ int FindBone(const DObj *obj, const char *name)
 bool XrSimulated()
 {
     return XrSimDvar()->current.enabled;
+}
+
+bool ReplayHead(float pos[3], float rot[4])
+{
+#if defined(BO1Z_HAS_OPENXR)
+    if (!XrSimDvar()->current.enabled || s_replayAt < 0 || s_replayAt >= (int)s_replay.size())
+        return false;
+    memcpy(pos, s_replay[s_replayAt].head, sizeof(float) * 3);
+    memcpy(rot, s_replay[s_replayAt].head + 3, sizeof(float) * 4);
+    return true;
+#else
+    (void)pos;
+    (void)rot;
+    return false;
+#endif
 }
 
 bool GunAccurate(int clientNum)
