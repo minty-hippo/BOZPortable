@@ -568,6 +568,18 @@ void __cdecl ClientScr_SetScore(gclient_s *pSelf, const client_fields_s *__forma
         Com_Printf(16, "bo1_testclient: score %d -> %d at %s time %d\n",
             pSelf->sess.cs.score.score, intValue,
             Scr_SP_DescribeCodePos(SCRIPTINSTANCE_SERVER, gScrVmPub[SCRIPTINSTANCE_SERVER].function_frame->fs.pos), level.time);
+    {
+        // (testing the VR port: a score that drops, and the scripts that dropped it)
+        static const dvar_s *vrHands = Dvar_FindVar("vr_previewHands");
+        if ( vrHands && vrHands->current.integer && intValue < pSelf->sess.cs.score.score )
+        {
+            Com_Printf(16, "score %d -> %d at time %d, scripts:\n", pSelf->sess.cs.score.score, intValue, level.time);
+            const scrVmPub_t &vm = gScrVmPub[SCRIPTINSTANCE_SERVER];
+            Com_Printf(16, "  %s\n", Scr_SP_DescribeCodePos(SCRIPTINSTANCE_SERVER, vm.function_frame->fs.pos));
+            for ( int f = vm.function_count - 1; f >= 1 && f > (int)vm.function_count - 8; --f )
+                Com_Printf(16, "  %s\n", Scr_SP_DescribeCodePos(SCRIPTINSTANCE_SERVER, vm.function_frame_start[f].fs.pos));
+        }
+    }
     pSelf->sess.cs.score.score = intValue;
     CalculateRanks();
 }
