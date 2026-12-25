@@ -138,6 +138,7 @@ bool XrUpdate(bool force);
 bool XrHead(Pose &head);
 // testing (vr_xrSim): the head and the controllers simulated in the headset's mode
 bool XrSimulated();
+float XrSimPitch();
 // the body's facing (the player's turning, degrees): the headset's local space turned by it into the world
 void SetBodyYaw(float yaw, float deltaYaw);
 float BodyYaw();

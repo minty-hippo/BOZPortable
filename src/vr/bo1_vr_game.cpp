@@ -173,6 +173,15 @@ const dvar_s *XrSimDvar()
     return d;
 }
 
+const dvar_s *XrSimPitchDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_xrSimPitch", 0.0f, -90.0f, 90.0f, 0,
+                                "vr_xrSim: the simulated head's pitch, degrees (down +)");
+    return d;
+}
+
 const dvar_s *HandsDvar()
 {
     static const dvar_s *d;
@@ -1224,6 +1233,9 @@ void XrInput(int localClientNum)
     if (XrSimDvar()->current.enabled)
     {
         Simulate();
+        Pose head;
+        if (XrHead(head))
+            s_in.head = head;
         return;
     }
     XrUpdate(false);
@@ -3015,6 +3027,11 @@ int FindBone(const DObj *obj, const char *name)
 bool XrSimulated()
 {
     return XrSimDvar()->current.enabled;
+}
+
+float XrSimPitch()
+{
+    return XrSimPitchDvar()->current.value;
 }
 
 bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)

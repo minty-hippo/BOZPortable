@@ -243,7 +243,9 @@ bool XrUpdate(bool force)
             }
         s_xrHead = {};
         s_xrHead.pos[1] = 1.7f;
-        s_xrHead.rot[3] = 1.0f;
+        const float hp = -XrSimPitch() * 3.14159265f / 360.0f;
+        s_xrHead.rot[0] = sinf(hp);
+        s_xrHead.rot[3] = cosf(hp);
         for (int e = 0; e < 2; ++e)
         {
             memcpy(s_xrEyes[e].pos, s_xrHead.pos, sizeof(s_xrHead.pos));
