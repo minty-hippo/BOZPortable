@@ -2244,6 +2244,12 @@ bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], floa
                     axis[j][k] = tm[0][j] * ha[0][k] + tm[1][j] * ha[1][k] + tm[2][j] * ha[2][k];
             for (int k = 0; k < 3; ++k)
                 origin[k] = hand[k] - (m->trans[0] * axis[0][k] + m->trans[1] * axis[1][k] + m->trans[2] * axis[2][k]);
+            static int s_n;
+            if (++s_n % 300 == 1)
+                Com_Printf(8, "[vr] view model tag_weapon %d: at %.1f %.1f %.1f (w %.2f), quat %.2f %.2f %.2f %.2f; hand %.0f %.0f %.0f, "
+                              "model at %.0f %.0f %.0f\n", bone, m->trans[0], m->trans[1], m->trans[2], m->transWeight,
+                           m->quat[0], m->quat[1], m->quat[2], m->quat[3], hand[0], hand[1], hand[2], origin[0], origin[1],
+                           origin[2]);
         }
     }
     return true;
