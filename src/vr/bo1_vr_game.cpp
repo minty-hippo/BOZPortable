@@ -3505,18 +3505,24 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                 // shoulder: the joints move, not the skin around each; so the whole other arm is sent far off
                 // instead, each of its roots (an other-side bone whose parent isn't) moved a long way down)
                 const char *otherSide = h == 0 ? "_ri" : "_le";
-                for (int b = m->numRootBones; b < m->numBones && b < 160; ++b)
+                char rootNames[160] = "";
+                for (int b = 0; b < m->numBones && b < 160; ++b)
                 {
                     const char *n = BoneName(m, b);
                     if (!strstr(n, otherSide))
                         continue;
-                    const int parent = b - m->parentList[b - m->numRootBones];
+                    const int parent = b < m->numRootBones ? -1 : b - m->parentList[b - m->numRootBones];
                     if (parent >= 0 && parent < m->numBones && strstr(BoneName(m, parent), otherSide))
                         continue;
                     const float trans[3] = { 0.0f, 0.0f, -60000.0f };
                     const float ang[3] = { 0.0f, 0.0f, 0.0f };
                     DObjSetLocalTag(obj, partBits, (unsigned)b, trans, ang);
                     ++folded;
+                    if (strlen(rootNames) + strlen(n) + 2 < sizeof(rootNames))
+                    {
+                        strcat(rootNames, " ");
+                        strcat(rootNames, n);
+                    }
                 }
                 // forearms only: this arm's shoulder and elbow pulled back onto the clavicle (AddArms places it so)
                 if (UpperArmsFolded())
@@ -3533,7 +3539,8 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                     }
                 static int s_n[2];
                 if (s_n[h]++ % 600 == 0)
-                    Com_Printf(8, "[vr] %s arm: %d bones of the other arm folded (%s)\n", h ? "right" : "left", folded,
+                    Com_Printf(8, "[vr] %s arm: the other arm's %d roots sent off:%s (%d root bones in the model) (%s)\n",
+                               h ? "right" : "left", folded, rootNames, (int)m->numRootBones,
                                m->name ? (const char *)m->name : "?");
             }
             else if (a.otherRoot && ArmHideDvar()->current.enabled)
