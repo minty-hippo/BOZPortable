@@ -45,6 +45,7 @@
 #include <cgame/cg_local.h>
 #include <client_mp/cl_main_mp.h>
 #include <xanim/xmodel_utils.h>
+#include <cgame/cg_world.h>
 
 #include <cmath>
 #include <cstdio>
@@ -1478,7 +1479,13 @@ void ScanMachines(int localClientNum)
                 for (int k = 0; k < 3; ++k)
                     c[k] = o[k] + axis[a][k] * (ext + sgn * 1.0f);
                 c[2] = o[2] + (mc.pap ? 38.0f : 44.0f);
-                const float dx = c[0] - eye[0], dy = c[1] - eye[1], d2 = dx * dx + dy * dy;
+                // a face against a wall has no room in front of it: the open face (traced 30 in out) wins, then the
+                // one nearest the player
+                float far_[3] = { c[0] + axis[a][0] * sgn * 30.0f, c[1] + axis[a][1] * sgn * 30.0f, c[2] };
+                trace_t tr;
+                CG_LocationalTrace(&tr, c, far_, es.number, 1, false, nullptr);
+                const float dx = c[0] - eye[0], dy = c[1] - eye[1];
+                const float d2 = dx * dx + dy * dy + (tr.fraction < 0.9f ? 1e9f : 0.0f);
                 if (d2 < best)
                 {
                     best = d2;
@@ -1580,7 +1587,7 @@ void MachineButtons(int localClientNum)
 struct ArmObj
 {
     const XModel *model = nullptr;
-    unsigned char wrist = 0;
+    unsigned char wrist = 0, elbow = 0, knuckle = 0;
     bool ok = false;
     cpose_t pose;
 };
@@ -1654,17 +1661,25 @@ void AddArms(int localClientNum)
             unsigned bits[5] = {};
             int shown = 0;
             a.wrist = 0;
+            // the other arm hidden (its bones: hiding the body's bones would hide this arm's skin, which shares them)
+            a.elbow = a.knuckle = 0;
             for (int b = 0; b < model->numBones && b < 160; ++b)
             {
                 const char *n = BoneName(model, b);
-                if (ForearmBone(n, h == 0))
-                {
-                    ++shown;
-                    if (!strcmp(n, h == 0 ? "j_wrist_le" : "j_wrist_ri"))
-                        a.wrist = (unsigned char)b;
-                }
-                else
+                const bool mine = strstr(n, h == 0 ? "_le" : "_ri") != nullptr;
+                const bool other = strstr(n, h == 0 ? "_ri" : "_le") != nullptr;
+                if (other)
                     bits[b >> 5] |= 0x80000000u >> (b & 31);
+                else if (mine)
+                    ++shown;
+                if (!strcmp(n, h == 0 ? "j_wrist_le" : "j_wrist_ri"))
+                    a.wrist = (unsigned char)b;
+                else if (!strcmp(n, h == 0 ? "j_elbow_le" : "j_elbow_ri"))
+                    a.elbow = (unsigned char)b;
+                else if (!strcmp(n, h == 0 ? "j_mid_le_1" : "j_mid_ri_1"))
+                    a.knuckle = (unsigned char)b;
+                else if (!a.knuckle && !strcmp(n, h == 0 ? "j_index_le_1" : "j_index_ri_1"))
+                    a.knuckle = (unsigned char)b;
             }
             if (!ArmHideDvar()->current.enabled)
                 memset(bits, 0, sizeof(bits));
@@ -1672,41 +1687,65 @@ void AddArms(int localClientNum)
             Com_Printf(8, "[vr] %s arm: %s, %d bones (%d shown), wrist %d (%s)\n", h == 0 ? "left" : "right",
                        (const char *)model->name, (int)model->numBones, shown, (int)a.wrist, BoneName(model, a.wrist));
         }
-        // the wrist (its base pose in the model) where the controller holds it: the model placed so it lands there,
-        // a few inches behind the grip, the forearm running back along the controller
+        // placed by two directions, whatever the rig's bone axes: the hand (wrist to middle knuckle) along the
+        // controller, the forearm (wrist to elbow) from the controller back and down towards the player's shoulder;
+        // the wrist a little behind the grip (vr_armOffset)
         const DObjAnimMat *base = XModelGetBasePose(model);
-        const DObjAnimMat &wm = base[a.wrist];
-        float q[4] = { wm.quat[0], wm.quat[1], wm.quat[2], wm.quat[3] };
-        const float ql = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-        if (ql < 1e-6f)
-            continue;
-        for (float &c : q)
-            c /= ql;
-        float rw[3][3];
-        UnitQuatToAxis(q, rw);
+        const float *pw = base[a.wrist].trans, *pe = base[a.elbow].trans, *pk = base[a.knuckle].trans;
+        float am_[3] = { pe[0] - pw[0], pe[1] - pw[1], pe[2] - pw[2] };
+        float bm_[3] = { pk[0] - pw[0], pk[1] - pw[1], pk[2] - pw[2] };
         const HandView &v = s_out.hands[h];
         float ah[3][3], ph[3];
         RotToWorldAxes(v.pose.rot, ah);
         ToWorld(v.pose.pos, ph);
-        const float *corr = ArmOffsetDvar()->current.vector;
-        float pw[3];
-        for (int k = 0; k < 3; ++k)
-            pw[k] = ph[k] + ah[0][k] * corr[0] + ah[1][k] * (h == 0 ? corr[1] : -corr[1]) + ah[2][k] * corr[2];
-        // the wrist's axes are the hand's (rolled by vr_armRoll: palm in): the model's axes from them
-        float roll = ArmRollDvar()->current.value * 3.14159265f / 180.0f * (h == 0 ? 1.0f : -1.0f);
-        float aw[3][3];
-        for (int k = 0; k < 3; ++k)
-        {
-            aw[0][k] = ah[0][k];
-            aw[1][k] = ah[1][k] * cosf(roll) + ah[2][k] * sinf(roll);
-            aw[2][k] = ah[2][k] * cosf(roll) - ah[1][k] * sinf(roll);
-        }
-        float am[3][3];
-        for (int j = 0; j < 3; ++j)
+        // the shoulder: beside and below the head (tracking space), the elbow hanging below the line to it
+        float side[3];
+        const float kSide[3] = { h == 0 ? -0.17f : 0.17f, -0.22f, 0.04f };
+        RotateByQuat(s_in.head.rot, kSide, side);
+        float toShoulder[3] = { s_in.head.pos[0] + side[0] - v.pose.pos[0], s_in.head.pos[1] + side[1] - v.pose.pos[1],
+                                s_in.head.pos[2] + side[2] - v.pose.pos[2] };
+        const float tl = sqrtf(toShoulder[0] * toShoulder[0] + toShoulder[1] * toShoulder[1] + toShoulder[2] * toShoulder[2]);
+        if (tl < 1e-4f)
+            continue;
+        for (float &c : toShoulder)
+            c /= tl;
+        toShoulder[1] -= 0.5f;
+        float aw_[3];
+        DirToWorld(toShoulder, aw_);
+        float bw_[3] = { ah[0][0], ah[0][1], ah[0][2] };
+        // orthonormal frames from (forearm, hand) in the model and in the world; the model's axes map one to the other
+        auto frame = [](float x[3], float y[3], float f[3][3]) -> bool {
+            float l = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+            if (l < 1e-5f)
+                return false;
             for (int k = 0; k < 3; ++k)
-                am[j][k] = rw[0][j] * aw[0][k] + rw[1][j] * aw[1][k] + rw[2][j] * aw[2][k];
+                f[0][k] = x[k] / l;
+            const float d = y[0] * f[0][0] + y[1] * f[0][1] + y[2] * f[0][2];
+            for (int k = 0; k < 3; ++k)
+                f[1][k] = y[k] - d * f[0][k];
+            l = sqrtf(f[1][0] * f[1][0] + f[1][1] * f[1][1] + f[1][2] * f[1][2]);
+            if (l < 1e-5f)
+                return false;
+            for (int k = 0; k < 3; ++k)
+                f[1][k] /= l;
+            f[2][0] = f[0][1] * f[1][2] - f[0][2] * f[1][1];
+            f[2][1] = f[0][2] * f[1][0] - f[0][0] * f[1][2];
+            f[2][2] = f[0][0] * f[1][1] - f[0][1] * f[1][0];
+            return true;
+        };
+        float fm[3][3], fw[3][3];
+        if (!frame(am_, bm_, fm) || !frame(aw_, bw_, fw))
+            continue;
+        float am[3][3]; // the model's axes in the world: am[j] = sum_i fw[i] * fm[i][j]
+        for (int j2 = 0; j2 < 3; ++j2)
+            for (int k = 0; k < 3; ++k)
+                am[j2][k] = fw[0][k] * fm[0][j2] + fw[1][k] * fm[1][j2] + fw[2][k] * fm[2][j2];
+        const float *corr = ArmOffsetDvar()->current.vector;
+        float wristW[3];
         for (int k = 0; k < 3; ++k)
-            a.pose.origin[k] = pw[k] - (wm.trans[0] * am[0][k] + wm.trans[1] * am[1][k] + wm.trans[2] * am[2][k]);
+            wristW[k] = ph[k] - ah[0][k] * corr[0] + ah[1][k] * (h == 0 ? corr[1] : -corr[1]) + ah[2][k] * corr[2];
+        for (int k = 0; k < 3; ++k)
+            a.pose.origin[k] = wristW[k] - (pw[0] * am[0][k] + pw[1] * am[1][k] + pw[2] * am[2][k]);
         AxisToAngles(am, a.pose.angles);
         DObjLock(obj);
         DObjClearSkel(obj);
@@ -1730,7 +1769,7 @@ void AddArms(int localClientNum)
         if (++s_n % 600 == 1)
             Com_Printf(8, "[vr] %s arm at %.0f %.0f %.0f angles %.0f %.0f %.0f (wrist %.1f %.1f %.1f; view %.0f %.0f %.0f)\n",
                        h == 0 ? "left" : "right", a.pose.origin[0], a.pose.origin[1], a.pose.origin[2], a.pose.angles[0],
-                       a.pose.angles[1], a.pose.angles[2], wm.trans[0], wm.trans[1], wm.trans[2], s_viewOrg[0], s_viewOrg[1],
+                       a.pose.angles[1], a.pose.angles[2], pw[0], pw[1], pw[2], s_viewOrg[0], s_viewOrg[1],
                        s_viewOrg[2]);
         float lighting[3] = { a.pose.origin[0], a.pose.origin[1], a.pose.origin[2] };
         R_AddDObjToScene(obj, &a.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
