@@ -124,7 +124,7 @@ const dvar_s *ArmAwayFrameDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterInt("vr_armAwayFrame", 0, 0, 1, 0, "VR: the frame an arm not shown is turned in (testing)");
+        d = _Dvar_RegisterInt("vr_armAwayFrame", 2, 0, 2, 0, "VR: the frame an arm not shown is turned in (testing)");
     return d;
 }
 const float *AwayAngles()
@@ -2147,7 +2147,9 @@ void SwingAway(const DObj *obj, int *partBits, int bone)
     const int parent = bone >= m->numRootBones ? bone - m->parentList[bone - m->numRootBones] : -1;
     float pm[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
     // (the frame the controllers step turns a bone in: its parent's (0) or its own (1): vr_armAwayFrame, testing)
-    const int frameBone = ArmAwayFrameDvar()->current.integer == 1 ? bone : parent;
+    // (2: the model's root frame, which the skeleton step uses for a set bone: xanim/dobj_skel.cpp CalcSkelNonRootBones)
+    const int mode = ArmAwayFrameDvar()->current.integer;
+    const int frameBone = mode == 2 ? -1 : mode == 1 ? bone : parent;
     if (frameBone >= 0 && frameBone < m->numBones)
     {
         float q[4] = { base[frameBone].quat[0], base[frameBone].quat[1], base[frameBone].quat[2], base[frameBone].quat[3] };
