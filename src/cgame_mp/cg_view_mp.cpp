@@ -4012,7 +4012,8 @@ void __cdecl CG_UpdateThirdPerson(int localClientNum, bool forExtraCam)
         cgameGlob->renderingThirdPerson = TP_FOR_MODEL;
     if ( forExtraCam )
         cgameGlob->renderingThirdPerson = TP_FOR_MODEL;
-    if ( !r_enablePlayerShadow->current.enabled
+    // VR: no shadow-only body (its arms and gun showed in the headset's eyes, which move away from its eyes)
+    if ( !r_enablePlayerShadow->current.enabled || bo1vr::StereoMode() == 2
         || cgameGlob->renderingThirdPerson
         || (cgameGlob->nextSnap->ps.eFlags & 0x4000) != 0 )
     {

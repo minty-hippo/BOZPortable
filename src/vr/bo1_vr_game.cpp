@@ -3567,14 +3567,41 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                 // knot at the other shoulder, turned back behind it
                 const XModel *m = a.model;
                 int folded = 0;
-                // (pulling its joints together left its hand's mesh whole around each joint, and sending it far off
-                // stretched the skin it shares with the torso: it's swung back instead, behind the model's origin,
-                // which the hand's placement puts by the player's head)
-                if (a.otherRoot)
+                // the other arm sent far off with the torso it hangs from (tag_torso: the skin of each shoulder is
+                // shared with it, and moving a shoulder alone stretched that skin across the view), back along the
+                // model's own x (the hand's, here: towards and past the player); this arm's shoulder brought back by
+                // as much, so it stays (the skin it shares with the torso stretches back there, behind the player)
+                // (pulling the other arm's joints together left its hand's mesh whole around each joint, a second
+                // hand; swinging it about kept it in view)
+                static const float kAway[3] = { -4000.0f, 0.0f, 0.0f };
+                int torso = -1, mine = -1, theirs = -1;
+                for (int b = 0; b < m->numBones && b < 160; ++b)
+                {
+                    const char *n = BoneName(m, b);
+                    if (!strcmp(n, "tag_torso"))
+                        torso = b;
+                    else if (!strcmp(n, h == 0 ? "j_shoulder_le" : "j_shoulder_ri") ||
+                             (mine < 0 && !strcmp(n, h == 0 ? "j_clavicle_le" : "j_clavicle_ri")))
+                        mine = b;
+                    else if (!strcmp(n, h == 0 ? "j_shoulder_ri" : "j_shoulder_le"))
+                        theirs = b;
+                }
+                const float zero[3] = { 0.0f, 0.0f, 0.0f };
+                if (torso >= 0 && mine >= 0 && theirs >= 0 &&
+                    m->parentList[mine - m->numRootBones] == mine - torso)
+                {
+                    const float back[3] = { -kAway[0], -kAway[1], -kAway[2] };
+                    DObjSetLocalTag(obj, partBits, (unsigned)torso, kAway, zero);
+                    DObjSetLocalTag(obj, partBits, (unsigned)mine, back, zero);
+                    folded = 1;
+                }
+                else if (a.otherRoot)
+                {
                     SwingAway(obj, partBits, a.otherRoot);
-                folded = a.otherRoot ? 1 : 0;
+                    folded = 2;
+                }
                 char rootNames[64];
-                snprintf(rootNames, sizeof(rootNames), " %s", a.otherRoot ? BoneName(m, a.otherRoot) : "none");
+                snprintf(rootNames, sizeof(rootNames), " %s", folded == 1 ? "torso" : folded == 2 ? "swing" : "none");
                 static int s_n[2];
                 if (s_n[h]++ % 600 == 0)
                     Com_Printf(8, "[vr] %s arm: the other arm swung away (%d):%s (%d root bones in the model) (%s)\n",
