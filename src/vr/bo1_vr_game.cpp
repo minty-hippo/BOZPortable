@@ -895,7 +895,7 @@ void RoundStackOffset(int i, const float axis[3][3], float out[3])
 enum class Src : uint8_t
 {
     Stay,    // where it is
-    Rest,    // its rest place (arg 1: at the mouth, tipped; 2: held up in front of the eyes)
+    Rest,    // its rest place (arg 1: at the mouth, tipped; 2: held up in front of the eyes; 3: down at the feet)
     Zone,    // a holster (arg: the zone)
     GunPart, // a part of the gun in the other hand (arg: 0 magwell, 1 slide, 2 foregrip)
     Offset,  // from where the step began, along the other hand's gun's back axis (arg: centimetres)
@@ -1056,6 +1056,12 @@ const std::vector<Script> &Scripts()
             { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false },
             { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false },
             { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false } } },
+        { "mine", {                                               // a mine from the belt, set down in front of the feet
+            { 12, 0, Src::Zone, Body::ZoneBelt, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 20, 0, Src::Rest, 3, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 20, 0, Src::Rest, 0, 0, 0, false } } },
         { "enbloc", {                                             // a clip from the hip into the open action
             { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
             { 3, 0, Src::Stay, 0, 1, 0, false },
@@ -1232,6 +1238,13 @@ void Simulate()
                 target[0] = h == 0 ? -0.07f : 0.07f;
                 target[1] = 1.62f;
                 target[2] = -0.32f;
+            }
+            else if (st.arg == 3)
+            {
+                // down at the feet (crouched, reaching to the floor in front)
+                target[0] = h == 0 ? -0.10f : 0.10f;
+                target[1] = 0.35f;
+                target[2] = -0.45f;
             }
         }
         break;
@@ -2293,6 +2306,7 @@ bool BodyFrame(int localClientNum, float dt)
             { 340, "rightfire" }, { 400, "stripper" }, { 520, "rightfire" },
             { 600, "bo1_vrtesttake zombie_kar98k" }, { 610, "bo1_vrtestgive zombie_m1garand" }, // (it takes the Kar98k's place in the hand)
             { 760, "pull8" }, { 920, "rightfire" }, { 980, "enbloc" }, { 1060, "rightfire" },
+            { 1120, "bo1_vrtestgive mine_bouncing_betty" }, { 1180, "mine" },
         };
         for (const auto &k : kSteps)
             if (s_t8 == k.t)
