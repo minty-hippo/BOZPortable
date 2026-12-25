@@ -2457,6 +2457,19 @@ void AddArms(int localClientNum)
                 memset(bits, 0, sizeof(bits));
             DObjSetHidePartBits(obj, bits);
             {
+                // (testing: the rig's hierarchy, bone<parent)
+                std::string tree;
+                for (int b = 0; b < model->numBones && b < 160; ++b)
+                {
+                    const int parent = b < model->numRootBones ? -1 : b - model->parentList[b - model->numRootBones];
+                    tree += " ";
+                    tree += BoneName(model, b);
+                    tree += "<";
+                    tree += parent >= 0 ? BoneName(model, parent) : "-";
+                }
+                Com_Printf(8, "[vr] arm rig (%d surfaces):%s\n", (int)model->numsurfs, tree.c_str());
+            }
+            {
                 std::string tags;
                 for (int b = 0; b < model->numBones && b < 160; ++b)
                 {
@@ -2646,6 +2659,21 @@ void AddArms(int localClientNum)
                        h == 0 ? "left" : "right", a.pose.origin[0], a.pose.origin[1], a.pose.origin[2], a.pose.angles[0],
                        a.pose.angles[1], a.pose.angles[2], pw[0], pw[1], pw[2], s_viewOrg[0], s_viewOrg[1],
                        s_viewOrg[2]);
+        {
+            // (testing: vr_armHideTest hides the bones whose names contain it, to see which part of the mesh is which)
+            static const dvar_s *s_hideTest;
+            if (!s_hideTest)
+                s_hideTest = _Dvar_RegisterString("vr_armHideTest", "", 0, "VR testing: arm bones to hide (a name part)");
+            const char *ht = s_hideTest->current.string;
+            if (ht && *ht)
+            {
+                unsigned hb[5] = {};
+                for (int b = 0; b < model->numBones && b < 160; ++b)
+                    if (strstr(BoneName(model, b), ht))
+                        hb[b >> 5] |= 0x80000000u >> (b & 31);
+                DObjSetHidePartBits(obj, hb);
+            }
+        }
         a.obj = obj;
         // the skeleton worked out here, with this pose (the scene asks the controllers about its own copies, which
         // aren't known as the arms'; it uses this one, already made this frame)
