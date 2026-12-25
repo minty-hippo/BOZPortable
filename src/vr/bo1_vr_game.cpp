@@ -1514,6 +1514,7 @@ bool BodyFrame(int localClientNum, float dt)
     s_in.dt = dt > 0.0f ? dt : 1.0f / 60.0f;
     s_world.Tick(s_in.dt);
     s_body.Update(s_in, s_world, s_out);
+    s_have = true; // (this frame's hands, for everything below: the highlight and the hands' guns check it)
     Apply(localClientNum);
     OffFireFrame(localClientNum);
     HoverHighlight(localClientNum);
@@ -1536,7 +1537,6 @@ bool BodyFrame(int localClientNum, float dt)
         }
         s_aimValid = true;
     }
-    s_have = true;
     return true;
 }
 
