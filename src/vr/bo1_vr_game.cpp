@@ -2098,7 +2098,9 @@ void AddArms(int localClientNum)
     for (int h = 0; h < 2; ++h)
     {
         ArmObj &a = s_arm[h];
-        const bool want = model && s_have && s_in.hand[h].tracked && !(h == 1 && s_out.gunHandForActive == 1);
+        // (the right hand holding the game's gun: its arm is the game's own, but in the headset, where those are hidden)
+        const bool want = model && s_have && s_in.hand[h].tracked &&
+                          !(h == 1 && s_out.gunHandForActive == 1 && StereoMode() != 2);
         if (!want)
         {
             FreeArm(localClientNum, h);
@@ -2638,7 +2640,18 @@ void HideViewModelArm(DObj *obj, unsigned *partBits)
     if (!obj || !obj->models || !obj->models[0])
         return;
     // (the arms are one surface: hiding the left arm's bones would hide both; UpdateViewModelBones moves it away)
-    (void)partBits;
+    // the headset: the game's arms not drawn at all (each hand's arm is its own model: AddArms), the gun kept. The
+    // arms' bones (the first model's; _le / _ri: shoulders down to fingers) hidden hide its one surface; the gun's
+    // surfaces are on the gun's own bones
+    if (StereoMode() != 2 || !partBits)
+        return;
+    const XModel *m = (const XModel *)obj->models[0];
+    for (int b = 0; b < m->numBones && b < 160; ++b)
+    {
+        const char *n = BoneName(m, b);
+        if (strstr(n, "_le") || strstr(n, "_ri"))
+            partBits[b >> 5] |= 0x80000000u >> (b & 31);
+    }
 }
 
 bool HandsActive()
@@ -2883,15 +2896,16 @@ bool ForearmPanel(int localClientNum, float pos[3], float right[3], float up[3])
     return true;
 }
 
-bool XrHeadWorldAngles(float out[3])
+bool XrHeadWorldAngles(float out[3], bool world)
 {
 #if defined(BO1Z_HAS_OPENXR)
     Pose head;
     if (StereoMode() != 2 || !XrHead(head))
         return false;
-    // the head's axes (the game's forward, left, up from OpenXR's -z, -x, y), turned by the body's yaw
+    // the head's axes (the game's forward, left, up from OpenXR's -z, -x, y), turned by the body's yaw (the client's
+    // angles; world: and the server's offset to them, delta_angles)
     static const float kBasis[3][3] = { { 0, 0, -1 }, { -1, 0, 0 }, { 0, 1, 0 } };
-    const float y = BodyYaw() * 3.14159265f / 180.0f, c = cosf(y), sn = sinf(y);
+    const float y = (BodyYaw() + (world ? DeltaYaw() : 0.0f)) * 3.14159265f / 180.0f, c = cosf(y), sn = sinf(y);
     float ax[3][3];
     for (int a = 0; a < 3; ++a)
     {
@@ -2907,11 +2921,12 @@ bool XrHeadWorldAngles(float out[3])
     return true;
 #else
     (void)out;
+    (void)world;
     return false;
 #endif
 }
 
-void XrTurn(float viewangles[3])
+void XrTurn(float viewangles[3], float deltaYaw)
 {
 #if defined(BO1Z_HAS_OPENXR)
     if (StereoMode() != 2)
@@ -2937,9 +2952,10 @@ void XrTurn(float viewangles[3])
     else if (fabsf(x) > 0.2f)
         viewangles[1] -= x * rate * dt;
     viewangles[0] = 0.0f; // (the head pitches, not the body)
-    SetBodyYaw(viewangles[1]);
+    SetBodyYaw(viewangles[1], deltaYaw);
 #else
     (void)viewangles;
+    (void)deltaYaw;
 #endif
 }
 
@@ -2953,7 +2969,7 @@ void XrMove(float cmdYaw, char &forward, char &right)
     if (x * x + y * y < 0.04f)
         return;
     float head[3];
-    if (!XrHeadWorldAngles(head))
+    if (!XrHeadWorldAngles(head, false))
         return;
     const float d = (head[1] - cmdYaw) * 3.14159265f / 180.0f;
     // the move in the head's frame (forward y, right x) turned by d into the command's
@@ -2971,7 +2987,7 @@ void XrMove(float cmdYaw, char &forward, char &right)
 bool GunAimAngles(const float headIn[3], float out[3])
 {
     float headXr[3];
-    const bool xr = XrHeadWorldAngles(headXr);
+    const bool xr = XrHeadWorldAngles(headXr, false);
     const float *head = xr ? headXr : headIn;
     if (!s_have || !s_aimValid || !AimDvar()->current.enabled)
     {
@@ -2994,8 +3010,8 @@ bool GunAimAngles(const float headIn[3], float out[3])
 
 bool HeadFromAim(float angles[3])
 {
-    // the headset: the view is the head itself
-    if (XrHeadWorldAngles(angles))
+    // the headset: the view is the head itself (in the world: the server's angles)
+    if (XrHeadWorldAngles(angles, true))
         return true;
     if (!s_have || !s_aimValid || !AimDvar()->current.enabled)
         return false;

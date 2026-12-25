@@ -247,14 +247,20 @@ bool XrHead(Pose &head)
 
 namespace
 {
-float s_bodyYaw;
+float s_bodyYaw, s_deltaYaw;
 bool s_bodyYawSet;
 } // namespace
 
-void SetBodyYaw(float yaw)
+void SetBodyYaw(float yaw, float deltaYaw)
 {
     s_bodyYaw = yaw;
+    s_deltaYaw = deltaYaw;
     s_bodyYawSet = true;
+}
+
+float DeltaYaw()
+{
+    return s_deltaYaw;
 }
 
 float BodyYaw()
@@ -346,8 +352,9 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
         float fwd[3] = { fd->viewaxis[0][0], fd->viewaxis[0][1], 0.0f };
         if (s_bodyYawSet)
         {
-            fwd[0] = cosf(s_bodyYaw * 3.14159265f / 180.0f);
-            fwd[1] = sinf(s_bodyYaw * 3.14159265f / 180.0f);
+            const float y = (s_bodyYaw + s_deltaYaw) * 3.14159265f / 180.0f; // (in the world)
+            fwd[0] = cosf(y);
+            fwd[1] = sinf(y);
         }
         const float l = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
         if (l > 1e-4f)

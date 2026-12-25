@@ -1600,7 +1600,7 @@ void __cdecl CL_FinishMove(int localClientNum, usercmd_s *cmd)
     else
         serverTime = LocalClientGlobals->serverTime;
     cmd->serverTime = serverTime;
-    bo1vr::XrTurn(LocalClientGlobals->viewangles); // VR: the right stick's turning (the body's yaw)
+    bo1vr::XrTurn(LocalClientGlobals->viewangles, LocalClientGlobals->snap.ps.delta_angles[1]); // VR: the body's yaw
     for ( i = 0; i < 3; ++i )
         cmd->angles[i] = (unsigned __int16)(int)(float)((float)(LocalClientGlobals->viewangles[i]
                                                                                                                     + LocalClientGlobals->cgameKickAngles[i])

@@ -1,4 +1,7 @@
 #ifdef BO1Z_HAS_NATIVE_VK
+#if defined(BO1Z_HAS_OPENXR)
+#include "../vr/bo1_xr_vk.h"
+#endif
 #include "../vulkan/vk_d3d9.h"
 #endif
 #include <win32/win_foreground.h>
@@ -1154,6 +1157,16 @@ void __cdecl R_SetWndParms(GfxWindowParms *wndParms)
             wndParms->displayHeight = dx.adapterNativeHeight;
         }
     }
+#if defined(BO1Z_HAS_OPENXR)
+    if ( bo1xr::Enabled() )
+    {
+        // VR: each eye is drawn at this size (square, as the headset's views are), whatever the desktop's: the window
+        // isn't what's seen
+        static const dvar_t *s_eye = _Dvar_RegisterInt("vr_eyeSize", 1344, 640, 4096, 1u,
+                                                       "VR: the size each eye is drawn at (pixels, square)");
+        wndParms->displayWidth = wndParms->displayHeight = s_eye->current.integer & ~1;
+    }
+#endif
     wndParms->sceneWidth = wndParms->displayWidth;
     wndParms->sceneHeight = wndParms->displayHeight;
     R_ApplySceneScale(wndParms);

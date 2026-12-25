@@ -122,14 +122,15 @@ void AddPropDrawSurfs();
 bool XrUpdate(bool force);
 bool XrHead(Pose &head);
 // the body's facing (the player's turning, degrees): the headset's local space turned by it into the world
-void SetBodyYaw(float yaw);
+void SetBodyYaw(float yaw, float deltaYaw);
 float BodyYaw();
+float DeltaYaw(); // the server's offset from the client's angles to the world's (delta_angles)
 // the headset: the client's turning (the right stick) before its angles go out, then its walking (the left stick),
 // relative to where the head looks, in the frame of the user command's yaw (cl_input_mp.cpp)
-void XrTurn(float viewangles[3]);
+void XrTurn(float viewangles[3], float deltaYaw);
 void XrMove(float cmdYaw, char &forward, char &right);
 // the head's angles in the world (the body's yaw, then the headset's head)
-bool XrHeadWorldAngles(float out[3]);
+bool XrHeadWorldAngles(float out[3], bool world);
 
 // math, shared with the body / weapon code (and tested by tools/vr_math_test.cpp)
 void RotateByQuat(const float q[4], const float v[3], float out[3]);
