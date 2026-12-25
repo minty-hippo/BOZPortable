@@ -116,8 +116,8 @@ const dvar_s *ArmAwayDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterVec3("vr_armAway", 0.0f, 180.0f, 0.0f, -360.0f, 360.0f, 0,
-                               "VR: the turn of an arm not shown (pitch yaw roll at its clavicle, degrees)");
+        d = _Dvar_RegisterVec3("vr_armAway", 0.0f, 0.0f, 0.0f, -360.0f, 360.0f, 0,
+                               "VR: added to the half turn that swings an arm not shown away (pitch yaw roll, degrees)");
     return d;
 }
 const float *AwayAngles()
@@ -2113,11 +2113,47 @@ void UpdateViewModelBones(DObj *obj)
     (void)obj; // (now done as the skeleton is worked out: DoControllers)
 }
 
-// an arm not shown, swung away
+// an arm not shown: swung half a turn about the model's own up axis (the arms are modelled from the camera, so it
+// then points back behind the head), given to the controllers step as angles in the bone's parent frame (from the
+// model's rest pose); vr_armAway adds to it (testing)
 void SwingAway(const DObj *obj, int *partBits, int bone)
 {
+    const XModel *m = obj && obj->models ? (const XModel *)obj->models[0] : nullptr;
+    if (!m || bone >= m->numBones)
+        return;
+    const DObjAnimMat *base = XModelGetBasePose(m);
+    const int parent = bone >= m->numRootBones ? bone - m->parentList[bone - m->numRootBones] : -1;
+    float pm[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+    if (parent >= 0 && parent < m->numBones)
+    {
+        float q[4] = { base[parent].quat[0], base[parent].quat[1], base[parent].quat[2], base[parent].quat[3] };
+        const float l = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+        if (l > 1e-6f)
+        {
+            for (float &c : q)
+                c /= l;
+            UnitQuatToAxis(q, pm); // rows: the parent's axes in the model
+        }
+    }
+    // the turn in the model (180 degrees about up: x and y negated), into the parent's frame: L = Pm R Pm^T
+    const float rm[3][3] = { { -1, 0, 0 }, { 0, -1, 0 }, { 0, 0, 1 } };
+    float t[3][3], lm[3][3];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            t[i][j] = pm[i][0] * rm[0][j] + pm[i][1] * rm[1][j] + pm[i][2] * rm[2][j];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            lm[i][j] = t[i][0] * pm[j][0] + t[i][1] * pm[j][1] + t[i][2] * pm[j][2];
+    float axis[3][3], ang[3];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            axis[i][j] = lm[j][i]; // (the images of the basis vectors, as rows)
+    AxisToAngles(axis, ang);
+    const float *extra = AwayAngles();
+    for (int k = 0; k < 3; ++k)
+        ang[k] += extra[k];
     const float none[3] = { 0.0f, 0.0f, 0.0f };
-    DObjSetLocalTag(obj, partBits, (unsigned)bone, none, AwayAngles());
+    DObjSetLocalTag(obj, partBits, (unsigned)bone, none, ang);
 }
 
 int FindBone(const DObj *obj, const char *name)
