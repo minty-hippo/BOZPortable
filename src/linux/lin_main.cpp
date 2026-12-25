@@ -466,16 +466,17 @@ bo1_start_game:
         cmdline = cmdline.empty() ? "+set bo1_zombies 1" : ("+set bo1_zombies 1 " + cmdline);
     }
 
-    Com_Init(cmdline.data());
 #if defined(BO1Z_HAS_OPENXR)
     {
-        // VR groundwork: what the headset's OpenXR runtime offers (a "vr_probe" file in the game folder, BO1_VR_PROBE=1)
+        // VR groundwork: what the headset's OpenXR runtime offers (a "vr_probe" file in the game folder, BO1_VR_PROBE=1),
+        // asked before the game starts (a start that fails still leaves the report)
         const char *gd = getenv("BO1_GAME_DIR");
         const std::string dir = gd && *gd ? gd : ".";
         if (bo1xr::ProbeWanted(dir.c_str()))
             bo1xr::Probe(dir.c_str());
     }
 #endif
+    Com_Init(cmdline.data());
 
     while (!g_quitRequested) {
         extern void Lin_HangHeartbeat();

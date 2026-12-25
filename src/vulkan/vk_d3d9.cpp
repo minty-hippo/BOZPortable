@@ -7,7 +7,16 @@
 #include <cstdio>
 #include <cstring>
 
-#ifdef __ANDROID__
+// no Direct3D 9 underneath to ask about the display (Android; Linux arm64, the Steam Frame, without DXVK): SDL's modes
+#if defined(__ANDROID__) || (defined(__linux__) && defined(__aarch64__))
+#define BO1Z_SDL_MODES 1
+#endif
+// Adreno (Android's driver, the Frame's Turnip)
+#if defined(__ANDROID__) || (defined(__linux__) && defined(__aarch64__))
+#define BO1Z_ADRENO 1
+#endif
+
+#ifdef BO1Z_SDL_MODES
 #include <SDL3/SDL_video.h>
 #include <utility>
 #include <vector>
@@ -15,7 +24,7 @@
 
 namespace bo1vk
 {
-#ifdef __ANDROID__
+#ifdef BO1Z_SDL_MODES
 // Android has no Direct3D 9 of its own (Windows' or DXVK's) to ask about the display: the modes come from SDL. The
 // panel's mode, landscape (the activity only runs landscape), then the usual smaller ones down to the engine's 800x600
 static const std::vector<D3DDISPLAYMODE> &AndroidModes()
@@ -79,7 +88,7 @@ class D3D9 final : public Unknown<IDirect3D9>
     }
     UINT STDMETHODCALLTYPE GetAdapterModeCount(UINT adapter, D3DFORMAT f) override
     {
-#ifdef __ANDROID__
+#ifdef BO1Z_SDL_MODES
         if (!m_real)
             return adapter == 0 ? (UINT)AndroidModes().size() : 0;
 #endif
@@ -87,7 +96,7 @@ class D3D9 final : public Unknown<IDirect3D9>
     }
     HRESULT STDMETHODCALLTYPE EnumAdapterModes(UINT adapter, D3DFORMAT f, UINT mode, D3DDISPLAYMODE *m) override
     {
-#ifdef __ANDROID__
+#ifdef BO1Z_SDL_MODES
         if (!m_real)
         {
             if (adapter != 0 || !m || mode >= AndroidModes().size())
@@ -100,7 +109,7 @@ class D3D9 final : public Unknown<IDirect3D9>
     }
     HRESULT STDMETHODCALLTYPE GetAdapterDisplayMode(UINT adapter, D3DDISPLAYMODE *m) override
     {
-#ifdef __ANDROID__
+#ifdef BO1Z_SDL_MODES
         if (!m_real)
         {
             if (adapter != 0 || !m)
@@ -151,7 +160,7 @@ class D3D9 final : public Unknown<IDirect3D9>
             *quality = 1;
         if (ms <= D3DMULTISAMPLE_NONMASKABLE)
             return D3D_OK;
-#ifdef __ANDROID__
+#ifdef BO1Z_ADRENO
         // not yet: with a multisampled depth buffer, depth of field read no depth on Adreno (aiming down sights blurred
         // the whole screen). The game falls back to no anti-aliasing
         return D3DERR_NOTAVAILABLE;
