@@ -3,6 +3,7 @@
 #include "vk_device.h"
 #if defined(BO1Z_HAS_OPENXR)
 #include "../vr/bo1_xr_vk.h"
+#include "../vr/bo1_vr.h"
 #endif
 #include <map>
 
@@ -2787,7 +2788,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         }
         if (!xrFrame && !bo1xr::Running())
             std::this_thread::sleep_for(std::chrono::milliseconds(8)); // (no session yet: no spinning)
-        else if (!xrFrame && !bo1xr::Visible())
+        else if (!xrFrame && !bo1xr::Visible() && !bo1vr::XrSimulated()) // (testing: frames as if shown)
             std::this_thread::sleep_for(std::chrono::milliseconds(4)); // (not shown: a gentle pace, the GPU kept cool)
         return D3D_OK;
     }
