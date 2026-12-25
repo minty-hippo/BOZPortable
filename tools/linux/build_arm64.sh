@@ -67,6 +67,22 @@ if [ ! -f "$LOCAL/lib/pkgconfig/libavcodec.pc" ]; then
   rm -rf "$T"
 fi
 
+# ---- the OpenXR loader (once): SteamOS on the Steam Frame has the runtime (SteamVR) but no system loader, so the game
+# ships Khronos's (the game loads it at run time: vr/bo1_xr.cpp)
+OPENXR_TAG=release-1.1.49
+if [ ! -f "$LOCAL/lib/libopenxr_loader.so.1" ]; then
+  echo "== building the OpenXR loader $OPENXR_TAG for arm64 (once)"
+  T="$(mktemp -d)"
+  git clone --depth 1 --branch "$OPENXR_TAG" https://github.com/KhronosGroup/OpenXR-SDK.git "$T/openxr" </dev/null
+  cmake -S "$T/openxr" -B "$T/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DBO1Z_SYSROOT="$SYSROOT" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$LOCAL" -DCMAKE_INSTALL_LIBDIR=lib -DDYNAMIC_LOADER=ON \
+    -DBUILD_TESTS=OFF -DBUILD_API_LAYERS=OFF -DBUILD_WITH_SYSTEM_JSONCPP=OFF -DBUILD_WITH_XLIB_HEADERS=OFF \
+    -DBUILD_WITH_XCB_HEADERS=OFF -DBUILD_WITH_WAYLAND_HEADERS=OFF -DPRESENTATION_BACKEND=xlib
+  cmake --build "$T/build" -j "$JOBS"
+  cmake --install "$T/build"
+  rm -rf "$T"
+fi
+
 # ---- DXVK's Direct3D 9 headers only (no DXVK library on arm64)
 DXVKH="$CACHE/dxvk-headers-$DXVK_TAG"
 if [ ! -f "$DXVKH/include/native/directx/d3d9.h" ]; then
@@ -107,6 +123,11 @@ ship() {
   done
 }
 ship "$RUN/BO1Zombies"
+# the OpenXR loader, loaded at run time (not a link-time dependency)
+if [ -f "$LOCAL/lib/libopenxr_loader.so.1" ]; then
+  cp -L "$LOCAL/lib/libopenxr_loader.so.1" "$RUN/lib/libopenxr_loader.so.1"
+  echo "  ships libopenxr_loader.so.1"
+fi
 [ -f localization.txt ] && cp -f localization.txt "$RUN/"
 [ -d data/main ] && cp -R data/main/. "$RUN/main/"
 [ -d mods ] && cp -R mods/. "$RUN/mods/"
