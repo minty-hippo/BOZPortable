@@ -1292,7 +1292,7 @@ const dvar_s *GripAnglesDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterVec3("vr_gripAngles", -45.0f, 0.0f, 0.0f, -180.0f, 180.0f, 0,
+        d = _Dvar_RegisterVec3("vr_gripAngles", -55.0f, 0.0f, 0.0f, -180.0f, 180.0f, 0,
                                "VR: the controllers' grip pose turned into the hands' (pitch, yaw, roll, degrees)");
     return d;
 }
@@ -1840,6 +1840,7 @@ struct HandGun
     bool drawn = false;
     HandView view; // (for its moving part: GunControllers)
     int slot = 0;
+    const DObj *obj = nullptr;
     cpose_t pose;
 };
 HandGun s_handGun[2];
@@ -1920,6 +1921,7 @@ void AddHandGuns(int localClientNum)
         const int textureOverride = held && ovd ? CG_SetupWeaponOptionsRender(localClientNum, nullptr, ovd, held->options,
                                                                              &g.pose.constantSet, nullptr)
                                                 : -1;
+        g.obj = obj;
         float lighting[3] = { g.pose.origin[0], g.pose.origin[1], g.pose.origin[2] };
         R_AddDObjToScene(obj, &g.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
                          &g.pose.constantSet, nullptr, 0.0f, 1.0f);
@@ -2084,6 +2086,7 @@ struct ArmObj
     unsigned char wrist = 0, elbow = 0, knuckle = 0, otherRoot = 0;
     float curl = 0.0f;
     bool ok = false;
+    const DObj *obj = nullptr; // (its object: how its bones' controllers know it)
     cpose_t pose;
 };
 ArmObj s_arm[2];
@@ -2256,6 +2259,18 @@ void AddArms(int localClientNum)
         for (int k = 0; k < 3; ++k)
             a.pose.origin[k] = wristW[k] - (pw[0] * am[0][k] + pw[1] * am[1][k] + pw[2] * am[2][k]);
         AxisToAngles(am, a.pose.angles);
+        if (h == 1 && s_out.gunHandForActive == 1 && StereoMode() == 2)
+        {
+            // the game's gun in this hand: the arm where the game's own arms would be (the gun sits on their
+            // tag_weapon), so the hand closes on its grip
+            float vo[3], va[3][3];
+            bool hide = false;
+            if (WeaponPlacement(s_viewOrg, s_viewAxis, vo, va, &hide) && !hide)
+            {
+                Vec3Copy(vo, a.pose.origin);
+                AxisToAngles(va, a.pose.angles);
+            }
+        }
         DObjLock(obj);
         DObjClearSkel(obj);
         DObjUnlock(obj);
@@ -2273,6 +2288,7 @@ void AddArms(int localClientNum)
                        h == 0 ? "left" : "right", a.pose.origin[0], a.pose.origin[1], a.pose.origin[2], a.pose.angles[0],
                        a.pose.angles[1], a.pose.angles[2], pw[0], pw[1], pw[2], s_viewOrg[0], s_viewOrg[1],
                        s_viewOrg[2]);
+        a.obj = obj;
         float lighting[3] = { a.pose.origin[0], a.pose.origin[1], a.pose.origin[2] };
         R_AddDObjToScene(obj, &a.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
                          0.0f, 1.0f);
@@ -2776,21 +2792,6 @@ int FindBone(const DObj *obj, const char *name)
 // away), the hands' own guns (their slides) and the arms (the other arm away, the fingers)
 bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
 {
-    {
-        // (testing: the objects whose bones are worked out, against the arms')
-        static const void *s_seen[24];
-        static int s_nSeen;
-        bool known = false;
-        for (int i = 0; i < s_nSeen; ++i)
-            known |= s_seen[i] == obj;
-        if (!known && s_nSeen < 24)
-        {
-            s_seen[s_nSeen++] = obj;
-            Com_Printf(8, "[vr] controllers for object %p (model %s); arms %p %p\n", (const void *)obj,
-                       obj && obj->models && obj->models[0] ? (const char *)((const XModel *)obj->models[0])->name : "?",
-                       (const void *)Com_GetClientDObj(kArmHandle[0], s_lc), (const void *)Com_GetClientDObj(kArmHandle[1], s_lc));
-        }
-    }
     if (!s_have || !obj)
         return false;
     cg_s *cg = CG_GetLocalClientGlobals(s_lc);
@@ -2809,12 +2810,12 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
     for (int h = 0; h < 2; ++h)
     {
         // (by the object: the scene keeps its own copy of the pose it was given, so the pose isn't ours)
-        if (pose == &s_handGun[h].pose || (s_handGun[h].weapon && obj == Com_GetClientDObj(kHandGunHandle[h], s_lc)))
+        if (pose == &s_handGun[h].pose || (s_handGun[h].weapon && obj == s_handGun[h].obj))
         {
             SetGunBones(obj, partBits, s_handGun[h].view, s_handGun[h].slot);
             return true;
         }
-        if (pose == &s_arm[h].pose || (s_arm[h].ok && obj == Com_GetClientDObj(kArmHandle[h], s_lc)))
+        if (pose == &s_arm[h].pose || (s_arm[h].ok && obj == s_arm[h].obj))
         {
             const ArmObj &a = s_arm[h];
             if (StereoMode() == 2 && a.model)
