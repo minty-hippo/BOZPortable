@@ -82,6 +82,8 @@ bool GunAimAngles(const float head[3], float out[3]);
 bool HeadFromAim(float angles[3]);
 // the game's gun model's moving parts (the slide / bolt / pump) where the other hand holds them
 void UpdateViewModelBones(DObj *obj);
+// the hands are in use (tracked or simulated): the guns are held by them, not by the game's view model alone
+bool HandsActive();
 // the guns' labels for the HUD (cgame_mp/cg_vrhud.cpp): each gun held, its name and rounds, above it in the world
 struct HudLabel
 {

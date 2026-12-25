@@ -39,6 +39,9 @@
 #include <xanim/dobj.h>
 #include <xanim/dobj_utils.h>
 #include <clientscript/cscr_stringlist.h>
+#include <qcommon/dobj_management.h>
+#include <gfx_d3d/r_scene.h>
+#include <cgame/cg_weapon_options.h>
 
 #include <cmath>
 #include <cstdio>
@@ -1253,6 +1256,104 @@ void HoverHighlight(int localClientNum)
     }
 }
 
+// every gun in a hand that isn't the game's own view model: its own engine object, so it is drawn as the game draws
+// the gun in use (the weapon's hidden parts hidden, its camo and options, its slide / bolt / pump moving), not a bare
+// model. Client object handles past the networked entity numbers' range (1536 the view model, 1537.. mod entities).
+} // namespace
+void SetGunBones(DObj *obj, const HandView &v, int slot);
+namespace
+{
+struct HandGun
+{
+    int weapon = 0;
+    unsigned char model = 0;
+    bool drawn = false;
+    cpose_t pose;
+};
+HandGun s_handGun[2];
+constexpr unsigned kHandGunHandle[2] = { MAX_CL_ENTNUM - 1, MAX_CL_ENTNUM - 2 };
+
+void FreeHandGun(int localClientNum, int h)
+{
+    if (s_handGun[h].weapon && Com_GetClientDObj(kHandGunHandle[h], localClientNum))
+        Com_SafeClientDObjFree(kHandGunHandle[h], localClientNum);
+    s_handGun[h].weapon = 0;
+}
+
+void AddHandGuns(int localClientNum)
+{
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    playerState_s *ps = &cg->predictedPlayerState;
+    for (int h = 0; h < 2; ++h)
+    {
+        HandGun &g = s_handGun[h];
+        g.drawn = false;
+        const HandView &v = s_out.hands[h];
+        int w = 0, slot = 0;
+        if (s_have && v.item >= 0 && v.kind == ItemKind::Gun && v.data >= 0 && v.data < 3 &&
+            !(h == 1 && h == s_out.gunHandForActive))
+        {
+            slot = v.data;
+            w = v.dwLeft ? s_slotLeftWeapon[slot] : s_slotWeapon[slot];
+        }
+        const WeaponDef *d = w > 0 ? BG_GetWeaponDef((unsigned)w) : nullptr;
+        // its model and options are the ones the player holds it with (a dual-wield left gun: its weapon's)
+        PlayerHeldWeapon *held = d ? BG_GetHeldWeapon(ps, (unsigned)(v.dwLeft ? s_slotWeapon[slot] : w)) : nullptr;
+        const unsigned char model = held ? held->model : 0;
+        const XModel *xm = d && d->gunXModel ? (const XModel *)d->gunXModel[model < 16 ? model : 0] : nullptr;
+        if (!xm)
+        {
+            if (g.weapon)
+                FreeHandGun(localClientNum, h);
+            continue;
+        }
+        DObj *obj = Com_GetClientDObj(kHandGunHandle[h], localClientNum);
+        if (g.weapon != w || g.model != model || !obj)
+        {
+            FreeHandGun(localClientNum, h);
+            DObjModel_s m = {};
+            m.model = (XModel *)xm;
+            obj = Com_ClientDObjCreate(&m, 1, nullptr, kHandGunHandle[h], localClientNum);
+            if (!obj)
+                continue;
+            g.weapon = w;
+            g.model = model;
+            memset(&g.pose, 0, sizeof(g.pose));
+            g.pose.eType = 21;
+            g.pose.localClientNum = (unsigned char)localClientNum;
+            // the parts the weapon hides (attachments it doesn't have)
+            const WeaponVariantDef *vd = BG_GetWeaponVariantDef((unsigned)w);
+            unsigned bits[5] = {};
+            for (int t = 0; vd && t < 32 && vd->hideTags[t]; ++t)
+            {
+                unsigned char bone = 254;
+                if (DObjGetBoneIndex(obj, vd->hideTags[t], &bone, -1))
+                    bits[bone >> 5] |= 0x80000000u >> (bone & 31);
+            }
+            DObjSetHidePartBits(obj, bits);
+            Com_Printf(8, "[vr] hand %d gun: %s (%s)\n", h, vd ? (const char *)vd->szInternalName : "?",
+                       (const char *)xm->name);
+        }
+        // where the hand holds it
+        float axis[3][3];
+        ToWorld(v.pose.pos, g.pose.origin);
+        RotToWorldAxes(v.pose.rot, axis);
+        AxisToAngles(axis, g.pose.angles);
+        DObjLock(obj);
+        DObjClearSkel(obj);
+        DObjUnlock(obj);
+        SetGunBones(obj, v, slot);
+        const WeaponVariantDef *ovd = BG_GetWeaponVariantDef((unsigned)(v.dwLeft ? s_slotWeapon[slot] : w));
+        const int textureOverride = held && ovd ? CG_SetupWeaponOptionsRender(localClientNum, nullptr, ovd, held->options,
+                                                                             &g.pose.constantSet, nullptr)
+                                                : -1;
+        float lighting[3] = { g.pose.origin[0], g.pose.origin[1], g.pose.origin[2] };
+        R_AddDObjToScene(obj, &g.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
+                         &g.pose.constantSet, nullptr, 0.0f, 1.0f);
+        g.drawn = true;
+    }
+}
+
 void BuildDrawList()
 {
     s_draw.clear();
@@ -1303,7 +1404,8 @@ void BuildDrawList()
             Pose p = v.pose;
             if (v.kind == ItemKind::Gun)
             {
-                add(HeldGunModel(v.data), p);
+                if (!s_handGun[h].drawn) // (drawn as its own engine object: AddHandGuns)
+                    add(HeldGunModel(v.data), p);
             }
             else
                 addItem(v.kind, v.data, p);
@@ -1324,7 +1426,12 @@ bool BodyFrame(int localClientNum, float dt)
     }
     s_have = false;
     if (!(StereoMode() == 1 && HandsDvar()->current.integer))
-        return false; // (the headset's controllers: OpenXR's actions fill s_in here)
+    {
+        for (int h = 0; h < 2; ++h)
+            if (s_handGun[h].weapon)
+                FreeHandGun(localClientNum, h);
+        return false;
+    } // (the headset's controllers: OpenXR's actions fill s_in here)
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     Vec3Copy(cg->refdef.vieworg, s_viewOrg);
     memcpy(s_viewAxis, cg->refdef.viewaxis, sizeof(s_viewAxis));
@@ -1410,6 +1517,7 @@ bool BodyFrame(int localClientNum, float dt)
     Apply(localClientNum);
     OffFireFrame(localClientNum);
     HoverHighlight(localClientNum);
+    AddHandGuns(localClientNum);
     BuildDrawList();
     // the gun in use relative to the head (shots go where it points: cl_input_mp.cpp, cg_view_mp.cpp)
     s_aimValid = false;
@@ -1432,16 +1540,13 @@ bool BodyFrame(int localClientNum, float dt)
     return true;
 }
 
-void UpdateViewModelBones(DObj *obj)
+// a gun's moving part (the slide, bolt, pump or charging handle) where the hand works it, or locked back while an
+// empty pistol's slide is
+void SetGunBones(DObj *obj, const HandView &v, int slot)
 {
-    if (!s_have || !obj || s_out.gunHandForActive != 1)
-        return;
-    const HandView &v = s_out.hands[1];
-    const int slot = v.data >= 0 && v.data < 3 ? v.data : 0;
     const GunProfile &gp = GetGunProfile(s_in.gunType[slot]);
-    // the slide / bolt / pump: as far back as the other hand holds it, or locked back while empty (a pistol's)
     float back = v.slideBack;
-    if (!s_out.chambered && s_in.gunType[slot] == GunType::Pistol)
+    if (!v.chambered && s_in.gunType[slot] == GunType::Pistol)
         back = 1.0f;
     if (back <= 0.0f || gp.slideTravel <= 0.0f)
         return;
@@ -1453,12 +1558,6 @@ void UpdateViewModelBones(DObj *obj)
         unsigned char bone = 254;
         if (!str || !DObjGetBoneIndex(obj, str, &bone, -1))
             continue;
-        static std::string s_logged;
-        if (s_logged != name)
-        {
-            s_logged = name;
-            Com_Printf(8, "[vr] the gun's moving part: %s\n", name);
-        }
         int partBits[5];
         DObjGetHierarchyBits(obj, bone, partBits);
         const float trans[3] = { -back * gp.slideTravel * kIn, 0.0f, 0.0f };
@@ -1466,6 +1565,19 @@ void UpdateViewModelBones(DObj *obj)
         DObjSetLocalTag(obj, partBits, bone, trans, angles);
         return;
     }
+}
+
+bool HandsActive()
+{
+    return StereoMode() == 1 && HandsDvar()->current.integer;
+}
+
+void UpdateViewModelBones(DObj *obj)
+{
+    if (!s_have || !obj || s_out.gunHandForActive != 1)
+        return;
+    const HandView &v = s_out.hands[1];
+    SetGunBones(obj, v, v.data >= 0 && v.data < 3 ? v.data : 0);
 }
 
 void HudLabels(int localClientNum, std::vector<HudLabel> &out)

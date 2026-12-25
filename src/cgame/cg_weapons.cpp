@@ -910,7 +910,10 @@ void __cdecl ChangeViewmodelDobj(
                 dobjModels[1].ignoreCollision = 0;
                 dobjModels[1].model = weapDef->gunXModel[weaponModel];
                 mdlIdx = 2;
-                if (weapDef->bDualWield)
+                // VR: a dual-wield weapon's left gun is in the left hand on its own (bo1_vr_game.cpp), not on the
+                // view model's animated left arm
+                const bool dwOnViewModel = weapDef->bDualWield && !bo1vr::HandsActive();
+                if (dwOnViewModel)
                 {
                     weapVariantDefDW = BG_GetWeaponVariantDef(weapDef->dualWieldWeaponIndex);
                     weapDefDW = BG_GetWeaponDef(weapDef->dualWieldWeaponIndex);
@@ -1031,7 +1034,7 @@ void __cdecl ChangeViewmodelDobj(
                 {
                     CG_SetWeaponHidePartBits(weapVariantDef, viewModelInfo, viewModelInfo->viewModelDObj, -1);
                 }
-                if (weapDef->bDualWield)
+                if (dwOnViewModel)
                     CG_SetWeaponHidePartBits(weapVariantDefDW, viewModelInfo, viewModelInfo->viewModelDObj, 2);
                 DObjSetHidePartBits(viewModelInfo->viewModelDObj, viewModelInfo->partBits);
                 if (updateClientInfo)
