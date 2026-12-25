@@ -3328,6 +3328,9 @@ void    G_RunFrame(int levelTime)
         {
             __debugbreak();
         }
+        // VR: scripted wonder weapons fired from a hand that isn't the weapon in use (game/g_weapon.cpp)
+        extern void G_VrFlushFires();
+        G_VrFlushFires();
         Com_Memcpy(level.currentTriggerList, level.pendingTriggerList, 12 * level.pendingTriggerListSize);
         level.currentTriggerListSize = level.pendingTriggerListSize;
         level.pendingTriggerListSize = 0;

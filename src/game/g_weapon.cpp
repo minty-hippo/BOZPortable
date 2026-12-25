@@ -651,6 +651,78 @@ static bool G_VrHasWeapon(playerState_s *ps, unsigned int weapon)
 static int s_vrLastFire[64][8];
 static unsigned int s_vrLastFireWeapon[64][8];
 
+// a wonder weapon whose effect is a script answering "weapon_fired" (the Thundergun's blast, Winter's Howl's frost,
+// the Wave Gun, the Shrink Ray, the V-R11): the script checks GetCurrentWeapon() and aims from the player's view, so
+// its threads have to run while this gun is the one in use and aimed where the hand points
+static bool G_VrScriptedWeapon(unsigned int w)
+{
+    const char *n = BG_WeaponName(w);
+    return n && (strstr(n, "thundergun") || strstr(n, "freezegun") || strstr(n, "microwavegun") || strstr(n, "shrink_ray")
+                 || strstr(n, "humangun"));
+}
+
+// a shot fired as if the gun were the weapon in use, aimed by the hand, then everything back
+static void G_VrFireNow(gentity_s *ent, unsigned int w, float pitch, float yaw, bool runScripts)
+{
+    playerState_s *ps = &ent->client->ps;
+    if ( ent->health <= 0 || !G_VrHasWeapon(ps, w) || BG_GetAmmoInClip(ps, w) <= 0 )
+        return;
+    const unsigned short savedPsWeapon = ps->weapon;
+    const auto savedEntWeapon = ent->s.weapon;
+    float savedAngles[3] = { ps->viewangles[0], ps->viewangles[1], ps->viewangles[2] };
+    ps->weapon = (unsigned short)w;
+    ent->s.weapon = w;
+    ps->viewangles[0] = pitch;
+    ps->viewangles[1] = yaw;
+    float muzzle[3];
+    G_GetPlayerViewOrigin(ps, muzzle);
+    FireWeapon(ent, level.time, 0);
+    if ( runScripts )
+    {
+        Scr_RunCurrentThreads(SCRIPTINSTANCE_SERVER);
+        Com_Printf(0, "bo1_vrfire: %s's scripts ran with it in use\n", BG_WeaponName(w));
+    }
+    // the shot heard and seen by every other player (flatscreen or VR): the game's own shot event is only made for
+    // the weapon in use
+    for ( int c = 0; c < level.maxclients; ++c )
+        if ( c != ent->s.number && level.clients[c].sess.connected == CON_CONNECTED )
+            SV_GameSendServerCommand(c, SV_CMD_CAN_IGNORE,
+                                     va("bo1_vrshot %d %u %.0f %.0f %.0f", ent->s.number, w, muzzle[0], muzzle[1], muzzle[2]));
+    ps->weapon = savedPsWeapon;
+    ent->s.weapon = savedEntWeapon;
+    ps->viewangles[0] = savedAngles[0];
+    ps->viewangles[1] = savedAngles[1];
+    ps->viewangles[2] = savedAngles[2];
+    BG_AddAmmoToClip(ps, BG_ClipForWeapon(w), -1);
+    static int s_logged;
+    if ( s_logged++ < 6 || s_logged % 50 == 0 )
+        Com_Printf(0, "bo1_vrfire: client %d fired %s (pitch %.1f yaw %.1f), %d left\n", ent->s.number,
+                   BG_WeaponName(w), pitch, yaw, BG_GetAmmoInClip(ps, w));
+}
+
+// scripted wonder weapons' shots wait for the frame (G_VrFlushFires, from G_RunFrame where the frame's scripts run):
+// their scripts look at the player's tags, which can only be worked out inside the frame (from a client command the
+// player's animation state isn't set up: a crash)
+struct VrPendingFire
+{
+    int ent;
+    unsigned int weapon;
+    float pitch, yaw;
+};
+static VrPendingFire s_vrPending[32];
+static int s_vrPendingCount;
+
+void G_VrFlushFires()
+{
+    for ( int i = 0; i < s_vrPendingCount; ++i )
+    {
+        gentity_s *ent = &g_entities[s_vrPending[i].ent];
+        if ( ent->r.inuse && ent->client )
+            G_VrFireNow(ent, s_vrPending[i].weapon, s_vrPending[i].pitch, s_vrPending[i].yaw, true);
+    }
+    s_vrPendingCount = 0;
+}
+
 // VR: a shot of a gun in a hand that isn't the weapon in use (dual wielding any two): fired as that weapon, where the
 // gun points, a round out of its own clip, no faster than the weapon fires
 void G_VrFire(gentity_s *ent, int weapon, float pitch, float yaw)
@@ -672,45 +744,13 @@ void G_VrFire(gentity_s *ent, int weapon, float pitch, float yaw)
         return;
     s_vrLastFireWeapon[ent->s.number][slot] = w;
     s_vrLastFire[ent->s.number][slot] = level.time;
-    // fired as if it were the weapon in use, aimed by the hand, then everything back
-    const unsigned short savedPsWeapon = ps->weapon;
-    const auto savedEntWeapon = ent->s.weapon;
-    float savedAngles[3] = { ps->viewangles[0], ps->viewangles[1], ps->viewangles[2] };
-    ps->weapon = (unsigned short)w;
-    ent->s.weapon = w;
-    ps->viewangles[0] = pitch;
-    ps->viewangles[1] = yaw;
-    float muzzle[3];
-    G_GetPlayerViewOrigin(ps, muzzle);
-    FireWeapon(ent, level.time, 0);
-    // a wonder weapon whose effect is a script answering "weapon_fired" (the Thundergun's blast, Winter's Howl's frost,
-    // the Wave Gun, the Shrink Ray, the V-R11) checks GetCurrentWeapon() and aims from the player's view: its threads
-    // run now, while this gun is the one in use and aimed where the hand points (as the anim pass's ScriptPump does)
+    if ( G_VrScriptedWeapon(w) )
     {
-        const char *fired = BG_WeaponName(w);
-        if ( fired && (strstr(fired, "thundergun") || strstr(fired, "freezegun") || strstr(fired, "microwavegun")
-                       || strstr(fired, "shrink_ray") || strstr(fired, "humangun")) )
-        {
-            Scr_RunCurrentThreads(SCRIPTINSTANCE_SERVER);
-            Com_Printf(0, "bo1_vrfire: %s's scripts run with it in use\n", fired);
-        }
+        if ( s_vrPendingCount < 32 )
+            s_vrPending[s_vrPendingCount++] = { ent->s.number, w, pitch, yaw };
+        return;
     }
-    // the shot heard and seen by every other player (flatscreen or VR): the game's own shot event is only made for
-    // the weapon in use
-    for ( int c = 0; c < level.maxclients; ++c )
-        if ( c != ent->s.number && level.clients[c].sess.connected == CON_CONNECTED )
-            SV_GameSendServerCommand(c, SV_CMD_CAN_IGNORE,
-                                     va("bo1_vrshot %d %u %.0f %.0f %.0f", ent->s.number, w, muzzle[0], muzzle[1], muzzle[2]));
-    ps->weapon = savedPsWeapon;
-    ent->s.weapon = savedEntWeapon;
-    ps->viewangles[0] = savedAngles[0];
-    ps->viewangles[1] = savedAngles[1];
-    ps->viewangles[2] = savedAngles[2];
-    BG_AddAmmoToClip(ps, BG_ClipForWeapon(w), -1);
-    static int s_logged;
-    if ( s_logged++ < 6 || s_logged % 50 == 0 )
-        Com_Printf(0, "bo1_vrfire: client %d fired %s (pitch %.1f yaw %.1f), %d left\n", ent->s.number,
-                   BG_WeaponName(w), pitch, yaw, BG_GetAmmoInClip(ps, w));
+    G_VrFireNow(ent, w, pitch, yaw, false);
 }
 
 // VR: rounds loaded by hand (count, or the clip filled when count < 0), from the weapon's reserve, at once
