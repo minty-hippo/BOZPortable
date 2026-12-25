@@ -129,7 +129,6 @@ enum class BodyEventType : uint8_t
     RoundEjected,  // a live round flew out of the port
     GrenadeTaken,
     PinPulled,
-    MinePlaced,    // a mine let go of low down, near the floor: planted there (pos: where)
     GrenadeThrow,  // pin out, let go: thrown with vel (the game's +frag / -frag)
     SodaDrunk,     // data: the perk's letter
     ItemDropped,
@@ -141,6 +140,8 @@ enum class BodyEventType : uint8_t
     Opened,        // a break-action or revolver opened (spent cases out)
     Closed,
     AltMode,       // A / X on a gun with a second mode (an underbarrel launcher or shotgun): switch to it and back
+    MinePlaced,    // a mine let go of low down, near the floor: planted there (pos: where)
+    Count
 };
 
 struct BodyEvent

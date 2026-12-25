@@ -1584,8 +1584,9 @@ void Apply(int localClientNum)
                                               "magazine in (reload)", "shell in", "racked", "live round ejected",
                                               "grenade taken", "pin pulled", "grenade thrown", "soda drunk",
                                               "dropped", "grabbed", "pull started", "holstered", "melee",
-                                              "holster reached" };
-        if (e.type != BodyEventType::ZoneEnter)
+                                              "holster reached", "opened", "closed", "alt mode", "mine set down" };
+        static_assert(sizeof(kNames) / sizeof(kNames[0]) == (size_t)BodyEventType::Count, "an event without a name");
+        if (e.type != BodyEventType::ZoneEnter && (int)e.type < (int)BodyEventType::Count)
             Com_Printf(8, "[vr] %s (hand %d, %d)\n", kNames[(int)e.type], e.hand, e.slot);
     }
 }
