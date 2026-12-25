@@ -2291,7 +2291,7 @@ bool BodyFrame(int localClientNum, float dt)
         } kSteps[] = {
             { 60, "bo1_vrtestgive zombie_kar98k" }, { 120, "swapright" }, { 200, "rightfire" }, { 260, "boltwork" },
             { 340, "rightfire" }, { 400, "stripper" }, { 520, "rightfire" },
-            { 600, "bo1_vrtesttake zombie_kar98k" }, { 610, "bo1_vrtestgive zombie_m1garand" }, { 680, "swapright" },
+            { 600, "bo1_vrtesttake zombie_kar98k" }, { 610, "bo1_vrtestgive zombie_m1garand" }, // (it takes the Kar98k's place in the hand)
             { 760, "pull8" }, { 920, "rightfire" }, { 980, "enbloc" }, { 1060, "rightfire" },
         };
         for (const auto &k : kSteps)
