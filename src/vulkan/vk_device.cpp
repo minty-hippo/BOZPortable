@@ -2707,7 +2707,18 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         EndPass();
         bo1xr::PollEvents();
         bool render = false, xrFrame = false, eyes = false;
-        if (bo1xr::Running() && bo1xr::FrameBegin(render))
+        // not shown (the headset not worn, another app in front): the runtime holds its frames back to a few a second;
+        // the game isn't held to that (it loads and runs on), it keeps up a frame a tenth of a second with the runtime
+        static auto s_lastXrFrame = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        const bool due = bo1xr::Visible() || now - s_lastXrFrame > std::chrono::milliseconds(100);
+        static int s_vis = -1;
+        if ((int)bo1xr::Visible() != s_vis)
+        {
+            s_vis = (int)bo1xr::Visible();
+            Log("VR: the headset %s", s_vis ? "shows the game" : "doesn't show the game");
+        }
+        if (bo1xr::Running() && due && (s_lastXrFrame = now, true) && bo1xr::FrameBegin(render))
         {
             xrFrame = true;
             eyes = render && XrCopyEyes();
@@ -2721,7 +2732,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
                 WaitCompleted(value);
             bo1xr::FrameEnd(eyes, s_xrViews);
         }
-        else
+        else if (!bo1xr::Running())
             std::this_thread::sleep_for(std::chrono::milliseconds(8)); // (no session yet: no spinning)
         return D3D_OK;
     }

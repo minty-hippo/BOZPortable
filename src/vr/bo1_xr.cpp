@@ -503,6 +503,11 @@ bool Running()
     return s_xr.running;
 }
 
+bool Visible()
+{
+    return s_xr.running && (s_xr.state == XR_SESSION_STATE_VISIBLE || s_xr.state == XR_SESSION_STATE_FOCUSED);
+}
+
 namespace
 {
 void ToView(const XrPosef &p, const XrFovf *f, View &v)
