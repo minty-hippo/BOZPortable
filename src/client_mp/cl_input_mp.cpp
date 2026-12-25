@@ -1600,6 +1600,7 @@ void __cdecl CL_FinishMove(int localClientNum, usercmd_s *cmd)
     else
         serverTime = LocalClientGlobals->serverTime;
     cmd->serverTime = serverTime;
+    bo1vr::XrTurn(LocalClientGlobals->viewangles); // VR: the right stick's turning (the body's yaw)
     for ( i = 0; i < 3; ++i )
         cmd->angles[i] = (unsigned __int16)(int)(float)((float)(LocalClientGlobals->viewangles[i]
                                                                                                                     + LocalClientGlobals->cgameKickAngles[i])
@@ -1612,6 +1613,8 @@ void __cdecl CL_FinishMove(int localClientNum, usercmd_s *cmd)
         if ( bo1vr::GunAimAngles(head, aim) )
             for ( i = 0; i < 3; ++i )
                 cmd->angles[i] = (unsigned __int16)(int)(float)(aim[i] * 182.04445f);
+        // VR: the left stick's walking, where the head looks
+        bo1vr::XrMove((float)cmd->angles[1] / 182.04445f, cmd->forwardmove, cmd->rightmove);
     }
     for ( j = 0; j < 2; ++j )
         cmd->button_bits.array[j] |= LocalClientGlobals->cgameExtraButton_bits.array[j];

@@ -2722,9 +2722,18 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         Submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
         if (xrFrame)
         {
+            // the runtime may take the images once their commands are on the queue (the same queue: in order)
             if (eyes)
-                WaitCompleted(value);
+                PresentDrain();
             bo1xr::FrameEnd(eyes, s_xrViews);
+        }
+        {
+            // at most two frames on the GPU (the latency the head's pose predicted for)
+            static uint64_t s_vals[3];
+            static int s_vi;
+            s_vals[s_vi] = value;
+            s_vi = (s_vi + 1) % 3;
+            WaitCompleted(s_vals[s_vi]);
         }
         else if (!bo1xr::Running())
             std::this_thread::sleep_for(std::chrono::milliseconds(8)); // (no session yet: no spinning)

@@ -258,6 +258,14 @@ struct Xr
     PFN_xrPollEvent pollEvent;
     PFN_xrBeginSession beginSession;
     PFN_xrEndSession endSession;
+    // the controllers
+    XrActionSet set = XR_NULL_HANDLE;
+    XrAction gripPose = XR_NULL_HANDLE, trigger = XR_NULL_HANDLE, squeeze = XR_NULL_HANDLE, stick = XR_NULL_HANDLE,
+             stickClick = XR_NULL_HANDLE, a = XR_NULL_HANDLE, b = XR_NULL_HANDLE, menu = XR_NULL_HANDLE,
+             haptic = XR_NULL_HANDLE;
+    XrPath hand[2] = {};
+    XrSpace gripSpace[2] = {};
+    std::atomic<int64_t> lastLocateTime{ 0 };
 };
 Xr s_xr;
 std::mutex *s_queueMx;
@@ -414,6 +422,114 @@ VkResult CreateVkDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci, VkD
     return vr;
 }
 
+namespace
+{
+XrPath Path(const char *s)
+{
+    XrPath p = XR_NULL_PATH;
+    Fn<PFN_xrStringToPath>(s_xr.inst, "xrStringToPath")(s_xr.inst, s, &p);
+    return p;
+}
+
+// the controllers' actions: both hands' grip pose, trigger, grip, stick (and its click), the two face buttons, menu,
+// and the buzz; bindings suggested for the controllers SteamVR knows (it maps the Steam Frame's onto them)
+void MakeActions()
+{
+    s_xr.hand[0] = Path("/user/hand/left");
+    s_xr.hand[1] = Path("/user/hand/right");
+    XrActionSetCreateInfo si = { XR_TYPE_ACTION_SET_CREATE_INFO };
+    snprintf(si.actionSetName, sizeof(si.actionSetName), "gameplay");
+    snprintf(si.localizedActionSetName, sizeof(si.localizedActionSetName), "Gameplay");
+    if (!Check(Fn<PFN_xrCreateActionSet>(s_xr.inst, "xrCreateActionSet")(s_xr.inst, &si, &s_xr.set), "xrCreateActionSet"))
+        return;
+    auto makeAction = [](const char *name, const char *loc, XrActionType type, XrAction &out) {
+        XrActionCreateInfo ai = { XR_TYPE_ACTION_CREATE_INFO };
+        snprintf(ai.actionName, sizeof(ai.actionName), "%s", name);
+        snprintf(ai.localizedActionName, sizeof(ai.localizedActionName), "%s", loc);
+        ai.actionType = type;
+        ai.countSubactionPaths = 2;
+        ai.subactionPaths = s_xr.hand;
+        Check(Fn<PFN_xrCreateAction>(s_xr.inst, "xrCreateAction")(s_xr.set, &ai, &out), name);
+    };
+    makeAction("grip_pose", "Hand pose", XR_ACTION_TYPE_POSE_INPUT, s_xr.gripPose);
+    makeAction("trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT, s_xr.trigger);
+    makeAction("squeeze", "Grip", XR_ACTION_TYPE_FLOAT_INPUT, s_xr.squeeze);
+    makeAction("stick", "Thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT, s_xr.stick);
+    makeAction("stick_click", "Thumbstick click", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.stickClick);
+    makeAction("button_a", "A / X", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.a);
+    makeAction("button_b", "B / Y", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.b);
+    makeAction("menu", "Menu", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.menu);
+    makeAction("haptic", "Vibration", XR_ACTION_TYPE_VIBRATION_OUTPUT, s_xr.haptic);
+    auto suggest = Fn<PFN_xrSuggestInteractionProfileBindings>(s_xr.inst, "xrSuggestInteractionProfileBindings");
+    struct B
+    {
+        XrAction *action;
+        const char *path;
+    };
+    auto profile = [&](const char *prof, std::initializer_list<B> list) {
+        std::vector<XrActionSuggestedBinding> v;
+        for (const B &b : list)
+            v.push_back({ *b.action, Path(b.path) });
+        XrInteractionProfileSuggestedBinding sb = { XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
+        sb.interactionProfile = Path(prof);
+        sb.countSuggestedBindings = (uint32_t)v.size();
+        sb.suggestedBindings = v.data();
+        const XrResult r = suggest(s_xr.inst, &sb);
+        Com_Printf(8, "[xr] bindings for %s: %s (%d)\n", prof, XR_SUCCEEDED(r) ? "taken" : "refused", (int)r);
+    };
+    // the Steam Frame's own, and the Touch and Index controllers' (both hands alike but the face buttons and menu)
+    for (const char *prof : { "/interaction_profiles/valve/frame_controller", "/interaction_profiles/oculus/touch_controller" })
+        profile(prof, { { &s_xr.gripPose, "/user/hand/left/input/grip/pose" },
+                        { &s_xr.gripPose, "/user/hand/right/input/grip/pose" },
+                        { &s_xr.trigger, "/user/hand/left/input/trigger/value" },
+                        { &s_xr.trigger, "/user/hand/right/input/trigger/value" },
+                        { &s_xr.squeeze, "/user/hand/left/input/squeeze/value" },
+                        { &s_xr.squeeze, "/user/hand/right/input/squeeze/value" },
+                        { &s_xr.stick, "/user/hand/left/input/thumbstick" },
+                        { &s_xr.stick, "/user/hand/right/input/thumbstick" },
+                        { &s_xr.stickClick, "/user/hand/left/input/thumbstick/click" },
+                        { &s_xr.stickClick, "/user/hand/right/input/thumbstick/click" },
+                        { &s_xr.a, "/user/hand/left/input/x/click" },
+                        { &s_xr.a, "/user/hand/right/input/a/click" },
+                        { &s_xr.b, "/user/hand/left/input/y/click" },
+                        { &s_xr.b, "/user/hand/right/input/b/click" },
+                        { &s_xr.menu, "/user/hand/left/input/menu/click" },
+                        { &s_xr.haptic, "/user/hand/left/output/haptic" },
+                        { &s_xr.haptic, "/user/hand/right/output/haptic" } });
+    profile("/interaction_profiles/valve/index_controller",
+            { { &s_xr.gripPose, "/user/hand/left/input/grip/pose" },
+              { &s_xr.gripPose, "/user/hand/right/input/grip/pose" },
+              { &s_xr.trigger, "/user/hand/left/input/trigger/value" },
+              { &s_xr.trigger, "/user/hand/right/input/trigger/value" },
+              { &s_xr.squeeze, "/user/hand/left/input/squeeze/value" },
+              { &s_xr.squeeze, "/user/hand/right/input/squeeze/value" },
+              { &s_xr.stick, "/user/hand/left/input/thumbstick" },
+              { &s_xr.stick, "/user/hand/right/input/thumbstick" },
+              { &s_xr.stickClick, "/user/hand/left/input/thumbstick/click" },
+              { &s_xr.stickClick, "/user/hand/right/input/thumbstick/click" },
+              { &s_xr.a, "/user/hand/left/input/a/click" },
+              { &s_xr.a, "/user/hand/right/input/a/click" },
+              { &s_xr.b, "/user/hand/left/input/b/click" },
+              { &s_xr.b, "/user/hand/right/input/b/click" },
+              { &s_xr.haptic, "/user/hand/left/output/haptic" },
+              { &s_xr.haptic, "/user/hand/right/output/haptic" } });
+    for (int h = 0; h < 2; ++h)
+    {
+        XrActionSpaceCreateInfo ci = { XR_TYPE_ACTION_SPACE_CREATE_INFO };
+        ci.action = s_xr.gripPose;
+        ci.subactionPath = s_xr.hand[h];
+        ci.poseInActionSpace.orientation.w = 1.0f;
+        Check(Fn<PFN_xrCreateActionSpace>(s_xr.inst, "xrCreateActionSpace")(s_xr.session, &ci, &s_xr.gripSpace[h]),
+              "xrCreateActionSpace");
+    }
+    XrSessionActionSetsAttachInfo at = { XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO };
+    at.countActionSets = 1;
+    at.actionSets = &s_xr.set;
+    Check(Fn<PFN_xrAttachSessionActionSets>(s_xr.inst, "xrAttachSessionActionSets")(s_xr.session, &at),
+          "xrAttachSessionActionSets");
+}
+} // namespace
+
 bool CreateSession(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, uint32_t queueFamily, uint32_t queueIndex)
 {
     if (!Enabled())
@@ -436,6 +552,7 @@ bool CreateSession(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, uint32_
     Check(makeSpace(s_xr.session, &rs, &s_xr.local), "xrCreateReferenceSpace (local)");
     rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     Check(makeSpace(s_xr.session, &rs, &s_xr.view), "xrCreateReferenceSpace (view)");
+    MakeActions();
     // the eyes' swap chains: sRGB 8-bit (the game's picture is gamma-encoded: copied in through sRGB views, unchanged)
     auto enumFormats = Fn<PFN_xrEnumerateSwapchainFormats>(s_xr.inst, "xrEnumerateSwapchainFormats");
     uint32_t nf = 0;
@@ -566,6 +683,7 @@ bool LocateViews(View eyes[2], View &head)
         return false;
     // the frame being made now is shown about two of the runtime's frames after the last one it was told of
     const XrTime t = last + 2 * s_xr.period.load();
+    s_xr.lastLocateTime = t;
     XrViewLocateInfo li = { XR_TYPE_VIEW_LOCATE_INFO };
     li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     li.displayTime = t;
@@ -584,6 +702,85 @@ bool LocateViews(View eyes[2], View &head)
         ToView(xv[e].pose, &xv[e].fov, eyes[e]);
     ToView(sl.pose, nullptr, head);
     return true;
+}
+
+bool ReadControllers(Controllers &out)
+{
+    memset(&out, 0, sizeof(out));
+    const XrTime t = s_xr.lastLocateTime.load();
+    if (!s_xr.running || !s_xr.set || !t)
+        return false;
+    static auto sync = Fn<PFN_xrSyncActions>(s_xr.inst, "xrSyncActions");
+    static auto getFloat = Fn<PFN_xrGetActionStateFloat>(s_xr.inst, "xrGetActionStateFloat");
+    static auto getBool = Fn<PFN_xrGetActionStateBoolean>(s_xr.inst, "xrGetActionStateBoolean");
+    static auto getVec = Fn<PFN_xrGetActionStateVector2f>(s_xr.inst, "xrGetActionStateVector2f");
+    XrActiveActionSet as = { s_xr.set, XR_NULL_PATH };
+    XrActionsSyncInfo si = { XR_TYPE_ACTIONS_SYNC_INFO };
+    si.countActiveActionSets = 1;
+    si.activeActionSets = &as;
+    if (sync(s_xr.session, &si) != XR_SUCCESS) // (not focused: nothing)
+        return false;
+    for (int h = 0; h < 2; ++h)
+    {
+        XrActionStateGetInfo gi = { XR_TYPE_ACTION_STATE_GET_INFO };
+        gi.subactionPath = s_xr.hand[h];
+        XrActionStateFloat f = { XR_TYPE_ACTION_STATE_FLOAT };
+        gi.action = s_xr.trigger;
+        if (getFloat(s_xr.session, &gi, &f) == XR_SUCCESS)
+            out.trigger[h] = f.currentState;
+        gi.action = s_xr.squeeze;
+        f = { XR_TYPE_ACTION_STATE_FLOAT };
+        if (getFloat(s_xr.session, &gi, &f) == XR_SUCCESS)
+            out.squeeze[h] = f.currentState;
+        XrActionStateVector2f v = { XR_TYPE_ACTION_STATE_VECTOR2F };
+        gi.action = s_xr.stick;
+        if (getVec(s_xr.session, &gi, &v) == XR_SUCCESS)
+        {
+            out.stick[h][0] = v.currentState.x;
+            out.stick[h][1] = v.currentState.y;
+        }
+        auto boolOf = [&](XrAction a) {
+            XrActionStateBoolean b = { XR_TYPE_ACTION_STATE_BOOLEAN };
+            gi.action = a;
+            return getBool(s_xr.session, &gi, &b) == XR_SUCCESS && b.currentState;
+        };
+        out.stickClick[h] = boolOf(s_xr.stickClick);
+        out.a[h] = boolOf(s_xr.a);
+        out.b[h] = boolOf(s_xr.b);
+        out.menu = out.menu || boolOf(s_xr.menu);
+        XrSpaceVelocity vel = { XR_TYPE_SPACE_VELOCITY };
+        XrSpaceLocation sl = { XR_TYPE_SPACE_LOCATION };
+        sl.next = &vel;
+        if (s_xr.locateSpace(s_xr.gripSpace[h], s_xr.local, t, &sl) == XR_SUCCESS &&
+            (sl.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) &&
+            (sl.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
+        {
+            out.active[h] = true;
+            ToView(sl.pose, nullptr, out.grip[h]);
+            if (vel.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT)
+            {
+                out.vel[h][0] = vel.linearVelocity.x;
+                out.vel[h][1] = vel.linearVelocity.y;
+                out.vel[h][2] = vel.linearVelocity.z;
+            }
+        }
+    }
+    return true;
+}
+
+void Haptic(int hand, float amplitude, float seconds)
+{
+    if (!s_xr.running || !s_xr.haptic || hand < 0 || hand > 1 || amplitude <= 0.0f)
+        return;
+    static auto apply = Fn<PFN_xrApplyHapticFeedback>(s_xr.inst, "xrApplyHapticFeedback");
+    XrHapticActionInfo hi = { XR_TYPE_HAPTIC_ACTION_INFO };
+    hi.action = s_xr.haptic;
+    hi.subactionPath = s_xr.hand[hand];
+    XrHapticVibration v = { XR_TYPE_HAPTIC_VIBRATION };
+    v.amplitude = amplitude > 1.0f ? 1.0f : amplitude;
+    v.duration = (XrDuration)(seconds * 1e9);
+    v.frequency = XR_FREQUENCY_UNSPECIFIED;
+    apply(s_xr.session, &hi, reinterpret_cast<XrHapticBaseHeader *>(&v));
 }
 
 void PushRenderedViews(const View eyes[2])

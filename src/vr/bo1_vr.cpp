@@ -163,6 +163,7 @@ namespace
 {
 // the headset's views for the frame being made (local space), and its head
 bo1xr::View s_xrEyes[2], s_xrHead;
+bool s_xrHave;
 refdef_s s_headRefdef;
 
 void QuatMul(const float a[4], const float b[4], float o[4])
@@ -225,14 +226,50 @@ int EyeOfView(const void *frameData, int viewIndex)
     return -1;
 }
 
+#if defined(BO1Z_HAS_OPENXR)
+bool XrUpdate(bool force)
+{
+    if (s_xrHave && !force)
+        return true;
+    s_xrHave = bo1xr::LocateViews(s_xrEyes, s_xrHead);
+    return s_xrHave;
+}
+
+bool XrHead(Pose &head)
+{
+    if (!XrUpdate(false))
+        return false;
+    memcpy(head.pos, s_xrHead.pos, sizeof(head.pos));
+    memcpy(head.rot, s_xrHead.rot, sizeof(head.rot));
+    return true;
+}
+#endif
+
+namespace
+{
+float s_bodyYaw;
+bool s_bodyYawSet;
+} // namespace
+
+void SetBodyYaw(float yaw)
+{
+    s_bodyYaw = yaw;
+    s_bodyYawSet = true;
+}
+
+float BodyYaw()
+{
+    return s_bodyYaw;
+}
+
 bool GetStereoViews(const refdef_s *fd, StereoViews &out)
 {
     memset(&out, 0, sizeof(out));
 #if defined(BO1Z_HAS_OPENXR)
     if (StereoMode() == 2)
     {
-        // the headset's eyes, relative to its head
-        if (!bo1xr::LocateViews(s_xrEyes, s_xrHead))
+        // the headset's eyes, relative to its head (this frame's, located once)
+        if (!XrUpdate(false))
             return false;
         const float inv[4] = { -s_xrHead.rot[0], -s_xrHead.rot[1], -s_xrHead.rot[2], s_xrHead.rot[3] };
         for (int e = 0; e < 2; ++e)
@@ -305,7 +342,13 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
         // the headset's head pose in its local space (its start: the player's eyes)
         memcpy(&s_headRefdef, fd, sizeof(refdef_s));
         refdef_s &h = s_headRefdef;
+        // (the body's yaw: the player's turning; else the view's own)
         float fwd[3] = { fd->viewaxis[0][0], fd->viewaxis[0][1], 0.0f };
+        if (s_bodyYawSet)
+        {
+            fwd[0] = cosf(s_bodyYaw * 3.14159265f / 180.0f);
+            fwd[1] = sinf(s_bodyYaw * 3.14159265f / 180.0f);
+        }
         const float l = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
         if (l > 1e-4f)
         {
@@ -378,7 +421,10 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
     }
 #if defined(BO1Z_HAS_OPENXR)
     if (StereoMode() == 2)
+    {
         bo1xr::PushRenderedViews(s_xrEyes); // what the headset is told the frame was drawn from
+        s_xrHave = false; // (the next frame locates afresh)
+    }
 #endif
     return true;
 }

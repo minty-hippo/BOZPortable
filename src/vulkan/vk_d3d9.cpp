@@ -51,6 +51,11 @@ static const std::vector<D3DDISPLAYMODE> &AndroidModes()
                 return;
         modes.push_back({ (UINT)mw, (UINT)mh, hz, D3DFMT_X8R8G8B8 });
     };
+#if defined(BO1Z_HAS_OPENXR)
+    // VR: square sizes for the headset's eyes (r_mode 1440x1440 ...), whatever the desktop's size
+    for (int e : { 1152, 1280, 1344, 1440, 1536, 1728, 1920, 2048 })
+        modes.push_back({ (UINT)e, (UINT)e, hz, D3DFMT_X8R8G8B8 });
+#endif
     add(w, h);
     static const int common[][2] = { { 2560, 1440 }, { 1920, 1200 }, { 1920, 1080 }, { 1680, 1050 }, { 1600, 900 },
                                      { 1440, 900 },  { 1366, 768 },  { 1280, 800 },  { 1280, 720 },  { 1024, 768 },

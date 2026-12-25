@@ -38,6 +38,20 @@ bool Visible();
 
 // the game's thread: where the head and eyes will be when the frame being made now is shown
 bool LocateViews(View eyes[2], View &head);
+// the controllers (the game's thread, after LocateViews: at the same time), in the headset's local space
+struct Controllers
+{
+    bool active[2];          // 0 left, 1 right
+    View grip[2];            // (pos, rot)
+    float vel[2][3];         // m/s
+    float trigger[2], squeeze[2];
+    float stick[2][2];       // x right, y up
+    bool stickClick[2], a[2], b[2]; // a: A / X, b: B / Y
+    bool menu;
+};
+bool ReadControllers(Controllers &out);
+// a buzz in a hand's controller
+void Haptic(int hand, float amplitude, float seconds);
 // the game's thread: the eyes a frame was drawn from (what goes with its images to the runtime)
 void PushRenderedViews(const View eyes[2]);
 

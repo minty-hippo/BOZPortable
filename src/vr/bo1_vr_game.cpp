@@ -50,10 +50,14 @@
 #include <cgame_mp/cg_ents_mp.h>
 #include <clientscript/scr_const.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#if defined(BO1Z_HAS_OPENXR)
+#include "bo1_xr_vk.h"
+#endif
 #include <map>
 #include <string>
 #include <vector>
@@ -1195,6 +1199,71 @@ void LookQuat(const float dir[3], float q[4])
         q[i] = r[i] / rl;
 }
 
+#if defined(BO1Z_HAS_OPENXR)
+bo1xr::Controllers s_xrc;
+
+// the headset's head and controllers into the body's input; the sticks' clicks and the menu into the game's commands
+void XrInput(int localClientNum)
+{
+    XrUpdate(false);
+    Pose head;
+    if (XrHead(head))
+        s_in.head = head;
+    bo1xr::Controllers c;
+    const bool ok = bo1xr::ReadControllers(c);
+    if (!ok)
+        memset(&c, 0, sizeof(c));
+    for (int h = 0; h < 2; ++h)
+    {
+        HandInput &hi = s_in.hand[h];
+        hi.tracked = c.active[h];
+        if (c.active[h])
+        {
+            memcpy(hi.grip.pos, c.grip[h].pos, sizeof(hi.grip.pos));
+            memcpy(hi.grip.rot, c.grip[h].rot, sizeof(hi.grip.rot));
+            memcpy(hi.vel, c.vel[h], sizeof(hi.vel));
+        }
+        hi.trigger = c.trigger[h];
+        hi.squeeze = c.squeeze[h];
+        hi.buttonA = c.a[h];
+        hi.buttonB = c.b[h];
+    }
+    // the right stick up: jump; down: crouch (and stand); its click: use; the left stick's click: sprint; menu: pause
+    auto edge = [&](bool now, bool &was, const char *down, const char *up) {
+        if (now && !was && down)
+            Cbuf_AddText(localClientNum, down);
+        if (!now && was && up)
+            Cbuf_AddText(localClientNum, up);
+        was = now;
+    };
+    static bool s_jump, s_crouch, s_use, s_sprint, s_menu;
+    edge(c.stick[1][1] > 0.7f, s_jump, "+gostand\n", "-gostand\n");
+    edge(c.stick[1][1] < -0.7f, s_crouch, "togglecrouch\n", nullptr);
+    edge(c.stickClick[1], s_use, "+activate\n", "-activate\n");
+    edge(c.stickClick[0], s_sprint, "+breath_sprint\n", "-breath_sprint\n");
+    edge(c.menu, s_menu, "togglemenu\n", nullptr);
+    s_xrc = c;
+    static int s_n;
+    if (++s_n % 300 == 1)
+        Com_Printf(8, "[vr] controllers: %s; left %s (%.2f %.2f %.2f) trigger %.2f grip %.2f, right %s (%.2f %.2f %.2f) "
+                      "trigger %.2f grip %.2f; head %.2f %.2f %.2f\n",
+                   ok ? "read" : "not read", c.active[0] ? "tracked" : "lost", c.grip[0].pos[0], c.grip[0].pos[1],
+                   c.grip[0].pos[2], c.trigger[0], c.squeeze[0], c.active[1] ? "tracked" : "lost", c.grip[1].pos[0],
+                   c.grip[1].pos[1], c.grip[1].pos[2], c.trigger[1], c.squeeze[1], s_in.head.pos[0], s_in.head.pos[1],
+                   s_in.head.pos[2]);
+}
+#endif
+
+const dvar_s *TurnDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_turn", 0.0f, 0.0f, 360.0f, 1u,
+                                "VR: turning with the right stick: 0 snaps 45 degrees at a time; else smooth, this many "
+                                "degrees a second");
+    return d;
+}
+
 void Simulate()
 {
     BodyInput &in = s_in;
@@ -2284,7 +2353,7 @@ bool BodyFrame(int localClientNum, float dt)
         Cmd_AddCommandInternal("vr_simGesture", SimGesture_f, &s_simGestureCmd);
     }
     s_have = false;
-    if (!(StereoMode() == 1 && HandsDvar()->current.integer))
+    if (!((StereoMode() == 1 && HandsDvar()->current.integer) || StereoMode() == 2))
     {
         for (int h = 0; h < 2; ++h)
         {
@@ -2496,10 +2565,21 @@ bool BodyFrame(int localClientNum, float dt)
             StartScript(kLoop[(s_loop / 180 - 1) % 5]);
         }
     }
-    Simulate();
+#if defined(BO1Z_HAS_OPENXR)
+    if (StereoMode() == 2)
+        XrInput(localClientNum);
+    else
+#endif
+        Simulate();
     s_in.dt = dt > 0.0f ? dt : 1.0f / 60.0f;
     s_world.Tick(s_in.dt);
     s_body.Update(s_in, s_world, s_out);
+#if defined(BO1Z_HAS_OPENXR)
+    if (StereoMode() == 2)
+        for (int h = 0; h < 2; ++h)
+            if (s_out.haptic[h] > 0.0f)
+                bo1xr::Haptic(h, s_out.haptic[h], 0.04f + 0.06f * s_out.haptic[h]);
+#endif
     s_have = true; // (this frame's hands, for everything below: the highlight and the hands' guns check it)
     Apply(localClientNum);
     OffFireFrame(localClientNum);
@@ -2563,7 +2643,7 @@ void HideViewModelArm(DObj *obj, unsigned *partBits)
 
 bool HandsActive()
 {
-    return StereoMode() == 1 && HandsDvar()->current.integer;
+    return (StereoMode() == 1 && HandsDvar()->current.integer) || StereoMode() == 2;
 }
 
 void UpdateViewModelBones(DObj *obj)
@@ -2803,10 +2883,103 @@ bool ForearmPanel(int localClientNum, float pos[3], float right[3], float up[3])
     return true;
 }
 
-bool GunAimAngles(const float head[3], float out[3])
+bool XrHeadWorldAngles(float out[3])
 {
-    if (!s_have || !s_aimValid || !AimDvar()->current.enabled)
+#if defined(BO1Z_HAS_OPENXR)
+    Pose head;
+    if (StereoMode() != 2 || !XrHead(head))
         return false;
+    // the head's axes (the game's forward, left, up from OpenXR's -z, -x, y), turned by the body's yaw
+    static const float kBasis[3][3] = { { 0, 0, -1 }, { -1, 0, 0 }, { 0, 1, 0 } };
+    const float y = BodyYaw() * 3.14159265f / 180.0f, c = cosf(y), sn = sinf(y);
+    float ax[3][3];
+    for (int a = 0; a < 3; ++a)
+    {
+        float v[3];
+        RotateByQuat(head.rot, kBasis[a], v);
+        // OpenXR (x right, y up, z back) to the body's frame (forward, left, up), then the yaw
+        const float f = -v[2], l = -v[0], u = v[1];
+        ax[a][0] = f * c - l * sn;
+        ax[a][1] = f * sn + l * c;
+        ax[a][2] = u;
+    }
+    AxisToAngles(ax, out);
+    return true;
+#else
+    (void)out;
+    return false;
+#endif
+}
+
+void XrTurn(float viewangles[3])
+{
+#if defined(BO1Z_HAS_OPENXR)
+    if (StereoMode() != 2)
+        return;
+    // the right stick across: a snap turn (45 degrees; vr_turn 0) or a smooth one (vr_turn degrees a second)
+    const float x = s_xrc.stick[1][0];
+    static bool s_armed = true;
+    static auto s_last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::min(0.1f, std::chrono::duration<float>(now - s_last).count());
+    s_last = now;
+    const float rate = TurnDvar()->current.value;
+    if (rate <= 0.0f)
+    {
+        if (fabsf(x) < 0.3f)
+            s_armed = true;
+        else if (s_armed && fabsf(x) > 0.7f)
+        {
+            s_armed = false;
+            viewangles[1] += x > 0.0f ? -45.0f : 45.0f;
+        }
+    }
+    else if (fabsf(x) > 0.2f)
+        viewangles[1] -= x * rate * dt;
+    viewangles[0] = 0.0f; // (the head pitches, not the body)
+    SetBodyYaw(viewangles[1]);
+#else
+    (void)viewangles;
+#endif
+}
+
+void XrMove(float cmdYaw, char &forward, char &right)
+{
+#if defined(BO1Z_HAS_OPENXR)
+    if (StereoMode() != 2)
+        return;
+    // the left stick: walking where the head looks, put into the frame of the command's yaw (the gun's)
+    float x = s_xrc.stick[0][0], y = s_xrc.stick[0][1];
+    if (x * x + y * y < 0.04f)
+        return;
+    float head[3];
+    if (!XrHeadWorldAngles(head))
+        return;
+    const float d = (head[1] - cmdYaw) * 3.14159265f / 180.0f;
+    // the move in the head's frame (forward y, right x) turned by d into the command's
+    const float f = y * cosf(d) + x * sinf(d), r = x * cosf(d) - y * sinf(d);
+    auto clampc = [](float v) { return (char)(signed char)std::max(-127.0f, std::min(127.0f, v * 127.0f)); };
+    forward = clampc(f);
+    right = clampc(r);
+#else
+    (void)cmdYaw;
+    (void)forward;
+    (void)right;
+#endif
+}
+
+bool GunAimAngles(const float headIn[3], float out[3])
+{
+    float headXr[3];
+    const bool xr = XrHeadWorldAngles(headXr);
+    const float *head = xr ? headXr : headIn;
+    if (!s_have || !s_aimValid || !AimDvar()->current.enabled)
+    {
+        // the headset without a gun in hand: the command looks where the head does
+        if (xr)
+            memcpy(out, headXr, sizeof(headXr));
+        return xr;
+    }
     float h[3][3], g[3][3];
     AnglesToAxis(head, h);
     for (int a = 0; a < 3; ++a)
@@ -2821,6 +2994,9 @@ bool GunAimAngles(const float head[3], float out[3])
 
 bool HeadFromAim(float angles[3])
 {
+    // the headset: the view is the head itself
+    if (XrHeadWorldAngles(angles))
+        return true;
     if (!s_have || !s_aimValid || !AimDvar()->current.enabled)
         return false;
     float g[3][3], h[3][3];

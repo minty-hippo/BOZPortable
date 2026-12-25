@@ -117,6 +117,20 @@ bool ProjectForEye(const refdef_s *fd, int eye, const float world[3], float &u, 
 // the renderer (each view): the things in the world (dropped, flying to a hand) and held (but the gun in use)
 void AddPropDrawSurfs();
 
+// the headset (StereoMode 2): this frame's head and eyes located (once a frame; force: again); the head, in the
+// headset's local space
+bool XrUpdate(bool force);
+bool XrHead(Pose &head);
+// the body's facing (the player's turning, degrees): the headset's local space turned by it into the world
+void SetBodyYaw(float yaw);
+float BodyYaw();
+// the headset: the client's turning (the right stick) before its angles go out, then its walking (the left stick),
+// relative to where the head looks, in the frame of the user command's yaw (cl_input_mp.cpp)
+void XrTurn(float viewangles[3]);
+void XrMove(float cmdYaw, char &forward, char &right);
+// the head's angles in the world (the body's yaw, then the headset's head)
+bool XrHeadWorldAngles(float out[3]);
+
 // math, shared with the body / weapon code (and tested by tools/vr_math_test.cpp)
 void RotateByQuat(const float q[4], const float v[3], float out[3]);
 // a vector in OpenXR's head frame (metres) to the game's world (inches), given the game's view axes
