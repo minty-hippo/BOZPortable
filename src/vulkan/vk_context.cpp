@@ -439,6 +439,10 @@ uint64_t PollCompleted()
     // 46% of the render thread there): ask at most every 200 us, else the last answer (older is safe: lower, so
     // buffers are renamed rather than overwritten)
     static std::atomic<uint64_t> s_lastAsk{ 0 };
+    // (the clock itself only every 8th call: reading it is slow on some ARM systems, the Steam Frame's among them)
+    static thread_local unsigned t_calls;
+    if (++t_calls & 7)
+        return g_completed.load();
     const uint64_t now = ProfNs();
     const uint64_t last = s_lastAsk.load(std::memory_order_relaxed);
     if (now - last < 200000ull && now >= last)

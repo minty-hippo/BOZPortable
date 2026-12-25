@@ -502,7 +502,8 @@ void *Buffer::Lock(UINT offset, UINT size, DWORD flags)
     DEVLOCK;
     if (!m_cur.ptr)
         return nullptr;
-    const bool busy = m_lastUse && m_lastUse > PollCompleted();
+    // (the last answer first: asking reads the clock, slow on some ARM systems, and most locks are of buffers long done)
+    const bool busy = m_lastUse && m_lastUse > g_completed.load(std::memory_order_relaxed) && m_lastUse > PollCompleted();
     if (busy && !(flags & D3DLOCK_NOOVERWRITE) && !(flags & D3DLOCK_READONLY))
     {
         // the GPU may still read the current memory: continue in other memory (a spare the GPU has finished with,
