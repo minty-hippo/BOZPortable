@@ -1299,6 +1299,20 @@ void __cdecl ClientCommand(int clientNum)
             Scr_Notify(ent, GScr_AllocString("bo1_yt_skip"), 0);
             return;
         }
+        if ( !I_stricmp(cmd, "bo1_vrtesttake") )
+        {
+            // VR testing (vr_previewHands 4 only): a weapon taken away (the game allows two guns; a third costs points)
+            const dvar_s *hands = Dvar_FindVar("vr_previewHands");
+            char name[64] = {};
+            SV_Cmd_ArgvBuffer(1, name, sizeof(name));
+            const int w = BG_FindWeaponIndexForName(name);
+            if ( hands && hands->current.integer == 4 && w > 0 )
+            {
+                BG_TakePlayerWeapon(&ent->client->ps, w);
+                Com_Printf(0, "bo1_vrtesttake: %s\n", name);
+            }
+            return;
+        }
         if ( !I_stricmp(cmd, "bo1_vrtestgive") )
         {
             // VR testing (vr_previewHands 4 only): a weapon, filled

@@ -767,10 +767,10 @@ const std::vector<Script> &Scripts()
             { 12, 0, Src::Zone, Body::ZoneShoulderLeft, 1, 0, false },
             { 3, 0, Src::Stay, 0, 0, 0, false },
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
-        { "bothfire", {                                           // both guns away, the dual-wield pair from the hips
+        { "bothfire", {                                           // the pistol away; the dual-wield pair: left shoulder and left hip
             { 10, 1, Src::Zone, Body::ZoneShoulderRight, 1, 0, false },
             { 2, 1, Src::Stay, 0, 0, 0, false },
-            { 10, 1, Src::Zone, Body::ZoneHipRight, 0, 0, false },
+            { 10, 1, Src::Zone, Body::ZoneShoulderLeft, 0, 0, false }, // the CZ75 took the MP40's slot
             { 3, 1, Src::Stay, 0, 1, 0, false },
             { 10, 1, Src::Rest, 0, 1, 0, false },
             { 10, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
@@ -1353,7 +1353,11 @@ bool BodyFrame(int localClientNum, float dt)
         if (s_t == 780)
             StartScript("grenade");
         if (s_t == 940)
+        {
+            // the MP40 traded for the dual-wield CZ75 (its slot's gun changes: the MP40 leaves the shoulder)
+            CL_AddReliableCommand(localClientNum, "bo1_vrtesttake mp40_zm");
             CL_AddReliableCommand(localClientNum, "bo1_vrtestgive cz75dw_zm");
+        }
         if (s_t == 1120)
             StartScript("bothfire");
     }
