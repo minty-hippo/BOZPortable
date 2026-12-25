@@ -778,9 +778,10 @@ const std::vector<Script> &Scripts()
         { "dualfire", {                                           // the left hand takes the gun over the left shoulder
             { 12, 0, Src::Zone, Body::ZoneShoulderLeft, 0, 0, false },
             { 3, 0, Src::Stay, 0, 1, 0, false },
-            { 12, 0, Src::Rest, 0, 1, 0, false },
-            { 40, 2, Src::Rest, 0, 1, 1, false },                 // both triggers
-            { 3, 2, Src::Rest, 0, 1, 0, false } } },
+            { 12, 0, Src::Rest, 2, 1, 0, false },                 // held up in front of the eyes
+            { 120, 2, Src::Stay, 0, 1, 1, false },                // both triggers
+            { 3, 2, Src::Stay, 0, 1, 0, false },
+            { 12, 0, Src::Rest, 0, 1, 0, false } } },
         { "magshow", {                                            // a magazine out, held up a while, and in
             { 3, 1, Src::Stay, 0, 1, 0, true },
             { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
@@ -802,9 +803,10 @@ const std::vector<Script> &Scripts()
             { 10, 1, Src::Rest, 0, 1, 0, false },
             { 10, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
             { 3, 0, Src::Stay, 0, 1, 0, false },
-            { 10, 0, Src::Rest, 0, 1, 0, false },
-            { 30, 2, Src::Rest, 0, 1, 1, false },
-            { 3, 2, Src::Rest, 0, 1, 0, false } } },
+            { 10, 0, Src::Rest, 2, 1, 0, false },                 // the left gun held up
+            { 120, 2, Src::Stay, 0, 1, 1, false },
+            { 3, 2, Src::Stay, 0, 1, 0, false },
+            { 12, 0, Src::Rest, 0, 1, 0, false } } },
         { "rightfire", {
             { 20, 1, Src::Stay, 0, 1, 1, false },
             { 3, 1, Src::Stay, 0, 1, 0, false } } },
