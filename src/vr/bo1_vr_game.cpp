@@ -1108,7 +1108,7 @@ const std::vector<Script> &Scripts()
             { 12, 0, Src::Zone, Body::ZoneKnife, 0, 0, false },
             { 3, 0, Src::Stay, 0, 1, 0, false },
             { 12, 0, Src::Rest, 2, 1, 0, false },
-            { 30, 0, Src::Stay, 0, 1, 0, false },
+            { 150, 0, Src::Stay, 0, 1, 0, false },
             { 3, 0, Src::Lift, -1, 1, 0, false },
             { 30, 0, Src::Rest, 2, 1, 0, false },
             { 3, 0, Src::Lift, -1, 1, 0, false },
@@ -2367,9 +2367,13 @@ bool BodyFrame(int localClientNum, float dt)
         static int s_t9;
         ++s_t9;
         if (s_t9 == 200)
-            StartScript("watch");
-        if (s_t9 == 760)
             StartScript("knife");
+        if (s_t9 == 260)
+            CL_AddReliableCommand(localClientNum, "bo1_vrtestgive bowie_knife_zm");
+        if (s_t9 == 320)
+            StartScript("knife");
+        if (s_t9 == 380)
+            StartScript("watch");
     }
     if (HandsDvar()->current.integer == 8 && s_script < 0)
     {
