@@ -2735,9 +2735,9 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
             s_vi = (s_vi + 1) % 3;
             WaitCompleted(s_vals[s_vi]);
         }
-        else if (!bo1xr::Running())
+        if (!xrFrame && !bo1xr::Running())
             std::this_thread::sleep_for(std::chrono::milliseconds(8)); // (no session yet: no spinning)
-        else if (!bo1xr::Visible())
+        else if (!xrFrame && !bo1xr::Visible())
             std::this_thread::sleep_for(std::chrono::milliseconds(4)); // (not shown: a gentle pace, the GPU kept cool)
         return D3D_OK;
     }
