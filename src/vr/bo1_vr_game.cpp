@@ -587,6 +587,7 @@ std::map<int, Prop> s_props;
 struct Machine
 {
     int ent;
+    const char *name = "";
     bool pap;
     float button[3];   // the world's
     unsigned glow = 0; // a glow on the button while a hand is near
@@ -1455,12 +1456,17 @@ void ScanMachines(int localClientNum)
         float axis[3][3];
         AnglesToAxis(cent->pose.angles, axis);
         const float *o = cent->pose.origin;
+        float mins[3], maxs[3];
+        XModelGetBounds(m, mins, maxs);
+        if (!(mins[0] < maxs[0] && mins[1] < maxs[1]))
+            continue; // (not a machine: no size)
+        mc.name = name;
         const float *eye = s_viewOrg;
         float best = 1e30f;
         for (int a = 0; a < 2; ++a)
             for (int sgn = -1; sgn <= 1; sgn += 2)
             {
-                const float ext = sgn > 0 ? m->maxs[a] : m->mins[a];
+                const float ext = sgn > 0 ? maxs[a] : mins[a];
                 float c[3];
                 for (int k = 0; k < 3; ++k)
                     c[k] = o[k] + axis[a][k] * (ext + sgn * 1.0f);
@@ -1873,8 +1879,8 @@ bool BodyFrame(int localClientNum, float dt)
             for (const Machine &mc : s_machines)
             {
                 const float dx = mc.button[0] - s_viewOrg[0], dy = mc.button[1] - s_viewOrg[1];
-                Com_Printf(8, "[vr] machine %d (%s) button at %.0f %.0f %.0f\n", mc.ent, mc.pap ? "Pack-a-Punch" : "perk",
-                           mc.button[0], mc.button[1], mc.button[2]);
+                Com_Printf(8, "[vr] machine %d (%s) button at %.0f %.0f %.0f\n", mc.ent, mc.name, mc.button[0],
+                           mc.button[1], mc.button[2]);
                 if (dx * dx + dy * dy < bd)
                 {
                     bd = dx * dx + dy * dy;
