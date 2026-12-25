@@ -2236,18 +2236,29 @@ bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], floa
         const DObjAnimMat *m = CG_DObjGetLocalBoneMatrix(&cg->viewModelPose, vm, bone);
         if (m)
         {
-            float tm[3][3];
-            ConvertQuatToMat(m, tm);
+            // (the skeleton is in the world, computed with the view model's last placement: back into the model's own
+            // frame through that placement)
+            float wt[3][3], pa[3][3], tm[3][3], tp[3];
+            ConvertQuatToMat(m, wt);
+            const cpose_t &vp = cg->viewModelPose;
+            AnglesToAxis(vp.angles, pa);
+            const float rel[3] = { m->trans[0] - vp.origin[0], m->trans[1] - vp.origin[1], m->trans[2] - vp.origin[2] };
+            for (int i = 0; i < 3; ++i)
+            {
+                tp[i] = rel[0] * pa[i][0] + rel[1] * pa[i][1] + rel[2] * pa[i][2];
+                for (int j = 0; j < 3; ++j)
+                    tm[i][j] = wt[i][0] * pa[j][0] + wt[i][1] * pa[j][1] + wt[i][2] * pa[j][2];
+            }
             // the tag's axes (tm, in the model) to be the hand's: the model's axes are tm^T times the hand's
             for (int j = 0; j < 3; ++j)
                 for (int k = 0; k < 3; ++k)
                     axis[j][k] = tm[0][j] * ha[0][k] + tm[1][j] * ha[1][k] + tm[2][j] * ha[2][k];
             for (int k = 0; k < 3; ++k)
-                origin[k] = hand[k] - (m->trans[0] * axis[0][k] + m->trans[1] * axis[1][k] + m->trans[2] * axis[2][k]);
+                origin[k] = hand[k] - (tp[0] * axis[0][k] + tp[1] * axis[1][k] + tp[2] * axis[2][k]);
             static int s_n;
             if (++s_n % 300 == 1)
                 Com_Printf(8, "[vr] view model tag_weapon %d: at %.1f %.1f %.1f (w %.2f), quat %.2f %.2f %.2f %.2f; hand %.0f %.0f %.0f, "
-                              "model at %.0f %.0f %.0f\n", bone, m->trans[0], m->trans[1], m->trans[2], m->transWeight,
+                              "model at %.0f %.0f %.0f\n", bone, tp[0], tp[1], tp[2], m->transWeight,
                            m->quat[0], m->quat[1], m->quat[2], m->quat[3], hand[0], hand[1], hand[2], origin[0], origin[1],
                            origin[2]);
         }
