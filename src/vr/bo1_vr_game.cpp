@@ -161,7 +161,7 @@ const dvar_s *HandsDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 6, 0,
+        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 7, 0,
                               "VR groundwork: 1 simulates the controllers (with vr_preview), vr_simGesture plays a "
                               "gesture; 2 plays every gesture in turn; 3 throws one grenade; 4 a test of two guns (gives an "
                               "MP40, frags and the dual-wield CZ75); 5 the hands held up to look at (open, fists, a gun, two-handed); 6 special weapons (the Thundergun from the left hand, "
@@ -363,15 +363,20 @@ void DumpWeapons()
                    (int)d->fireType, v->iClipSize, (int)d->bBoltAction, (int)d->bSegmentedReload, (int)d->bDualWield,
                    (int)d->offhandClass, d->projectileModel ? (const char *)d->projectileModel->name : "-",
                    kType[(int)t], kReload[(int)r]);
+        if (v->altWeaponIndex)
+            if (const WeaponVariantDef *a = BG_GetWeaponVariantDef(v->altWeaponIndex); a && a->szInternalName)
+                Com_Printf(8, "[vr]     alt %s\n", (const char *)a->szInternalName);
     }
 }
 
 void ReadGame(int localClientNum)
 {
-    static bool s_dumped;
-    if (!s_dumped)
+    // (once a map)
+    static char s_dumped[64];
+    if (const char *map = Dvar_GetString("mapname"); map && strncmp(s_dumped, map, sizeof(s_dumped) - 1))
     {
-        s_dumped = true;
+        snprintf(s_dumped, sizeof(s_dumped), "%s", map);
+        Com_Printf(8, "[vr] weapons of %s:\n", map);
         DumpWeapons();
     }
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
@@ -2137,6 +2142,28 @@ bool BodyFrame(int localClientNum, float dt)
         }
         if (s_t == 1600)
             StartScript("press");
+    }
+    if (HandsDvar()->current.integer == 7)
+    {
+        // (testing: each map in turn, for its weapons)
+        static int s_t7;
+        if (++s_t7 == 240)
+        {
+            static const char *const kMaps[] = { "zombie_theater", "zombie_cod5_prototype", "zombie_cod5_asylum",
+                                                 "zombie_cod5_sumpf", "zombie_cod5_factory", "zombie_pentagon",
+                                                 "zombie_cosmodrome", "zombie_coast", "zombie_temple", "zombie_moon" };
+            const char *map = Dvar_GetString("mapname");
+            for (size_t i = 0; i + 1 < sizeof(kMaps) / sizeof(kMaps[0]); ++i)
+                if (map && !strcmp(map, kMaps[i]))
+                {
+                    char c[64];
+                    snprintf(c, sizeof(c), "map %s\n", kMaps[i + 1]);
+                    Com_Printf(8, "[vr] next map: %s", c);
+                    Cbuf_AddText(localClientNum, c);
+                }
+        }
+        if (s_t7 > 240 && cg->time < 2000)
+            s_t7 = 0; // a new map
     }
     if (HandsDvar()->current.integer == 6 && s_script < 0)
     {
