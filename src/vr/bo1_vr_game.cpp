@@ -161,7 +161,7 @@ const dvar_s *HandsDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 8, 0,
+        d = _Dvar_RegisterInt("vr_previewHands", 0, 0, 9, 0,
                               "VR groundwork: 1 simulates the controllers (with vr_preview), vr_simGesture plays a "
                               "gesture; 2 plays every gesture in turn; 3 throws one grenade; 4 a test of two guns (gives an "
                               "MP40, frags and the dual-wield CZ75); 5 the hands held up to look at (open, fists, a gun, two-handed); 6 special weapons (the Thundergun from the left hand, "
@@ -176,6 +176,16 @@ const dvar_s *GunOffsetDvar()
         d = _Dvar_RegisterVec3("vr_gunOffset", 0.0f, 0.0f, 0.0f, -50.0f, 50.0f, 1u,
                                "VR: from the hand's grip to where the game's gun model is placed (inches: forward, left, "
                                "up, in the gun's frame)");
+    return d;
+}
+
+const dvar_s *StaticHudDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_staticHud", false, 1u,
+                               "VR: the game's own HUD (score, ammo, compass, perks) drawn too; 0: only what's on the "
+                               "guns and the left forearm, and a crosshair where each gun points");
     return d;
 }
 
@@ -275,6 +285,7 @@ int s_slotWeapon[3];
 int s_slotLeftWeapon[3]; // a dual-wield weapon's left gun's weapon
 int s_tacticalWeapon;    // the tactical the player has (a monkey bomb ...), 0: none
 int s_mineWeapon;        // the mine the player has (a claymore ...), 0: none
+int s_meleeWeapon;       // the melee weapon the player has (the knife, the Bowie knife, the sickle), 0: none
 int s_minePrev;          // the weapon in use before a mine went down, back to it after
 int s_minePlantAt;       // frames into a plant (0: none)
 // the game's weapon in use when it is none of the guns on the body (the last-stand pistol, a gun's alternate mode such
@@ -478,6 +489,31 @@ void ReadGame(int localClientNum)
     // the tactical: an offhand that isn't a frag (the monkey bomb, Gersh device, QED, Matryoshka dolls)
     s_tacticalWeapon = 0;
     s_in.tacticals = 0;
+    // the melee weapon: the Bowie knife (or the sickle) over the plain knife once the player has it
+    {
+        int melee = 0;
+        for (int i = 0; i < 15; ++i)
+        {
+            const unsigned w = ps->heldWeapons[i].weapon;
+            const WeaponDef *d = w ? BG_GetWeaponDef(w) : nullptr;
+            const WeaponVariantDef *v = w ? BG_GetWeaponVariantDef(w) : nullptr;
+            if (d && d->inventoryType == WEAPINVENTORY_MELEE)
+            {
+                const bool plain = v && v->szInternalName && !strcmp((const char *)v->szInternalName, "knife_zm");
+                if (!melee || !plain)
+                    melee = (int)w;
+            }
+        }
+        if (melee != s_meleeWeapon)
+        {
+            const WeaponDef *md = melee ? BG_GetWeaponDef((unsigned)melee) : nullptr;
+            const WeaponVariantDef *mv = melee ? BG_GetWeaponVariantDef((unsigned)melee) : nullptr;
+            Com_Printf(8, "[vr] melee weapon: %s (model %s)\n",
+                       mv && mv->szInternalName ? (const char *)mv->szInternalName : "none",
+                       md && md->worldModel && md->worldModel[0] ? (const char *)((const XModel *)md->worldModel[0])->name : "-");
+            s_meleeWeapon = melee;
+        }
+    }
     // the mine: a placeable item (claymore, Bouncing Betty, Spikemore)
     s_mineWeapon = 0;
     s_in.mines = 0;
@@ -686,6 +722,14 @@ const XModel *ModelFor(ItemKind kind, int data)
     {
     case ItemKind::Gun: return d && d->worldModel && d->worldModel[0] ? (const XModel *)d->worldModel[0] : nullptr;
     case ItemKind::Pin: return nullptr;
+    case ItemKind::Knife:
+    {
+        // the game's melee weapon: the knife, or the Bowie knife (the sickle) once bought
+        const WeaponDef *md = s_meleeWeapon > 0 ? BG_GetWeaponDef((unsigned)s_meleeWeapon) : nullptr;
+        if (md && md->worldModel && md->worldModel[0])
+            return (const XModel *)md->worldModel[0];
+        return ModelNamed("t5_knife_sog");
+    }
     case ItemKind::Magazine: return d && d->worldClipModel ? (const XModel *)d->worldClipModel : RoundModel(slot);
     case ItemKind::Shell: return RoundModel(slot);
     case ItemKind::Grenade:
@@ -1056,6 +1100,22 @@ const std::vector<Script> &Scripts()
             { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false },
             { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false },
             { 8, 1, Src::Stay, 0, 1, 1, false }, { 8, 1, Src::Stay, 0, 1, 0, false } } },
+        { "watch", {                                              // the left forearm raised to look at, a while
+            { 15, 0, Src::Rest, 4, 0, 0, false },
+            { 280, 0, Src::Stay, 0, 0, 0, false },
+            { 15, 0, Src::Rest, 0, 0, 0, false } } },
+        { "knife", {                                              // the knife from the waist, two slashes, back
+            { 12, 0, Src::Zone, Body::ZoneKnife, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 12, 0, Src::Rest, 2, 1, 0, false },
+            { 30, 0, Src::Stay, 0, 1, 0, false },
+            { 3, 0, Src::Lift, -1, 1, 0, false },
+            { 30, 0, Src::Rest, 2, 1, 0, false },
+            { 3, 0, Src::Lift, -1, 1, 0, false },
+            { 30, 0, Src::Rest, 2, 1, 0, false },
+            { 12, 0, Src::Zone, Body::ZoneKnife, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "mine", {                                               // a mine from the belt, set down in front of the feet
             { 12, 0, Src::Zone, Body::ZoneBelt, 0, 0, false },
             { 3, 0, Src::Stay, 0, 1, 0, false },
@@ -1238,6 +1298,15 @@ void Simulate()
                 target[0] = h == 0 ? -0.07f : 0.07f;
                 target[1] = 1.62f;
                 target[2] = -0.32f;
+            }
+            else if (st.arg == 4)
+            {
+                // the left forearm raised and turned to the eyes, as to look at a watch
+                const float q[4] = { sinf(0.44f), 0.0f, 0.0f, cosf(0.44f) };
+                memcpy(hi.grip.rot, q, sizeof(q));
+                target[0] = -0.05f;
+                target[1] = 1.45f;
+                target[2] = -0.30f;
             }
             else if (st.arg == 3)
             {
@@ -2292,6 +2361,16 @@ bool BodyFrame(int localClientNum, float dt)
             Cbuf_AddText(localClientNum, c);
         }
     }
+    if (HandsDvar()->current.integer == 9 && s_script < 0)
+    {
+        // (testing: the forearm's health and points, the knife)
+        static int s_t9;
+        ++s_t9;
+        if (s_t9 == 450)
+            StartScript("watch");
+        if (s_t9 == 520)
+            StartScript("knife");
+    }
     if (HandsDvar()->current.integer == 8 && s_script < 0)
     {
         // (testing, on Verruckt: the Kar98k's bolt and stripper clips, then the Garand emptied and reloaded)
@@ -2581,6 +2660,89 @@ void HudLabels(int localClientNum, std::vector<HudLabel> &out)
         l.low = clip == 0 || (vd && vd->iClipSize > 0 && clip * 4 <= vd->iClipSize);
         out.push_back(l);
     }
+}
+
+bool DiegeticHud()
+{
+    return HandsActive() && !StaticHudDvar()->current.enabled;
+}
+
+void AimPoints(int localClientNum, std::vector<AimPoint> &out)
+{
+    out.clear();
+    if (!s_have)
+        return;
+    cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    for (int h = 0; h < 2; ++h)
+    {
+        const HandView &v = s_out.hands[h];
+        if (v.item < 0 || v.kind != ItemKind::Gun)
+            continue;
+        // along the barrel to the first thing it would hit (a zombie, a wall), up to 100 m: the crosshair's at the
+        // right depth for both eyes
+        float a[3], b[3], wa[3], wb[3];
+        const float kMuzzle[3] = { 0.0f, 0.03f, -0.30f }, kFar[3] = { 0.0f, 0.03f, -1.30f };
+        GunPoint(v.pose, h == 0, kMuzzle, a);
+        GunPoint(v.pose, h == 0, kFar, b);
+        ToWorld(a, wa);
+        ToWorld(b, wb);
+        float d[3] = { wb[0] - wa[0], wb[1] - wa[1], wb[2] - wa[2] };
+        const float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (len < 1e-3f)
+            continue;
+        float end[3];
+        for (int k = 0; k < 3; ++k)
+            end[k] = wa[k] + d[k] / len * 4000.0f;
+        trace_t tr;
+        CG_LocationalTrace(&tr, wa, end, cg->clientNum, 0x280E833, false, nullptr);
+        AimPoint p = {};
+        for (int k = 0; k < 3; ++k)
+            p.pos[k] = wa[k] + (end[k] - wa[k]) * tr.fraction;
+        p.hand = h;
+        p.ready = v.chambered && v.magIn && !v.open;
+        out.push_back(p);
+    }
+}
+
+bool ForearmPanel(int localClientNum, float pos[3], float right[3], float up[3])
+{
+    (void)localClientNum;
+    if (!s_have || !s_in.hand[0].tracked)
+        return false;
+    // the left forearm raised in front of the face, its top (a watch's face) turned to the eyes
+    const Pose &g = s_in.hand[0].grip;
+    auto PoseTransform = [](const Pose &p, const float local[3], float out[3]) {
+        RotateByQuat(p.rot, local, out);
+        for (int i = 0; i < 3; ++i)
+            out[i] += p.pos[i];
+    };
+    const float kWatch[3] = { 0.0f, 0.045f, 0.10f }; // on top of the forearm, a hand's width toward the elbow
+    float w[3];
+    PoseTransform(g, kWatch, w);
+    float toEye[3] = { s_in.head.pos[0] - w[0], s_in.head.pos[1] - w[1], s_in.head.pos[2] - w[2] };
+    const float dist = sqrtf(toEye[0] * toEye[0] + toEye[1] * toEye[1] + toEye[2] * toEye[2]);
+    if (dist < 0.12f || dist > 0.60f || w[1] < s_in.head.pos[1] - 0.45f)
+        return false;
+    float top[3];
+    const float kUp[3] = { 0.0f, 1.0f, 0.0f };
+    RotateByQuat(g.rot, kUp, top);
+    const float facing = (top[0] * toEye[0] + top[1] * toEye[1] + top[2] * toEye[2]) / dist;
+    if (facing < 0.35f)
+        return false;
+    // the panel's axes: across the forearm and along it, in the world
+    float along[3], ax[3], wa[3], wx[3];
+    const float kAlong[3] = { 0.0f, 0.045f, 0.0f }, kAcross[3] = { 0.03f, 0.045f, 0.10f };
+    PoseTransform(g, kAlong, along);
+    PoseTransform(g, kAcross, ax);
+    ToWorld(w, pos);
+    ToWorld(along, wa);
+    ToWorld(ax, wx);
+    for (int k = 0; k < 3; ++k)
+    {
+        up[k] = wa[k] - pos[k];
+        right[k] = wx[k] - pos[k];
+    }
+    return true;
 }
 
 bool GunAimAngles(const float head[3], float out[3])

@@ -98,6 +98,19 @@ struct HudLabel
     bool low;
 };
 void HudLabels(int localClientNum, std::vector<HudLabel> &out);
+// the HUD in the world instead of on the screen: the guns' labels, the left forearm's, crosshairs where the guns point
+// (vr_staticHud 0); the game's own HUD then left out (cgame_mp/cg_draw_mp.cpp)
+bool DiegeticHud();
+// where each gun held points: the first thing along its barrel (world)
+struct AimPoint
+{
+    float pos[3];
+    int hand;
+    bool ready; // a round chambered
+};
+void AimPoints(int localClientNum, std::vector<AimPoint> &out);
+// the left forearm raised and turned to the eyes: its panel's centre and axes (world inches, each ~1 in long)
+bool ForearmPanel(int localClientNum, float pos[3], float right[3], float up[3]);
 // a point in the world on the screen as an eye sees it (0..1 across the eye's half / the screen, from the top left;
 // outside 0..1 when out of view); false behind the eye
 bool ProjectForEye(const refdef_s *fd, int eye, const float world[3], float &u, float &v);

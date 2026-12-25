@@ -279,7 +279,10 @@ int main()
         r.in.hand[1].vel[0] = 0.0f;
         r.Step(90);
         Pose gp;
-        const int gun = 0;
+        int gun = -1;
+        for (int i = 0; i < (int)r.body.items.size() && gun < 0; ++i)
+            if (r.body.items[i].kind == ItemKind::Gun)
+                gun = i;
         CHECK(r.world.GetPose(gun, gp));
         // the left hand, 1.5 m away, pointing at it
         float hand[3] = { gp.pos[0] - 1.0f, gp.pos[1] + 1.0f, gp.pos[2] + 0.5f };
@@ -430,6 +433,27 @@ int main()
         CHECK(r.N(BodyEventType::Rack) == 1 && r.N(BodyEventType::RoundEjected) == 0);
         r.Trigger(1, true);
         CHECK(Count(r.out, BodyEventType::Fire) == 1);
+    }
+    {
+        // the knife from the waist: a quick slash is a melee; let go, it's back in its sheath
+        Rig r;
+        r.HandTo(0, Body::ZoneKnife);
+        r.Squeeze(0, true);
+        const int k = r.body.HeldItem(0);
+        CHECK(k >= 0 && r.body.items[k].kind == ItemKind::Knife);
+        r.Rest(0);
+        r.Step(30);
+        r.Clear();
+        r.in.hand[0].vel[2] = -2.0f; // a stab: slower than a punch has to be
+        r.Step();
+        CHECK(r.N(BodyEventType::Melee) == 1);
+        r.in.hand[0].vel[2] = 0.0f;
+        r.Step(5);
+        r.Squeeze(0, false);
+        CHECK(r.body.HeldItem(0) < 0 && r.body.items[k].where == 2);
+        r.HandTo(0, Body::ZoneKnife);
+        r.Squeeze(0, true);
+        CHECK(r.body.HeldItem(0) == k);
     }
     {
         // a mine from the belt: let go of up high it goes back; low down, planted

@@ -1,3 +1,4 @@
+#include <vr/bo1_vr.h>
 #include <portable/bo1_bottom.h>
 #include <vector>
 #include <portable/bo1_diag.h>
@@ -865,7 +866,10 @@ void __cdecl CG_Draw2DInternal(int localClientNum)
                         CG_DamageShots_Frame(localClientNum); // L3 TEST SWITCH bo1_shotondamage (KB only)
                     }
                     CG_ScanForCrosshairEntity(localClientNum);
-                    CG_DrawCrosshair(localClientNum);
+                    // VR: no fixed HUD; a crosshair where each gun points instead (cg_vrhud.cpp)
+                    const bool vrHud = bo1vr::DiegeticHud();
+                    if ( !vrHud )
+                        CG_DrawCrosshair(localClientNum);
                     if ( drawHud )
                     {
                         if ( ps->pm_type < 9 || Demo_IsMovieCamera() )
@@ -874,14 +878,18 @@ void __cdecl CG_Draw2DInternal(int localClientNum)
                             CG_DrawChatMessages(localClientNum);
                     }
                     CG_CheckTimedMenus(localClientNum);
-                    if ( drawHud )
+                    // VR: the score, ammo, perks, round and the rest of the game's HUD left out (the guns and the
+                    // forearm carry what matters); still drawn at the end of the game
+                    const bool vrHide = vrHud && ps->pm_type != 5;
+                    if ( drawHud && !vrHide )
                     {
                         CG_Draw2dHudElems(localClientNum, 0);
                         Menu_PaintAll(localClientNum, &cgDC[localClientNum]);
                         if ( zombietron && zombietron->current.enabled && localClientNum == 0 && ps->pm_type < 7 )
                             CG_DrawZombietronHUD(localClientNum);
                     }
-                    CG_Draw2dHudElems(localClientNum, 1);
+                    if ( !vrHide )
+                        CG_Draw2dHudElems(localClientNum, 1);
                 }
                 CG_DrawGenericOverlay(1, localClientNum);
                 if ( zombiemode && zombiemode->current.enabled )
@@ -910,7 +918,7 @@ void __cdecl CG_Draw2DInternal(int localClientNum)
                     }
                     if ( localClientNum == 0 && zombiemode && zombiemode->current.enabled )
                         CG_PublishBottomTeam(localClientNum);
-                    if ( !isScoreboardVisible && zombiemode && zombiemode->current.enabled )
+                    if ( !isScoreboardVisible && zombiemode && zombiemode->current.enabled && !bo1vr::DiegeticHud() )
                         CG_DrawZombiesTeamHud(localClientNum); // revive markers, teammate arrows, team health
                     if ( !isScoreboardVisible )
                     {

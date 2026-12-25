@@ -104,6 +104,7 @@ enum class ItemKind : uint8_t
     Shell,
     Soda,     // data: the perk's letter (bo1_bottom.h); empty once drunk
     Pin,
+    Knife,    // the melee weapon (the knife, the Bowie knife, the sickle: the game's), sheathed at the waist
 };
 
 // the world the things fall into (the engine's physics); poses in OpenXR's tracking space
@@ -159,6 +160,7 @@ struct BodyConfig
     float zoneRadius = 0.14f;
     float throwSpeed = 1.2f;
     float meleeSpeed = 2.6f;
+    float knifeSpeed = 1.6f; // a slash or stab with the knife in hand: a melee
     float reach = 0.12f;         // a hand this close to a thing grabs it
     float partReach = 0.07f;     // ... to a magwell, a slide, a pin
     float foregripReach = 0.20f;
@@ -237,6 +239,7 @@ public:
         ZoneShoulderRight,
         ZoneChestLeft, // the tactical (a monkey bomb, a Gersh device, a QED, dolls)
         ZoneBelt,      // the front of the belt: mines (claymores, Bouncing Betties, Spikemores)
+        ZoneKnife,     // the right of the waist, forward: the knife's sheath
         ZoneCount
     };
     void ZonePoint(const Pose &head, Zone z, float out[3]) const;

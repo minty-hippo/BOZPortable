@@ -71,6 +71,7 @@ const float kZones[Body::ZoneCount][3] = {
     { 0.17f, -0.10f, 0.14f },  // over the right shoulder: the first weapon
     { -0.10f, -0.30f, -0.10f }, // the left of the chest: the tactical
     { 0.0f, -0.60f, -0.16f },  // the front of the belt: mines
+    { 0.15f, -0.50f, -0.10f }, // the right of the waist, forward: the knife
 };
 
 const Body::Zone kSlotZone[3] = { Body::ZoneShoulderRight, Body::ZoneShoulderLeft, Body::ZoneHipRight };
@@ -203,6 +204,18 @@ void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out,
     m_hand[hand].item = -1;
     m_hand[hand].meleeCooldown = 0.4f; // the hand still moving after a toss is no melee
     const int zone = m_hand[hand].inZone;
+    if (it.kind == ItemKind::Knife)
+    {
+        // let go anywhere: back in its sheath (it isn't thrown away)
+        it.where = 2;
+        it.zone = ZoneKnife;
+        if (zone == ZoneKnife)
+        {
+            Push(out, BodyEventType::Holstered, hand, -1);
+            Haptic(out, hand, 0.4f);
+        }
+        return;
+    }
     if (it.kind == ItemKind::Gun && it.data >= 0 && it.data < 3 && zone == (it.dwLeft ? ZoneHipLeft : kSlotZone[it.data]))
     {
         it.where = 2;
@@ -366,6 +379,17 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
     out.events.clear();
     out.pulling.clear();
     out.haptic[0] = out.haptic[1] = 0.0f;
+
+    // the knife, in its sheath from the start
+    bool haveKnife = false;
+    for (const Item &it : items)
+        haveKnife = haveKnife || (it.kind == ItemKind::Knife && it.where != 0);
+    if (!haveKnife)
+    {
+        const int k = NewItem(ItemKind::Knife, 0);
+        items[k].where = 2;
+        items[k].zone = ZoneKnife;
+    }
 
     // the body's facing follows the head's, late (looking over a shoulder doesn't turn the holsters)
     float fwd[3];
@@ -908,9 +932,11 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         hs.bWas = hi.buttonB;
         hs.aWas = hi.buttonA;
 
-        // a swing of an empty hand: melee (not working anything, not at a holster; a swing holding something is a toss)
-        if (hs.item < 0 && hs.onSlide == -1 && !hs.onPin && at < 0 &&
-            hs.meleeCooldown <= 0.0f && Len(hi.vel) > cfg.meleeSpeed && was == hs.squeezing)
+        // a swing of an empty hand: melee (not working anything, not at a holster; a swing holding something is a toss);
+        // with the knife in hand, a quicker slash or stab
+        const bool knife = hs.item >= 0 && items[hs.item].kind == ItemKind::Knife;
+        if ((knife || (hs.item < 0 && hs.onSlide == -1 && !hs.onPin && at < 0 && was == hs.squeezing)) &&
+            hs.meleeCooldown <= 0.0f && Len(hi.vel) > (knife ? cfg.knifeSpeed : cfg.meleeSpeed))
         {
             hs.meleeCooldown = 0.6f;
             Push(out, BodyEventType::Melee, h, 0, hi.vel);
