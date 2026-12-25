@@ -69,7 +69,7 @@ fi
 
 # ---- the OpenXR loader (once): SteamOS on the Steam Frame has the runtime (SteamVR) but no system loader, so the game
 # ships Khronos's (the game loads it at run time: vr/bo1_xr.cpp)
-OPENXR_TAG=release-1.1.49
+OPENXR_TAG=main
 if [ ! -f "$LOCAL/lib/libopenxr_loader.so.1" ]; then
   echo "== building the OpenXR loader $OPENXR_TAG for arm64 (once)"
   T="$(mktemp -d)"
@@ -77,7 +77,7 @@ if [ ! -f "$LOCAL/lib/libopenxr_loader.so.1" ]; then
   cmake -S "$T/openxr" -B "$T/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DBO1Z_SYSROOT="$SYSROOT" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$LOCAL" -DCMAKE_INSTALL_LIBDIR=lib -DDYNAMIC_LOADER=ON \
     -DBUILD_TESTS=OFF -DBUILD_API_LAYERS=OFF -DBUILD_WITH_SYSTEM_JSONCPP=OFF -DBUILD_WITH_XLIB_HEADERS=OFF \
-    -DBUILD_WITH_XCB_HEADERS=OFF -DBUILD_WITH_WAYLAND_HEADERS=OFF -DPRESENTATION_BACKEND=xlib
+    -DBUILD_WITH_XCB_HEADERS=OFF -DBUILD_WITH_WAYLAND_HEADERS=OFF
   cmake --build "$T/build" -j "$JOBS"
   cmake --install "$T/build"
   rm -rf "$T"
