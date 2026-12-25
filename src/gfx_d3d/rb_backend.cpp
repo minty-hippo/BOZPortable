@@ -6168,7 +6168,17 @@ void __cdecl RB_Draw3D()
                 }
             }
             if ( eyesCopied == 3 )
+            {
+#if defined(BO1Z_HAS_OPENXR)
+                // VR: the eyes to the headset (copied into its images as the frame is presented)
+                if ( bo1vr::StereoMode() == 2 )
+                {
+                    extern void BO1Vk_XrSetEyes(IDirect3DSurface9 *l, IDirect3DSurface9 *r);
+                    BO1Vk_XrSetEyes(s_vrEyeSurf[0], s_vrEyeSurf[1]);
+                }
+#endif
                 RB_VrComposePreview();
+            }
         }
     }
 }

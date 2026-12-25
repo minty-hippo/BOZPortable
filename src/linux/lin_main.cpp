@@ -26,6 +26,7 @@ bool BO1And_HasGameFiles(const std::string &dir);
 extern void Com_Init(char* commandLine);
 #if defined(BO1Z_HAS_OPENXR)
 #include "vr/bo1_xr.h"
+#include "vr/bo1_xr_vk.h"
 #endif
 extern void Com_Frame();
 extern void Com_Quit_f();
@@ -474,6 +475,8 @@ bo1_start_game:
         const std::string dir = gd && *gd ? gd : ".";
         if (bo1xr::ProbeWanted(dir.c_str()))
             bo1xr::Probe(dir.c_str());
+        // VR (BO1_VR=1, or a "vr" file in the game folder): the headset's runtime, before the renderer starts
+        bo1xr::Init(dir.c_str());
     }
 #endif
     Com_Init(cmdline.data());

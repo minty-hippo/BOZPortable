@@ -2,6 +2,9 @@
 #include "bo1_vr.h"
 
 #include <cgame_mp/cg_local_mp.h>
+#if defined(BO1Z_HAS_OPENXR)
+#include "bo1_xr_vk.h"
+#endif
 #include <universal/dvar.h>
 
 #include <algorithm>
@@ -148,8 +151,29 @@ bool FoveationFor(int eye, float &cx, float &cy, float &inner, float &outer)
 
 int StereoMode()
 {
+#if defined(BO1Z_HAS_OPENXR)
+    if (bo1xr::Running())
+        return 2;
+#endif
     return PreviewDvar()->current.integer != 0 ? 1 : 0;
 }
+
+#if defined(BO1Z_HAS_OPENXR)
+namespace
+{
+// the headset's views for the frame being made (local space), and its head
+bo1xr::View s_xrEyes[2], s_xrHead;
+refdef_s s_headRefdef;
+
+void QuatMul(const float a[4], const float b[4], float o[4])
+{
+    o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+}
+} // namespace
+#endif
 
 bool TwoViewsPerFrame()
 {
@@ -204,6 +228,24 @@ int EyeOfView(const void *frameData, int viewIndex)
 bool GetStereoViews(const refdef_s *fd, StereoViews &out)
 {
     memset(&out, 0, sizeof(out));
+#if defined(BO1Z_HAS_OPENXR)
+    if (StereoMode() == 2)
+    {
+        // the headset's eyes, relative to its head
+        if (!bo1xr::LocateViews(s_xrEyes, s_xrHead))
+            return false;
+        const float inv[4] = { -s_xrHead.rot[0], -s_xrHead.rot[1], -s_xrHead.rot[2], s_xrHead.rot[3] };
+        for (int e = 0; e < 2; ++e)
+        {
+            const bo1xr::View &v = s_xrEyes[e];
+            const float d[3] = { v.pos[0] - s_xrHead.pos[0], v.pos[1] - s_xrHead.pos[1], v.pos[2] - s_xrHead.pos[2] };
+            RotateByQuat(inv, d, out.eye[e].pos);
+            QuatMul(inv, v.rot, out.eye[e].rot);
+            out.fov[e] = { v.tanLeft, v.tanRight, v.tanUp, v.tanDown };
+        }
+        return true;
+    }
+#endif
     if (StereoMode() != 1)
         return false;
     // the preview: two eyes looking straight ahead, IPD apart, each with half the window. The field of view is the
@@ -255,6 +297,39 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
         return false;
     s_twoViews = true;
     const unsigned halfW = fd->width / 2;
+    refdef_s *const game = fd; // (the game's own: the exposure goes back to it)
+#if defined(BO1Z_HAS_OPENXR)
+    if (StereoMode() == 2)
+    {
+        // the head: the player's view turned only by its yaw (the head's own pitch and roll are the headset's), then
+        // the headset's head pose in its local space (its start: the player's eyes)
+        memcpy(&s_headRefdef, fd, sizeof(refdef_s));
+        refdef_s &h = s_headRefdef;
+        float fwd[3] = { fd->viewaxis[0][0], fd->viewaxis[0][1], 0.0f };
+        const float l = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
+        if (l > 1e-4f)
+        {
+            fwd[0] /= l;
+            fwd[1] /= l;
+        }
+        else
+            fwd[0] = 1.0f;
+        const float base[3][3] = { { fwd[0], fwd[1], 0.0f }, { -fwd[1], fwd[0], 0.0f }, { 0.0f, 0.0f, 1.0f } };
+        float off[3];
+        XrToGame(base, s_xrHead.pos, off);
+        for (int i = 0; i < 3; ++i)
+            h.vieworg[i] = fd->vieworg[i] + off[i];
+        static const float kBasis[3][3] = { { 0, 0, -1 }, { -1, 0, 0 }, { 0, 1, 0 } };
+        for (int a = 0; a < 3; ++a)
+        {
+            float v[3];
+            RotateByQuat(s_xrHead.rot, kBasis[a], v);
+            const float inch[3] = { v[0] / kInchesPerMetre, v[1] / kInchesPerMetre, v[2] / kInchesPerMetre };
+            XrToGame(base, inch, h.viewaxis[a]);
+        }
+        fd = &h;
+    }
+#endif
     for (int e = 0; e < 2; ++e)
     {
         memcpy(&s_eyeRefdef, fd, sizeof(refdef_s));
@@ -297,10 +372,14 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
         if (e == 0)
         {
             const size_t from = offsetof(refdef_s, oldExposureId), to = offsetof(refdef_s, exposure) + sizeof(float);
-            memcpy(reinterpret_cast<char *>(fd) + from, reinterpret_cast<const char *>(&r) + from, to - from);
+            memcpy(reinterpret_cast<char *>(game) + from, reinterpret_cast<const char *>(&r) + from, to - from);
         }
         g_projection.active = false;
     }
+#if defined(BO1Z_HAS_OPENXR)
+    if (StereoMode() == 2)
+        bo1xr::PushRenderedViews(s_xrEyes); // what the headset is told the frame was drawn from
+#endif
     return true;
 }
 } // namespace bo1vr

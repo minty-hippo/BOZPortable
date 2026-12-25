@@ -287,7 +287,9 @@ class Device final : public IDirect3DDevice9
     bool DrawSgsr(Image &src, Image &dst, float edgeSharpness);
 
     bool DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, uint32_t dstLevel, uint32_t dstLayer,
-                  const RECT &d, bool linear);
+                  const RECT &d, bool linear, bool srcSrgb = false);
+    // VR: this frame's eyes into the headset's images (OpenXR), around the frame's submission (Present)
+    bool XrCopyEyes();
     void ClearRect(Surface *s, const RECT *r, const float rgba[4]);
 
     // swap chain

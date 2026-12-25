@@ -1,6 +1,10 @@
 // BOZportable native Vulkan renderer: the Direct3D 9 device (state, resources, recording, rendering scopes, copies,
 // swap chain). Draws and pipelines are in vk_draw.cpp.
 #include "vk_device.h"
+#if defined(BO1Z_HAS_OPENXR)
+#include "../vr/bo1_xr_vk.h"
+#endif
+#include <map>
 
 #include <chrono>
 #include <thread>
@@ -2593,6 +2597,76 @@ void Device::DestroySwapchain()
     m_swapchain = VK_NULL_HANDLE;
 }
 
+#if defined(BO1Z_HAS_OPENXR)
+// VR: the two eyes the game drew this frame (gfx_d3d/rb_backend.cpp hands them over), and the headset's images as draw
+// targets
+static std::shared_ptr<Image> s_xrEye[2];
+static std::map<VkImage, std::shared_ptr<Image>> s_xrImages;
+static bo1xr::View s_xrViews[2];
+
+void XrSetEyes(IDirect3DSurface9 *l, IDirect3DSurface9 *r)
+{
+    s_xrEye[0] = l ? static_cast<Surface *>(l)->m_img : nullptr;
+    s_xrEye[1] = r ? static_cast<Surface *>(r)->m_img : nullptr;
+}
+
+bool Device::XrCopyEyes()
+{
+    if (!s_xrEye[0] || !s_xrEye[1] || !bo1xr::TakeRenderedViews(s_xrViews))
+        return false;
+    for (int e = 0; e < 2; ++e)
+    {
+        bo1xr::EyeImage ei;
+        if (!bo1xr::AcquireEye(e, ei))
+            return false;
+        std::shared_ptr<Image> &dst = s_xrImages[ei.image];
+        if (!dst)
+        {
+            dst = std::make_shared<Image>();
+            dst->image = ei.image;
+            dst->external = true;
+            dst->format = ei.format;
+            dst->w = ei.w;
+            dst->h = ei.h;
+            dst->renderTarget = true;
+            dst->usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        }
+        VkCommandBuffer cb = MainCmd();
+        VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+        b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        b.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
+        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = ei.image;
+        b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        di.imageMemoryBarrierCount = 1;
+        di.pImageMemoryBarriers = &b;
+        vkCmdPipelineBarrier2(cb, &di);
+        Image &src = *s_xrEye[e];
+        const RECT sr = { 0, 0, (LONG)src.w, (LONG)src.h };
+        const RECT dr = { 0, 0, (LONG)ei.w, (LONG)ei.h };
+        // the game's picture is gamma-encoded: read through an sRGB view and written through one, it lands unchanged
+        const bool ok = DrawCopy(src, 0, sr, *dst, 0, 0, dr, true, true);
+        static int s_log;
+        if (s_log++ < 2)
+            Log("VR: eye %d %ux%u (format %d, sRGB view %s) into the headset's %ux%u (format %d): %s", e, src.w, src.h,
+                (int)src.format, src.HasSrgb() ? "yes" : "no", ei.w, ei.h, (int)ei.format, ok ? "ok" : "failed");
+        cb = MainCmd();
+        b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        b.dstAccessMask = 0;
+        b.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        vkCmdPipelineBarrier2(cb, &di);
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+#endif
+
 HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
     DEVLOCK;
@@ -2752,7 +2826,30 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         g_ft.ended[g_ft.cur] = true;
     }
     const uint64_t frameValue = g_recording.load();
+#if defined(BO1Z_HAS_OPENXR)
+    // VR: the headset's frame (its pacing, then the eyes into its images, ended once they are drawn)
+    bool xrFrame = false, xrEyes = false;
+    bo1xr::PollEvents();
+    {
+        bool render = false;
+        if (bo1xr::Running() && bo1xr::FrameBegin(render))
+        {
+            xrFrame = true;
+            xrEyes = render && XrCopyEyes();
+        }
+    }
+    s_xrEye[0] = s_xrEye[1] = nullptr;
+    const uint64_t xrValue = g_recording.load();
+#endif
     Submit(acquire, m_scDone[idx]);
+#if defined(BO1Z_HAS_OPENXR)
+    if (xrFrame)
+    {
+        if (xrEyes)
+            WaitCompleted(xrValue);
+        bo1xr::FrameEnd(xrEyes, s_xrViews);
+    }
+#endif
     if (g_ft.pool)
     {
         // the next frame's start, at the head of its commands (its slot's last use, eight frames ago, read first)
@@ -3194,3 +3291,11 @@ void Device::CompileStatus(unsigned int *done, unsigned int *total)
         *total = m_jobsTotal.load();
 }
 } // namespace bo1vk
+
+#if defined(BO1Z_HAS_OPENXR)
+// VR (gfx_d3d/rb_backend.cpp): this frame's two eyes, for the headset
+void BO1Vk_XrSetEyes(IDirect3DSurface9 *l, IDirect3DSurface9 *r)
+{
+    bo1vk::XrSetEyes(l, r);
+}
+#endif

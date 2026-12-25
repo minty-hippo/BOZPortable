@@ -2,6 +2,9 @@
 // BOZportable native Vulkan renderer: the Vulkan instance and device, formats, memory, submission tracking.
 #include <chrono>
 #include "vk_internal.h"
+#if defined(BO1Z_HAS_OPENXR)
+#include "../vr/bo1_xr_vk.h"
+#endif
 #include <string>
 
 #include <algorithm>
@@ -808,14 +811,23 @@ bool EnsureContext()
             ici.pNext = &features;
         }
     }
-    if (vkCreateInstance(&ici, nullptr, &g_vk.instance) != VK_SUCCESS && validate)
+#if defined(BO1Z_HAS_OPENXR)
+    // VR: the instance made through the headset's runtime (it adds the extensions it needs)
+    const bool xr = bo1xr::Enabled();
+    auto createInstance = [xr](const VkInstanceCreateInfo *ci, VkInstance *out) {
+        return xr ? bo1xr::CreateVkInstance(ci, out) : vkCreateInstance(ci, nullptr, out);
+    };
+#else
+    auto createInstance = [](const VkInstanceCreateInfo *ci, VkInstance *out) { return vkCreateInstance(ci, nullptr, out); };
+#endif
+    if (createInstance(&ici, &g_vk.instance) != VK_SUCCESS && validate)
     {
         Log("validation layer unavailable (install the Vulkan SDK)");
         ici.enabledLayerCount = 0;
         ici.enabledExtensionCount = baseExts;
         ici.pNext = nullptr;
         g_vk.instance = VK_NULL_HANDLE;
-        vkCreateInstance(&ici, nullptr, &g_vk.instance);
+        createInstance(&ici, &g_vk.instance);
     }
     if (!g_vk.instance)
     {
@@ -860,6 +872,14 @@ bool EnsureContext()
         if (score > bestScore)
             best = (int)i, bestScore = score;
     }
+#if defined(BO1Z_HAS_OPENXR)
+    // VR: the GPU the headset's runtime drives
+    if (xr)
+        if (VkPhysicalDevice xp = bo1xr::PhysicalDevice(g_vk.instance))
+            for (uint32_t i = 0; i < n; ++i)
+                if (devs[i] == xp)
+                    best = (int)i;
+#endif
     if (best < 0)
     {
         Log("no GPU with Vulkan 1.3, swapchain and push descriptors");
@@ -1070,7 +1090,12 @@ bool EnsureContext()
     const bool xessComplete = supported.shaderStorageImageWriteWithoutFormat && s12.shaderInt8 && s12.scalarBlockLayout &&
                               s13.shaderIntegerDotProduct && mutableOn;
     SetEnvironmentVariableA("BO1Z_VKLAYER_XESS", xessComplete ? "1" : "partial");
-    if (vkCreateDevice(g_vk.phys, &dci, nullptr, &g_vk.dev) != VK_SUCCESS)
+#if defined(BO1Z_HAS_OPENXR)
+    const VkResult devResult = xr ? bo1xr::CreateVkDevice(g_vk.phys, &dci, &g_vk.dev) : vkCreateDevice(g_vk.phys, &dci, nullptr, &g_vk.dev);
+#else
+    const VkResult devResult = vkCreateDevice(g_vk.phys, &dci, nullptr, &g_vk.dev);
+#endif
+    if (devResult != VK_SUCCESS)
     {
         Log("could not create the Vulkan device on %s", g_vk.deviceName);
         return false;
@@ -1083,6 +1108,11 @@ bool EnsureContext()
     if (familyQueues >= 2)
         vkGetDeviceQueue(g_vk.dev, g_vk.queueFamily, 1, &g_vk.presentQueue);
     Log("present queue: %s", g_vk.presentQueue != g_vk.queue ? "its own" : "shared with the draws");
+#if defined(BO1Z_HAS_OPENXR)
+    // VR: the headset's session on this device, on the draws' queue (its images are written by the draws)
+    if (xr)
+        Log("VR session: %s", bo1xr::CreateSession(g_vk.instance, g_vk.phys, g_vk.dev, g_vk.queueFamily, 0) ? "made" : "failed");
+#endif
     g_vk.pushDescriptorSet = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(g_vk.dev, "vkCmdPushDescriptorSetKHR");
     if (presentWaitOn)
         g_vk.waitForPresent = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR");

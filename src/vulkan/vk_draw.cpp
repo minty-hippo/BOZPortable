@@ -2007,7 +2007,7 @@ VkPipeline CopyPipe(VkFormat fmt, uint32_t samples)
 } // namespace
 
 bool Device::DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, uint32_t dstLevel, uint32_t dstLayer,
-                      const RECT &d, bool linear)
+                      const RECT &d, bool linear, bool srcSrgb)
 {
     if (src.depth || dst.depth || src.samples != 1 || !CopySetup())
         return false;
@@ -2044,7 +2044,8 @@ bool Device::DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, 
     const float sw = (float)std::max(1u, src.w >> srcLevel), sh = (float)std::max(1u, src.h >> srcLevel);
     const float uv[4] = { s.left / sw, s.top / sh, s.right / sw, s.bottom / sh };
     vkCmdPushConstants(cb, g_copy.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 16, uv);
-    VkDescriptorImageInfo ii = { linear ? g_copy.linear : g_copy.nearest, src.SampleView(false), VK_IMAGE_LAYOUT_GENERAL };
+    VkDescriptorImageInfo ii = { linear ? g_copy.linear : g_copy.nearest, src.SampleView(srcSrgb && src.HasSrgb()),
+                                 VK_IMAGE_LAYOUT_GENERAL };
     VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
     w.dstBinding = 0;
     w.descriptorCount = 1;
