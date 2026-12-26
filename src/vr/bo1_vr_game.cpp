@@ -2356,6 +2356,7 @@ struct HeldMag
     cpose_t pose;
 };
 HeldMag s_heldMag[2];
+bool s_vmMagHidden; // (the game's gun's magazine hidden by us: it's out)
 
 int MagazineBone(const XModel *m)
 {
@@ -4758,6 +4759,36 @@ bool BodyFrame(int localClientNum, float dt)
                 const char *n = BoneName(m, b);
                 if (SideBone(n, true) || SideBone(n, false))
                     want[b >> 5] |= 0x80000000u >> (b & 31);
+            }
+            // the gun's magazine gone while it's out (in a hand, on the floor): its bone and those under it
+            {
+                int base = 0;
+                for (int mi = 0; mi < vm->numModels; ++mi)
+                {
+                    const XModel *gm = (const XModel *)vm->models[mi];
+                    if (!gm)
+                        break;
+                    const int mb = mi > 0 ? MagazineBone(gm) : -1;
+                    if (mb >= 0)
+                    {
+                        const bool out = s_out.gunHandForActive == 1 && !s_out.hands[1].magIn;
+                        for (int b = 0; b < gm->numBones && base + b < 160; ++b)
+                        {
+                            bool under = false;
+                            for (int a = b; a >= 0 && !under; a = a < gm->numRootBones ? -1 : a - gm->parentList[a - gm->numRootBones])
+                                under = a == mb;
+                            if (!under)
+                                continue;
+                            const unsigned bit = 0x80000000u >> ((base + b) & 31);
+                            if (out)
+                                want[(base + b) >> 5] |= bit;
+                            else if (s_vmMagHidden)
+                                want[(base + b) >> 5] &= ~bit;
+                        }
+                        s_vmMagHidden = out;
+                    }
+                    base += gm->numBones;
+                }
             }
             if (memcmp(bits, want, sizeof(bits)))
             {
