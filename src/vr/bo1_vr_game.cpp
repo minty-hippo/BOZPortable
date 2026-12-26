@@ -2430,6 +2430,7 @@ const XModel *ArmsModel(int localClientNum)
 
 } // namespace
 int FindBone(const DObj *obj, const char *name);
+int FindBoneAll(const DObj *obj, const char *name);
 namespace
 {
 // a bone of one side (CoD rigs: j_wrist_le, j_index_ri_1 ...): "_le" / "_ri" at the end or followed by "_" (not
@@ -2749,9 +2750,8 @@ bool ViewModelBoneInTag(const char *name, float relPos[3], float relRows[3][3])
     DObj *vm = vmi ? (DObj *)vmi->viewModelDObj.get() : nullptr;
     if (!vm || !cg)
         return false;
-    unsigned char tb = 254, bb = 254;
-    const unsigned str = SL_FindString(name, SCRIPTINSTANCE_CLIENT);
-    if (!str || !DObjGetBoneIndex(vm, scr_const.tag_weapon, &tb, -1) || !DObjGetBoneIndex(vm, str, &bb, -1))
+    const int tb = FindBoneAll(vm, "tag_weapon"), bb = FindBoneAll(vm, name);
+    if (tb < 0 || bb < 0)
         return false;
     const DObjAnimMat *mt = CG_DObjGetLocalBoneMatrix(&cg->viewModelPose, vm, tb);
     if (!mt)
@@ -4289,9 +4289,8 @@ bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *bon
                                           "j_charginghandle", "j_cocking_handle" };
     for (const char *name : kBones)
     {
-        const unsigned str = SL_FindString(name, SCRIPTINSTANCE_CLIENT);
-        unsigned char bone = 254;
-        if (!str || !DObjGetBoneIndex(obj, str, &bone, -1))
+        const int bone = FindBoneAll(obj, name);
+        if (bone < 0)
             continue;
         *boneOut = bone;
         *travel = -back * gp.slideTravel * kIn;
@@ -4451,6 +4450,25 @@ void SwingAway(const DObj *obj, int *partBits, int bone)
         ang[k] += extra[k];
     const float none[3] = { 0.0f, 0.0f, 0.0f };
     DObjSetLocalTag(obj, partBits, (unsigned)bone, none, ang);
+}
+
+// a bone of any of an object's models, by name (its index in the object: the models' bones one after another)
+int FindBoneAll(const DObj *obj, const char *name)
+{
+    if (!obj || !obj->models)
+        return -1;
+    int base = 0;
+    for (int i = 0; i < obj->numModels; ++i)
+    {
+        const XModel *m = (const XModel *)obj->models[i];
+        if (!m)
+            return -1;
+        for (int b = 0; b < m->numBones; ++b)
+            if (!strcmp(BoneName(m, b), name))
+                return base + b < 160 ? base + b : -1;
+        base += m->numBones;
+    }
+    return -1;
 }
 
 int FindBone(const DObj *obj, const char *name)
