@@ -2601,6 +2601,19 @@ void AddHandGuns(int localClientNum)
             g.magHidden = false;
             Com_Printf(8, "[vr] hand %d gun: %s (%s), %d parts hidden\n", h, vd ? (const char *)vd->szInternalName : "?",
                        (const char *)xm->name, hidden);
+            // (testing, vr_gunLog: its bones, where they rest, once per model)
+            static std::set<std::string> s_dumped;
+            if (GunLogDvarOn() && s_dumped.insert((const char *)xm->name).second)
+            {
+                const DObjAnimMat *bp = XModelGetBasePose(xm);
+                for (int b = 0; b < xm->numBones && b < 160; ++b)
+                {
+                    const int par = b < xm->numRootBones ? -1 : b - xm->parentList[b - xm->numRootBones];
+                    Com_Printf(8, "[vr] bone %s %d %s parent %s at %.2f %.2f %.2f\n", (const char *)xm->name, b,
+                               BoneName(xm, b), par >= 0 ? BoneName(xm, par) : "-", bp[b].trans[0], bp[b].trans[1],
+                               bp[b].trans[2]);
+                }
+            }
         }
         // its magazine gone while it's out
         if (g.magHidden != !v.magIn)
@@ -5218,6 +5231,29 @@ const DObj *s_viewModelObj; // the game's view model (arms and gun), as last see
 void HideViewModelArm(DObj *obj, unsigned *partBits)
 {
     s_viewModelObj = obj;
+    // (testing, vr_gunLog: the view model's animations' notes (their sounds), once per gun model)
+    if (obj && obj->tree && obj->tree->anims && obj->models && obj->numModels > 1 && GunLogDvarOn())
+    {
+        static std::set<std::string> s_noted;
+        const XModel *gm = (const XModel *)obj->models[1];
+        if (gm && s_noted.insert((const char *)gm->name).second)
+        {
+            const XAnim_s *an = obj->tree->anims;
+            for (unsigned i = 0; i < an->size && i < 256; ++i)
+            {
+                const XAnimParts *pt = an->entries[i].numAnims ? nullptr : (const XAnimParts *)an->entries[i].parts;
+                if (!pt || !pt->notify)
+                    continue;
+                for (int n = 0; n < pt->notifyCount; ++n)
+                {
+                    const char *nn = SL_ConvertToString(pt->notify[n].name, SCRIPTINSTANCE_CLIENT);
+                    if (nn && *nn && strcmp(nn, "end"))
+                        Com_Printf(8, "[vr] note %s %s %.2f %s\n", (const char *)gm->name, (const char *)pt->name,
+                                   pt->notify[n].time, nn);
+                }
+            }
+        }
+    }
     if (!obj || !obj->models || !obj->models[0])
         return;
     // (the arms are one surface: hiding the left arm's bones would hide both; UpdateViewModelBones moves it away)
