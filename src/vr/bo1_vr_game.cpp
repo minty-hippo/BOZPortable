@@ -2927,7 +2927,7 @@ void AddArmsIk(int localClientNum)
         if (skelMats && s_sn < 3000 && s_sn++ % 120 == 0)
         {
             const char *nm[6] = { "j_shoulder_le", "j_elbow_le", "j_wrist_le", "j_shoulder_ri", "j_elbow_ri", "j_wrist_ri" };
-            char line[512];
+            char line[1400];
             int o = 0;
             for (int i = 0; i < 6; ++i)
             {
@@ -2938,6 +2938,13 @@ void AddArmsIk(int localClientNum)
                               skelMats[b].trans[1], skelMats[b].trans[2]);
             }
             Com_Printf(8, "[vr] arms skel:%s\n", line);
+            o = 0;
+            for (int b = 0; b < 12 && b < model->numBones; ++b)
+                o += snprintf(line + o, sizeof(line) - o, " %d(%.2f %.2f %.2f %.2f | %.1f %.1f %.1f)", b, skelMats[b].quat[0],
+                              skelMats[b].quat[1], skelMats[b].quat[2], skelMats[b].quat[3], skelMats[b].trans[0],
+                              skelMats[b].trans[1], skelMats[b].trans[2]);
+            Com_Printf(8, "[vr] arms skel mats:%s (skel %p, ours %p)\n", line, (const void *)skelMats,
+                       (const void *)(const DObjAnimMat *)obj->skel.mat);
         }
     }
     // the miss: where the wrists, the elbows and the knuckles came out (in the model) against where they were wanted
