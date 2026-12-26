@@ -3650,7 +3650,7 @@ const dvar_s *ArmTaperDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterFloat("vr_armTaper", 0.3f, 0.0f, 1.0f, 1u,
+        d = _Dvar_RegisterFloat("vr_armTaper", 0.4f, 0.0f, 1.0f, 1u,
                                 "VR: how narrow the upper arms are drawn at their cut edge (1: not narrowed)");
     return d;
 }
@@ -3701,7 +3701,7 @@ void RecordArmTaper(const XModel *model, const DObjAnimMat *mm)
     for (int i = n; i < 6; ++i)
         f.bone[i] = -1;
     static int s_tn;
-    if (++s_tn % 300 == 0)
+    if (++s_tn % 1800 == 0 && GunLogDvarOn())
         Com_Printf(8, "[vr] arm taper: %d bones (%s), matched in skinning %d times\n", n, (const char *)model->name,
                    s_taperHits.load());
     f.mats.store(mm);
