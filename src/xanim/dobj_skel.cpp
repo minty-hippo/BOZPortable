@@ -82,6 +82,20 @@ void __cdecl DObjCalcSkel(DObj *obj, int *partBits)
         savedDuplicatePartBits = (const int *)SL_ConvertToString(obj->duplicateParts, SCRIPTINSTANCE_SERVER);
         duplicateParts = (const unsigned __int8 *)(savedDuplicatePartBits + 5);
         GetControlAndDuplicatePartBits(obj, partBits, ignorePartBits, savedDuplicatePartBits, calcPartBits, controlPartBits);
+        {
+            extern const DObj *g_vrDebugObj;
+            if ( obj == g_vrDebugObj )
+            {
+                static int s_n;
+                if ( s_n++ % 600 == 0 )
+                    Com_Printf(8, "[vr] arms calcskel: calc %08x %08x, control %08x %08x, ignore %08x %08x, dup %08x %08x, "
+                                  "models %d, root bones %d, localParentList %p\n",
+                               calcPartBits[0], calcPartBits[1], controlPartBits[0], controlPartBits[1], ignorePartBits[0],
+                               ignorePartBits[1], savedDuplicatePartBits[0], savedDuplicatePartBits[1], (int)obj->numModels,
+                               (int)((XModel *)obj->localModels[0])->numRootBones,
+                               (const void *)(const unsigned char *)((XModel *)obj->localModels[0])->localParentList);
+            }
+        }
         calcPartBitsArchive[0] = calcPartBits[0];
         calcPartBitsArchive[1] = calcPartBits[1];
         calcPartBitsArchive[2] = calcPartBits[2];
