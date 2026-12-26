@@ -2756,20 +2756,20 @@ void AddArmsIk(int localClientNum)
         s_ikTestDvar = _Dvar_RegisterString("vr_ikTest", "", 0, "VR testing: one arms bone (by name) turned 60 degrees "
                                                                  "about the model's up and nothing else set");
     const XModel *model = ArmsModel(localClientNum);
-    FreeArm(localClientNum, 1);
-    ArmObj &a = s_arm[0];
+    FreeArm(localClientNum, 0);
+    ArmObj &a = s_arm[1];
     if (!model || !s_have || (!s_in.hand[0].tracked && !s_in.hand[1].tracked))
     {
-        FreeArm(localClientNum, 0);
+        FreeArm(localClientNum, 1);
         return;
     }
-    DObj *obj = Com_GetClientDObj(kArmHandle[0], localClientNum);
+    DObj *obj = Com_GetClientDObj(kArmHandle[1], localClientNum);
     if (a.model != model || !obj)
     {
-        FreeArm(localClientNum, 0);
+        FreeArm(localClientNum, 1);
         DObjModel_s dm = {};
         dm.model = (XModel *)model;
-        obj = Com_ClientDObjCreate(&dm, 1, nullptr, kArmHandle[0], localClientNum);
+        obj = Com_ClientDObjCreate(&dm, 1, nullptr, kArmHandle[1], localClientNum);
         if (!obj)
             return;
         a.model = model;
@@ -2777,6 +2777,10 @@ void AddArmsIk(int localClientNum)
         memset(&a.pose, 0, sizeof(a.pose));
         a.pose.eType = 21;
         a.pose.localClientNum = (unsigned char)localClientNum;
+        {
+            unsigned bits[5] = {};
+            DObjSetHidePartBits(obj, bits);
+        }
         const DObjAnimMat *b0 = XModelGetBasePose(model);
         const int sl = BoneIndex(model, "j_shoulder_le"), sr = BoneIndex(model, "j_shoulder_ri");
         Com_Printf(8, "[vr] arms: %s, one model for both hands (shoulders at %.1f %.1f %.1f and %.1f %.1f %.1f)\n",
@@ -2911,7 +2915,7 @@ void AddArmsIk(int localClientNum)
     }
     if (!done)
     {
-        FreeArm(localClientNum, 0);
+        FreeArm(localClientNum, 1);
         return;
     }
     s_ikActive = true;
@@ -4171,31 +4175,31 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
     {
         // (testing: which calls reach the one arms model's controls)
         static int s_calls[4], s_cl;
-        if (m0 && m0 == s_arm[0].model)
+        if (m0 && m0 == s_arm[1].model)
         {
-            const bool ik = s_ikActive && s_arm[0].ok && (pose == &s_arm[0].pose || armOf == 0 || obj == s_arm[0].obj);
-            ++s_calls[(ik ? 2 : 0) + (pose == &s_arm[0].pose ? 1 : 0)];
+            const bool ik = s_ikActive && s_arm[1].ok && (pose == &s_arm[1].pose || armOf == 1 || obj == s_arm[1].obj);
+            ++s_calls[(ik ? 2 : 0) + (pose == &s_arm[1].pose ? 1 : 0)];
             if (s_cl++ % 600 == 0)
                 Com_Printf(8, "[vr] arms calls: ik ours %d, ik copy %d, not ik ours %d, not ik copy %d (ikActive %d, armOf %d, obj %p/%p, models %d)\n",
                            s_calls[3], s_calls[2], s_calls[1], s_calls[0], s_ikActive ? 1 : 0, armOf, (const void *)obj,
-                           (const void *)s_arm[0].obj, (int)obj->numModels);
+                           (const void *)s_arm[1].obj, (int)obj->numModels);
         }
     }
-    if (s_ikActive && s_arm[0].ok && (pose == &s_arm[0].pose || armOf == 0 || obj == s_arm[0].obj))
+    if (s_ikActive && s_arm[1].ok && (pose == &s_arm[1].pose || armOf == 1 || obj == s_arm[1].obj))
     {
         const float none[3] = { 0.0f, 0.0f, 0.0f };
         const dvar_s *s_test = s_ikTestDvar;
         if (s_test && s_test->current.string && *s_test->current.string)
         {
-            const int b = BoneIndex(s_arm[0].model, s_test->current.string);
+            const int b = BoneIndex(s_arm[1].model, s_test->current.string);
             const float ang[3] = { 0.0f, 60.0f, 0.0f };
             if (b >= 0)
                 DObjSetLocalTag(obj, partBits, (unsigned)b, none, ang);
             static int s_tn;
             if (s_tn++ % 600 == 0)
                 Com_Printf(8, "[vr] arms test: %s (bone %d of %d, %d root bones, parent %d)\n", (const char *)s_test->current.string, b,
-                           s_arm[0].model->numBones, (int)s_arm[0].model->numRootBones,
-                           b >= s_arm[0].model->numRootBones ? b - s_arm[0].model->parentList[b - s_arm[0].model->numRootBones] : -1);
+                           s_arm[1].model->numBones, (int)s_arm[1].model->numRootBones,
+                           b >= s_arm[1].model->numRootBones ? b - s_arm[1].model->parentList[b - s_arm[1].model->numRootBones] : -1);
             return true;
         }
         for (const IkSet &st : s_ikSets)
