@@ -80,6 +80,7 @@ char *__cdecl Info_ValueForKey(char *s, const char *key);
 cg_s *__cdecl CG_GetLocalClientGlobals(int localClientNum);
 void __cdecl CL_AddReliableCommand(int localClientNum, const char *cmd);
 int __cdecl G_GetClientScore(unsigned int clientNum);
+extern gentity_s g_entities[];
 struct PhysObjUserData;
 PhysObjUserData *__cdecl DynEntPieces_SpawnPhysObj(const char *modelName, int stype, const float *mins, const float *maxs,
                                                    const float *position, const float *quat, const float *velocity,
@@ -4192,6 +4193,44 @@ void BuildDrawList()
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------
+// where the game's use hint's thing is: its trigger's box with the server running here (triggers aren't sent to the
+// client), else the client's entity around its origin; nothing when it's far or behind the view
+bool UseHintBounds(int localClientNum, int ent, float lo[3], float hi[3])
+{
+    if (ent < 0 || ent >= 2046)
+        return false;
+    bool have = false;
+    if (com_sv_running && com_sv_running->current.enabled)
+    {
+        const gentity_s *g = &g_entities[ent];
+        if (g->r.inuse)
+        {
+            Vec3Copy(g->r.absmin, lo);
+            Vec3Copy(g->r.absmax, hi);
+            have = hi[0] > lo[0] && hi[2] >= lo[2];
+        }
+    }
+    if (!have && ent < 1022)
+    {
+        const centity_s *cent = CG_GetEntity(localClientNum, (unsigned)ent);
+        if (!cent || (!cent->pose.origin[0] && !cent->pose.origin[1] && !cent->pose.origin[2]))
+            return false;
+        for (int k = 0; k < 3; ++k)
+        {
+            lo[k] = cent->pose.origin[k] - 8.0f;
+            hi[k] = cent->pose.origin[k] + 8.0f;
+        }
+        hi[2] += 8.0f;
+        have = true;
+    }
+    if (!have)
+        return false;
+    const float c[3] = { (lo[0] + hi[0]) * 0.5f - s_viewOrg[0], (lo[1] + hi[1]) * 0.5f - s_viewOrg[1],
+                         (lo[2] + hi[2]) * 0.5f - s_viewOrg[2] };
+    const float dist2 = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+    return dist2 < 160.0f * 160.0f && Vec3Dot(c, s_viewAxis[0]) > 4.0f;
+}
+
 // the headset's HUD in the world: each gun's name and ammo beside it, a crosshair where it points, the player's points
 // and health on the left wrist when it's looked at
 std::mutex s_uiMx;
@@ -4519,14 +4558,48 @@ void BuildVrUi(int localClientNum)
                 }
                 clean[n] = 0;
                 const float *fw = s_viewAxis[0];
-                float hp[3];
+                static const float kHint[4] = { 1.0f, 1.0f, 1.0f, 0.95f }, kHow[4] = { 0.6f, 0.85f, 1.0f, 0.9f },
+                                   kBox[4] = { 0.6f, 0.85f, 1.0f, 0.55f };
+                // on the thing itself where it's known (its trigger's box with the server here, else the entity),
+                // brackets at its corners; else in front, a little under the eyes
+                float lo[3], hi[3];
+                const bool at = UseHintBounds(localClientNum, cg->predictedPlayerState.cursorHintEntIndex, lo, hi);
+                float hp[3], size = 0.05f, how = 0.04f;
+                if (at)
+                {
+                    const float c[3] = { (lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f };
+                    // (the bounds' half size across the view, for the brackets)
+                    const float ext[3] = { (hi[0] - lo[0]) * 0.5f, (hi[1] - lo[1]) * 0.5f, (hi[2] - lo[2]) * 0.5f };
+                    const float hw = std::min(24.0f, fabsf(right[0]) * ext[0] + fabsf(right[1]) * ext[1] + fabsf(right[2]) * ext[2]);
+                    const float hh = std::min(24.0f, fabsf(up[0]) * ext[0] + fabsf(up[1]) * ext[1] + fabsf(up[2]) * ext[2]);
+                    const float d[3] = { c[0] - s_viewOrg[0], c[1] - s_viewOrg[1], c[2] - s_viewOrg[2] };
+                    const float dist = std::max(12.0f, sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+                    const float arm = std::max(2.0f, std::min(hw, hh) * 0.3f);
+                    for (float sx : { -1.0f, 1.0f })
+                        for (float sy : { -1.0f, 1.0f })
+                        {
+                            float corner[3], a[3], b[3];
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                corner[k] = c[k] + right[k] * sx * hw + up[k] * sy * hh;
+                                a[k] = corner[k] - right[k] * sx * arm;
+                                b[k] = corner[k] - up[k] * sy * arm;
+                            }
+                            UiLine(corner, a, kBox);
+                            UiLine(corner, b, kBox);
+                        }
+                    size = dist * 0.0018f;
+                    how = dist * 0.0014f;
+                    for (int k = 0; k < 3; ++k)
+                        hp[k] = c[k] + up[k] * (hh + size * 14.0f);
+                }
+                else
+                    for (int k = 0; k < 3; ++k)
+                        hp[k] = s_viewOrg[k] + fw[k] * 28.0f - up[k] * 5.0f;
+                UiText(hp, right, up, size, kHint, clean, true);
                 for (int k = 0; k < 3; ++k)
-                    hp[k] = s_viewOrg[k] + fw[k] * 28.0f - up[k] * 5.0f;
-                static const float kHint[4] = { 1.0f, 1.0f, 1.0f, 0.95f }, kHow[4] = { 0.6f, 0.85f, 1.0f, 0.9f };
-                UiText(hp, right, up, 0.05f, kHint, clean, true);
-                for (int k = 0; k < 3; ++k)
-                    hp[k] -= up[k] * 1.2f;
-                UiText(hp, right, up, 0.04f, kHow, s_useHold ? "using" : "reach out and grip", true);
+                    hp[k] -= up[k] * size * 20.0f;
+                UiText(hp, right, up, how, kHow, s_useHold ? "using" : "reach out and grip", true);
             }
         }
         // the left wrist
