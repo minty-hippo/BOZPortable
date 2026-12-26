@@ -103,6 +103,7 @@ struct GunSounds
     unsigned back = 0, home = 0, open = 0, close = 0, shellIn = 0, magOut = 0, magIn = 0, cases = 0;
 };
 std::map<int, GunSounds> s_gunSounds;
+int LoadedRounds(int weapon); // (the live rounds in a weapon: below)
 void NoteGunSound(GunSounds &gs, const char *alias)
 {
     const unsigned id = SND_FindAliasId((char *)alias);
