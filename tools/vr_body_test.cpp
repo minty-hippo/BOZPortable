@@ -542,6 +542,23 @@ int main()
         CHECK(Count(r.out, BodyEventType::Fire) == 1);
     }
     {
+        // a heavy gun held in one hand lags the wrist's sudden turn, then catches up; a pistol doesn't lag
+        for (int heavy = 0; heavy < 2; ++heavy)
+        {
+            Rig r;
+            r.in.gunType[0] = heavy ? GunType::Mg : GunType::Pistol;
+            r.Step();
+            const float a = 30.0f * 3.14159265f / 180.0f * 0.5f;
+            const float q[4] = { 0.0f, sinf(a), 0.0f, cosf(a) };
+            memcpy(r.in.hand[1].grip.rot, q, sizeof(q));
+            r.Step();
+            const float d0 = fabsf(r.out.hands[1].pose.rot[1] - q[1]);
+            CHECK(heavy ? d0 > 0.05f : d0 < 1e-4f);
+            r.Step(120);
+            CHECK(fabsf(r.out.hands[1].pose.rot[1] - q[1]) < 1e-3f);
+        }
+    }
+    {
         // an en-bloc rifle (M1 Garand): the last round pings the clip out, a full one in closes the bolt
         Rig r;
         r.in.gunType[0] = GunType::Rifle;

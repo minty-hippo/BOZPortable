@@ -5407,6 +5407,13 @@ bool BodyFrame(int localClientNum, float dt)
         Simulate();
     s_in.dt = dt > 0.0f ? dt : 1.0f / 60.0f;
     s_world.Tick(s_in.dt);
+    {
+        static const dvar_s *weight;
+        if (!weight)
+            weight = _Dvar_RegisterFloat("vr_gunWeight", 1.0f, 0.0f, 2.0f, 1u,
+                                         "VR: how much a heavy gun held in one hand lags the wrist's quick turns (0: none)");
+        s_body.cfg.gunWeight = weight->current.value;
+    }
     s_body.Update(s_in, s_world, s_out);
     HolsterTicks();
 #if defined(BO1Z_HAS_OPENXR)

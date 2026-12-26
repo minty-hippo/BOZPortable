@@ -336,6 +336,8 @@ const std::vector<Setting> &Settings()
         toggle("vr_aimFromEye", "Aim Along the Barrel", "VR", G, "1",
                "Shots land where the barrel points (aimed from the eye at what the barrel points at).");
         toggle("vr_crosshair", "Crosshairs", "VR", G, "0", "A crosshair where each gun points.");
+        slider("vr_gunWeight", "Gun Weight", "VR", G, 0.0f, 2.0f, 0.1f, "%.1f", "1.0",
+               "How much heavier guns held in one hand lag quick wrist turns (0: none). A second hand steadies them.");
         slider("vr_armTaper", "Arm Taper", "VR", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.4",
                "How narrow the upper arms are drawn where they end (1: not narrowed).");
         slider("vr_spread", "Gun Spread", "VR", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.25",

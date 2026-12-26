@@ -178,6 +178,7 @@ struct BodyConfig
 {
     float torsoFollowDeg = 40.0f;
     float zoneRadius = 0.18f;
+    float gunWeight = 1.0f; // how much a heavy gun held one-handed lags the wrist's turns (0: none)
     float throwSpeed = 1.2f;
     float meleeSpeed = 2.6f;
     float knifeSpeed = 1.6f; // a slash or stab with the knife in hand: a melee
@@ -328,6 +329,8 @@ private:
         float prevVel[3] = {}, prevRoll = 0.0f; // (the hand's motion last frame: its acceleration, its roll's)
         Pose prevGrip = { { 0, 0, 0 }, { 0, 0, 0, 1 } };
         bool slideStopHit = false;
+        float lag[4] = { 0, 0, 0, 1 }; // a heavy gun held one-handed: where it's turned, lagging the wrist
+        bool lagSet = false;
         bool slideWentBack = false;
         bool onPin = false;
         float pinStart[3] = {};

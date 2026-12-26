@@ -851,6 +851,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             if (hs.onBarrel >= 0 && hs.onBarrel < (int)items.size())
                 items[hs.onBarrel].hingeVel *= 0.5f; // (let go: swinging on as the hand moved it, a little less)
             hs.onBarrel = -1;
+            hs.lagSet = false;
             hs.onSlide = -1;
             hs.slideBack = 0.0f;
             hs.slideStopHit = false;
@@ -1363,6 +1364,40 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 float blended[4];
                 QNlerp(g.rot, two, 0.5f * os.hold, blended);
                 memcpy(v.pose.rot, blended, sizeof(blended));
+            }
+        }
+        // its weight: held in one hand, a heavy gun's muzzle lags the wrist's quick turns (an MG most, a pistol
+        // not at all); the other hand on it steadies it (fully, two-handed)
+        {
+            static const float kLag[(int)GunType::Count] = {
+                0.0f,   // pistol
+                0.025f, // smg
+                0.04f,  // rifle
+                0.08f,  // mg
+                0.04f,  // pump shotgun
+                0.045f, // auto shotgun
+                0.04f,  // bolt sniper
+                0.07f,  // launcher
+                0.03f,  // wonder
+                0.0f,   // revolver
+                0.035f, // break shotgun
+            };
+            HandState &ms = m_hand[h];
+            const int gt = (int)in.gunType[it.data >= 0 && it.data < 3 ? it.data : 0];
+            float tau = (gt >= 0 && gt < (int)GunType::Count ? kLag[gt] : 0.0f) * cfg.gunWeight;
+            tau *= 1.0f - std::min(1.0f, os.item < 0 ? os.hold : 0.0f);
+            if (v.twoHanded || tau <= 0.0f || !ms.lagSet)
+            {
+                memcpy(ms.lag, v.pose.rot, sizeof(ms.lag));
+                ms.lagSet = true;
+            }
+            else
+            {
+                const float a = 1.0f - expf(-std::max(0.0f, in.dt) / tau);
+                float q[4];
+                QNlerp(ms.lag, v.pose.rot, a, q);
+                memcpy(ms.lag, q, sizeof(q));
+                memcpy(v.pose.rot, q, sizeof(q));
             }
         }
         v.hold = os.item < 0 ? os.hold : 0.0f;
