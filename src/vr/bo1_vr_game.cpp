@@ -2460,6 +2460,15 @@ const dvar_s *IkCurlSignDvar()
     return d;
 }
 
+const dvar_s *ArmFollowDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_armFollow", 0.6f, 0.0f, 1.0f, 0,
+                                "VR: how far the arms' shoulders turn toward where the hands are (0 none, 1 all the way)");
+    return d;
+}
+
 const dvar_s *TwoArmModelsDvar()
 {
     static const dvar_s *d;
@@ -2832,7 +2841,37 @@ void AddArmsIk(int localClientNum)
     // the model at the head, turned with the body (its x the body's forward, z up)
     float A[3][3];
     {
-        const float y = (BodyYaw() + DeltaYaw()) * 3.14159265f / 180.0f;
+        // (turned part of the way toward where the hands are: reaching across, the shoulders come round with them,
+        // as a body's do, so the far arm's shoulder isn't wrung round)
+        float yawDeg = BodyYaw() + DeltaYaw();
+        {
+            float mid[3] = { 0.0f, 0.0f, 0.0f };
+            int n = 0;
+            for (int h = 0; h < 2; ++h)
+                if (s_in.hand[h].tracked)
+                {
+                    float ph[3];
+                    ToWorld(s_out.hands[h].pose.pos, ph);
+                    for (int k = 0; k < 3; ++k)
+                        mid[k] += ph[k];
+                    ++n;
+                }
+            if (n)
+            {
+                const float dx = mid[0] / n - s_viewOrg[0], dy = mid[1] / n - s_viewOrg[1];
+                if (dx * dx + dy * dy > 4.0f)
+                {
+                    float d = atan2f(dy, dx) * 180.0f / 3.14159265f - yawDeg;
+                    while (d > 180.0f)
+                        d -= 360.0f;
+                    while (d < -180.0f)
+                        d += 360.0f;
+                    d = std::max(-50.0f, std::min(50.0f, d));
+                    yawDeg += d * ArmFollowDvar()->current.value;
+                }
+            }
+        }
+        const float y = yawDeg * 3.14159265f / 180.0f;
         A[0][0] = cosf(y); A[0][1] = sinf(y); A[0][2] = 0.0f;
         A[1][0] = -sinf(y); A[1][1] = cosf(y); A[1][2] = 0.0f;
         A[2][0] = 0.0f; A[2][1] = 0.0f; A[2][2] = 1.0f;
