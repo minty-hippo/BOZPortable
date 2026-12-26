@@ -2077,6 +2077,8 @@ void HoverHighlight(int localClientNum)
 // model. Client object handles past the networked entity numbers' range (1536 the view model, 1537.. mod entities).
 } // namespace
 void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle = true);
+bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *boneOut, float *travel);
+void WriteRestSkeleton(const XModel *model, const cpose_t &pose, DObjAnimMat *mm, int movedBone, const float moved[3]);
 namespace
 {
 struct HandGun
@@ -2174,10 +2176,16 @@ void AddHandGuns(int localClientNum)
         g.obj = obj;
         {
             int all[5] = { -1, -1, -1, -1, -1 };
-            CG_DObjCalcPose(&g.pose, obj, all); // (as the arms': AddArms)
+            DObjAnimMat *mats = CG_DObjCalcPose(&g.pose, obj, all); // (as the arms': AddArms)
+            // its skeleton written from its rest pose, the slide or bolt back as it's worked (drawn skinned)
+            int bone = -1;
+            float travel = 0.0f;
+            GunSlide(obj, v, slot, true, &bone, &travel);
+            const float moved[3] = { travel, 0.0f, 0.0f };
+            WriteRestSkeleton(xm, g.pose, mats, bone, moved);
         }
         float lighting[3] = { g.pose.origin[0], g.pose.origin[1], g.pose.origin[2] };
-        R_AddDObjToScene(obj, &g.pose, kSceneEnt[h], 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
+        R_AddDObjToScene(obj, &g.pose, kSceneEnt[h], 0x400005u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
                          &g.pose.constantSet, nullptr, 0.0f, 1.0f);
         g.drawn = true;
     }
@@ -3990,7 +3998,7 @@ bool BodyFrame(int localClientNum, float dt)
 
 // a gun's moving part (the slide, bolt, pump or charging handle) where the hand works it, or locked back while an
 // empty pistol's slide is
-void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle)
+bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *boneOut, float *travel)
 {
     const GunProfile &gp = ProfileFor(s_in, slot);
     // worked by hand, or cycling as a round goes off (the game's own animated gun cycles itself: cycle false)
@@ -3998,7 +4006,7 @@ void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bo
     if (!v.chambered && s_in.gunType[slot] == GunType::Pistol)
         back = 1.0f;
     if (back <= 0.0f || gp.slideTravel <= 0.0f)
-        return;
+        return false;
     static const char *const kBones[] = { "j_slide", "tag_slide", "j_bolt", "j_pump", "j_charging_handle",
                                           "j_charginghandle", "j_cocking_handle" };
     for (const char *name : kBones)
@@ -4007,10 +4015,76 @@ void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bo
         unsigned char bone = 254;
         if (!str || !DObjGetBoneIndex(obj, str, &bone, -1))
             continue;
-        const float trans[3] = { -back * gp.slideTravel * kIn, 0.0f, 0.0f };
-        const float angles[3] = { 0.0f, 0.0f, 0.0f };
-        DObjSetLocalTag(obj, partBits, bone, trans, angles);
+        *boneOut = bone;
+        *travel = -back * gp.slideTravel * kIn;
+        return true;
+    }
+    return false;
+}
+
+void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle)
+{
+    int bone;
+    float travel;
+    if (!GunSlide(obj, v, slot, cycle, &bone, &travel))
         return;
+    const float trans[3] = { travel, 0.0f, 0.0f };
+    const float angles[3] = { 0.0f, 0.0f, 0.0f };
+    DObjSetLocalTag(obj, partBits, (unsigned)bone, trans, angles);
+}
+
+// a single-model object's skeleton written in the world from its rest pose (the engine's own pass leaves such a model's
+// bones at its origin: AddArmsIk), one bone moved along its parent's axes (a gun's slide or bolt)
+void WriteRestSkeleton(const XModel *model, const cpose_t &pose, DObjAnimMat *mm, int movedBone, const float moved[3])
+{
+    if (!model || !mm)
+        return;
+    const DObjAnimMat *base = XModelGetBasePose(model);
+    float A[3][3];
+    AnglesToAxis(pose.angles, A);
+    static float R[160][3][3], T[160][3];
+    const int nb = std::min((int)model->numBones, 160);
+    for (int b = 0; b < nb; ++b)
+    {
+        float rest[3][3];
+        UnitQuatToAxis(base[b].quat, rest);
+        const int p = b < model->numRootBones ? -1 : b - model->parentList[b - model->numRootBones];
+        if (p < 0)
+        {
+            memcpy(R[b], rest, sizeof(rest));
+            for (int k = 0; k < 3; ++k)
+                T[b][k] = base[b].trans[k];
+        }
+        else
+        {
+            float pr[3][3], t[3][3], d[3], lt[3];
+            UnitQuatToAxis(base[p].quat, pr);
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    t[i][j] = rest[i][0] * pr[j][0] + rest[i][1] * pr[j][1] + rest[i][2] * pr[j][2];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    R[b][i][j] = t[i][0] * R[p][0][j] + t[i][1] * R[p][1][j] + t[i][2] * R[p][2][j];
+            for (int k = 0; k < 3; ++k)
+                d[k] = base[b].trans[k] - base[p].trans[k];
+            for (int i = 0; i < 3; ++i)
+                lt[i] = pr[i][0] * d[0] + pr[i][1] * d[1] + pr[i][2] * d[2];
+            if (b == movedBone)
+                for (int i = 0; i < 3; ++i)
+                    lt[i] += moved[i];
+            for (int k = 0; k < 3; ++k)
+                T[b][k] = T[p][k] + lt[0] * R[p][0][k] + lt[1] * R[p][1][k] + lt[2] * R[p][2][k];
+        }
+        float wr[3][3];
+        for (int i = 0; i < 3; ++i)
+            for (int k = 0; k < 3; ++k)
+                wr[i][k] = R[b][i][0] * A[0][k] + R[b][i][1] * A[1][k] + R[b][i][2] * A[2][k];
+        AxisToQuat(wr, mm[b].quat);
+        for (int k = 0; k < 3; ++k)
+            mm[b].trans[k] = pose.origin[k] + T[b][0] * A[0][k] + T[b][1] * A[1][k] + T[b][2] * A[2][k];
+        const float l2 = mm[b].quat[0] * mm[b].quat[0] + mm[b].quat[1] * mm[b].quat[1] + mm[b].quat[2] * mm[b].quat[2] +
+                         mm[b].quat[3] * mm[b].quat[3];
+        mm[b].transWeight = l2 > 0.0f ? 2.0f / l2 : 2.0f;
     }
 }
 
