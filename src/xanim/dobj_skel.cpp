@@ -82,20 +82,6 @@ void __cdecl DObjCalcSkel(DObj *obj, int *partBits)
         savedDuplicatePartBits = (const int *)SL_ConvertToString(obj->duplicateParts, SCRIPTINSTANCE_SERVER);
         duplicateParts = (const unsigned __int8 *)(savedDuplicatePartBits + 5);
         GetControlAndDuplicatePartBits(obj, partBits, ignorePartBits, savedDuplicatePartBits, calcPartBits, controlPartBits);
-        {
-            extern const DObj *g_vrDebugObj;
-            if ( obj == g_vrDebugObj )
-            {
-                static int s_n;
-                if ( s_n++ % 600 == 0 )
-                    Com_Printf(8, "[vr] arms calcskel: calc %08x %08x, control %08x %08x, ignore %08x %08x, dup %08x %08x, "
-                                  "models %d, root bones %d, localParentList %p\n",
-                               calcPartBits[0], calcPartBits[1], controlPartBits[0], controlPartBits[1], ignorePartBits[0],
-                               ignorePartBits[1], savedDuplicatePartBits[0], savedDuplicatePartBits[1], (int)obj->numModels,
-                               (int)((XModel *)obj->localModels[0])->numRootBones,
-                               (const void *)(const unsigned char *)((XModel *)obj->localModels[0])->localParentList);
-            }
-        }
         calcPartBitsArchive[0] = calcPartBits[0];
         calcPartBitsArchive[1] = calcPartBits[1];
         calcPartBitsArchive[2] = calcPartBits[2];
@@ -125,18 +111,6 @@ void __cdecl DObjCalcSkel(DObj *obj, int *partBits)
             if ( !j && IKImport_IsIKEntity((unsigned __int8 *)obj) && !bDoneIK )
                 IK_UpdateEntity(obj->entnum - 1, (unsigned __int8 *)obj, 0, calcPartBitsArchive);
             boneIndex += model->numBones;
-        }
-        {
-            extern const DObj *g_vrDebugObj;
-            if ( obj == g_vrDebugObj )
-            {
-                static int s_n2;
-                if ( s_n2++ % 600 == 0 )
-                    Com_Printf(8, "[vr] arms calcskel after: mat %p, bone 5 %.1f %.1f %.1f, bone 20 %.1f %.1f %.1f, calc now %08x %08x, pos %d\n",
-                               (void *)(DObjAnimMat *)skel->mat, skel->mat[5].trans[0], skel->mat[5].trans[1],
-                               skel->mat[5].trans[2], skel->mat[20].trans[0], skel->mat[20].trans[1], skel->mat[20].trans[2],
-                               calcPartBits[0], calcPartBits[1], (int)*pos);
-            }
         }
         if ( *pos && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\xanim\\dobj_skel.cpp", 693, 0, "%s", "!(*pos)") )
             __debugbreak();

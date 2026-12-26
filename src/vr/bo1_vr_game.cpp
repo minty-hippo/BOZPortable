@@ -78,8 +78,6 @@ PhysObjUserData *__cdecl DynEntPieces_SpawnPhysObj(const char *modelName, int st
                                                    const float *position, const float *quat, const float *velocity,
                                                    float *angularVelocity, const PhysPreset *physPreset);
 
-extern const DObj *g_vrDebugObj; // (cgame_mp/cg_pose_mp.cpp: testing)
-
 namespace bo1vr
 {
 namespace
@@ -2943,7 +2941,6 @@ void AddArmsIk(int localClientNum)
     }
     s_ikActive = true;
     a.obj = obj;
-    ::g_vrDebugObj = obj;
     DObjLock(obj);
     DObjClearSkel(obj);
     DObjUnlock(obj);
@@ -3002,39 +2999,8 @@ void AddArmsIk(int localClientNum)
             mm[b].transWeight = l2 > 0.0f ? 2.0f / l2 : 2.0f;
         }
     }
-    if (skelMats && s_ikTestDvar && s_ikTestDvar->current.string && !strcmp(s_ikTestDvar->current.string, "poke"))
-    {
-        // (testing: the worked-out skeleton moved straight, to see whether the drawing uses it)
-        DObjAnimMat *mm = const_cast<DObjAnimMat *>(skelMats);
-        for (int b = 0; b < model->numBones; ++b)
-            mm[b].trans[2] += 10.0f;
-    }
-    {
-        static int s_sn;
-        if (skelMats && s_sn < 3000 && s_sn++ % 120 == 0)
-        {
-            const char *nm[6] = { "j_shoulder_le", "j_elbow_le", "j_wrist_le", "j_shoulder_ri", "j_elbow_ri", "j_wrist_ri" };
-            char line[1400];
-            int o = 0;
-            for (int i = 0; i < 6; ++i)
-            {
-                const int b = BoneIndex(model, nm[i]);
-                if (b < 0)
-                    continue;
-                o += snprintf(line + o, sizeof(line) - o, " %s %.1f %.1f %.1f;", nm[i] + 2, skelMats[b].trans[0],
-                              skelMats[b].trans[1], skelMats[b].trans[2]);
-            }
-            Com_Printf(8, "[vr] arms skel:%s\n", line);
-            o = 0;
-            for (int b = 0; b < 12 && b < model->numBones; ++b)
-                o += snprintf(line + o, sizeof(line) - o, " %d(%.2f %.2f %.2f %.2f | %.1f %.1f %.1f)", b, skelMats[b].quat[0],
-                              skelMats[b].quat[1], skelMats[b].quat[2], skelMats[b].quat[3], skelMats[b].trans[0],
-                              skelMats[b].trans[1], skelMats[b].trans[2]);
-            Com_Printf(8, "[vr] arms skel mats:%s (skel %p, ours %p)\n", line, (const void *)skelMats,
-                       (const void *)(const DObjAnimMat *)obj->skel.mat);
-        }
-    }
-    // the miss: where the wrists, the elbows and the knuckles came out (in the model) against where they were wanted
+    // the miss: where the wrists and the middle knuckles came out against where they were wanted (in the world)
+    if (skelMats)
     {
         static int s_n;
         if (s_n++ % 3600 == 0)
@@ -3042,50 +3008,15 @@ void AddArmsIk(int localClientNum)
             {
                 if (!s_ikWanted[h])
                     continue;
-                const char *names[3] = { h ? "j_wrist_ri" : "j_wrist_le", h ? "j_mid_ri_1" : "j_mid_le_1",
-                                         h ? "j_elbow_ri" : "j_elbow_le" };
-                float got[3][3] = {}, axes[3][3] = {};
-                bool ok = true;
-                for (int i = 0; i < 3; ++i)
-                {
-                    const int b = BoneIndex(model, names[i]);
-                    const DObjAnimMat *mm = b >= 0 ? CG_DObjGetLocalBoneMatrix(&a.pose, obj, b) : nullptr;
-                    if (!mm)
-                    {
-                        ok = false;
-                        break;
-                    }
-                    Vec3Copy(mm->trans, got[i]);
-                    if (i == 0)
-                        UnitQuatToAxis(mm->quat, axes);
-                }
-                if (!ok)
-                {
-                    Com_Printf(8, "[vr] arms ik: no bone matrices\n");
+                const int wb = BoneIndex(model, h ? "j_wrist_ri" : "j_wrist_le"),
+                          kb = BoneIndex(model, h ? "j_mid_ri_1" : "j_mid_le_1");
+                if (wb < 0 || kb < 0)
                     continue;
-                }
-                float wantW[3], wantK[3], e0[3], e1[3];
-                toModel(s_ikWant[h][0], wantW);
-                toModel(s_ikWant[h][1], wantK);
-                // (the bone matrices may be in the world: then the origin is subtracted too)
-                float gw[3], gk[3];
-                toModel(got[0], gw);
-                toModel(got[1], gk);
-                ik::Sub(got[0], wantW, e0);
-                ik::Sub(got[1], wantK, e1);
-                float e2[3], e3[3];
-                ik::Sub(gw, wantW, e2);
-                ik::Sub(gk, wantK, e3);
-                const int wb = BoneIndex(model, names[0]);
-                Com_Printf(8,
-                           "[vr] arms ik (mode %d): %s wrist off by %.2f in (%.2f as world), knuckles %.2f (%.2f); "
-                           "wanted wrist %.1f %.1f %.1f, got %.1f %.1f %.1f (world-read %.1f %.1f %.1f), rest %.1f %.1f "
-                           "%.1f; elbow %.1f %.1f %.1f; wrist x axis got %.2f %.2f %.2f want %.2f %.2f %.2f (%d set)\n",
-                           IkModeDvar()->current.integer, h ? "right" : "left", ik::Len(e0), ik::Len(e2), ik::Len(e1),
-                           ik::Len(e3), wantW[0], wantW[1], wantW[2], got[0][0], got[0][1], got[0][2], gw[0], gw[1],
-                           gw[2], P.base[wb].trans[0], P.base[wb].trans[1], P.base[wb].trans[2], got[2][0], got[2][1],
-                           got[2][2], axes[0][0], axes[0][1], axes[0][2], P.got[wb][0][0], P.got[wb][0][1],
-                           P.got[wb][0][2], (int)s_ikSets.size());
+                float e0[3], e1[3];
+                ik::Sub(skelMats[wb].trans, s_ikWant[h][0], e0);
+                ik::Sub(skelMats[kb].trans, s_ikWant[h][1], e1);
+                Com_Printf(8, "[vr] arms ik: %s wrist off by %.2f in, knuckles by %.2f in\n", h ? "right" : "left",
+                           ik::Len(e0), ik::Len(e1));
             }
     }
     float lighting[3] = { s_viewOrg[0], s_viewOrg[1], s_viewOrg[2] - 20.0f };
@@ -4252,19 +4183,6 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
         }
         return false; // (the game's own controllers too)
     }
-    {
-        // (testing: which calls reach the one arms model's controls)
-        static int s_calls[4], s_cl;
-        if (m0 && m0 == s_arm[1].model)
-        {
-            const bool ik = s_ikActive && s_arm[1].ok && (pose == &s_arm[1].pose || armOf == 1 || obj == s_arm[1].obj);
-            ++s_calls[(ik ? 2 : 0) + (pose == &s_arm[1].pose ? 1 : 0)];
-            if (s_cl++ % 600 == 0)
-                Com_Printf(8, "[vr] arms calls: ik ours %d, ik copy %d, not ik ours %d, not ik copy %d (ikActive %d, armOf %d, obj %p/%p, models %d)\n",
-                           s_calls[3], s_calls[2], s_calls[1], s_calls[0], s_ikActive ? 1 : 0, armOf, (const void *)obj,
-                           (const void *)s_arm[1].obj, (int)obj->numModels);
-        }
-    }
     if (s_ikActive && s_arm[1].ok && (pose == &s_arm[1].pose || armOf == 1 || obj == s_arm[1].obj))
     {
         const float none[3] = { 0.0f, 0.0f, 0.0f };
@@ -4284,21 +4202,6 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
         }
         for (const IkSet &st : s_ikSets)
             DObjSetLocalTag(obj, partBits, (unsigned)st.bone, none, st.angles);
-        static int s_cn;
-        if (s_cn++ % 600 == 0 && !s_ikSets.empty())
-        {
-            const int b = s_ikSets[0].bone;
-            const unsigned bit = 0x80000000u >> (b & 31);
-            const DObjAnimMat *rt = obj->skel.mat;
-            Com_Printf(8, "[vr] arms controls: %d set; bone %d: wanted %d, set %d, skel %d, control %d; stamp %d; its "
-                          "quat %.2f %.2f %.2f %.2f (angles %.0f %.0f %.0f); pose %p ours %p\n",
-                       (int)s_ikSets.size(), b, (partBits[b >> 5] & bit) ? 1 : 0,
-                       (obj->skel.partBits.anim[b >> 5] & bit) ? 1 : 0, (obj->skel.partBits.skel[b >> 5] & bit) ? 1 : 0,
-                       (obj->skel.partBits.control[b >> 5] & bit) ? 1 : 0, (int)obj->skel.timeStamp,
-                       rt ? rt[b].quat[0] : 0.0f, rt ? rt[b].quat[1] : 0.0f, rt ? rt[b].quat[2] : 0.0f,
-                       rt ? rt[b].quat[3] : 0.0f, s_ikSets[0].angles[0], s_ikSets[0].angles[1], s_ikSets[0].angles[2],
-                       (const void *)pose, (const void *)&s_arm[0].pose);
-        }
         return true;
     }
     for (int h = 0; h < 2; ++h)
