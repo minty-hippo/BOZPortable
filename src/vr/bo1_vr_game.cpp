@@ -2254,7 +2254,7 @@ void AddHandGuns(int localClientNum)
             WriteRestSkeleton(xm, g.pose, mats, bone, moved);
         }
         float lighting[3] = { g.pose.origin[0], g.pose.origin[1], g.pose.origin[2] };
-        R_AddDObjToScene(obj, &g.pose, kSceneEnt[h], 0x400005u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
+        R_AddDObjToScene(obj, &g.pose, kSceneEnt[h], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
                          &g.pose.constantSet, nullptr, 0.0f, 1.0f);
         g.drawn = true;
     }
@@ -2540,6 +2540,16 @@ const dvar_s *AimParallaxDvar()
     return d;
 }
 
+const dvar_s *WristLimitDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_wristLimit", true, 0,
+                               "VR: the hands bend at the wrist only as far as a wrist does, their twist taken by the "
+                               "forearm");
+    return d;
+}
+
 const dvar_s *CrosshairDvar()
 {
     static const dvar_s *d;
@@ -2657,6 +2667,20 @@ bool Frame(const float a[3], const float b[3], float f[3][3])
         return false;
     Cross(f[0], f[1], f[2]);
     return true;
+}
+// the rotation by angle about a unit axis (acting on column vectors)
+void AxisAngle(const float ax[3], float a, float m[3][3])
+{
+    const float c = cosf(a), sn = sinf(a), t = 1.0f - c;
+    m[0][0] = c + ax[0] * ax[0] * t;
+    m[0][1] = ax[0] * ax[1] * t - ax[2] * sn;
+    m[0][2] = ax[0] * ax[2] * t + ax[1] * sn;
+    m[1][0] = ax[1] * ax[0] * t + ax[2] * sn;
+    m[1][1] = c + ax[1] * ax[1] * t;
+    m[1][2] = ax[1] * ax[2] * t - ax[0] * sn;
+    m[2][0] = ax[2] * ax[0] * t - ax[1] * sn;
+    m[2][1] = ax[2] * ax[1] * t + ax[0] * sn;
+    m[2][2] = c + ax[2] * ax[2] * t;
 }
 void Turned(const float m[3][3], const float rest[3][3], float out[3][3])
 {
@@ -2895,15 +2919,60 @@ bool ArmIk(IkPose &P, int h, const float wristT[3], const float hand[3][3], floa
     ik::Arc(f0, f1, me2);
     ik::Mul(me2, ms, me);
     P.Rest(el, restE);
-    ik::Turned(me, restE, want);
-    P.Set(el, want);
-    // the hand: its rest frame (wrist to middle knuckle, the thumb's side) onto the controller's
     float hb[3][3], kd[3], td[3], restW[3][3], mw[3][3];
     ik::Sub(base[kn].trans, W0, kd);
     ik::Sub(base[th].trans, W0, td);
     if (!ik::Frame(kd, td, hb))
         return false;
-    ik::MulT(hand, hb, mw); // hand^T hb: the rest hand's axes onto the controller's
+    // the hand as a wrist allows: bent no more than 75 degrees off the forearm's line (beyond, it's turned back toward
+    // it), and its turn about the forearm taken by the forearm itself (a forearm twists; a wrist doesn't), so the
+    // wrist only bends
+    float hc[3][3];
+    memcpy(hc, hand, sizeof(hc));
+    if (WristLimitDvar()->current.enabled)
+    {
+        const float c = std::max(-1.0f, std::min(1.0f, ik::Dot(hc[0], f1)));
+        const float bend = acosf(c), maxBend = 75.0f * 3.14159265f / 180.0f;
+        if (bend > maxBend)
+        {
+            float axis[3], r[3][3];
+            ik::Cross(hc[0], f1, axis);
+            if (ik::Norm(axis))
+            {
+                ik::AxisAngle(axis, bend - maxBend, r);
+                for (int i = 0; i < 3; ++i)
+                {
+                    float t[3];
+                    ik::Apply(r, hc[i], t);
+                    memcpy(hc[i], t, sizeof(t));
+                }
+            }
+        }
+        // the forearm turned about its own line to where the hand's thumb side is
+        float tn[3], tw[3];
+        ik::Apply(me, hb[1], tn); // (the thumb's side, the hand as the forearm carries it at rest)
+        memcpy(tw, hc[1], sizeof(tw));
+        const float dn = ik::Dot(tn, f1), dw = ik::Dot(tw, f1);
+        for (int k = 0; k < 3; ++k)
+        {
+            tn[k] -= dn * f1[k];
+            tw[k] -= dw * f1[k];
+        }
+        if (ik::Norm(tn) && ik::Norm(tw))
+        {
+            float cr[3];
+            ik::Cross(tn, tw, cr);
+            const float roll = atan2f(ik::Dot(cr, f1), ik::Dot(tn, tw));
+            float r[3][3], t[3][3];
+            ik::AxisAngle(f1, roll, r);
+            ik::Mul(r, me, t);
+            memcpy(me, t, sizeof(t));
+        }
+    }
+    ik::Turned(me, restE, want);
+    P.Set(el, want);
+    // the hand: its rest frame (wrist to middle knuckle, the thumb's side) onto the controller's
+    ik::MulT(hc, hb, mw); // hand^T hb: the rest hand's axes onto the controller's
     P.Rest(wr, restW);
     ik::Turned(mw, restW, want);
     P.Set(wr, want);
@@ -3342,7 +3411,7 @@ void AddArmsIk(int localClientNum)
     float lighting[3] = { s_viewOrg[0], s_viewOrg[1], s_viewOrg[2] - 20.0f };
     if (s_ikTestDvar && s_ikTestDvar->current.string && !strcmp(s_ikTestDvar->current.string, "hide"))
         return;
-    R_AddDObjToScene(obj, &a.pose, kSceneEnt[2], 0x400005u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr, 0.0f, 1.0f);
+    R_AddDObjToScene(obj, &a.pose, kSceneEnt[2], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr, 0.0f, 1.0f);
 }
 
 void AddArms(int localClientNum)
@@ -3642,7 +3711,7 @@ void AddArms(int localClientNum)
             CG_DObjCalcPose(&a.pose, obj, all);
         }
         float lighting[3] = { a.pose.origin[0], a.pose.origin[1], a.pose.origin[2] };
-        R_AddDObjToScene(obj, &a.pose, kSceneEnt[2 + h], 0x400005u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
+        R_AddDObjToScene(obj, &a.pose, kSceneEnt[2 + h], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
                          0.0f, 1.0f);
     }
 }
