@@ -2678,6 +2678,78 @@ struct IkPose
 IkPose s_ikPose;
 
 // one arm onto its controller (model space, inches)
+// the game's own view model (its arms and the gun in their hands, animated by the game) as a reference for holding
+// the gun: where its hands are on the gun, in the frame of its tag_weapon (the gun's own place). Read from its skeleton,
+// which the engine works out properly (it has an anim tree).
+const dvar_s *GripFromGameDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_gripFromGame", true, 0,
+                               "VR: the hand on the game's gun held as the game's own view model holds it (its grip, "
+                               "its fingers), and the gun placed so that grip is in the controller");
+    return d;
+}
+
+bool ViewModelBoneInTag(const char *name, float relPos[3], float relRows[3][3])
+{
+    cg_s *cg = CG_GetLocalClientGlobals(s_lc);
+    ViewModelInfo *vmi = CG_GetLocalClientViewModelInfo(s_lc);
+    DObj *vm = vmi ? (DObj *)vmi->viewModelDObj.get() : nullptr;
+    if (!vm || !cg)
+        return false;
+    unsigned char tb = 254, bb = 254;
+    const unsigned str = SL_FindString(name, SCRIPTINSTANCE_CLIENT);
+    if (!str || !DObjGetBoneIndex(vm, scr_const.tag_weapon, &tb, -1) || !DObjGetBoneIndex(vm, str, &bb, -1))
+        return false;
+    const DObjAnimMat *mt = CG_DObjGetLocalBoneMatrix(&cg->viewModelPose, vm, tb);
+    if (!mt)
+        return false;
+    float tr[3][3], tt[3];
+    ConvertQuatToMat(mt, tr);
+    Vec3Copy(mt->trans, tt);
+    const DObjAnimMat *mb = CG_DObjGetLocalBoneMatrix(&cg->viewModelPose, vm, bb);
+    if (!mb)
+        return false;
+    float br[3][3];
+    ConvertQuatToMat(mb, br);
+    const float d[3] = { mb->trans[0] - tt[0], mb->trans[1] - tt[1], mb->trans[2] - tt[2] };
+    for (int j = 0; j < 3; ++j)
+    {
+        relPos[j] = d[0] * tr[j][0] + d[1] * tr[j][1] + d[2] * tr[j][2];
+        for (int i = 0; i < 3; ++i)
+            relRows[i][j] = br[i][0] * tr[j][0] + br[i][1] * tr[j][1] + br[i][2] * tr[j][2];
+    }
+    return true;
+}
+
+// where the game's gun's tag_weapon goes in the world: turned as the right controller is, and placed so that the
+// game's own right palm (halfway from its wrist to its middle knuckle) is in the controller's grip
+bool GameGunTag(float tagPos[3], float tagAxes[3][3], bool palmToGrip)
+{
+    if (!s_have || s_out.gunHandForActive != 1)
+        return false;
+    const Pose &w = s_out.hands[1].pose;
+    float hand[3];
+    ToWorld(w.pos, hand);
+    RotToWorldAxes(w.rot, tagAxes);
+    const float *g = GunOffsetDvar()->current.vector;
+    for (int i = 0; i < 3; ++i)
+        tagPos[i] = hand[i] + tagAxes[0][i] * g[0] + tagAxes[1][i] * g[1] + tagAxes[2][i] * g[2];
+    float wp[3], kp[3], r[3][3];
+    if (palmToGrip && GripFromGameDvar()->current.enabled && ViewModelBoneInTag("j_wrist_ri", wp, r) &&
+        ViewModelBoneInTag("j_mid_ri_1", kp, r))
+    {
+        float palm[3];
+        for (int j = 0; j < 3; ++j)
+            palm[j] = (wp[j] + kp[j]) * 0.5f;
+        if (palm[0] * palm[0] + palm[1] * palm[1] + palm[2] * palm[2] < 20.0f * 20.0f)
+            for (int i = 0; i < 3; ++i)
+                tagPos[i] -= palm[0] * tagAxes[0][i] + palm[1] * tagAxes[1][i] + palm[2] * tagAxes[2][i];
+    }
+    return true;
+}
+
 bool ArmIk(IkPose &P, int h, const float wristT[3], const float hand[3][3], float curlIndex, float curlGrip, float curlThumb)
 {
     const XModel *m = P.m;
@@ -2988,8 +3060,87 @@ void AddArmsIk(int localClientNum)
                            h ? "right" : "left", ph[0], ph[1], ph[2], wristT[0], wristT[1], wristT[2], v.hold,
                            (int)s_ikSets.size());
         }
+        // the right hand on the game's gun: as the game's own view model holds it (its wrist where the gun's grip
+        // puts it, its fingers as they close on it), the gun placed by GameGunTag
+        bool gameGrip = false;
+        float gripRows[160][3][3];
+        bool gripSet[160] = {};
+        if (h == 1 && GripFromGameDvar()->current.enabled)
+        {
+            float tagPos[3], tagAx[3][3];
+            float wp[3], wr[3][3], kp[3], kr[3][3], tp[3], tr[3][3];
+            if (GameGunTag(tagPos, tagAx, true) && ViewModelBoneInTag("j_wrist_ri", wp, wr) &&
+                ViewModelBoneInTag("j_mid_ri_1", kp, kr) && ViewModelBoneInTag("j_thumb_ri_1", tp, tr))
+            {
+                auto toWorldPt = [&](const float rel[3], float out[3]) {
+                    for (int k = 0; k < 3; ++k)
+                        out[k] = tagPos[k] + rel[0] * tagAx[0][k] + rel[1] * tagAx[1][k] + rel[2] * tagAx[2][k];
+                };
+                auto toModelRows = [&](const float rel[3][3], float out[3][3]) {
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        float wv[3];
+                        for (int k = 0; k < 3; ++k)
+                            wv[k] = rel[i][0] * tagAx[0][k] + rel[i][1] * tagAx[1][k] + rel[i][2] * tagAx[2][k];
+                        ik::Apply(A, wv, out[i]);
+                    }
+                };
+                float ww[3], kw[3], tw2[3], wm[3], km[3], tm2[3], kdm[3], tdm[3], hf[3][3];
+                toWorldPt(wp, ww);
+                toWorldPt(kp, kw);
+                toWorldPt(tp, tw2);
+                toModel(ww, wm);
+                toModel(kw, km);
+                toModel(tw2, tm2);
+                ik::Sub(km, wm, kdm);
+                ik::Sub(tm2, wm, tdm);
+                if (ik::Frame(kdm, tdm, hf))
+                {
+                    memcpy(hand, hf, sizeof(hf));
+                    Vec3Copy(wm, wristT);
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        s_ikWant[h][0][k] = ww[k];
+                        s_ikWant[h][1][k] = kw[k];
+                    }
+                    gameGrip = true;
+                    // the fingers' turns, from the view model
+                    static const char *const kF[] = { "index", "mid", "ring", "pinky", "thumb" };
+                    for (const char *f : kF)
+                        for (int j = 0; j <= 3; ++j)
+                        {
+                            char fn[40];
+                            snprintf(fn, sizeof(fn), "j_%s_ri_%d", f, j);
+                            const int fb = BoneIndex(model, fn);
+                            float rp[3], rr[3][3];
+                            if (fb >= 0 && fb < 160 && ViewModelBoneInTag(fn, rp, rr))
+                            {
+                                toModelRows(rr, gripRows[fb]);
+                                gripSet[fb] = true;
+                            }
+                        }
+                    for (const char *pn : { "j_ringpalm_ri", "j_pinkypalm_ri", "j_webbing_ri" })
+                    {
+                        const int fb = BoneIndex(model, pn);
+                        float rp[3], rr[3][3];
+                        if (fb >= 0 && fb < 160 && ViewModelBoneInTag(pn, rp, rr))
+                        {
+                            toModelRows(rr, gripRows[fb]);
+                            gripSet[fb] = true;
+                        }
+                    }
+                }
+            }
+        }
         if (ArmIk(P, h, wristT, hand, ci, cg, ct))
         {
+            if (gameGrip)
+                for (int b = 0; b < 160 && b < model->numBones; ++b)
+                    if (gripSet[b])
+                    {
+                        memcpy(P.got[b], gripRows[b], sizeof(gripRows[b]));
+                        P.set[b] = true;
+                    }
             s_ikWanted[h] = true;
             ++done;
         }
@@ -4699,13 +4850,10 @@ bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], floa
         *hide = true; // in no hand (holstered, dropped), or in the left (drawn as its model alone: BuildDrawList)
         return false;
     }
-    const Pose &w = s_out.hands[s_out.gunHandForActive].pose;
     float hand[3], ha[3][3];
-    ToWorld(w.pos, hand);
-    RotToWorldAxes(w.rot, ha);
-    const float *g = GunOffsetDvar()->current.vector;
-    for (int i = 0; i < 3; ++i)
-        hand[i] += ha[0][i] * g[0] + ha[1][i] * g[1] + ha[2][i] * g[2];
+    // (tag_weapon's place: the controller's, moved so the game's own grip is in the controller: GameGunTag)
+    if (!GameGunTag(hand, ha, true))
+        return false;
     memcpy(origin, hand, sizeof(hand));
     memcpy(axis, ha, sizeof(ha));
     // the game's view model holds its gun at tag_weapon, somewhere ahead of and below its own origin (where the
