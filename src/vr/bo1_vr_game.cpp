@@ -2482,7 +2482,7 @@ const dvar_s *ArmDropDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterVec3("vr_armRoot", -2.0f, 0.0f, -2.0f, -40.0f, 40.0f, 0,
+        d = _Dvar_RegisterVec3("vr_armRoot", -1.0f, 0.0f, -6.0f, -40.0f, 40.0f, 0,
                                "VR: the one arms model's origin from the eyes (forward, left, up; inches; turned with "
                                "the body)");
     return d;
