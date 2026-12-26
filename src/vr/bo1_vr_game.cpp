@@ -3643,6 +3643,7 @@ struct ArmTaperFrame
 };
 ArmTaperFrame s_taper[4];
 std::atomic<int> s_taperNext{ 0 };
+std::atomic<int> s_taperHits{ 0 };
 std::mutex s_taperMx;
 
 const dvar_s *ArmTaperDvar()
@@ -3698,6 +3699,10 @@ void RecordArmTaper(const XModel *model, const DObjAnimMat *mm)
     }
     for (int i = n; i < 6; ++i)
         f.bone[i] = -1;
+    static int s_tn;
+    if (s_tn++ % 1800 == 0)
+        Com_Printf(8, "[vr] arm taper: %d bones (%s), matched in skinning %d times\n", n, (const char *)model->name,
+                   s_taperHits.load());
     f.mats.store(mm);
     s_taperNext.store((s_taperNext.load() + 1) & 3);
 }
@@ -6529,6 +6534,7 @@ bool ArmTaper(const void *mats, int bone, const float viewOffset[3], float point
                     axis[k] = f.axis[i][k];
                 }
                 *scale = f.scale[i];
+                s_taperHits.fetch_add(1);
                 return true;
             }
         return false;
