@@ -2812,6 +2812,18 @@ void AddArmsIk(int localClientNum)
         }
         const DObjAnimMat *b0 = XModelGetBasePose(model);
         const int sl = BoneIndex(model, "j_shoulder_le"), sr = BoneIndex(model, "j_shoulder_ri");
+        {
+            std::string tree;
+            for (int b = 0; b < model->numBones && b < 160; ++b)
+            {
+                const int pb = b < model->numRootBones ? -1 : b - model->parentList[b - model->numRootBones];
+                tree += " ";
+                tree += BoneName(model, b);
+                tree += "<";
+                tree += pb >= 0 ? BoneName(model, pb) : "-";
+            }
+            Com_Printf(8, "[vr] arms rig:%s\n", tree.c_str());
+        }
         Com_Printf(8, "[vr] arms: %s, one model for both hands (shoulders at %.1f %.1f %.1f and %.1f %.1f %.1f)\n",
                    model->name ? (const char *)model->name : "?", sl >= 0 ? b0[sl].trans[0] : 0.0f,
                    sl >= 0 ? b0[sl].trans[1] : 0.0f, sl >= 0 ? b0[sl].trans[2] : 0.0f, sr >= 0 ? b0[sr].trans[0] : 0.0f,
