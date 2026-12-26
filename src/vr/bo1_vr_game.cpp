@@ -2891,7 +2891,7 @@ void AddArmsIk(int localClientNum)
         int all[5] = { -1, -1, -1, -1, -1 };
         CG_DObjCalcPose(&a.pose, obj, all);
     }
-    // the miss: where the wrists and the knuckles came out against where they were wanted
+    // the miss: where the wrists, the elbows and the knuckles came out (in the model) against where they were wanted
     {
         static int s_n;
         if (s_n++ % 300 == 0)
@@ -2899,19 +2899,50 @@ void AddArmsIk(int localClientNum)
             {
                 if (!s_ikWanted[h])
                     continue;
-                float got[2][3];
-                const char *names[2] = { h ? "j_wrist_ri" : "j_wrist_le", h ? "j_mid_ri_1" : "j_mid_le_1" };
+                const char *names[3] = { h ? "j_wrist_ri" : "j_wrist_le", h ? "j_mid_ri_1" : "j_mid_le_1",
+                                         h ? "j_elbow_ri" : "j_elbow_le" };
+                float got[3][3] = {}, axes[3][3] = {};
                 bool ok = true;
-                for (int i = 0; i < 2; ++i)
-                    ok = ok && CG_DObjGetWorldTagPos(&a.pose, obj, SL_FindString(names[i], SCRIPTINSTANCE_CLIENT), got[i]);
+                for (int i = 0; i < 3; ++i)
+                {
+                    const int b = BoneIndex(model, names[i]);
+                    const DObjAnimMat *mm = b >= 0 ? CG_DObjGetLocalBoneMatrix(&a.pose, obj, b) : nullptr;
+                    if (!mm)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    Vec3Copy(mm->trans, got[i]);
+                    if (i == 0)
+                        UnitQuatToAxis(mm->quat, axes);
+                }
                 if (!ok)
+                {
+                    Com_Printf(8, "[vr] arms ik: no bone matrices\n");
                     continue;
-                float e0[3], e1[3];
-                ik::Sub(got[0], s_ikWant[h][0], e0);
-                ik::Sub(got[1], s_ikWant[h][1], e1);
-                Com_Printf(8, "[vr] arms ik (mode %d): %s wrist off by %.2f in, knuckles by %.2f in (%d bones set)\n",
-                           IkModeDvar()->current.integer, h ? "right" : "left", ik::Len(e0), ik::Len(e1),
-                           (int)s_ikSets.size());
+                }
+                float wantW[3], wantK[3], e0[3], e1[3];
+                toModel(s_ikWant[h][0], wantW);
+                toModel(s_ikWant[h][1], wantK);
+                // (the bone matrices may be in the world: then the origin is subtracted too)
+                float gw[3], gk[3];
+                toModel(got[0], gw);
+                toModel(got[1], gk);
+                ik::Sub(got[0], wantW, e0);
+                ik::Sub(got[1], wantK, e1);
+                float e2[3], e3[3];
+                ik::Sub(gw, wantW, e2);
+                ik::Sub(gk, wantK, e3);
+                const int wb = BoneIndex(model, names[0]);
+                Com_Printf(8,
+                           "[vr] arms ik (mode %d): %s wrist off by %.2f in (%.2f as world), knuckles %.2f (%.2f); "
+                           "wanted wrist %.1f %.1f %.1f, got %.1f %.1f %.1f (world-read %.1f %.1f %.1f), rest %.1f %.1f "
+                           "%.1f; elbow %.1f %.1f %.1f; wrist x axis got %.2f %.2f %.2f want %.2f %.2f %.2f (%d set)\n",
+                           IkModeDvar()->current.integer, h ? "right" : "left", ik::Len(e0), ik::Len(e2), ik::Len(e1),
+                           ik::Len(e3), wantW[0], wantW[1], wantW[2], got[0][0], got[0][1], got[0][2], gw[0], gw[1],
+                           gw[2], P.base[wb].trans[0], P.base[wb].trans[1], P.base[wb].trans[2], got[2][0], got[2][1],
+                           got[2][2], axes[0][0], axes[0][1], axes[0][2], P.got[wb][0][0], P.got[wb][0][1],
+                           P.got[wb][0][2], (int)s_ikSets.size());
             }
     }
     float lighting[3] = { s_viewOrg[0], s_viewOrg[1], s_viewOrg[2] - 20.0f };
