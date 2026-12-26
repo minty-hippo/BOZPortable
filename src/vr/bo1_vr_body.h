@@ -174,7 +174,7 @@ struct BodyEvent
 struct BodyConfig
 {
     float torsoFollowDeg = 40.0f;
-    float zoneRadius = 0.14f;
+    float zoneRadius = 0.18f;
     float throwSpeed = 1.2f;
     float meleeSpeed = 2.6f;
     float knifeSpeed = 1.6f; // a slash or stab with the knife in hand: a melee
@@ -267,6 +267,7 @@ public:
         ZoneCount
     };
     void ZonePoint(const Pose &head, Zone z, float out[3]) const;
+    int FreeGunZone(const BodyInput &in, int slot, int self) const;
     float TorsoYaw() const { return m_torsoYaw; } // (radians: the body's facing, the zones turn with it)
 
     // the state, for tests
@@ -277,6 +278,7 @@ public:
         int where;   // 0 gone, 1 hand, 2 holster, 3 world, 4 pulled
         int hand;    // 1: which hand; 4: the hand pulling it
         int zone;    // 2: which holster
+    int home = -1;  // a gun's own holster (where it goes back to)
         bool pinPulled = false;
         // a gun's
         bool magIn = true, chambered = true;

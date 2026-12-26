@@ -4361,8 +4361,10 @@ bool BodyFrame(int localClientNum, float dt)
             trace_t tr;
             cg_s *cgA = CG_GetLocalClientGlobals(localClientNum);
             CG_LocationalTrace(&tr, from, end, cgA->clientNum, 0x280E833, false, nullptr);
+            // (no nearer than a metre: something the muzzle is already in or against is aimed at along the barrel)
+            const float dist = std::max(tr.fraction * 6000.0f, 40.0f);
             for (int k = 0; k < 3; ++k)
-                s_aimPoint[k] = from[k] + (end[k] - from[k]) * tr.fraction;
+                s_aimPoint[k] = from[k] + tagAx[0][k] * dist;
             s_aimPointValid = true;
         }
     }

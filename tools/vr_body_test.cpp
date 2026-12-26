@@ -204,8 +204,8 @@ int main()
     {
         // a grenade: pin pulled by the other hand (which then holds the pin), thrown with the hand's velocity
         Rig r;
-        // the right hand puts its gun over its shoulder first
-        r.HandTo(1, Body::ZoneShoulderRight);
+        // the right hand puts its gun (a pistol) in its holster at the right hip first
+        r.HandTo(1, Body::ZoneHipRight);
         r.Squeeze(1, true);
         r.Clear();
         r.Squeeze(1, false);
@@ -320,7 +320,7 @@ int main()
         r.in.activeSlot = 1;
         r.Step();
         CHECK(r.body.HeldItem(1) >= 0 && r.body.items[r.body.HeldItem(1)].data == 1);
-        r.HandTo(0, Body::ZoneShoulderRight);
+        r.HandTo(0, Body::ZoneHipRight);
         r.Squeeze(0, true);
         CHECK(r.body.HeldItem(0) >= 0 && r.body.items[r.body.HeldItem(0)].data == 0);
         CHECK(Count(r.out, BodyEventType::SelectSlot) == 0); // the right hand's gun stays the game's

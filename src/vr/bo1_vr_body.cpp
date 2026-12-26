@@ -75,6 +75,29 @@ const float kZones[Body::ZoneCount][3] = {
 };
 
 const Body::Zone kSlotZone[3] = { Body::ZoneShoulderRight, Body::ZoneShoulderLeft, Body::ZoneHipRight };
+} // namespace
+
+// a new gun's holster: a pistol (a revolver) at the right hip, a long gun over the right shoulder, else the left, the
+// first of them no other gun holds
+int Body::FreeGunZone(const BodyInput &in, int slot, int self) const
+{
+    const GunType t = in.gunType[slot >= 0 && slot < 3 ? slot : 0];
+    const bool sidearm = t == GunType::Pistol || t == GunType::Revolver;
+    const Zone pref[3] = { sidearm ? ZoneHipRight : ZoneShoulderRight, sidearm ? ZoneShoulderRight : ZoneShoulderLeft,
+                           sidearm ? ZoneShoulderLeft : ZoneHipRight };
+    for (Zone z : pref)
+    {
+        bool taken = false;
+        for (int i = 0; i < (int)items.size(); ++i)
+            if (i != self && items[i].kind == ItemKind::Gun && items[i].where != 0 && !items[i].dwLeft && items[i].home == z)
+                taken = true;
+        if (!taken)
+            return z;
+    }
+    return pref[0];
+}
+namespace
+{
 
 const GunProfile kProfiles[(int)GunType::Count] = {
     // foregrip                 magwell / port            slide / handle / bolt    travel  ejection port          slide  tube   pump
@@ -336,7 +359,7 @@ void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out,
         }
         return;
     }
-    if (it.kind == ItemKind::Gun && it.data >= 0 && it.data < 3 && zone == (it.dwLeft ? ZoneHipLeft : kSlotZone[it.data]))
+    if (it.kind == ItemKind::Gun && it.data >= 0 && it.data < 3 && zone == it.home)
     {
         it.where = 2;
         it.zone = zone;
@@ -420,7 +443,7 @@ void Body::SyncGuns(const BodyInput &in, World &world, BodyOutput &out)
             const int ng = NewItem(ItemKind::Gun, s);
             items[ng].dwLeft = left != 0;
             items[ng].where = 2;
-            items[ng].zone = left ? ZoneHipLeft : kSlotZone[s];
+            items[ng].zone = items[ng].home = left ? ZoneHipLeft : FreeGunZone(in, s, ng);
             if (s != in.activeSlot)
                 continue;
             int hand = -1;
@@ -442,8 +465,7 @@ void Body::SyncGuns(const BodyInput &in, World &world, BodyOutput &out)
                 if (items[old].kind == ItemKind::Gun)
                 {
                     items[old].where = 2;
-                    items[old].zone = items[old].dwLeft ? ZoneHipLeft
-                                      : kSlotZone[items[old].data >= 0 && items[old].data < 3 ? items[old].data : 0];
+                    items[old].zone = items[old].home; // (its own holster)
                 }
                 else
                     continue; // the hand is busy (a grenade, a magazine): the new gun waits in its holster
