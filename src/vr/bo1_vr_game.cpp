@@ -5810,7 +5810,7 @@ void GunStep(const HandView &v, ReloadType rt, int clip, int reserve, int clipSi
             snprintf(out, n, rt == ReloadType::BreakAction ? "shells in, then %s or flick up to close"
                                                            : "speedloader in, then %s or flick to close", a);
         else if (v.open)
-            snprintf(out, n, "%s or flick up: close", a);
+            snprintf(out, n, rt == ReloadType::BreakAction ? "%s or flick up: close" : "%s or flick: close", a);
         else if (clip == 0)
             snprintf(out, n, any ? "%s: open" : "no ammo", a);
         break;
