@@ -33,6 +33,7 @@
 #include <physics/physpreset_load_obj.h>
 #include <qcommon/cmd.h>
 #include <qcommon/common.h>
+#include <sound/snd_bank.h>
 #include <universal/com_math.h>
 #include <universal/dvar.h>
 #include <win32/win_common.h>
@@ -90,6 +91,9 @@ namespace bo1vr
 {
 namespace
 {
+// a perk bottle's sounds, held until the soda is drunk (HoldDrinkSounds)
+std::vector<unsigned> s_drinkSounds;
+int s_drinkHeldAt;
 const float kIn = 39.3701f; // inches per metre
 
 Body s_body;
@@ -103,6 +107,8 @@ float s_aimRel[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
 // player's eye (where the game fires from) at this, so it lands where the barrel points, not a gun's length off
 float s_aimPoint[3];
 bool s_aimPointValid;
+float s_muzzle[3]; // (the game's gun's muzzle in the world: its shots' sound comes from there)
+bool s_muzzleValid;
 bool s_aimValid;
 
 // this frame's game view (the head in the world): the mapping between the tracking space and the world
@@ -2095,6 +2101,16 @@ void Apply(int localClientNum)
                 CL_AddReliableCommand(localClientNum, cmd);
             }
             break;
+        case BodyEventType::SodaDrunk:
+        {
+            // the bottle's sounds (held from the game's own drink: HoldDrinkSounds) now, as it's drunk by hand
+            cg_s *cgd = CG_GetLocalClientGlobals(localClientNum);
+            for (unsigned a : s_drinkSounds)
+                CG_PlaySound(localClientNum, cgd->clientNum, nullptr, 0, 0, 1.0f, a);
+            Com_Printf(8, "[vr] soda drunk: %d bottle sounds\n", (int)s_drinkSounds.size());
+            s_drinkSounds.clear();
+            break;
+        }
         case BodyEventType::MagInsert:
         case BodyEventType::ShellInsert:
             if (weapon > 0)
@@ -4213,6 +4229,45 @@ void UseByReach(int localClientNum)
     }
 }
 
+bool GunMuzzle(float out[3])
+{
+    if (StereoMode() != 2 || !HandsActive() || !s_muzzleValid)
+        return false;
+    Vec3Copy(s_muzzle, out);
+    return true;
+}
+
+bool HoldDrinkSounds(const WeaponDef *weapDef, const char *noteName)
+{
+    if (StereoMode() != 2 || !HandsActive() || !weapDef || !weapDef->szInternalName || !noteName)
+        return false;
+    const char *wn = weapDef->szInternalName;
+    if (!strstr(wn, "perk_bottle"))
+        return false;
+    // the sound it would play: mapped from the note by the weapon, or named by it (sndnt#alias)
+    unsigned alias = 0;
+    if (!I_strnicmp(noteName, "sndnt#", 6))
+        alias = SND_FindAliasId((char *)noteName + 6);
+    else if (*weapDef->notetrackSoundMapKeys)
+    {
+        const unsigned sl = SL_FindLowercaseString(noteName, SCRIPTINSTANCE_SERVER);
+        for (int i = 0; sl && i < 20 && weapDef->notetrackSoundMapKeys[i]; ++i)
+            if (weapDef->notetrackSoundMapKeys[i] == sl && weapDef->notetrackSoundMapValues[i])
+                alias = SND_FindAliasId(SL_ConvertToString(weapDef->notetrackSoundMapValues[i], SCRIPTINSTANCE_SERVER));
+    }
+    if (!alias)
+        return false;
+    cg_s *cg = CG_GetLocalClientGlobals(s_lc);
+    if (cg && cg->time - s_drinkHeldAt > 20000)
+        s_drinkSounds.clear(); // (an old purchase's, never drunk)
+    if (cg)
+        s_drinkHeldAt = cg->time;
+    if (s_drinkSounds.size() < 8)
+        s_drinkSounds.push_back(alias);
+    Com_Printf(8, "[vr] perk bottle sound held for the drink: %s\n", noteName);
+    return true;
+}
+
 // a lethal grenade's pin ring: hanging from its pin under gravity, swinging with the hand (a damped pendulum), drawn as a
 // ring of lines; the other hand near it feels it (a tick), squeezes to take it and pulls the pin (the body's pull). A
 // pulled pin's ring hangs from the hand that has it.
@@ -4756,6 +4811,7 @@ bool BodyFrame(int localClientNum, float dt)
         s_aimValid = true;
         // the barrel's line: from the game's gun's muzzle (its tag_flash) along the gun
         s_aimPointValid = false;
+        s_muzzleValid = false;
         float tagPos[3], tagAx[3][3];
         if (s_out.gunHandForActive == 1 && GameGunTag(tagPos, tagAx, true))
         {
@@ -4764,6 +4820,8 @@ bool BodyFrame(int localClientNum, float dt)
             if (ViewModelBoneInTag("tag_flash", fp, fr))
                 for (int k = 0; k < 3; ++k)
                     from[k] = tagPos[k] + fp[0] * tagAx[0][k] + fp[1] * tagAx[1][k] + fp[2] * tagAx[2][k];
+            Vec3Copy(from, s_muzzle);
+            s_muzzleValid = true;
             for (int k = 0; k < 3; ++k)
                 end[k] = from[k] + tagAx[0][k] * 6000.0f;
             trace_t tr;

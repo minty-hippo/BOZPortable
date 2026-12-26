@@ -3618,6 +3618,9 @@ void __cdecl ProcessWeaponNoteTracks(int localClientNum, const playerState_s *pr
                     Scr_FreeThread(t, SCRIPTINSTANCE_CLIENT);
                     //v5 = XAnimClientNotify::GetNotifyStringName(notify);
                     v5 = notify->GetNotifyStringName();
+                    // VR (the headset): a perk's bottle opening and the burp kept until the soda is drunk by hand
+                    if ( bo1vr::HoldDrinkSounds(weapDef, v5) )
+                        continue;
                     PlayNoteMappedSoundAliases(localClientNum, v5, weapDef);
                     //v6 = XAnimClientNotify::GetNotifyStringName(notify);
                     v6 = notify->GetNotifyStringName();
@@ -5983,7 +5986,12 @@ void __cdecl CG_SndWeaponFire(snd_weapon_shot *shot)
     }
     if ( CG_ShouldPlaySoundOnLocalClient(shot->localClientNum, shot->shooter.handle & 0xFFF, shot->origin, firesound) )
     {
-        SND_Play(firesound, 0, 1.0, shot->shooter, shot->origin, shot->direction, 0);
+        // VR (the headset): the player's own shot sounds from the gun in the hand (where a placed sound is placed)
+        float muzzle[3];
+        if ( shot->shooterIsLocalPlayer && bo1vr::GunMuzzle(muzzle) )
+            SND_Play(firesound, 0, 1.0, shot->shooter, muzzle, shot->direction, 0);
+        else
+            SND_Play(firesound, 0, 1.0, shot->shooter, shot->origin, shot->direction, 0);
     }
 }
 

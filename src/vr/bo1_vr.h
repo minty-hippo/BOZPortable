@@ -12,6 +12,7 @@ struct refdef_s;
 struct cpose_t;
 struct DObj;
 
+struct WeaponDef;
 namespace bo1vr
 {
 // the tangents of an eye's field of view, OpenXR's sense: left and down negative
@@ -36,6 +37,11 @@ struct StereoViews
 
 // 0: one view (flat); 1: side by side preview in the window (vr_preview 1); 2: the headset's (once OpenXR drives it)
 int StereoMode();
+// a perk bottle's sounds (its notetracks: the cap, the gulp, the burp) held back until its soda is drunk by hand; true:
+// held (not to be played now)
+bool HoldDrinkSounds(const ::WeaponDef *weapDef, const char *noteName);
+// the game's gun's muzzle in the world (the headset's hands): its shots' sound placed there
+bool GunMuzzle(float out[3]);
 
 // the eyes this frame: the headset's, or the preview's (vr_previewIpd millimetres apart, a headset-like field of view)
 bool GetStereoViews(const refdef_s *fd, StereoViews &out);
