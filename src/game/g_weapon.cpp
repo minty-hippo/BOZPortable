@@ -801,6 +801,17 @@ void G_VrReload(gentity_s *ent, int weapon, int count)
         }
         return;
     }
+    if ( count == -4 || count == -5 )
+    {
+        // a magazine out: its rounds back to the reserve, but for one left in the chamber (-4)
+        const int left = BG_GetAmmoInClip(ps, w) - (count == -4 ? 1 : 0);
+        if ( left > 0 )
+        {
+            BG_AddAmmoToClip(ps, BG_ClipForWeapon(w), -left);
+            BG_AddAmmoToPool(ps, w, left);
+        }
+        return;
+    }
     static int s_lastLoad[64];
     const int n = ent->s.number;
     if ( n >= 0 && n < 64 )
@@ -810,7 +821,10 @@ void G_VrReload(gentity_s *ent, int weapon, int count)
         s_lastLoad[n] = level.time;
     }
     const int clip = BG_GetAmmoInClip(ps, w), reserve = BG_GetAmmoNotInClip(ps, w);
-    int add = v->iClipSize - clip;
+    // a magazine (-3): a full one, behind the round still in the chamber (one over the clip's size)
+    int add = (count == -3 ? v->iClipSize + (clip > 0 ? 1 : 0) : v->iClipSize) - clip;
+    if ( count == -3 )
+        count = -1;
     if ( count >= 0 && add > count )
         add = count;
     if ( add > reserve )

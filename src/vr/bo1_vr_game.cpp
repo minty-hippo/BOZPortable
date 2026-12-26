@@ -2008,6 +2008,15 @@ void Apply(int localClientNum)
             }
             break;
         case BodyEventType::MagEject:
+            if (weapon > 0 && e.slot >= 0 && e.slot < 3 &&
+                (s_in.reload[e.slot] == ReloadType::Magazine || s_in.reload[e.slot] == ReloadType::MagazineBolt))
+            {
+                // a magazine out: its rounds go with it (back to the reserve), but for the one in the chamber
+                const bool chambered = e.hand >= 0 && e.hand < 2 && s_out.hands[e.hand].chambered;
+                char cmd[64];
+                snprintf(cmd, sizeof(cmd), "bo1_vrreload %d %d", weapon, chambered ? -4 : -5);
+                CL_AddReliableCommand(localClientNum, cmd);
+            }
             if (weapon > 0 && e.slot >= 0 && e.slot < 3 && s_in.reload[e.slot] == ReloadType::EnBloc)
             {
                 // an en-bloc clip out: whatever it still held goes back to the reserve (the game has no clip out)
@@ -2024,8 +2033,12 @@ void Apply(int localClientNum)
                 char cmd[64];
                 // a stripper clip: five rounds (no more than there is room for)
                 const bool strip = e.slot >= 0 && e.slot < 3 && s_in.reload[e.slot] == ReloadType::StripperBolt;
+                const bool magFed = e.slot >= 0 && e.slot < 3 &&
+                                    (s_in.reload[e.slot] == ReloadType::Magazine ||
+                                     s_in.reload[e.slot] == ReloadType::MagazineBolt);
+                // (a full magazine behind a round already chambered: one more than the clip, -3)
                 snprintf(cmd, sizeof(cmd), "bo1_vrreload %d %d", weapon,
-                         e.type == BodyEventType::ShellInsert ? 1 : strip ? 5 : -1);
+                         e.type == BodyEventType::ShellInsert ? 1 : strip ? 5 : magFed ? -3 : -1);
                 CL_AddReliableCommand(localClientNum, cmd);
             }
             break;

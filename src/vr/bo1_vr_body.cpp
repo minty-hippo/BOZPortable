@@ -870,10 +870,21 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 const GunProfile &gp = ProfileFor(in, slot);
                 const ReloadType rt = in.reload[slot];
                 const int rounds = Clip(in, it) + it.pending;
+                // a break-action has no magazine and nothing to rack: closed with rounds in, it's ready; a revolver's
+                // cylinder turns itself
+                if (rt == ReloadType::BreakAction)
+                {
+                    it.magIn = true;
+                    it.chambered = !it.open && rounds > 0;
+                }
+                else if (rt == ReloadType::Revolver)
+                    it.chambered = !it.open && it.magIn && rounds > 0;
+                const bool magFed = rt == ReloadType::Magazine || rt == ReloadType::MagazineBolt;
                 if (hs.triggering && !twas)
                 {
-                    // any gun in either hand fires (the game's weapon in use as usual, any other through the server)
-                    if (it.chambered && it.magIn && !it.open && rounds > 0)
+                    // any gun in either hand fires (the game's weapon in use as usual, any other through the server);
+                    // a magazine gun fires the round in its chamber with its magazine out too
+                    if (it.chambered && (it.magIn || magFed) && !it.open && rounds > 0)
                     {
                         BodyEvent e = { BodyEventType::Fire, h, slot, { 0, 0, 0 }, it.dwLeft };
                         out.events.push_back(e);
@@ -881,6 +892,9 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                         // worked by hand after every shot: the bolt, the pump; a single-shot weapon's next round
                         if (rt == ReloadType::MagazineBolt || rt == ReloadType::TubePump || rt == ReloadType::SingleRound ||
                             rt == ReloadType::StripperBolt)
+                            it.chambered = false;
+                        // the next round comes from the magazine: none without one (the slide locks back)
+                        else if (rt == ReloadType::Magazine && !it.magIn)
                             it.chambered = false;
                         // the Garand's last round: the clip pings out, the bolt stays open
                         if (rt == ReloadType::EnBloc && rounds <= 1)
@@ -934,8 +948,20 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     out.events.push_back(e);
                     Haptic(out, h, 0.4f);
                 }
+                // A / X with the slide locked back on a loaded magazine: the slide release (it runs forward and
+                // chambers a round)
+                bool released = false;
+                if (hi.buttonA && !hs.aWas && magFed && rt == ReloadType::Magazine && !it.chambered && it.magIn &&
+                    !it.open && rounds > 0 && m_hand[o].onSlide != hs.item)
+                {
+                    it.chambered = true;
+                    released = true;
+                    BodyEvent e = { BodyEventType::Rack, h, slot, { 0, 0, 0 }, it.dwLeft };
+                    out.events.push_back(e);
+                    Haptic(out, h, 0.7f);
+                }
                 // A / X: a break-action or a revolver opens (its spent cases fall out) and closes
-                if (hi.buttonA && !hs.aWas && !it.dwLeft && in.hasAlt[slot] && rt != ReloadType::BreakAction &&
+                if (!released && hi.buttonA && !hs.aWas && !it.dwLeft && in.hasAlt[slot] && rt != ReloadType::BreakAction &&
                     rt != ReloadType::Revolver)
                 {
                     BodyEvent e = { BodyEventType::AltMode, h, slot, { 0, 0, 0 }, false };
@@ -1214,6 +1240,27 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 v.pose.pos[k] += back[k] * hs.back;
         }
         v.cycle = hs.cycleT < kCycleTime ? sinf(kPi * hs.cycleT / kCycleTime) : 0.0f;
+    }
+    // the empty hand working a slide or bolt: drawn on it, where it is (back as far as it's pulled), the hand turned as
+    // the gun is, gripping it (a fist: it's squeezing)
+    for (int h = 0; h < 2; ++h)
+    {
+        const int o = 1 - h;
+        HandView &gv = out.hands[h], &ov = out.hands[o];
+        if (gv.item < 0 || gv.kind != ItemKind::Gun || ov.item >= 0 || m_hand[o].onSlide != m_hand[h].item ||
+            m_hand[o].onSlide < 0 || !in.hand[o].tracked)
+            continue;
+        const GunProfile &gp = ProfileFor(in, gv.data >= 0 && gv.data < 3 ? gv.data : 0);
+        float sp[3], back[3];
+        GunPoint(gv.pose, h == 0, gp.slide, sp);
+        RotateByQuat(gv.pose.rot, kBack, back);
+        const float travel = m_hand[o].slideBack * gp.slideTravel;
+        float up[3];
+        RotateByQuat(gv.pose.rot, kUp, up);
+        for (int k = 0; k < 3; ++k)
+            ov.pose.pos[k] = sp[k] + back[k] * travel + up[k] * 0.025f; // (the palm over it, not in it)
+        memcpy(ov.pose.rot, gv.pose.rot, sizeof(ov.pose.rot));
+        ov.onSlide = true;
     }
     // the empty hand on a gun: drawn eased onto its foregrip (as the gun is drawn, kick and all), the back of the hand
     // turned out and down under the handguard

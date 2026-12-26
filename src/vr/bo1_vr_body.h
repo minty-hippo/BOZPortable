@@ -224,6 +224,7 @@ struct HandView
     float hold = 0.0f;      // an empty hand: how far it has eased onto the other hand's gun (0..1); a gun: its support
     bool firmHold = false;  // ... gripped (squeezing), not resting
     int hover = -1;      // a thing in the world it points at (highlighted)
+    bool onSlide = false; // an empty hand drawn on the other hand's gun's slide or bolt, working it
 };
 
 struct PulledItem
