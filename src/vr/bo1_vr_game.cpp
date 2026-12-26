@@ -4261,6 +4261,17 @@ void BuildDrawList()
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------
+// the game's use hint up now: the player state's own (the client copies it only while drawing its flat HUD, which
+// the headset doesn't draw; copied here for the use string)
+bool UseHintUp(cg_s *cg)
+{
+    const playerState_s &ps = cg->predictedPlayerState;
+    if (!ps.cursorHint || ps.cursorHintString < 0)
+        return false;
+    CG_UpdateCursorHints(cg);
+    return cg->cursorHintString >= 0;
+}
+
 // where the game's use hint's thing is: its trigger's box with the server running here (triggers aren't sent to the
 // client), else the client's entity around its origin; nothing when it's far or behind the view
 bool UseHintBounds(int localClientNum, int ent, float lo[3], float hi[3])
@@ -4344,7 +4355,7 @@ bool s_useHold;
 void UseByReach(int localClientNum)
 {
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
-    const bool hint = (cg->cursorHintIcon == 1 || cg->cursorHintIcon == 2) && cg->cursorHintString >= 0;
+    const bool hint = UseHintUp(cg);
     int by = -1;
     for (int h = 0; h < 2; ++h)
     {
@@ -4612,7 +4623,7 @@ void BuildVrUi(int localClientNum)
         }
         // the game's use hint (a wall weapon, a door, the box, a perk): in front, a little under the eyes, and how to
         // use it here (reach out and grip, an empty hand)
-        if ((cg->cursorHintIcon == 1 || cg->cursorHintIcon == 2) && cg->cursorHintString >= 0)
+        if (UseHintUp(cg))
         {
             const char *text = CG_GetUseString(localClientNum);
             if (text && *text)
