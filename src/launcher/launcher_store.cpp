@@ -336,6 +336,8 @@ const std::vector<Setting> &Settings()
         toggle("vr_aimFromEye", "Aim Along the Barrel", "VR", G, "1",
                "Shots land where the barrel points (aimed from the eye at what the barrel points at).");
         toggle("vr_crosshair", "Crosshairs", "VR", G, "0", "A crosshair where each gun points.");
+        slider("vr_spread", "Gun Spread", "VR", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.25",
+               "How much the guns' shots spread, as a share of their aimed-down-the-sights spread (0: dead on).");
         toggle("vr_ammoOnInspect", "Ammo When Inspected", "VR", G, "1",
                "A gun's rounds shown only while you hold it up and turn it on its side; off: always beside it.");
         slider("vr_armFollow", "Shoulders Follow Hands", "VR", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.6",

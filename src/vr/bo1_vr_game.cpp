@@ -94,6 +94,14 @@ namespace
 // a perk bottle's sounds, held until the soda is drunk (HoldDrinkSounds)
 std::vector<unsigned> s_drinkSounds;
 int s_drinkHeldAt;
+// (testing: the guns' placement and aim logged now and then: vr_gunLog 1)
+bool GunLogDvarOn()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_gunLog", false, 0, "VR testing: the guns' placement, parts and aim logged now and then");
+    return d->current.enabled;
+}
 const float kIn = 39.3701f; // inches per metre
 
 Body s_body;
@@ -500,6 +508,19 @@ void ShiftProfileToGrip(GunProfile &p)
         p.magwell[k] += d[k];
         p.slide[k] += d[k];
         p.port[k] += d[k];
+    }
+    // the foregrip where the game's own left hand holds this gun (the hold eases the hand there: AddArmsIk)
+    float lw[3], lk[3];
+    if (ViewModelBoneInTag("j_wrist_le", lw, r) && ViewModelBoneInTag("j_mid_le_1", lk, r))
+    {
+        const float lp[3] = { (lw[0] + lk[0]) * 0.5f - palm[0], (lw[1] + lk[1]) * 0.5f - palm[1],
+                              (lw[2] + lk[2]) * 0.5f - palm[2] };
+        if (lp[0] * lp[0] + lp[1] * lp[1] + lp[2] * lp[2] < 30.0f * 30.0f)
+        {
+            p.foregrip[0] = -lp[1] * 0.0254f;
+            p.foregrip[1] = lp[2] * 0.0254f;
+            p.foregrip[2] = -lp[0] * 0.0254f;
+        }
     }
 }
 
@@ -5599,7 +5620,7 @@ bool GunAimAngles(const float headIn[3], float out[3])
             out[1] = a[1] - DeltaYaw();
         }
         static int s_an;
-        if (++s_an % 400 == 1)
+        if (++s_an % 400 == 1 && GunLogDvarOn())
             Com_Printf(8, "[vr] aim from the eye %.0f %.0f %.0f (view %.0f %.0f %.0f) at %.0f %.0f %.0f\n", eye[0], eye[1],
                        eye[2], s_viewOrg[0], s_viewOrg[1], s_viewOrg[2], s_aimPoint[0], s_aimPoint[1], s_aimPoint[2]);
     }
@@ -5629,7 +5650,7 @@ bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], floa
 {
     {
         static int s_wn;
-        if (s_wn++ % 600 == 0)
+        if (s_wn++ % 600 == 0 && GunLogDvarOn())
             Com_Printf(8, "[vr] gun parts: placing the game's gun (have %d, gun hand %d)\n", s_have ? 1 : 0, s_out.gunHandForActive);
     }
     (void)viewOrigin;
@@ -5651,7 +5672,7 @@ bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], floa
     {
         // (testing: where the slide and the foregrip are reached for, against where the game's gun draws them)
         static int s_sn;
-        if (s_sn++ % 600 == 0)
+        if (s_sn++ % 600 == 0 && GunLogDvarOn())
         {
             const int slot = s_in.activeSlot >= 0 && s_in.activeSlot < 3 ? s_in.activeSlot : 0;
             const GunProfile &gp = ProfileFor(s_in, slot);
