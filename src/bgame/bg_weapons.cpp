@@ -8,6 +8,7 @@
 #include "bg_weapons_def.h"
 #include "bg_weapons_ammo.h"
 #include "bg_misc.h"
+#include <vr/bo1_vr.h>
 #include "bg_pmove.h"
 #include "bg_mantle.h"
 #include "bg_perks.h"
@@ -2448,6 +2449,9 @@ void __cdecl PM_Weapon_CheckForReload(pmove_t *pm)
         {
             doReload = 1;
         }
+        // VR: reloaded by hand (magazines, shells, the slide); the game's own reload never starts
+        if ( doReload && bo1vr::ManualReloads(ps->clientNum) )
+            doReload = 0;
         if ( doReload )
             PM_BeginWeaponReload(pm);
     }
@@ -3543,7 +3547,14 @@ int __cdecl PM_Weapon_CheckFiringAmmo(pmove_t *pm)
     if ( (ps->weapFlags & 0x2000000) != 0 ) // zombies: DisableWeaponReload bit (SP 0x00766c12): no empty event, no reload
         return 0;
     reloadingW = ammoNeeded <= BG_GetAmmoNotInClip(ps, weaponIndex);
-    if ( weapDef->bNoADSAutoReload && ps->fWeaponPosFrac == 1.0 )
+    if ( bo1vr::ManualReloads(ps->clientNum) )
+    {
+        // VR: an empty gun clicks; it's reloaded by hand
+        if ( weapDef->weapType != WEAPTYPE_GRENADE && weapDef->weapType != WEAPTYPE_MINE )
+            PM_AddEvent(ps, ps->bRunLeftGun ? 0xEu : 0xDu);
+        reloadingW = 0;
+    }
+    else if ( weapDef->bNoADSAutoReload && ps->fWeaponPosFrac == 1.0 )
     {
         reloadingW = 0;
     }

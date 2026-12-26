@@ -44,6 +44,8 @@ bool HoldDrinkSounds(unsigned weapIndex, const ::WeaponDef *weapDef, const char 
 bool GunMuzzle(float out[3]);
 // the guns' spread in the headset, a share of their aimed spread (vr_spread)
 float GunSpreadScale();
+// the guns reloaded by hand only (the headset with hands, the local player): the game starts no reload of its own
+bool ManualReloads(int clientNum);
 
 // the eyes this frame: the headset's, or the preview's (vr_previewIpd millimetres apart, a headset-like field of view)
 bool GetStereoViews(const refdef_s *fd, StereoViews &out);
@@ -105,7 +107,9 @@ struct HudLabel
     float pos[3];
     char name[64];
     char ammo[48];
+    char step[64]; // what the gun needs next to fire, by hand (empty: ready)
     bool low;
+    bool shown; // name and ammo shown (inspected), else only the step
 };
 void HudLabels(int localClientNum, std::vector<HudLabel> &out);
 // the headset's HUD, drawn in the world in each eye (gfx_d3d/rb_debug.cpp RB_DrawVrUi): text on a plane (right / up:

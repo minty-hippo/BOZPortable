@@ -305,6 +305,7 @@ private:
         // working a part of the gun in the other hand
         int onSlide = -1;     // the gun item
         float slideStart = 0.0f, slideBack = 0.0f;
+        int openFor = 0; // frames a break-action or cylinder has been open
         bool slideWentBack = false;
         bool onPin = false;
         float pinStart[3] = {};

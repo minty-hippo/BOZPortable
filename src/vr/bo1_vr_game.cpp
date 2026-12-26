@@ -4394,6 +4394,11 @@ void UseByReach(int localClientNum)
     }
 }
 
+bool ManualReloads(int clientNum)
+{
+    return clientNum == 0 && StereoMode() == 2 && HandsActive();
+}
+
 float GunSpreadScale()
 {
     static const dvar_s *d;
@@ -4591,11 +4596,21 @@ void BuildVrUi(int localClientNum)
             const float px = dist * 0.0016f; // (about 1.2 degrees a line)
             static const float kName[4] = { 1.0f, 1.0f, 1.0f, 0.9f }, kAmmo[4] = { 1.0f, 0.86f, 0.35f, 1.0f },
                                kLow[4] = { 1.0f, 0.3f, 0.25f, 1.0f };
-            UiText(l.pos, right, up, px, kName, l.name, true);
+            static const float kStep[4] = { 0.6f, 0.85f, 1.0f, 0.95f };
             float p2[3];
-            for (int k = 0; k < 3; ++k)
-                p2[k] = l.pos[k] - up[k] * px * 14.0f;
-            UiText(p2, right, up, px, l.low ? kLow : kAmmo, l.ammo, true);
+            Vec3Copy(l.pos, p2);
+            if (l.shown)
+            {
+                UiText(l.pos, right, up, px, kName, l.name, true);
+                for (int k = 0; k < 3; ++k)
+                    p2[k] -= up[k] * px * 14.0f;
+                UiText(p2, right, up, px, l.low ? kLow : kAmmo, l.ammo, true);
+                for (int k = 0; k < 3; ++k)
+                    p2[k] -= up[k] * px * 14.0f;
+            }
+            // what it needs next, by hand
+            if (l.step[0])
+                UiText(p2, right, up, px * 0.85f, kStep, l.step, true);
         }
         // the crosshairs, at what each gun points at
         static std::vector<AimPoint> aims;
@@ -5508,6 +5523,70 @@ void VrUiTake(std::vector<VrUiText> &texts, std::vector<VrUiLine> &lines)
     lines = s_uiLines;
 }
 
+// what a gun in a hand needs next to fire, worked by hand (nothing when it's ready)
+void GunStep(const HandView &v, ReloadType rt, int clip, int reserve, int clipSize, int hand, char *out, size_t n)
+{
+    out[0] = 0;
+    const char *a = hand == 1 ? "A" : "X", *b = hand == 1 ? "B" : "Y";
+    const bool any = clip > 0 || reserve > 0;
+    switch (rt)
+    {
+    case ReloadType::Magazine:
+    case ReloadType::MagazineBolt:
+        if (!v.magIn)
+            snprintf(out, n, reserve > 0 ? "magazine in (from your belt)" : "no ammo");
+        else if (clip == 0 && !v.chambered)
+            snprintf(out, n, reserve > 0 ? "%s: magazine out" : "no ammo", b);
+        else if (!v.chambered && rt == ReloadType::Magazine)
+            snprintf(out, n, "%s: slide release, or rack the slide", a);
+        else if (!v.chambered)
+            snprintf(out, n, "work the bolt");
+        break;
+    case ReloadType::Cell:
+        if (!v.magIn)
+            snprintf(out, n, reserve > 0 ? "cell in" : "no ammo");
+        else if (clip == 0)
+            snprintf(out, n, reserve > 0 ? "%s: cell out" : "no ammo", b);
+        break;
+    case ReloadType::BreakAction:
+    case ReloadType::Revolver:
+        if (v.open && clip < clipSize && reserve > 0 && (rt == ReloadType::BreakAction || !v.magIn))
+            snprintf(out, n, rt == ReloadType::BreakAction ? "shells in, then %s or flick up to close"
+                                                           : "speedloader in, then %s or flick to close", a);
+        else if (v.open)
+            snprintf(out, n, "%s or flick up: close", a);
+        else if (clip == 0)
+            snprintf(out, n, any ? "%s: open" : "no ammo", a);
+        break;
+    case ReloadType::TubePump:
+        if (clip == 0 && !v.chambered)
+            snprintf(out, n, reserve > 0 ? "shells in the port, then pump" : "no ammo");
+        else if (!v.chambered)
+            snprintf(out, n, "pump it");
+        break;
+    case ReloadType::TubeAuto:
+        if (clip == 0)
+            snprintf(out, n, reserve > 0 ? "shells in the port" : "no ammo");
+        break;
+    case ReloadType::StripperBolt:
+        if (v.open && clip < clipSize && reserve > 0)
+            snprintf(out, n, "a clip or rounds in, then close the bolt");
+        else if (v.open || !v.chambered)
+            snprintf(out, n, clip > 0 ? "work the bolt" : reserve > 0 ? "open the bolt" : "no ammo");
+        break;
+    case ReloadType::EnBloc:
+        if (!v.magIn)
+            snprintf(out, n, reserve > 0 ? "a clip in" : "no ammo");
+        break;
+    case ReloadType::SingleRound:
+        if (!v.chambered)
+            snprintf(out, n, clip > 0 || reserve > 0 ? "a round in" : "no ammo");
+        break;
+    default:
+        break;
+    }
+}
+
 void HudLabels(int localClientNum, std::vector<HudLabel> &out)
 {
     out.clear();
@@ -5525,6 +5604,7 @@ void HudLabels(int localClientNum, std::vector<HudLabel> &out)
                                                              : s_slotWeapon[v.data];
         if (w <= 0)
             continue;
+        bool shown = true;
         if (AmmoPoseDvar()->current.enabled)
         {
             // shown only when the gun is brought up and turned on its side to look at (rolled outward: a right hand's
@@ -5540,9 +5620,10 @@ void HudLabels(int localClientNum, std::vector<HudLabel> &out)
             const float roll = (up[0] * side[0] + up[2] * side[2]) / sl * (h == 1 ? 1.0f : -1.0f);
             const bool raised = v.pose.pos[1] > s_in.head.pos[1] - 0.45f;
             if (roll < 0.55f || !raised)
-                continue;
+                shown = false;
         }
         HudLabel l = {};
+        l.shown = shown;
         // above the gun, a little behind its grip (where the eye falls on it)
         float p[3];
         const float local[3] = { 0.0f, 0.10f, 0.02f };
@@ -5559,7 +5640,9 @@ void HudLabels(int localClientNum, std::vector<HudLabel> &out)
         const char *state = v.open ? "  OPEN" : !v.magIn ? "  NO MAG" : (!v.chambered && clip > 0) ? "  RACK" : "";
         snprintf(l.ammo, sizeof(l.ammo), "%d / %d%s", clip, reserve, state);
         l.low = clip == 0 || (vd && vd->iClipSize > 0 && clip * 4 <= vd->iClipSize);
-        out.push_back(l);
+        GunStep(v, s_in.reload[v.data], clip, reserve, vd ? vd->iClipSize : 0, h, l.step, sizeof(l.step));
+        if (shown || l.step[0])
+            out.push_back(l);
     }
 }
 

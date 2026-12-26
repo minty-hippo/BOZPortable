@@ -990,7 +990,18 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     out.events.push_back(e);
                     Haptic(out, h, 0.3f);
                 }
-                if (hi.buttonA && !hs.aWas && (rt == ReloadType::BreakAction || rt == ReloadType::Revolver))
+                // or snapped shut with a flick of the gun hand (up for a break-action, any quick flick for a
+                // revolver's cylinder), once it's been open a moment
+                bool flick = false;
+                if (it.open && (rt == ReloadType::BreakAction || rt == ReloadType::Revolver))
+                {
+                    hs.openFor += 1;
+                    const float sp = sqrtf(hi.vel[0] * hi.vel[0] + hi.vel[1] * hi.vel[1] + hi.vel[2] * hi.vel[2]);
+                    flick = hs.openFor > 30 && (rt == ReloadType::BreakAction ? hi.vel[1] > 1.4f : sp > 1.8f);
+                }
+                else
+                    hs.openFor = 0;
+                if (((hi.buttonA && !hs.aWas) || flick) && (rt == ReloadType::BreakAction || rt == ReloadType::Revolver))
                 {
                     it.open = !it.open;
                     if (!it.open)
