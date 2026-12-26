@@ -5077,6 +5077,10 @@ bool GunAimAngles(const float headIn[3], float out[3])
             out[0] = a[0];
             out[1] = a[1];
         }
+        static int s_an;
+        if (++s_an % 400 == 1)
+            Com_Printf(8, "[vr] aim from the eye %.0f %.0f %.0f (view %.0f %.0f %.0f) at %.0f %.0f %.0f\n", eye[0], eye[1],
+                       eye[2], s_viewOrg[0], s_viewOrg[1], s_viewOrg[2], s_aimPoint[0], s_aimPoint[1], s_aimPoint[2]);
     }
     static int s_n;
     if (++s_n % 400 == 1)
