@@ -38,6 +38,8 @@ bool Visible();
 
 // the game's thread: where the head and eyes will be when the frame being made now is shown
 bool LocateViews(View eyes[2], View &head);
+// the game centred on the head again (at the next LocateViews)
+void Recenter();
 // the controllers (the game's thread, after LocateViews: at the same time), in the headset's local space
 struct Controllers
 {

@@ -1347,6 +1347,7 @@ struct PoseFrame
 std::vector<PoseFrame> s_replay;
 int s_replayAt = -1;
 cmd_function_s s_replayCmd;
+cmd_function_s s_recenterCmd;
 
 void Replay_f()
 {
@@ -3749,6 +3750,7 @@ bool BodyFrame(int localClientNum, float dt)
         Cmd_AddCommandInternal("vr_simGesture", SimGesture_f, &s_simGestureCmd);
 #if defined(BO1Z_HAS_OPENXR)
         Cmd_AddCommandInternal("vr_replay", Replay_f, &s_replayCmd);
+        Cmd_AddCommandInternal("vr_recenter", [] { bo1xr::Recenter(); }, &s_recenterCmd);
 #endif
     }
     s_have = false;

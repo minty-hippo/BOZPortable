@@ -697,6 +697,12 @@ void PollEvents()
                 s_xr.running = false;
             }
         }
+        else if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING)
+        {
+            // (the runtime recentred or relocated its space: the game centres on the head again)
+            Com_Printf(8, "[xr] the local space is changing: recentring\n");
+            Recenter();
+        }
         ev = { XR_TYPE_EVENT_DATA_BUFFER };
     }
 }
@@ -713,11 +719,20 @@ bool Visible()
 
 namespace
 {
+// the game's centre in the runtime's local space: where the head was when the session began (or was last recentred).
+// The runtime's local space can keep its origin from where the headset was set up (another room, another floor): the
+// head then starts metres from it and the game's view goes with it, through the floor or walls. Every pose the game
+// reads has this taken off, and every pose it hands back (the eyes' views, the flat screen) has it put back on.
+float s_center[3];
+bool s_centerSet;
+std::atomic<bool> s_recenter{ false };
+int64_t s_farSince;
+
 void ToView(const XrPosef &p, const XrFovf *f, View &v)
 {
-    v.pos[0] = p.position.x;
-    v.pos[1] = p.position.y;
-    v.pos[2] = p.position.z;
+    v.pos[0] = p.position.x - s_center[0];
+    v.pos[1] = p.position.y - s_center[1];
+    v.pos[2] = p.position.z - s_center[2];
     v.rot[0] = p.orientation.x;
     v.rot[1] = p.orientation.y;
     v.rot[2] = p.orientation.z;
@@ -733,7 +748,7 @@ void ToView(const XrPosef &p, const XrFovf *f, View &v)
 
 void FromView(const View &v, XrPosef &p, XrFovf &f)
 {
-    p.position = { v.pos[0], v.pos[1], v.pos[2] };
+    p.position = { v.pos[0] + s_center[0], v.pos[1] + s_center[1], v.pos[2] + s_center[2] };
     p.orientation = { v.rot[0], v.rot[1], v.rot[2], v.rot[3] };
     f.angleLeft = atanf(v.tanLeft);
     f.angleRight = atanf(v.tanRight);
@@ -764,10 +779,41 @@ bool LocateViews(View eyes[2], View &head)
     if (s_xr.locateSpace(s_xr.view, s_xr.local, t, &sl) != XR_SUCCESS ||
         !(sl.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
         return false;
+    {
+        // recentring: at the start, when asked (vr_recenter, the runtime's own recentre), and when the head has been
+        // more than 1.2 m above or below the centre for a second (no crouch or jump does that: the space moved)
+        const float *hp = &sl.pose.position.x;
+        const float dy = hp[1] - s_center[1];
+        bool now = !s_centerSet || s_recenter.exchange(false);
+        if (!now && (dy > 1.2f || dy < -1.2f))
+        {
+            if (!s_farSince)
+                s_farSince = t;
+            else if (t - s_farSince > 1000000000LL)
+                now = true;
+        }
+        else
+            s_farSince = 0;
+        if (now && (sl.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
+        {
+            Com_Printf(8, "[xr] centred on the head: %.2f %.2f %.2f (was %.2f %.2f %.2f)\n", hp[0], hp[1], hp[2],
+                       s_center[0], s_center[1], s_center[2]);
+            s_center[0] = hp[0];
+            s_center[1] = hp[1];
+            s_center[2] = hp[2];
+            s_centerSet = true;
+            s_farSince = 0;
+        }
+    }
     for (int e = 0; e < 2; ++e)
         ToView(xv[e].pose, &xv[e].fov, eyes[e]);
     ToView(sl.pose, nullptr, head);
     return true;
+}
+
+void Recenter()
+{
+    s_recenter = true;
 }
 
 bool ReadControllers(Controllers &out)
@@ -969,7 +1015,7 @@ void FrameEnd(bool withImages, const View eyes[2])
         quadLayer.subImage.swapchain = s_xr.quad;
         quadLayer.subImage.imageRect = { { 0, 0 }, { (int32_t)s_xr.quadW, (int32_t)s_xr.quadH } };
         quadLayer.pose.orientation.w = 1.0f;
-        quadLayer.pose.position = { 0.0f, 0.0f, -2.0f };
+        quadLayer.pose.position = { s_center[0], s_center[1], s_center[2] - 2.0f };
         quadLayer.size = { 1.8f, 1.8f * (float)s_xr.quadH / (float)s_xr.quadW };
     }
     for (int e = 0; e < 2; ++e)
