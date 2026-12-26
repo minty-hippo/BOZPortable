@@ -4640,6 +4640,18 @@ void BuildVrUi(int localClientNum)
                     clean[n++] = *c;
                 }
                 clean[n] = 0;
+                // ("Hold F to buy ...": the key means nothing here, the second line says how)
+                for (const char *lead : { "Hold ", "Press " })
+                {
+                    const char *to = strstr(clean, " to ");
+                    if (!strncmp(clean, lead, strlen(lead)) && to && to - clean < 24)
+                    {
+                        memmove(clean, to + 4, strlen(to + 4) + 1);
+                        if (clean[0] >= 'a' && clean[0] <= 'z')
+                            clean[0] = (char)(clean[0] - 'a' + 'A');
+                        break;
+                    }
+                }
                 const float *fw = s_viewAxis[0];
                 static const float kHint[4] = { 1.0f, 1.0f, 1.0f, 0.95f }, kHow[4] = { 0.6f, 0.85f, 1.0f, 0.9f },
                                    kBox[4] = { 0.6f, 0.85f, 1.0f, 0.55f };
@@ -4671,8 +4683,8 @@ void BuildVrUi(int localClientNum)
                             UiLine(corner, a, kBox);
                             UiLine(corner, b, kBox);
                         }
-                    size = dist * 0.0018f;
-                    how = dist * 0.0014f;
+                    size = std::max(0.05f, dist * 0.0028f);
+                    how = size * 0.8f;
                     for (int k = 0; k < 3; ++k)
                         hp[k] = c[k] + up[k] * (hh + size * 14.0f);
                 }
