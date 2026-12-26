@@ -2995,6 +2995,8 @@ void AddArmsIk(int localClientNum)
             }
     }
     float lighting[3] = { s_viewOrg[0], s_viewOrg[1], s_viewOrg[2] - 20.0f };
+    if (s_ikTestDvar && s_ikTestDvar->current.string && !strcmp(s_ikTestDvar->current.string, "hide"))
+        return;
     R_AddDObjToScene(obj, &a.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr, 0.0f, 1.0f);
 }
 
