@@ -460,6 +460,31 @@ void DumpWeapons()
 // tag_brass. Pistols and revolvers keep their kind's (the other hand cups the grip); cached by weapon
 const char *BoneName(const XModel *m, int b);
 
+bool ViewModelBoneInTag(const char *name, float relPos[3], float relRows[3][3]);
+const dvar_s *GripFromGameDvar();
+
+// the game's gun is placed with its own grip in the controller (GameGunTag), not its origin: its parts (foregrip,
+// slide, magwell, port), measured from its origin, moved with it, so reaching for them finds them where they're drawn
+void ShiftProfileToGrip(GunProfile &p)
+{
+    if (!GripFromGameDvar()->current.enabled || s_out.gunHandForActive != 1)
+        return;
+    float wp[3], kp[3], r[3][3];
+    if (!ViewModelBoneInTag("j_wrist_ri", wp, r) || !ViewModelBoneInTag("j_mid_ri_1", kp, r))
+        return;
+    const float palm[3] = { (wp[0] + kp[0]) * 0.5f, (wp[1] + kp[1]) * 0.5f, (wp[2] + kp[2]) * 0.5f };
+    if (palm[0] * palm[0] + palm[1] * palm[1] + palm[2] * palm[2] > 20.0f * 20.0f)
+        return;
+    const float d[3] = { palm[1] * 0.0254f, -palm[2] * 0.0254f, palm[0] * 0.0254f }; // (minus the palm, in the body's)
+    for (int k = 0; k < 3; ++k)
+    {
+        p.foregrip[k] += d[k];
+        p.magwell[k] += d[k];
+        p.slide[k] += d[k];
+        p.port[k] += d[k];
+    }
+}
+
 bool MeasureGun(unsigned w, GunType type, GunProfile &out)
 {
     static std::map<unsigned, std::pair<bool, GunProfile>> s_cache;
@@ -473,6 +498,29 @@ bool MeasureGun(unsigned w, GunType type, GunProfile &out)
     bool ok = false;
     const WeaponDef *d = BG_GetWeaponDef(w);
     const XModel *m = d && d->gunXModel ? (const XModel *)d->gunXModel[0] : nullptr;
+    if (m)
+    {
+        // the slide, bolt or charging handle the other hand pulls back: its bone's place (every kind of gun)
+        const DObjAnimMat *base = XModelGetBasePose(m);
+        static const char *const kSlides[] = { "j_slide", "tag_slide", "j_bolt", "j_pump", "j_charging_handle",
+                                               "j_charginghandle", "j_cocking_handle" };
+        for (const char *sn : kSlides)
+        {
+            int sb = -1;
+            for (int b = 0; b < m->numBones && b < 160 && sb < 0; ++b)
+                if (!strcmp(BoneName(m, b), sn))
+                    sb = b;
+            if (sb >= 0 && base)
+            {
+                const float *t = base[sb].trans;
+                out.slide[0] = -t[1] * 0.0254f;
+                out.slide[1] = t[2] * 0.0254f;
+                out.slide[2] = -t[0] * 0.0254f;
+                ok = true;
+                break;
+            }
+        }
+    }
     if (m && type != GunType::Pistol && type != GunType::Revolver)
     {
         const DObjAnimMat *base = XModelGetBasePose(m);
@@ -568,7 +616,10 @@ void ReadGame(int localClientNum)
         count = s + 1;
         const WeaponDef *d = BG_GetWeaponDef(w);
         Classify(w, s_in.gunType[s], s_in.reload[s]);
-        s_in.hasProfile[s] = MeasureGun(w, s_in.gunType[s], s_in.profile[s]);
+        MeasureGun(w, s_in.gunType[s], s_in.profile[s]);
+        s_in.hasProfile[s] = true; // (measured, or its kind's)
+        if (w == ps->weapon)
+            ShiftProfileToGrip(s_in.profile[s]);
         const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
         s_in.clip[s] = BG_GetAmmoInClip(ps, w);
         s_in.hasAlt[s] = v && v->altWeaponIndex > 0;
@@ -3065,12 +3116,22 @@ void AddArmsIk(int localClientNum)
         bool gameGrip = false;
         float gripRows[160][3][3];
         bool gripSet[160] = {};
-        if (h == 1 && GripFromGameDvar()->current.enabled)
+        const float gripW = h == 1 ? 1.0f : std::min(1.0f, v.hold * 1.5f);
+        const char *sdn = h == 1 ? "ri" : "le";
+        auto nm = [&](const char *fmt, char *buf, size_t n) {
+            snprintf(buf, n, fmt, sdn);
+            return buf;
+        };
+        char nW[32], nK[32], nT[32];
+        nm("j_wrist_%s", nW, sizeof(nW));
+        nm("j_mid_%s_1", nK, sizeof(nK));
+        nm("j_thumb_%s_1", nT, sizeof(nT));
+        if (GripFromGameDvar()->current.enabled && gripW > 0.0f && (h == 1 || s_out.gunHandForActive == 1))
         {
             float tagPos[3], tagAx[3][3];
             float wp[3], wr[3][3], kp[3], kr[3][3], tp[3], tr[3][3];
-            if (GameGunTag(tagPos, tagAx, true) && ViewModelBoneInTag("j_wrist_ri", wp, wr) &&
-                ViewModelBoneInTag("j_mid_ri_1", kp, kr) && ViewModelBoneInTag("j_thumb_ri_1", tp, tr))
+            if (GameGunTag(tagPos, tagAx, true) && ViewModelBoneInTag(nW, wp, wr) &&
+                ViewModelBoneInTag(nK, kp, kr) && ViewModelBoneInTag(nT, tp, tr))
             {
                 auto toWorldPt = [&](const float rel[3], float out[3]) {
                     for (int k = 0; k < 3; ++k)
@@ -3096,8 +3157,18 @@ void AddArmsIk(int localClientNum)
                 ik::Sub(tm2, wm, tdm);
                 if (ik::Frame(kdm, tdm, hf))
                 {
+                    // (the left hand eases on as it nears the gun: its place blended, its turn and fingers the game's
+                    // once it's more on than off)
+                    float wtBlend[3];
+                    for (int k = 0; k < 3; ++k)
+                        wtBlend[k] = wristT[k] + (wm[k] - wristT[k]) * gripW;
+                    if (gripW < 0.5f)
+                    {
+                        Vec3Copy(wtBlend, wristT);
+                        goto gripDone;
+                    }
                     memcpy(hand, hf, sizeof(hf));
-                    Vec3Copy(wm, wristT);
+                    Vec3Copy(wtBlend, wristT);
                     for (int k = 0; k < 3; ++k)
                     {
                         s_ikWant[h][0][k] = ww[k];
@@ -3110,7 +3181,7 @@ void AddArmsIk(int localClientNum)
                         for (int j = 0; j <= 3; ++j)
                         {
                             char fn[40];
-                            snprintf(fn, sizeof(fn), "j_%s_ri_%d", f, j);
+                            snprintf(fn, sizeof(fn), "j_%s_%s_%d", f, sdn, j);
                             const int fb = BoneIndex(model, fn);
                             float rp[3], rr[3][3];
                             if (fb >= 0 && fb < 160 && ViewModelBoneInTag(fn, rp, rr))
@@ -3119,8 +3190,10 @@ void AddArmsIk(int localClientNum)
                                 gripSet[fb] = true;
                             }
                         }
-                    for (const char *pn : { "j_ringpalm_ri", "j_pinkypalm_ri", "j_webbing_ri" })
+                    for (const char *pf : { "j_ringpalm_%s", "j_pinkypalm_%s", "j_webbing_%s" })
                     {
+                        char pn[32];
+                        nm(pf, pn, sizeof(pn));
                         const int fb = BoneIndex(model, pn);
                         float rp[3], rr[3][3];
                         if (fb >= 0 && fb < 160 && ViewModelBoneInTag(pn, rp, rr))
@@ -3132,6 +3205,7 @@ void AddArmsIk(int localClientNum)
                 }
             }
         }
+    gripDone:
         if (ArmIk(P, h, wristT, hand, ci, cg, ct))
         {
             if (gameGrip)

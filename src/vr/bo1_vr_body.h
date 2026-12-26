@@ -179,7 +179,7 @@ struct BodyConfig
     float meleeSpeed = 2.6f;
     float knifeSpeed = 1.6f; // a slash or stab with the knife in hand: a melee
     float reach = 0.12f;         // a hand this close to a thing grabs it
-    float partReach = 0.07f;     // ... to a magwell, a slide, a pin
+    float partReach = 0.09f;     // ... to a magwell, a slide, a pin
     float foregripReach = 0.20f;
     float pointConeDeg = 12.0f;  // telekinesis: how far off the hand's pointing a thing can be
     float pointRange = 6.0f;
