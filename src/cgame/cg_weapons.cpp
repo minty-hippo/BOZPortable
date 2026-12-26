@@ -2446,7 +2446,7 @@ void __cdecl CG_AddPlayerWeapon(
                     viewModelInfo->viewModelDObj,
                     &cgameGlob->viewModelPose,
                     0x3FFu,
-                    s_vrGun ? 0x400000u : 0x400003u, // VR: the gun is in the world, depth-tested (no depth hack), its images streamed as near things are (flag 1 kept them out)
+                    s_vrGun ? 0x400001u : 0x400003u, // VR: the gun is in the world, depth-tested (no depth hack)
                     lightingOrigin,
                     0.0,
                     0.0,

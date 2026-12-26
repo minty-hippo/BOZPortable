@@ -2161,11 +2161,10 @@ struct HandGun
     cpose_t pose;
 };
 HandGun s_handGun[2];
-constexpr unsigned kHandGunHandle[2] = { MAX_CL_ENTNUM - 1, MAX_CL_ENTNUM - 2 };
-// the scene's entity numbers for the hands' things (each its own: the scene takes one skinned object per number; past
-// the networked entities, under the scene's 1536): the hand guns, then the arms. Drawn skinned (render flag 4), not as a
-// static model in its rest pose, so their bones (slides, bolts, joints) set by the controllers show.
-constexpr unsigned kSceneEnt[4] = { 1535, 1534, 1533, 1532 };
+// (the hands' things' client object handles are also their scene entity numbers: the renderer finds a skinned
+// object's DObj by its entity number when it draws its shadow; under the scene's 1536, above the game's entities)
+constexpr unsigned kHandGunHandle[2] = { 1535, 1534 };
+// (drawn skinned: render flag 4, not as a static model in its rest pose, so their bones show)
 
 void FreeHandGun(int localClientNum, int h)
 {
@@ -2254,7 +2253,7 @@ void AddHandGuns(int localClientNum)
             WriteRestSkeleton(xm, g.pose, mats, bone, moved);
         }
         float lighting[3] = { g.pose.origin[0], g.pose.origin[1], g.pose.origin[2] };
-        R_AddDObjToScene(obj, &g.pose, kSceneEnt[h], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
+        R_AddDObjToScene(obj, &g.pose, kHandGunHandle[h], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
                          &g.pose.constantSet, nullptr, 0.0f, 1.0f);
         g.drawn = true;
     }
@@ -2422,7 +2421,7 @@ struct ArmObj
     cpose_t pose;
 };
 ArmObj s_arm[2];
-constexpr unsigned kArmHandle[2] = { MAX_CL_ENTNUM - 3, MAX_CL_ENTNUM - 4 };
+constexpr unsigned kArmHandle[2] = { 1533, 1532 };
 
 const XModel *ArmsModel(int localClientNum)
 {
@@ -3411,7 +3410,7 @@ void AddArmsIk(int localClientNum)
     float lighting[3] = { s_viewOrg[0], s_viewOrg[1], s_viewOrg[2] - 20.0f };
     if (s_ikTestDvar && s_ikTestDvar->current.string && !strcmp(s_ikTestDvar->current.string, "hide"))
         return;
-    R_AddDObjToScene(obj, &a.pose, kSceneEnt[2], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr, 0.0f, 1.0f);
+    R_AddDObjToScene(obj, &a.pose, kArmHandle[1], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr, 0.0f, 1.0f);
 }
 
 void AddArms(int localClientNum)
@@ -3711,7 +3710,7 @@ void AddArms(int localClientNum)
             CG_DObjCalcPose(&a.pose, obj, all);
         }
         float lighting[3] = { a.pose.origin[0], a.pose.origin[1], a.pose.origin[2] };
-        R_AddDObjToScene(obj, &a.pose, kSceneEnt[2 + h], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
+        R_AddDObjToScene(obj, &a.pose, kArmHandle[h], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
                          0.0f, 1.0f);
     }
 }
