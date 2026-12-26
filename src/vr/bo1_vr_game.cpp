@@ -2203,6 +2203,25 @@ void Apply(int localClientNum)
         };
         switch (e.type)
         {
+        case BodyEventType::DryFire:
+            // the hammer falls on nothing: the gun's own empty click, unless the game clicks it itself (its weapon in
+            // use, with nothing in it)
+            if (weapon > 0 && (LoadedRounds(weapon) > 0 ||
+                               weapon != (int)CG_GetLocalClientGlobals(localClientNum)->predictedPlayerState.weapon))
+            {
+                const WeaponDef *wd = BG_GetWeaponDef(weapon);
+                const char *an = wd ? (const char *)wd->emptyFireSoundPlayer : nullptr;
+                if (!an || !*an)
+                    an = wd ? (const char *)wd->emptyFireSound : nullptr;
+                const unsigned id = an && *an ? SND_FindAliasId((char *)an) : 0;
+                if (id)
+                {
+                    float at[3];
+                    ToWorld(s_out.hands[e.hand >= 0 && e.hand < 2 ? e.hand : 1].pose.pos, at);
+                    CG_PlaySound(localClientNum, ENTITYNUM_NONE, at, 0, false, 1.0f, id);
+                }
+            }
+            break;
         case BodyEventType::SlideBack:
             partSound(&GunSounds::back, e.vel[0]);
             break;
