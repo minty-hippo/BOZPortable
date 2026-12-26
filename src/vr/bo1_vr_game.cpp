@@ -2889,6 +2889,14 @@ void AddArmsIk(int localClientNum)
                 ci = std::max(ci * (1.0f - v.hold), wrap * 0.8f);
             }
         }
+        {
+            static int s_dn[2];
+            if (s_dn[h] < 3000 && s_dn[h]++ % 120 == 0)
+                Com_Printf(8, "[vr] arms ik %s: controller %.1f %.1f %.1f, wrist wanted %.1f %.1f %.1f (model), hold %.2f, "
+                              "sets %d\n",
+                           h ? "right" : "left", ph[0], ph[1], ph[2], wristT[0], wristT[1], wristT[2], v.hold,
+                           (int)s_ikSets.size());
+        }
         if (ArmIk(P, h, wristT, hand, ci, cg, ct))
         {
             s_ikWanted[h] = true;
