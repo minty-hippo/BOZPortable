@@ -322,6 +322,29 @@ const std::vector<Setting> &Settings()
               { "Controller: View / Back", "Controller: D-Pad Down", "Controller: Left Stick Click", "Keyboard: V",
                 "Keyboard: Caps Lock", "Mouse: Button 4" },
               "back");
+        // ---- VR (the headset: OpenXR, BO1_VR=1 or a "vr" file in the game folder)
+        toggle("_vr", "Play in VR", "VR", G, "0",
+               "Starts the game in the headset (an OpenXR runtime: SteamVR, the Steam Frame). Your hands are tracked: "
+               "guns are held, aimed and reloaded by hand.");
+        combo("vr_eyeSize", "Headset Resolution", "VR", G, { "1088", "1216", "1344", "1536", "1728" },
+              { "Low (1088)", "Medium (1216)", "High (1344)", "Very High (1536)", "Native (1728)" }, "1344", nullptr,
+              "Each eye's picture, in pixels across. Lower holds the headset's frame rate on a standalone headset.");
+        toggle("vr_wristLimit", "Natural Wrists", "VR", G, "1",
+               "Hands bend at the wrist only as far as a wrist does; their twist is taken by the forearm.");
+        toggle("vr_gripFromGame", "Game's Own Grips", "VR", G, "1",
+               "Each gun held as the game's own arms hold it, its grip in your hand.");
+        toggle("vr_aimFromEye", "Aim Along the Barrel", "VR", G, "1",
+               "Shots land where the barrel points (aimed from the eye at what the barrel points at).");
+        toggle("vr_crosshair", "Crosshairs", "VR", G, "0", "A crosshair where each gun points.");
+        toggle("vr_ammoOnInspect", "Ammo When Inspected", "VR", G, "1",
+               "A gun's rounds shown only while you hold it up and turn it on its side; off: always beside it.");
+        slider("vr_armFollow", "Shoulders Follow Hands", "VR", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.6",
+               "How far the arms' shoulders turn toward your hands as you reach across.");
+        combo("vr_armRoot", "Shoulder Height", "VR", G, { "-1 0 -4", "-1 0 -6", "-1 0 -8", "-1 0 -10" },
+              { "High", "Normal", "Low", "Very Low" }, "-1 0 -6", nullptr,
+              "Where the arms hang from below your eyes (tall or short arms).");
+        toggle("vr_staticHud", "Flat HUD Too", "VR", G, "0",
+               "The game's own screen HUD (score, ammo, compass) drawn too, as well as what's on the guns and your arm.");
         return v;
     }();
     return s;

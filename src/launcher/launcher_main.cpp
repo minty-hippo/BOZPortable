@@ -804,6 +804,18 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     Log("hand-off: the launcher closes and the game starts in this process");
     return true;
 #endif
+    // VR (Settings > VR > Play in VR): the game started for the headset (BO1_VR=1: vr/bo1_xr.cpp)
+    {
+        const bool vr = g_store.Get("_vr") == "1";
+#if defined(_WIN32)
+        SetEnvironmentVariableA("BO1_VR", vr ? "1" : nullptr);
+#else
+        if (vr)
+            setenv("BO1_VR", "1", 1);
+#endif
+        if (vr)
+            Log("VR: the game starts in the headset");
+    }
 #if defined(_WIN32)
     // "allowdupe" first: a second copy of the game (a lobby member on the same PC) skips the single-instance check
     std::string cmd = QuoteArg(g_exePath) + " allowdupe " + line;
@@ -2606,8 +2618,8 @@ bool SettingHidden(const Setting &s)
     return false;
 }
 
-const char *const kSettingsTabs[] = { "Graphics", "Display", "Audio", "Controls" };
-constexpr int kSettingsTabCount = 4;
+const char *const kSettingsTabs[] = { "Graphics", "Display", "Audio", "Controls", "VR" };
+constexpr int kSettingsTabCount = 5;
 
 // Settings > Display: a desktop shortcut with BOZportable's icon or one made from one of the game's Zombies pictures
 // (launcher_shortcut.cpp); the chosen picture is previewed beside the rows (read in the background)
@@ -5255,6 +5267,12 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         }
     }
     g_store.Load(gameDir);
+    // started for the headset (the Steam VR shortcut sets BO1_VR=1): VR on, the games it starts in the headset too
+    if (const char *e = getenv("BO1_VR"); e && !strcmp(e, "1") && g_store.Get("_vr") != "1")
+    {
+        g_store.SetGlobal("_vr", "1");
+        g_store.Save();
+    }
     std::error_code ec;
     fs::create_directories(g_store.launcherDir, ec);
     if (g_selfTestLevel == 7)
