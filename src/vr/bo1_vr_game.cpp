@@ -4914,6 +4914,11 @@ bool HeadFromAim(float angles[3])
 
 bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], float origin[3], float axis[3][3], bool *hide)
 {
+    {
+        static int s_wn;
+        if (s_wn++ % 600 == 0)
+            Com_Printf(8, "[vr] gun parts: placing the game's gun (have %d, gun hand %d)\n", s_have ? 1 : 0, s_out.gunHandForActive);
+    }
     (void)viewOrigin;
     (void)viewAxis;
     *hide = false;
@@ -4955,6 +4960,10 @@ bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], floa
                                sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), fw[0], fw[1], fw[2]);
                     break;
                 }
+            float wp2[3], r2[3][3];
+            const bool wr = ViewModelBoneInTag("j_wrist_ri", wp2, r2);
+            Com_Printf(8, "[vr] gun parts: the game's right wrist %s, at %.1f %.1f %.1f from tag_weapon\n", wr ? "found" : "not found",
+                       wr ? wp2[0] : 0.0f, wr ? wp2[1] : 0.0f, wr ? wp2[2] : 0.0f);
         }
     }
     // the game's view model holds its gun at tag_weapon, somewhere ahead of and below its own origin (where the
