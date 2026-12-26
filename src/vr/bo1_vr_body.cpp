@@ -347,6 +347,31 @@ void Body::Grab(int hand, int item, World &world, BodyOutput &out)
     Haptic(out, hand, 0.5f);
 }
 
+// a throw's speed: the swing's, not the instant of letting go's (a hand already slowing as it opens): the fastest of
+// the last few frames, eased with its neighbours (tracking's jitter), along the swing
+void ThrowVelocity(const float hist[6][3], int at, const float now[3], float out[3])
+{
+    int best = -1;
+    float bs = Len(now);
+    for (int i = 0; i < 6; ++i)
+    {
+        const float sp = Len(hist[i]);
+        if (sp > bs)
+        {
+            bs = sp;
+            best = i;
+        }
+    }
+    if (best < 0)
+    {
+        memcpy(out, now, sizeof(float) * 3);
+        return;
+    }
+    const int a = (best + 5) % 6, b = (best + 1) % 6;
+    for (int k = 0; k < 3; ++k)
+        out[k] = 0.5f * hist[best][k] + 0.25f * hist[a][k] + 0.25f * (b == at ? now[k] : hist[b][k]);
+}
+
 void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out, const float (*)[3])
 {
     const int item = m_hand[hand].item;
@@ -403,14 +428,18 @@ void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out,
     if (it.kind == ItemKind::Grenade && it.pinPulled)
     {
         it.where = 0; // the lever flies (a tactical: let go): the game throws it
-        Push(out, BodyEventType::GrenadeThrow, hand, item, hi.vel);
+        float tv[3];
+        ThrowVelocity(m_hand[hand].velHist, m_hand[hand].velAt, hi.vel, tv);
+        Push(out, BodyEventType::GrenadeThrow, hand, item, tv);
         return;
     }
     // anything else falls
     it.where = 3;
     it.hand = -1;
-    world.Spawn(item, it.kind, it.kind == ItemKind::Soda && it.empty ? 0 : it.data, hi.grip, hi.vel);
-    Push(out, BodyEventType::ItemDropped, hand, item, hi.vel);
+    float tv[3];
+    ThrowVelocity(m_hand[hand].velHist, m_hand[hand].velAt, hi.vel, tv);
+    world.Spawn(item, it.kind, it.kind == ItemKind::Soda && it.empty ? 0 : it.data, hi.grip, tv);
+    Push(out, BodyEventType::ItemDropped, hand, item, tv);
 }
 
 void Body::SyncGuns(const BodyInput &in, World &world, BodyOutput &out)
@@ -1209,6 +1238,8 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         hs.aWas = hi.buttonA;
         memcpy(hs.prevVel, hi.vel, sizeof(hs.prevVel));
         hs.prevGrip = hi.grip;
+        memcpy(hs.velHist[hs.velAt], hi.vel, sizeof(hs.velHist[0]));
+        hs.velAt = (hs.velAt + 1) % 6;
 
         // a swing of an empty hand: melee (not working anything, not at a holster; a swing holding something is a toss);
         // with the knife in hand, a quicker slash or stab

@@ -237,12 +237,20 @@ int main()
         r.HandAt(1, pin);
         CHECK(r.N(BodyEventType::PinPulled) == 1);
         CHECK(r.body.HeldItem(1) >= 0 && r.body.items[r.body.HeldItem(1)].kind == ItemKind::Pin);
-        r.in.hand[0].vel[2] = -4.0f;
+        // swung at 6 m/s, let go as the hand slows (2 m/s): thrown at about the swing's speed
+        r.in.hand[0].vel[2] = -6.0f;
+        r.Step(3);
+        r.in.hand[0].vel[2] = -2.0f;
         r.Clear();
         r.Squeeze(0, false);
-        const BodyEvent *t = nullptr;
         CHECK(r.N(BodyEventType::GrenadeThrow) == 1);
-        (void)t;
+        {
+            const BodyEvent *t = nullptr;
+            for (const auto &e : r.out.events)
+                if (e.type == BodyEventType::GrenadeThrow)
+                    t = &e;
+            CHECK(t && t->vel[2] < -4.5f);
+        }
         r.in.hand[0].vel[2] = 0.0f;
         // the pin let go of falls to the floor
         r.Squeeze(1, false);
