@@ -999,6 +999,40 @@ struct Machine
 std::vector<Machine> s_machines;
 int s_lastSpawn = -1;
 
+void ToNearestMachine(int localClientNum)
+{
+    if (s_machines.empty())
+        return;
+    // to the nearest machine, facing its button an arm's length away
+    const Machine *best = nullptr;
+    float bd = 1e30f;
+    for (const Machine &mc : s_machines)
+    {
+        const float dx = mc.button[0] - s_viewOrg[0], dy = mc.button[1] - s_viewOrg[1];
+        Com_Printf(8, "[vr] machine %d (%s) button at %.0f %.0f %.0f\n", mc.ent, mc.name, mc.button[0],
+                   mc.button[1], mc.button[2]);
+        if (dx * dx + dy * dy < bd)
+        {
+            bd = dx * dx + dy * dy;
+            best = &mc;
+        }
+    }
+    const centity_s *mcent = CG_GetEntity(localClientNum, (unsigned)best->ent);
+    float out[2] = { best->button[0] - mcent->pose.origin[0], best->button[1] - mcent->pose.origin[1] };
+    const float l = sqrtf(out[0] * out[0] + out[1] * out[1]);
+    if (l > 1.0f)
+    {
+        out[0] /= l;
+        out[1] /= l;
+        const float yaw = atan2f(-out[1], -out[0]) * 180.0f / 3.14159265f;
+        char cmd[128];
+        snprintf(cmd, sizeof(cmd), "setviewpos %.0f %.0f %.0f %.0f\n", best->button[0] + out[0] * 22.0f,
+                 best->button[1] + out[1] * 22.0f, mcent->pose.origin[2] + 24.0f, yaw);
+        Cbuf_AddText(localClientNum, cmd);
+        Com_Printf(8, "[vr] to the machine: %s", cmd);
+    }
+}
+
 class EngineWorld : public World
 {
 public:
@@ -4719,6 +4753,17 @@ bool BodyFrame(int localClientNum, float dt)
         if (++s_wait == 180)
             StartScript("grenade");
     }
+    {
+        // (testing: to the nearest perk machine, facing it: vr_simToMachine 1)
+        static const dvar_s *d;
+        if (!d)
+            d = _Dvar_RegisterBool("vr_simToMachine", false, 0, "VR testing: to the nearest perk machine, facing it");
+        if (d->current.enabled)
+        {
+            ToNearestMachine(localClientNum);
+            Dvar_SetBool(const_cast<dvar_s *>(d), false);
+        }
+    }
     if (HandsDvar()->current.integer == 4 && s_script < 0)
     {
         // a test of two guns at once (cheats): an MP40 and grenades given; the left hand takes the MP40 from over the
@@ -4755,37 +4800,8 @@ bool BodyFrame(int localClientNum, float dt)
             StartScript("bothfire");
         if (s_t > 1300 && s_t < 1500 && s_t % 120 == 0 && s_script < 0)
             StartScript("rightfire");
-        if (s_t == 1500 && !s_machines.empty())
-        {
-            // to the nearest machine, facing its button an arm's length away
-            const Machine *best = nullptr;
-            float bd = 1e30f;
-            for (const Machine &mc : s_machines)
-            {
-                const float dx = mc.button[0] - s_viewOrg[0], dy = mc.button[1] - s_viewOrg[1];
-                Com_Printf(8, "[vr] machine %d (%s) button at %.0f %.0f %.0f\n", mc.ent, mc.name, mc.button[0],
-                           mc.button[1], mc.button[2]);
-                if (dx * dx + dy * dy < bd)
-                {
-                    bd = dx * dx + dy * dy;
-                    best = &mc;
-                }
-            }
-            const centity_s *mcent = CG_GetEntity(localClientNum, (unsigned)best->ent);
-            float out[2] = { best->button[0] - mcent->pose.origin[0], best->button[1] - mcent->pose.origin[1] };
-            const float l = sqrtf(out[0] * out[0] + out[1] * out[1]);
-            if (l > 1.0f)
-            {
-                out[0] /= l;
-                out[1] /= l;
-                const float yaw = atan2f(-out[1], -out[0]) * 180.0f / 3.14159265f;
-                char cmd[128];
-                snprintf(cmd, sizeof(cmd), "setviewpos %.0f %.0f %.0f %.0f\n", best->button[0] + out[0] * 22.0f,
-                         best->button[1] + out[1] * 22.0f, mcent->pose.origin[2] + 24.0f, yaw);
-                Cbuf_AddText(localClientNum, cmd);
-                Com_Printf(8, "[vr] to the machine: %s", cmd);
-            }
-        }
+        if (s_t == 1500)
+            ToNearestMachine(localClientNum);
         if (s_t == 1600)
             StartScript("press");
     }
