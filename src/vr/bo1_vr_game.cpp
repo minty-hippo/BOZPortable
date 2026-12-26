@@ -4158,6 +4158,19 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
         }
         return false; // (the game's own controllers too)
     }
+    {
+        // (testing: which calls reach the one arms model's controls)
+        static int s_calls[4], s_cl;
+        if (m0 && m0 == s_arm[0].model)
+        {
+            const bool ik = s_ikActive && s_arm[0].ok && (pose == &s_arm[0].pose || armOf == 0 || obj == s_arm[0].obj);
+            ++s_calls[(ik ? 2 : 0) + (pose == &s_arm[0].pose ? 1 : 0)];
+            if (s_cl++ % 600 == 0)
+                Com_Printf(8, "[vr] arms calls: ik ours %d, ik copy %d, not ik ours %d, not ik copy %d (ikActive %d, armOf %d, obj %p/%p, models %d)\n",
+                           s_calls[3], s_calls[2], s_calls[1], s_calls[0], s_ikActive ? 1 : 0, armOf, (const void *)obj,
+                           (const void *)s_arm[0].obj, (int)obj->numModels);
+        }
+    }
     if (s_ikActive && s_arm[0].ok && (pose == &s_arm[0].pose || armOf == 0 || obj == s_arm[0].obj))
     {
         const float none[3] = { 0.0f, 0.0f, 0.0f };
