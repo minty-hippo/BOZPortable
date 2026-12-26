@@ -4315,6 +4315,42 @@ void BuildVrUi(int localClientNum)
         const float right[3] = { -s_viewAxis[1][0], -s_viewAxis[1][1], -s_viewAxis[1][2] };
         const float *up = s_viewAxis[2];
         PinRings();
+        // what a hand points at to take (telekinesis): a marker over it, and what to do
+        for (int h = 0; h < 2; ++h)
+        {
+            const int hv = s_out.hands[h].hover;
+            auto it = hv >= 0 ? s_props.find(hv) : s_props.end();
+            if (it == s_props.end())
+                continue;
+            const Prop &pr = it->second;
+            float top[3] = { pr.pos[0], pr.pos[1], pr.pos[2] + 7.0f };
+            const float d[3] = { top[0] - s_viewOrg[0], top[1] - s_viewOrg[1], top[2] - s_viewOrg[2] };
+            const float dist = std::max(6.0f, sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+            const float sz = dist * 0.012f;
+            static const float kMark[4] = { 1.0f, 0.82f, 0.3f, 1.0f };
+            // a downward chevron over it
+            float a[3], b[3], c[3];
+            for (int k = 0; k < 3; ++k)
+            {
+                a[k] = top[k] - right[k] * sz + up[k] * sz;
+                b[k] = top[k] - up[k] * sz * 0.3f;
+                c[k] = top[k] + right[k] * sz + up[k] * sz;
+            }
+            UiLine(a, b, kMark);
+            UiLine(b, c, kMark);
+            float tp[3];
+            for (int k = 0; k < 3; ++k)
+                tp[k] = top[k] + up[k] * sz * 2.2f;
+            const char *what = pr.kind == ItemKind::Gun        ? "GUN"
+                               : pr.kind == ItemKind::Magazine ? "MAGAZINE"
+                               : pr.kind == ItemKind::Grenade  ? "GRENADE"
+                               : pr.kind == ItemKind::Soda     ? "PERK"
+                               : pr.kind == ItemKind::Knife    ? "KNIFE"
+                                                               : "ITEM";
+            char line[48];
+            snprintf(line, sizeof(line), "%s  -  squeeze to take", what);
+            UiText(tp, right, up, dist * 0.0016f, kMark, line, true);
+        }
         // the guns' labels
         static std::vector<HudLabel> labels;
         HudLabels(localClientNum, labels);
