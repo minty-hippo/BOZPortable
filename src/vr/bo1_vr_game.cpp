@@ -2422,9 +2422,10 @@ const dvar_s *IkModeDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterInt("vr_ikMode", 0, 0, 2, 0,
+        d = _Dvar_RegisterInt("vr_ikMode", 3, 0, 3, 0,
                               "VR: how a set arm bone's angles are read: 0 a turn in the model's axes after its parent's, "
-                              "1 a turn in the bone's own axes, 2 a turn in the model's axes from the rest pose");
+                              "1 a turn in the bone's own axes, 2 a turn in the model's axes from the rest pose, 3 the "
+                              "bone's whole turn from its parent's (in the model's axes, in place of its own rest one)");
     return d;
 }
 
@@ -2601,6 +2602,23 @@ struct IkPose
             float r[3][3];
             Rest(b, r);
             ik::MulT(r, want, x);
+            break;
+        }
+        case 3:
+        {
+            // (xanim/dobj_skel.cpp: a set bone's angles stand in for its own turn from its parent, and are taken in
+            // the model's axes: its axes = the set turn applied to its parent's)
+            float pa[3][3];
+            int p = Parent(b);
+            if (p >= 0 && set[p])
+                memcpy(pa, got[p], sizeof(pa));
+            else if (p >= 0)
+                Inherited(p, pa);
+            else
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        pa[i][j] = i == j ? 1.0f : 0.0f;
+            ik::MulT(pa, want, x);
             break;
         }
         default: // a turn in the model's axes, after the parent's: inh^T want
