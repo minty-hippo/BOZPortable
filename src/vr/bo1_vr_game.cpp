@@ -5238,6 +5238,14 @@ void HideViewModelArm(DObj *obj, unsigned *partBits)
         const XModel *gm = (const XModel *)obj->models[1];
         if (gm && s_noted.insert((const char *)gm->name).second)
         {
+            const DObjAnimMat *bp = XModelGetBasePose(gm);
+            for (int b = 0; bp && b < gm->numBones && b < 160; ++b)
+            {
+                const int par = b < gm->numRootBones ? -1 : b - gm->parentList[b - gm->numRootBones];
+                Com_Printf(8, "[vr] bone %s %d %s parent %s at %.2f %.2f %.2f\n", (const char *)gm->name, b,
+                           BoneName(gm, b), par >= 0 ? BoneName(gm, par) : "-", bp[b].trans[0], bp[b].trans[1],
+                           bp[b].trans[2]);
+            }
             const XAnim_s *an = obj->tree->anims;
             for (unsigned i = 0; i < an->size && i < 256; ++i)
             {
@@ -5246,7 +5254,7 @@ void HideViewModelArm(DObj *obj, unsigned *partBits)
                     continue;
                 for (int n = 0; n < pt->notifyCount; ++n)
                 {
-                    const char *nn = SL_ConvertToString(pt->notify[n].name, SCRIPTINSTANCE_CLIENT);
+                    const char *nn = SL_ConvertToString(pt->notify[n].name, SCRIPTINSTANCE_SERVER);
                     if (nn && *nn && strcmp(nn, "end"))
                         Com_Printf(8, "[vr] note %s %s %.2f %s\n", (const char *)gm->name, (const char *)pt->name,
                                    pt->notify[n].time, nn);
