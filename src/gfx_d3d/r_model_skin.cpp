@@ -549,7 +549,7 @@ void R_SkinXModelCmd(SkinXModelCmd *data)
 
                 // VR: the headset's upper arms narrowed about their own line toward the cut edge
                 float tp[3], ta[3], ts;
-                if (bo1vr::ArmTaper(mat, j, skinCmd->viewoffset, tp, ta, &ts))
+                if (bo1vr::ArmTaper(&mat[j], j, skinCmd->viewoffset, tp, ta, &ts))
                 {
                     DObjSkelMat &bm = boneSkelMats[j];
                     for (int r = 0; r < 3; ++r)

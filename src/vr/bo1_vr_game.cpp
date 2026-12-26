@@ -3639,7 +3639,7 @@ struct ArmTaperFrame
     std::atomic<const void *> mats{ nullptr };
     int bone[6] = { -1, -1, -1, -1, -1, -1 };
     float scale[6] = {};
-    float point[6][3] = {}, axis[6][3] = {};
+    float point[6][3] = {}, axis[6][3] = {}, key[6][3] = {};
 };
 ArmTaperFrame s_taper[4];
 std::atomic<int> s_taperNext{ 0 };
@@ -3693,6 +3693,7 @@ void RecordArmTaper(const XModel *model, const DObjAnimMat *mm)
             f.bone[n] = bi;
             f.scale[n] = b.s;
             Vec3Copy(mm[sh].trans, f.point[n]);
+            Vec3Copy(mm[bi].trans, f.key[n]);
             Vec3Copy(ax, f.axis[n]);
             ++n;
         }
@@ -6514,20 +6515,20 @@ void AddPropDrawSurfs()
         R_FilterXModelIntoScene(d.model, &pl, 0, &s_drawLighting[i], 0.0f);
     }
 }
-bool ArmTaper(const void *mats, int bone, const float viewOffset[3], float point[3], float axis[3], float *scale)
+bool ArmTaper(const void *boneMat, int bone, const float viewOffset[3], float point[3], float axis[3], float *scale)
 {
-    if (!mats)
+    if (!boneMat)
         return false;
+    // (the renderer's copy of the skeleton: the arm's bone known by where it is)
+    const float *t = ((const DObjAnimMat *)boneMat)->trans;
     for (ArmTaperFrame &f : s_taper)
     {
-        if (f.mats.load() != mats)
+        if (!f.mats.load())
             continue;
-        std::lock_guard<std::mutex> lk(s_taperMx);
-        if (f.mats.load() != mats)
-            return false;
         for (int i = 0; i < 6; ++i)
-            if (f.bone[i] == bone)
+            if (f.bone[i] == bone && f.key[i][0] == t[0] && f.key[i][1] == t[1] && f.key[i][2] == t[2])
             {
+                std::lock_guard<std::mutex> lk(s_taperMx);
                 for (int k = 0; k < 3; ++k)
                 {
                     point[k] = f.point[i][k] - viewOffset[k];
@@ -6537,7 +6538,6 @@ bool ArmTaper(const void *mats, int bone, const float viewOffset[3], float point
                 s_taperHits.fetch_add(1);
                 return true;
             }
-        return false;
     }
     return false;
 }

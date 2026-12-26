@@ -46,7 +46,7 @@ bool GunMuzzle(float out[3]);
 float GunSpreadScale();
 // the renderer's skinning (gfx_d3d/r_model_skin.cpp): a bone of the headset's arms narrowed about its arm's line (the
 // upper arm tapering to its cut edge): where the line passes (less the view offset), its direction, how narrow
-bool ArmTaper(const void *mats, int bone, const float viewOffset[3], float point[3], float axis[3], float *scale);
+bool ArmTaper(const void *boneMat, int bone, const float viewOffset[3], float point[3], float axis[3], float *scale);
 // the guns reloaded by hand only (the headset with hands, the local player): the game starts no reload of its own
 bool ManualReloads(int clientNum);
 
