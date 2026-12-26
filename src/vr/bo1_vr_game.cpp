@@ -60,6 +60,7 @@ int G_VrRound(); // game_sp/g_sp_headless_labs.cpp
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #if defined(BO1Z_HAS_OPENXR)
 #include "bo1_xr_vk.h"
@@ -3631,6 +3632,76 @@ bool ArmIk(IkPose &P, int h, const float wristT[3], const float hand[3][3], floa
     return true;
 }
 
+// the upper arms tapering to their cut edges (drawn by the renderer's skinning: ArmTaper): this frame's and the last
+// few frames' arm skeletons (the renderer may draw a frame behind), each with its bones to narrow
+struct ArmTaperFrame
+{
+    std::atomic<const void *> mats{ nullptr };
+    int bone[6] = { -1, -1, -1, -1, -1, -1 };
+    float scale[6] = {};
+    float point[6][3] = {}, axis[6][3] = {};
+};
+ArmTaperFrame s_taper[4];
+std::atomic<int> s_taperNext{ 0 };
+std::mutex s_taperMx;
+
+const dvar_s *ArmTaperDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_armTaper", 0.3f, 0.0f, 1.0f, 1u,
+                                "VR: how narrow the upper arms are drawn at their cut edge (1: not narrowed)");
+    return d;
+}
+
+void RecordArmTaper(const XModel *model, const DObjAnimMat *mm)
+{
+    const float t = ArmTaperDvar()->current.value;
+    if (!model || !mm || t >= 0.999f)
+        return;
+    std::lock_guard<std::mutex> lk(s_taperMx);
+    ArmTaperFrame &f = s_taper[s_taperNext.load() & 3];
+    int n = 0;
+    for (int h = 0; h < 2; ++h)
+    {
+        const char *sd = h ? "ri" : "le";
+        char nm[32];
+        snprintf(nm, sizeof(nm), "j_shoulder_%s", sd);
+        const int sh = BoneIndex(model, nm);
+        snprintf(nm, sizeof(nm), "j_elbow_%s", sd);
+        const int el = BoneIndex(model, nm);
+        if (sh < 0 || el < 0)
+            continue;
+        float ax[3] = { mm[el].trans[0] - mm[sh].trans[0], mm[el].trans[1] - mm[sh].trans[1],
+                        mm[el].trans[2] - mm[sh].trans[2] };
+        const float l = sqrtf(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+        if (l < 1e-3f)
+            continue;
+        for (float &a : ax)
+            a /= l;
+        // the shoulder's skin narrowest (the cut edge is its), the clavicle's with it, the upper arm's twist bone half
+        // way (toward the elbow, where the elbow's weight takes over, full width)
+        const struct { const char *fmt; float s; } kB[] = { { "j_shoulder_%s", t }, { "j_clavicle_%s", t },
+                                                            { "j_shouldertwist_%s", 0.5f + 0.5f * t } };
+        for (const auto &b : kB)
+        {
+            snprintf(nm, sizeof(nm), b.fmt, sd);
+            const int bi = BoneIndex(model, nm);
+            if (bi < 0 || n >= 6)
+                continue;
+            f.bone[n] = bi;
+            f.scale[n] = b.s;
+            Vec3Copy(mm[sh].trans, f.point[n]);
+            Vec3Copy(ax, f.axis[n]);
+            ++n;
+        }
+    }
+    for (int i = n; i < 6; ++i)
+        f.bone[i] = -1;
+    f.mats.store(mm);
+    s_taperNext.store((s_taperNext.load() + 1) & 3);
+}
+
 void AddArmsIk(int localClientNum)
 {
     s_ikSets.clear();
@@ -4006,6 +4077,8 @@ void AddArmsIk(int localClientNum)
             mm[b].transWeight = l2 > 0.0f ? 2.0f / l2 : 2.0f;
         }
     }
+    if (skelMats)
+        RecordArmTaper(model, skelMats);
     // the miss: where the wrists and the middle knuckles came out against where they were wanted (in the world)
     if (skelMats)
     {
@@ -6436,6 +6509,33 @@ void AddPropDrawSurfs()
         R_FilterXModelIntoScene(d.model, &pl, 0, &s_drawLighting[i], 0.0f);
     }
 }
+bool ArmTaper(const void *mats, int bone, const float viewOffset[3], float point[3], float axis[3], float *scale)
+{
+    if (!mats)
+        return false;
+    for (ArmTaperFrame &f : s_taper)
+    {
+        if (f.mats.load() != mats)
+            continue;
+        std::lock_guard<std::mutex> lk(s_taperMx);
+        if (f.mats.load() != mats)
+            return false;
+        for (int i = 0; i < 6; ++i)
+            if (f.bone[i] == bone)
+            {
+                for (int k = 0; k < 3; ++k)
+                {
+                    point[k] = f.point[i][k] - viewOffset[k];
+                    axis[k] = f.axis[i][k];
+                }
+                *scale = f.scale[i];
+                return true;
+            }
+        return false;
+    }
+    return false;
+}
+
 } // namespace bo1vr
 
 // a VR player's shot with a gun that isn't their weapon in use (cgame_mp/cg_servercmds_mp.cpp "bo1_vrshot"): its sound

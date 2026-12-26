@@ -7,6 +7,7 @@
 #include <qcommon/threads.h>
 #include <EffectsCore/fx_marks.h>
 #include <win32/win_main.h>
+#include <vr/bo1_vr.h>
 
 bool TensionUsage[4];
 float TensionBuffer[4][4000];
@@ -545,6 +546,23 @@ void R_SkinXModelCmd(SkinXModelCmd *data)
                 boneSkelMats[j].axis[1][3] = 0.0f;
                 boneSkelMats[j].axis[2][3] = 0.0f;
                 boneSkelMats[j].origin[3] = 1.0f;
+
+                // VR: the headset's upper arms narrowed about their own line toward the cut edge
+                float tp[3], ta[3], ts;
+                if (bo1vr::ArmTaper(mat, j, skinCmd->viewoffset, tp, ta, &ts))
+                {
+                    DObjSkelMat &bm = boneSkelMats[j];
+                    for (int r = 0; r < 3; ++r)
+                    {
+                        const float d = bm.axis[r][0] * ta[0] + bm.axis[r][1] * ta[1] + bm.axis[r][2] * ta[2];
+                        for (int k = 0; k < 3; ++k)
+                            bm.axis[r][k] = ts * bm.axis[r][k] + (1.0f - ts) * d * ta[k];
+                    }
+                    float o[3] = { bm.origin[0] - tp[0], bm.origin[1] - tp[1], bm.origin[2] - tp[2] };
+                    const float d = o[0] * ta[0] + o[1] * ta[1] + o[2] * ta[2];
+                    for (int k = 0; k < 3; ++k)
+                        bm.origin[k] = tp[k] + ts * o[k] + (1.0f - ts) * d * ta[k];
+                }
             }
         }
 
