@@ -1,4 +1,5 @@
 #include "cg_draw_reticles.h"
+#include <vr/bo1_vr.h>
 #include <universal/com_math_anglevectors.h>
 #include <bgame/bg_weapons_def.h>
 #include <cgame_mp/cg_main_mp.h>
@@ -1151,6 +1152,9 @@ bool __cdecl AllowedToDrawCrosshair(int localClientNum, const playerState_s *pre
 
 bool __cdecl CG_IsReticleTurnedOff(int localClientNum)
 {
+    // VR (the headset): no screen crosshair (the guns are aimed themselves)
+    if ( bo1vr::StereoMode() == 2 )
+        return true;
     return IsHardcoreMode(localClientNum) || !cg_drawCrosshair->current.enabled || !UI_ShouldDrawCrosshair();
 }
 

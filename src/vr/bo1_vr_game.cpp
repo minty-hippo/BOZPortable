@@ -91,6 +91,10 @@ bool s_have;
 int s_lc; // the local client the hands are for
 // the gun in use relative to the head: its forward / left / up, each as (forward, left, up) of the head
 float s_aimRel[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+// where the game's gun's barrel points at (the first thing along it, in the world): the shot is aimed from the
+// player's eye (where the game fires from) at this, so it lands where the barrel points, not a gun's length off
+float s_aimPoint[3];
+bool s_aimPointValid;
 bool s_aimValid;
 
 // this frame's game view (the head in the world): the mapping between the tracking space and the world
@@ -2526,6 +2530,24 @@ const dvar_s *IkCurlSignDvar()
     return d;
 }
 
+const dvar_s *AimParallaxDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_aimFromEye", true, 0,
+                               "VR: the shot aimed from the eye at what the gun's barrel points at (it lands where the "
+                               "barrel points), not along the barrel's direction from the eye");
+    return d;
+}
+
+const dvar_s *CrosshairDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_crosshair", false, 0, "VR: a crosshair where each gun points");
+    return d;
+}
+
 const dvar_s *ArmFollowDvar()
 {
     static const dvar_s *d;
@@ -3878,6 +3900,8 @@ void BuildVrUi(int localClientNum)
         // the crosshairs, at what each gun points at
         static std::vector<AimPoint> aims;
         AimPoints(localClientNum, aims);
+        if (!CrosshairDvar()->current.enabled)
+            aims.clear();
         for (const AimPoint &a : aims)
         {
             float d[3] = { a.pos[0] - s_viewOrg[0], a.pos[1] - s_viewOrg[1], a.pos[2] - s_viewOrg[2] };
@@ -4254,6 +4278,25 @@ bool BodyFrame(int localClientNum, float dt)
             s_aimRel[a][2] = r[1];
         }
         s_aimValid = true;
+        // the barrel's line: from the game's gun's muzzle (its tag_flash) along the gun
+        s_aimPointValid = false;
+        float tagPos[3], tagAx[3][3];
+        if (s_out.gunHandForActive == 1 && GameGunTag(tagPos, tagAx, true))
+        {
+            float fp[3], fr[3][3], from[3], end[3];
+            Vec3Copy(tagPos, from);
+            if (ViewModelBoneInTag("tag_flash", fp, fr))
+                for (int k = 0; k < 3; ++k)
+                    from[k] = tagPos[k] + fp[0] * tagAx[0][k] + fp[1] * tagAx[1][k] + fp[2] * tagAx[2][k];
+            for (int k = 0; k < 3; ++k)
+                end[k] = from[k] + tagAx[0][k] * 6000.0f;
+            trace_t tr;
+            cg_s *cgA = CG_GetLocalClientGlobals(localClientNum);
+            CG_LocationalTrace(&tr, from, end, cgA->clientNum, 0x280E833, false, nullptr);
+            for (int k = 0; k < 3; ++k)
+                s_aimPoint[k] = from[k] + (end[k] - from[k]) * tr.fraction;
+            s_aimPointValid = true;
+        }
     }
     UseByReach(localClientNum);
     BuildVrUi(localClientNum);
@@ -4921,6 +4964,20 @@ bool GunAimAngles(const float headIn[3], float out[3])
         for (int i = 0; i < 3; ++i)
             g[a][i] = s_aimRel[a][0] * h[0][i] + s_aimRel[a][1] * h[1][i] + s_aimRel[a][2] * h[2][i];
     AxisToAngles(g, out);
+    if (s_aimPointValid && AimParallaxDvar()->current.enabled)
+    {
+        // from the game's eye (where the shot starts) at what the barrel points at
+        const playerState_s *ps = &CG_GetLocalClientGlobals(s_lc)->predictedPlayerState;
+        const float eye[3] = { ps->origin[0], ps->origin[1], ps->origin[2] + ps->viewHeightCurrent };
+        const float d[3] = { s_aimPoint[0] - eye[0], s_aimPoint[1] - eye[1], s_aimPoint[2] - eye[2] };
+        if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 16.0f * 16.0f)
+        {
+            float a[3];
+            vectoangles(d, a);
+            out[0] = a[0];
+            out[1] = a[1];
+        }
+    }
     static int s_n;
     if (++s_n % 400 == 1)
         Com_Printf(8, "[vr] aim: head %.1f %.1f, gun %.1f %.1f\n", head[0], head[1], out[0], out[1]);
