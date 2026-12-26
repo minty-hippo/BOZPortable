@@ -542,6 +542,41 @@ int main()
         CHECK(Count(r.out, BodyEventType::Fire) == 1);
     }
     {
+        // the other hand on the foregrip stays on as the two hands drift apart a little (the gun swinging), and lets
+        // go once well away
+        Rig r;
+        r.in.gunType[0] = GunType::Rifle;
+        r.Step();
+        float fg[3];
+        r.GunPart(1, GetGunProfile(GunType::Rifle).foregrip, fg);
+        r.HandAt(0, fg);
+        r.Step(30);
+        CHECK(r.out.hands[0].hold > 0.95f);
+        // drifted 10 cm (past where it would ease on from)
+        fg[1] -= 0.10f;
+        r.HandAt(0, fg);
+        r.Step(30);
+        CHECK(r.out.hands[0].hold > 0.95f);
+        // (the hand drawn on the foregrip where the gun is drawn, a few cm from the controller)
+        {
+            float drawn[3];
+            GunPoint(r.out.hands[1].pose, false, GetGunProfile(GunType::Rifle).foregrip, drawn);
+            const float d[3] = { r.out.hands[0].pose.pos[0] - drawn[0], r.out.hands[0].pose.pos[1] - drawn[1],
+                                 r.out.hands[0].pose.pos[2] - drawn[2] };
+            CHECK(sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) < 0.05f);
+        }
+        // well away: off
+        fg[1] -= 0.25f;
+        r.HandAt(0, fg);
+        r.Step(30);
+        CHECK(r.out.hands[0].hold < 0.05f);
+        // back to 14 cm off it (where it stayed on before): not taken again from there, only from closer
+        fg[1] += 0.21f;
+        r.HandAt(0, fg);
+        r.Step(30);
+        CHECK(r.out.hands[0].hold < 0.2f);
+    }
+    {
         // a heavy gun held in one hand lags the wrist's sudden turn, then catches up; a pistol doesn't lag
         for (int heavy = 0; heavy < 2; ++heavy)
         {

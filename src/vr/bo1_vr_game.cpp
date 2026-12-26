@@ -3535,7 +3535,12 @@ bool ArmIk(IkPose &P, int h, const float wristT[3], const float hand[3][3], floa
         // the elbow: on the circle the two lengths allow, towards down, out and back (then swung)
         const float a = (l1 * l1 - l2 * l2 + d * d) / (2.0f * d);
         const float r = sqrtf(std::max(0.0f, l1 * l1 - a * a));
-        float pole[3] = { -0.3f, h == 0 ? 0.5f : -0.5f, -1.0f };
+        // (as arms hang: the hand raised toward and over the shoulder lifts the elbow out to the side; the hand
+        // drawn in close to the chest tucks it down and back)
+        const float raise = std::max(0.0f, std::min(1.0f, dir[2] + 0.2f));
+        const float close = std::max(0.0f, std::min(1.0f, 1.0f - d / (0.85f * (l1 + l2))));
+        const float side = 0.5f + 0.7f * raise - 0.2f * close;
+        float pole[3] = { -0.3f - 0.5f * close, h == 0 ? side : -side, -1.0f + 0.6f * raise };
         const float pd = ik::Dot(pole, dir);
         for (int k = 0; k < 3; ++k)
             pole[k] -= pd * dir[k];

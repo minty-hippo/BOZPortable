@@ -1276,13 +1276,24 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             const GunProfile &gp = ProfileFor(in, it.data >= 0 && it.data < 3 ? it.data : 0);
             float fg[3];
             GunPoint(in.hand[h].grip, h == 0, gp.foregrip, fg);
-            target = SmoothStep(cfg.holdReach, cfg.holdSnap, Dist(in.hand[o].grip.pos, fg));
+            const float d = Dist(in.hand[o].grip.pos, fg);
+            target = SmoothStep(cfg.holdReach, cfg.holdSnap, d);
             firm = os.onSlide == -2;
             if (firm)
                 target = 1.0f;
+            // once on it the hand stays on through the gun's swings (the two real hands drift apart as it moves,
+            // nothing joining them): let go only once well away from it, further still while squeezing it
+            if (target > 0.95f)
+                os.onGun = true;
+            else if (os.onGun && d < cfg.holdReach * (firm ? 2.5f : 1.75f))
+                target = 1.0f;
+            else
+                os.onGun = false;
         }
         if (os.item >= 0 || !in.hand[o].tracked)
             target = 0.0f;
+        if (target == 0.0f)
+            os.onGun = false; // (nothing to hold: no gun in the other hand, this one full or lost)
         os.hold += (target - os.hold) * std::fmin(1.0f, cfg.holdRate * in.dt);
         if (os.hold < 0.005f && target == 0.0f)
             os.hold = 0.0f;
@@ -1434,6 +1445,32 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             at[k] = sp[k] + back[k] * travel;
         PartGrip(gv.pose, h == 0, o == 0, gp.slide[0], at, ov.pose);
         ov.onSlide = true;
+    }
+    // the other hand holding a long gun's foregrip: on it where the gun is drawn (its weight's lag, its kick: the
+    // hand goes with it, not left where the controller is), palm up under it, as much as it's held (the game's own
+    // gun in the right hand: its view model's left hand takes it the rest of the way, AddArmsIk)
+    for (int h = 0; h < 2; ++h)
+    {
+        const int o = 1 - h;
+        HandView &gv = out.hands[h], &ov = out.hands[o];
+        const HandState &os = m_hand[o];
+        if (gv.item < 0 || gv.kind != ItemKind::Gun || ov.item >= 0 || ov.onSlide || ov.onBarrel || !in.hand[o].tracked ||
+            gv.hold <= 0.0f) // (the gun hand's view says how firmly the other holds its gun)
+            continue;
+        const int gs = gv.data >= 0 && gv.data < 3 ? gv.data : 0;
+        const GunProfile &gp = ProfileFor(in, gs);
+        if (-gp.foregrip[2] <= 0.10f || os.onSlide >= 0)
+            continue;
+        float at[3];
+        GunPoint(gv.pose, h == 0, gp.foregrip, at);
+        Pose on;
+        PartGrip(gv.pose, h == 0, o == 0, 0.0f, at, on, true);
+        const float t = std::min(1.0f, gv.hold);
+        for (int k = 0; k < 3; ++k)
+            ov.pose.pos[k] += (on.pos[k] - ov.pose.pos[k]) * t;
+        float q[4];
+        QNlerp(ov.pose.rot, on.rot, t, q);
+        memcpy(ov.pose.rot, q, sizeof(q));
     }
     // the empty hand swinging the other hand's gun's barrels / cylinder: on them, where they are on the hinge
     for (int h = 0; h < 2; ++h)

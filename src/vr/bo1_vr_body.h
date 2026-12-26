@@ -331,6 +331,7 @@ private:
         bool slideStopHit = false;
         float lag[4] = { 0, 0, 0, 1 }; // a heavy gun held one-handed: where it's turned, lagging the wrist
         bool lagSet = false;
+        bool onGun = false; // on the other hand's gun's foregrip (held there through its swings)
         bool slideWentBack = false;
         bool onPin = false;
         float pinStart[3] = {};
