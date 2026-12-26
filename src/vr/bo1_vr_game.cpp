@@ -4115,6 +4115,97 @@ void UseByReach(int localClientNum)
     }
 }
 
+// a lethal grenade's pin ring: hanging from its pin under gravity, swinging with the hand (a damped pendulum), drawn as a
+// ring of lines; the other hand near it feels it (a tick), squeezes to take it and pulls the pin (the body's pull). A
+// pulled pin's ring hangs from the hand that has it.
+void PinRings()
+{
+    static float s_dir[2][3] = { { 0, -1, 0 }, { 0, -1, 0 } }, s_vel[2][3], s_prevAt[2][3];
+    static bool s_near[2], s_have2[2];
+    const float dt = std::max(0.004f, std::min(0.05f, s_in.dt));
+    for (int h = 0; h < 2; ++h)
+    {
+        const HandView &v = s_out.hands[h];
+        const bool grenade = v.item >= 0 && v.kind == ItemKind::Grenade && v.data == 0 && !v.pinPulled;
+        const bool pin = v.item >= 0 && v.kind == ItemKind::Pin;
+        if (!grenade && !pin)
+        {
+            s_have2[h] = false;
+            continue;
+        }
+        // where the ring hangs from: the grenade's pin (in its hand's frame), or the hand that has the pin
+        const float kPinAt[3] = { 0.0f, 0.07f, 0.0f };
+        float at[3];
+        if (grenade)
+        {
+            RotateByQuat(v.pose.rot, kPinAt, at);
+            for (int k = 0; k < 3; ++k)
+                at[k] += v.pose.pos[k];
+        }
+        else
+            memcpy(at, v.pose.pos, sizeof(at));
+        if (!s_have2[h])
+            memcpy(s_prevAt[h], at, sizeof(at));
+        // the pendulum: its direction pulled down by gravity, pushed back by the point's acceleration
+        float acc[3];
+        for (int k = 0; k < 3; ++k)
+            acc[k] = -(at[k] - s_prevAt[h][k]) / dt * 6.0f;
+        memcpy(s_prevAt[h], at, sizeof(at));
+        acc[1] -= 9.8f;
+        for (int k = 0; k < 3; ++k)
+        {
+            s_vel[h][k] += (acc[k] * 0.4f - s_vel[h][k] * 4.0f) * dt;
+            s_dir[h][k] += s_vel[h][k] * dt + acc[k] * 0.02f * dt;
+        }
+        const float l = sqrtf(s_dir[h][0] * s_dir[h][0] + s_dir[h][1] * s_dir[h][1] + s_dir[h][2] * s_dir[h][2]);
+        if (l > 1e-4f)
+            for (int k = 0; k < 3; ++k)
+                s_dir[h][k] /= l;
+        s_have2[h] = true;
+        // the ring: 2.4 cm across, its centre 1.6 cm down the hang, in the plane of the hang and the hand's right
+        const float r = 0.012f;
+        float c[3], side[3];
+        for (int k = 0; k < 3; ++k)
+            c[k] = at[k] + s_dir[h][k] * 0.016f;
+        const float kRight[3] = { 1.0f, 0.0f, 0.0f };
+        RotateByQuat(v.pose.rot, kRight, side);
+        const float sd = side[0] * s_dir[h][0] + side[1] * s_dir[h][1] + side[2] * s_dir[h][2];
+        for (int k = 0; k < 3; ++k)
+            side[k] -= sd * s_dir[h][k];
+        const float sl = sqrtf(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+        if (sl < 1e-4f)
+            continue;
+        for (int k = 0; k < 3; ++k)
+            side[k] /= sl;
+        static const float kRing[4] = { 0.8f, 0.8f, 0.75f, 1.0f };
+        float prev[3] = {};
+        for (int i = 0; i <= 12; ++i)
+        {
+            const float a = i * (2.0f * 3.14159265f / 12.0f);
+            float pt[3], w[3];
+            for (int k = 0; k < 3; ++k)
+                pt[k] = c[k] + (side[k] * cosf(a) + s_dir[h][k] * sinf(a)) * r;
+            ToWorld(pt, w);
+            if (i)
+                UiLine(prev, w, kRing);
+            memcpy(prev, w, sizeof(w));
+        }
+        // the other (empty) hand near the ring: felt
+        if (grenade)
+        {
+            const int o = 1 - h;
+            const HandInput &oi = s_in.hand[o];
+            const float d[3] = { oi.grip.pos[0] - c[0], oi.grip.pos[1] - c[1], oi.grip.pos[2] - c[2] };
+            const bool nearNow = oi.tracked && s_out.hands[o].item < 0 && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 0.06f * 0.06f;
+#if defined(BO1Z_HAS_OPENXR)
+            if (nearNow && !s_near[o] && StereoMode() == 2)
+                bo1xr::Haptic(o, 0.25f, 0.03f);
+#endif
+            s_near[o] = nearNow;
+        }
+    }
+}
+
 void BuildVrUi(int localClientNum)
 {
     s_uiTextsBuild.clear();
@@ -4125,6 +4216,7 @@ void BuildVrUi(int localClientNum)
         // facing the eyes: the head's right and up
         const float right[3] = { -s_viewAxis[1][0], -s_viewAxis[1][1], -s_viewAxis[1][2] };
         const float *up = s_viewAxis[2];
+        PinRings();
         // the guns' labels
         static std::vector<HudLabel> labels;
         HudLabels(localClientNum, labels);
