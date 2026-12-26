@@ -6521,6 +6521,14 @@ bool ArmTaper(const void *boneMat, int bone, const float viewOffset[3], float po
         return false;
     // (the renderer's copy of the skeleton: the arm's bone known by where it is)
     const float *t = ((const DObjAnimMat *)boneMat)->trans;
+    {
+        static std::atomic<int> s_calls{ 0 };
+        const int c = s_calls.fetch_add(1);
+        if (c % 200000 == 0 && s_taper[0].bone[0] >= 0)
+            Com_Printf(8, "[vr] arm taper probe: call %d bone %d at %.2f %.2f %.2f (wanted bone %d at %.2f %.2f %.2f)\n", c,
+                       bone, t[0], t[1], t[2], s_taper[0].bone[0], s_taper[0].key[0][0], s_taper[0].key[0][1],
+                       s_taper[0].key[0][2]);
+    }
     for (ArmTaperFrame &f : s_taper)
     {
         if (!f.mats.load())
