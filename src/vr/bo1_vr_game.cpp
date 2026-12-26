@@ -4168,7 +4168,7 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
                 DObjSetLocalTag(obj, partBits, (unsigned)b, none, ang);
             static int s_tn;
             if (s_tn++ % 600 == 0)
-                Com_Printf(8, "[vr] arms test: %s (bone %d of %d, %d root bones, parent %d)\n", s_test->current.string, b,
+                Com_Printf(8, "[vr] arms test: %s (bone %d of %d, %d root bones, parent %d)\n", (const char *)s_test->current.string, b,
                            s_arm[0].model->numBones, (int)s_arm[0].model->numRootBones,
                            b >= s_arm[0].model->numRootBones ? b - s_arm[0].model->parentList[b - s_arm[0].model->numRootBones] : -1);
             return true;
