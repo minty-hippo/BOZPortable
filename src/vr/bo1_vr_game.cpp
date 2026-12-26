@@ -1376,6 +1376,13 @@ const std::vector<Script> &Scripts()
             { 20, 0, Src::Stay, 0, 1, 0, false },
             { 30, 0, Src::Stay, 0, 1, 1, false },
             { 20, 0, Src::Stay, 0, 1, 0, false } } },
+        { "slidehold", {                                          // the slide / handle taken and held back (to look at the hand)
+            { 10, 0, Src::GunPart, 1, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 8, 0, Src::Offset, 6, 1, 0, false },
+            { 150, 0, Src::Stay, 0, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "breakopen", {                                          // the latch let go (A): the barrels / cylinder drop open
             { 3, 1, Src::Stay, 0, 1, 0, false, true },
             { 50, 1, Src::Stay, 0, 1, 0, false } } },
