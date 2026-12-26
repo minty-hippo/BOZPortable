@@ -32,6 +32,7 @@
 #include <physics/phys_main.h>
 #include <physics/physpreset_load_obj.h>
 #include <qcommon/cmd.h>
+#include <qcommon/common.h>
 #include <universal/com_math.h>
 #include <universal/dvar.h>
 #include <win32/win_common.h>
