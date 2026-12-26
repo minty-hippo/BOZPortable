@@ -999,6 +999,40 @@ struct Machine
 std::vector<Machine> s_machines;
 int s_lastSpawn = -1;
 
+// (testing: to the n-th nearest use trigger, a little in front of it, facing its middle)
+void ToNearestTrigger(int localClientNum, int n)
+{
+    if (!com_sv_running || !com_sv_running->current.enabled)
+        return;
+    std::vector<std::pair<float, int>> near;
+    for (int i = 0; i < 1022; ++i)
+    {
+        const gentity_s *g = &g_entities[i];
+        if (!g->r.inuse || (g->classname != scr_const.trigger_use && g->classname != scr_const.trigger_use_touch))
+            continue;
+        const float dx = (g->r.absmin[0] + g->r.absmax[0]) * 0.5f - s_viewOrg[0],
+                    dy = (g->r.absmin[1] + g->r.absmax[1]) * 0.5f - s_viewOrg[1];
+        near.push_back({ dx * dx + dy * dy, i });
+    }
+    std::sort(near.begin(), near.end());
+    if ((int)near.size() < n)
+        return;
+    const gentity_s *g = &g_entities[near[n - 1].second];
+    const float c[3] = { (g->r.absmin[0] + g->r.absmax[0]) * 0.5f, (g->r.absmin[1] + g->r.absmax[1]) * 0.5f,
+                         g->r.absmin[2] };
+    // from where the player is now, stopping 20 in short of its middle
+    float d[2] = { c[0] - s_viewOrg[0], c[1] - s_viewOrg[1] };
+    const float l = std::max(1.0f, sqrtf(d[0] * d[0] + d[1] * d[1]));
+    d[0] /= l;
+    d[1] /= l;
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "setviewpos %.0f %.0f %.0f %.0f\n", c[0] - d[0] * 20.0f, c[1] - d[1] * 20.0f, c[2] + 2.0f,
+             atan2f(d[1], d[0]) * 180.0f / 3.14159265f);
+    Cbuf_AddText(localClientNum, cmd);
+    Com_Printf(8, "[vr] to use trigger %d (%.0f %.0f %.0f .. %.0f %.0f %.0f): %s", near[n - 1].second, g->r.absmin[0],
+               g->r.absmin[1], g->r.absmin[2], g->r.absmax[0], g->r.absmax[1], g->r.absmax[2], cmd);
+}
+
 void ToNearestMachine(int localClientNum)
 {
     if (s_machines.empty())
@@ -4340,7 +4374,11 @@ void UseByReach(int localClientNum)
     if (hint != s_hintWas)
     {
         const char *t = hint ? CG_GetUseString(localClientNum) : nullptr;
-        Com_Printf(8, "[vr] use hint %s%s\n", hint ? "up: " : "gone", t ? t : "");
+        float lo[3], hi[3];
+        const int ent = cg->predictedPlayerState.cursorHintEntIndex;
+        const bool at = hint && UseHintBounds(localClientNum, ent, lo, hi);
+        Com_Printf(8, "[vr] use hint %s%s (entity %d%s)\n", hint ? "up: " : "gone", t ? t : "", ent,
+                   at ? ", shown on it" : "");
         s_hintWas = hint;
     }
 }
@@ -4757,12 +4795,15 @@ bool BodyFrame(int localClientNum, float dt)
         // (testing: to the nearest perk machine, facing it: vr_simToMachine 1)
         static const dvar_s *d;
         if (!d)
-            d = _Dvar_RegisterBool("vr_simToMachine", false, 0, "VR testing: to the nearest perk machine, facing it");
-        if (d->current.enabled)
-        {
+            d = _Dvar_RegisterInt("vr_simToMachine", 0, 0, 9, 0,
+                                  "VR testing: 1 to the nearest perk machine, facing it; N>1 to the (N-1)th nearest use "
+                                  "trigger (the server here)");
+        if (d->current.integer == 1)
             ToNearestMachine(localClientNum);
-            Dvar_SetBool(const_cast<dvar_s *>(d), false);
-        }
+        else if (d->current.integer > 1)
+            ToNearestTrigger(localClientNum, d->current.integer - 1);
+        if (d->current.integer)
+            Dvar_SetInt(const_cast<dvar_s *>(d), 0);
     }
     if (HandsDvar()->current.integer == 4 && s_script < 0)
     {
