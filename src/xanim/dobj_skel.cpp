@@ -126,6 +126,18 @@ void __cdecl DObjCalcSkel(DObj *obj, int *partBits)
                 IK_UpdateEntity(obj->entnum - 1, (unsigned __int8 *)obj, 0, calcPartBitsArchive);
             boneIndex += model->numBones;
         }
+        {
+            extern const DObj *g_vrDebugObj;
+            if ( obj == g_vrDebugObj )
+            {
+                static int s_n2;
+                if ( s_n2++ % 600 == 0 )
+                    Com_Printf(8, "[vr] arms calcskel after: mat %p, bone 5 %.1f %.1f %.1f, bone 20 %.1f %.1f %.1f, calc now %08x %08x, pos %d\n",
+                               (void *)(DObjAnimMat *)skel->mat, skel->mat[5].trans[0], skel->mat[5].trans[1],
+                               skel->mat[5].trans[2], skel->mat[20].trans[0], skel->mat[20].trans[1], skel->mat[20].trans[2],
+                               calcPartBits[0], calcPartBits[1], (int)*pos);
+            }
+        }
         if ( *pos && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\xanim\\dobj_skel.cpp", 693, 0, "%s", "!(*pos)") )
             __debugbreak();
         for ( boneIndexa = 0; boneIndexa < obj->numBones; ++boneIndexa )
