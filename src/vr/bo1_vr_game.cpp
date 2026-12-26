@@ -4034,7 +4034,11 @@ void BuildVrUi(int localClientNum)
         {
             const playerState_s *ps = &cg->predictedPlayerState;
             const float health = ps->stats[2] > 0 ? (float)ps->stats[0] / (float)ps->stats[2] : 0.0f;
-            const int points = cg->clientNum >= 0 && cg->clientNum < 32 ? cg->bgs.clientinfo[cg->clientNum].score.score : 0;
+            // (the server's own count when it runs here: the client's copy comes with the scoreboard, late)
+            const int points = com_sv_running && com_sv_running->current.enabled && cg->clientNum >= 0 && cg->clientNum < 32
+                                   ? G_GetClientScore((unsigned)cg->clientNum)
+                               : cg->clientNum >= 0 && cg->clientNum < 32 ? cg->bgs.clientinfo[cg->clientNum].score.score
+                                                                          : 0;
             char pts[24];
             snprintf(pts, sizeof(pts), "%d", points);
             // (the panel's axes are an inch long each)
