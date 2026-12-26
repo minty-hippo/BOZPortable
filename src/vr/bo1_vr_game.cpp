@@ -2179,7 +2179,7 @@ void AddHandGuns(int localClientNum)
             CG_DObjCalcPose(&g.pose, obj, all); // (as the arms': AddArms)
         }
         float lighting[3] = { g.pose.origin[0], g.pose.origin[1], g.pose.origin[2] };
-        R_AddDObjToScene(obj, &g.pose, kSceneEnt[h], 0x400005u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
+        R_AddDObjToScene(obj, &g.pose, kSceneEnt[h], 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
                          &g.pose.constantSet, nullptr, 0.0f, 1.0f);
         g.drawn = true;
     }
@@ -2951,6 +2951,56 @@ void AddArmsIk(int localClientNum)
     {
         int all[5] = { -1, -1, -1, -1, -1 };
         skelMats = CG_DObjCalcPose(&a.pose, obj, all);
+    }
+    if (skelMats)
+    {
+        // the skeleton written here, in the world, joint by joint from the rest pose: each set bone turned as solved,
+        // the rest following their parents (the engine's own pass leaves this model's bones at its origin, as if
+        // their offsets from their parents were nothing; its drawing, skinned, takes these as they are)
+        DObjAnimMat *mm = const_cast<DObjAnimMat *>(skelMats);
+        static float R[160][3][3], T[160][3];
+        const int nb = std::min((int)model->numBones, 160);
+        for (int b = 0; b < nb; ++b)
+        {
+            float rest[3][3];
+            P.Rest(b, rest);
+            const int p = P.Parent(b);
+            if (p < 0)
+            {
+                memcpy(R[b], rest, sizeof(rest));
+                Vec3Copy(P.base[b].trans, T[b]);
+            }
+            else
+            {
+                float pr[3][3];
+                P.Rest(p, pr);
+                if (P.set[b])
+                    memcpy(R[b], P.got[b], sizeof(rest));
+                else
+                {
+                    float t[3][3];
+                    ik::MulBT(rest, pr, t);
+                    ik::Mul(t, R[p], R[b]);
+                }
+                float d[3], lt[3];
+                ik::Sub(P.base[b].trans, P.base[p].trans, d);
+                ik::Apply(pr, d, lt); // (the offset in the parent's own axes)
+                for (int k = 0; k < 3; ++k)
+                    T[b][k] = T[p][k] + lt[0] * R[p][0][k] + lt[1] * R[p][1][k] + lt[2] * R[p][2][k];
+            }
+            // into the world: the model's axes A, at O
+            float wr[3][3], wt[3];
+            for (int i = 0; i < 3; ++i)
+                for (int k = 0; k < 3; ++k)
+                    wr[i][k] = R[b][i][0] * A[0][k] + R[b][i][1] * A[1][k] + R[b][i][2] * A[2][k];
+            for (int k = 0; k < 3; ++k)
+                wt[k] = O[k] + T[b][0] * A[0][k] + T[b][1] * A[1][k] + T[b][2] * A[2][k];
+            AxisToQuat(wr, mm[b].quat);
+            Vec3Copy(wt, mm[b].trans);
+            const float l2 = mm[b].quat[0] * mm[b].quat[0] + mm[b].quat[1] * mm[b].quat[1] +
+                             mm[b].quat[2] * mm[b].quat[2] + mm[b].quat[3] * mm[b].quat[3];
+            mm[b].transWeight = l2 > 0.0f ? 2.0f / l2 : 2.0f;
+        }
     }
     if (skelMats && s_ikTestDvar && s_ikTestDvar->current.string && !strcmp(s_ikTestDvar->current.string, "poke"))
     {
