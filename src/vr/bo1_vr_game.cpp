@@ -2093,6 +2093,10 @@ struct HandGun
 };
 HandGun s_handGun[2];
 constexpr unsigned kHandGunHandle[2] = { MAX_CL_ENTNUM - 1, MAX_CL_ENTNUM - 2 };
+// the scene's entity numbers for the hands' things (each its own: the scene takes one skinned object per number; past
+// the networked entities, under the scene's 1536): the hand guns, then the arms. Drawn skinned (render flag 4), not as a
+// static model in its rest pose, so their bones (slides, bolts, joints) set by the controllers show.
+constexpr unsigned kSceneEnt[4] = { 1535, 1534, 1533, 1532 };
 
 void FreeHandGun(int localClientNum, int h)
 {
@@ -2175,7 +2179,7 @@ void AddHandGuns(int localClientNum)
             CG_DObjCalcPose(&g.pose, obj, all); // (as the arms': AddArms)
         }
         float lighting[3] = { g.pose.origin[0], g.pose.origin[1], g.pose.origin[2] };
-        R_AddDObjToScene(obj, &g.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
+        R_AddDObjToScene(obj, &g.pose, kSceneEnt[h], 0x400005u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
                          &g.pose.constantSet, nullptr, 0.0f, 1.0f);
         g.drawn = true;
     }
@@ -2425,10 +2429,12 @@ const dvar_s *IkModeDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterInt("vr_ikMode", 3, 0, 3, 0,
+        d = _Dvar_RegisterInt("vr_ikMode", 4, 0, 4, 0,
                               "VR: how a set arm bone's angles are read: 0 a turn in the model's axes after its parent's, "
                               "1 a turn in the bone's own axes, 2 a turn in the model's axes from the rest pose, 3 the "
-                              "bone's whole turn from its parent's (in the model's axes, in place of its own rest one)");
+                              "bone's whole turn from its parent's (in the model's axes, in place of its own rest one), 4 the bone's "
+                              "whole turn from its parent's in the parent's axes, in place of its rest one (as "
+                              "xanim/dobj_skel.cpp works out a bone set with DObjSetLocalTag)");
     return d;
 }
 
@@ -2622,6 +2628,23 @@ struct IkPose
                     for (int j = 0; j < 3; ++j)
                         pa[i][j] = i == j ? 1.0f : 0.0f;
             ik::MulT(pa, want, x);
+            break;
+        }
+        case 4:
+        {
+            // (a bone set with DObjSetLocalTag: its angles stand in for its own rest turn from its parent, in the
+            // parent's axes: its axes = the parent's turned by them)
+            float pa[3][3];
+            int p = Parent(b);
+            if (p >= 0 && set[p])
+                memcpy(pa, got[p], sizeof(pa));
+            else if (p >= 0)
+                Inherited(p, pa);
+            else
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        pa[i][j] = i == j ? 1.0f : 0.0f;
+            ik::MulBT(want, pa, x);
             break;
         }
         default: // a turn in the model's axes, after the parent's: inh^T want
@@ -3018,7 +3041,7 @@ void AddArmsIk(int localClientNum)
     float lighting[3] = { s_viewOrg[0], s_viewOrg[1], s_viewOrg[2] - 20.0f };
     if (s_ikTestDvar && s_ikTestDvar->current.string && !strcmp(s_ikTestDvar->current.string, "hide"))
         return;
-    R_AddDObjToScene(obj, &a.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr, 0.0f, 1.0f);
+    R_AddDObjToScene(obj, &a.pose, kSceneEnt[2], 0x400005u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr, 0.0f, 1.0f);
 }
 
 void AddArms(int localClientNum)
@@ -3318,7 +3341,7 @@ void AddArms(int localClientNum)
             CG_DObjCalcPose(&a.pose, obj, all);
         }
         float lighting[3] = { a.pose.origin[0], a.pose.origin[1], a.pose.origin[2] };
-        R_AddDObjToScene(obj, &a.pose, 0x3FFu, 0x400001u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
+        R_AddDObjToScene(obj, &a.pose, kSceneEnt[2 + h], 0x400005u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
                          0.0f, 1.0f);
     }
 }
