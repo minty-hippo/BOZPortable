@@ -4610,7 +4610,7 @@ void BuildVrUi(int localClientNum)
             }
             // what it needs next, by hand
             if (l.step[0])
-                UiText(p2, right, up, px * 0.85f, kStep, l.step, true);
+                UiText(p2, right, up, px * 1.15f, kStep, l.step, true);
         }
         // the crosshairs, at what each gun points at
         static std::vector<AimPoint> aims;
