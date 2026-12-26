@@ -786,7 +786,12 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                         // for the gun in the other hand (else the one in use): a magazine (cell, speedloader), or a
                         // shell (round, bolt) for one loaded a round at a time
                         const int s = og >= 0 ? items[og].data : in.activeSlot >= 0 && in.activeSlot < 3 ? in.activeSlot : 0;
-                        const bool shells = ReloadUsesShells(in.reload[s >= 0 && s < 3 ? s : 0]);
+                        bool shells = ReloadUsesShells(in.reload[s >= 0 && s < 3 ? s : 0]);
+                        // (an open revolver with rounds still in it: a round at a time to top it up, as the game's
+                        // own reload does; an empty one, a speedloader)
+                        if (og >= 0 && in.reload[s >= 0 && s < 3 ? s : 0] == ReloadType::Revolver && items[og].open &&
+                            Clip(in, items[og]) + items[og].pending > 0)
+                            shells = true;
                         hs.item = NewItem(shells ? ItemKind::Shell : ItemKind::Magazine, s);
                         items[hs.item].where = 1;
                         items[hs.item].hand = h;
@@ -1107,7 +1112,16 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 const int rounds = Clip(in, g) + g.pending;
                 bool in_ = false;
                 BodyEventType ev = BodyEventType::MagInsert;
-                if (it.kind == ItemKind::Magazine && !g.magIn &&
+                // a magazine (a cell) goes in only lined up with the well (its top along the gun's up, within 45
+                // degrees), seated as hard as it's pushed up into it
+                float mu[3], gu[3];
+                RotateByQuat(hi.grip.rot, kUp, mu);
+                RotateByQuat(oi.grip.rot, kUp, gu);
+                const bool lined = Dot(mu, gu) > 0.707f;
+                const float push = (hi.vel[0] - oi.vel[0]) * gu[0] + (hi.vel[1] - oi.vel[1]) * gu[1] +
+                                   (hi.vel[2] - oi.vel[2]) * gu[2];
+                float seat = std::max(0.3f, std::min(1.0f, 0.3f + push / 1.2f));
+                if (it.kind == ItemKind::Magazine && !g.magIn && lined &&
                     (rt == ReloadType::Magazine || rt == ReloadType::MagazineBolt || rt == ReloadType::Cell))
                 {
                     g.magIn = true;
@@ -1136,6 +1150,15 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     g.magIn = true; // the speedloader: closing the cylinder chambers it
                     in_ = true;
                 }
+                else if (it.kind == ItemKind::Shell && rt == ReloadType::Revolver && g.open &&
+                         g.hinge > 0.7f * HingeMax(rt) && rounds < in.clipSize[gs])
+                {
+                    // a round into the cylinder's next empty chamber
+                    ev = BodyEventType::ShellInsert;
+                    ++g.pending;
+                    g.magIn = true;
+                    in_ = true;
+                }
                 else if (it.kind == ItemKind::Shell && rounds < in.clipSize[gs] &&
                          ((rt == ReloadType::TubePump || rt == ReloadType::TubeAuto) ||
                           (rt == ReloadType::BreakAction && g.open && g.hinge > 0.6f * HingeMax(rt)) || (rt == ReloadType::SingleRound && !g.chambered)))
@@ -1150,10 +1173,12 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 {
                     it.where = 0;
                     hs.item = -1;
-                    BodyEvent e = { ev, h, gs, { 0, 0, 0 }, g.dwLeft };
+                    if (ev == BodyEventType::ShellInsert)
+                        seat = 0.6f;
+                    BodyEvent e = { ev, h, gs, { seat, 0, 0 }, g.dwLeft };
                     out.events.push_back(e);
-                    Haptic(out, h, 0.7f);
-                    Haptic(out, o, 0.5f);
+                    Haptic(out, h, 0.3f + 0.6f * seat);
+                    Haptic(out, o, 0.2f + 0.5f * seat);
                 }
             }
             else if (it.kind == ItemKind::Soda && !it.empty)
@@ -1282,6 +1307,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         v.pinPulled = it.pinPulled;
         v.dwLeft = it.dwLeft;
         v.open = it.open;
+        v.casesOut = it.casesOut;
         if (it.kind == ItemKind::Gun)
         {
             const ReloadType vrt = in.reload[it.data >= 0 && it.data < 3 ? it.data : 0];
@@ -1541,6 +1567,52 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
             it.hingeVel = std::max(-14.0f, std::min(14.0f, it.hingeVel));
             it.hinge += it.hingeVel * dt;
         }
+        // everything in it out (the spent cases and any live rounds, which go back to the pouch): a break-action's
+        // spring ejectors throw them out as it opens fully; a revolver's ejector dumps them tipped muzzle up, open
+        auto dumpCases = [&]() {
+            // everything in it out (the spent cases and any live rounds, which go back to the pouch): they
+            // fall from the breech / the cylinder
+            it.casesOut = true;
+            const int self = (int)(&it - items.data()); // (new items may move the list: it again after)
+            const int n = std::max(0, std::min(rt == ReloadType::BreakAction ? 2 : 6, in.clipSize[slot]));
+            const GunProfile &gp = ProfileFor(in, slot);
+            for (int c = 0; c < n; ++c)
+            {
+                const int sh = NewItem(ItemKind::Shell, slot);
+                items[sh].where = 3;
+                items[sh].empty = true;
+                Pose sp = hi.grip;
+                GunPoint(hi.grip, h == 0, gp.magwell, sp.pos);
+                sp.pos[0] += (c - 0.5f * (n - 1)) * 0.012f;
+                // a break-action's ejectors kick them out back over the shoulder (spring-loaded); a revolver's
+                // cases drop out of the cylinder
+                float U[3], B[3];
+                RotateByQuat(hi.grip.rot, kUp, U);
+                RotateByQuat(hi.grip.rot, kBack, B);
+                const float kick = rt == ReloadType::BreakAction ? 2.6f : 0.0f, lift = rt == ReloadType::BreakAction ? 1.6f : 0.0f;
+                float fall[3];
+                for (int k = 0; k < 3; ++k)
+                    fall[k] = hi.vel[k] + B[k] * kick + U[k] * lift + (k == 1 ? -0.4f : 0.0f);
+                fall[0] += 0.15f * (c - 0.5f * (n - 1));
+                world.Spawn(sh, ItemKind::Shell, slot, sp, fall);
+            }
+            Item &g = items[self];
+            g.pending = 0;
+            if (rt == ReloadType::Revolver)
+                g.magIn = false; // an empty cylinder takes a speedloader (or rounds one at a time)
+            Push(out, BodyEventType::CasesOut, h, slot);
+            Haptic(out, h, 0.4f);
+            SwingHingeRest(items[self], maxA, rounds, rt);
+        };
+        {
+            float B0[3];
+            RotateByQuat(hi.grip.rot, kBack, B0);
+            if (!it.casesOut && rt == ReloadType::Revolver && it.hinge > 0.7f * maxA && -B0[1] > 0.6f)
+            {
+                dumpCases();
+                return;
+            }
+        }
         if (it.hinge >= maxA)
         {
             // fully open: the stop (its thunk as hard as it hit); the spent cases thrown out the first time
@@ -1550,41 +1622,9 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
                 Push(out, BodyEventType::HingeStop, h, slot, k);
                 Haptic(out, h, 0.2f + 0.6f * k[0]);
             }
-            if (!it.casesOut)
+            if (!it.casesOut && rt == ReloadType::BreakAction)
             {
-                // everything in it out (the spent cases and any live rounds, which go back to the pouch): they
-                // fall from the breech / the cylinder
-                it.casesOut = true;
-                const int self = (int)(&it - items.data()); // (new items may move the list: it again after)
-                const int n = std::max(0, std::min(rt == ReloadType::BreakAction ? 2 : 6, in.clipSize[slot]));
-                const GunProfile &gp = ProfileFor(in, slot);
-                for (int c = 0; c < n; ++c)
-                {
-                    const int sh = NewItem(ItemKind::Shell, slot);
-                    items[sh].where = 3;
-                    items[sh].empty = true;
-                    Pose sp = hi.grip;
-                    GunPoint(hi.grip, h == 0, gp.magwell, sp.pos);
-                    sp.pos[0] += (c - 0.5f * (n - 1)) * 0.012f;
-                    // a break-action's ejectors kick them out back over the shoulder (spring-loaded); a revolver's
-                    // cases drop out of the cylinder
-                    float U[3], B[3];
-                    RotateByQuat(hi.grip.rot, kUp, U);
-                    RotateByQuat(hi.grip.rot, kBack, B);
-                    const float kick = rt == ReloadType::BreakAction ? 2.6f : 0.0f, lift = rt == ReloadType::BreakAction ? 1.6f : 0.0f;
-                    float fall[3];
-                    for (int k = 0; k < 3; ++k)
-                        fall[k] = hi.vel[k] + B[k] * kick + U[k] * lift + (k == 1 ? -0.4f : 0.0f);
-                    fall[0] += 0.15f * (c - 0.5f * (n - 1));
-                    world.Spawn(sh, ItemKind::Shell, slot, sp, fall);
-                }
-                Item &g = items[self];
-                g.pending = 0;
-                if (rt == ReloadType::Revolver)
-                    g.magIn = false; // an empty cylinder takes a speedloader (or rounds one at a time)
-                Push(out, BodyEventType::CasesOut, h, slot);
-                Haptic(out, h, 0.4f);
-                SwingHingeRest(items[self], maxA, rounds, rt);
+                dumpCases();
                 return;
             }
             it.hinge = maxA;

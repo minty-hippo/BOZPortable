@@ -2303,9 +2303,9 @@ void Apply(int localClientNum)
         case BodyEventType::MagInsert:
         case BodyEventType::ShellInsert:
             if (e.type == BodyEventType::ShellInsert)
-                partSound(&GunSounds::shellIn, 0.8f);
+                partSound(&GunSounds::shellIn, e.vel[0] > 0.0f ? e.vel[0] : 0.6f);
             else
-                partSound(&GunSounds::magIn, 0.9f);
+                partSound(&GunSounds::magIn, e.vel[0] > 0.0f ? e.vel[0] : 0.9f);
             if (weapon > 0)
             {
                 // loaded by hand: the rounds go in at once (the server moves them from the reserve), no animation
@@ -6101,7 +6101,9 @@ void GunStep(const HandView &v, ReloadType rt, int clip, int reserve, int clipSi
         break;
     case ReloadType::BreakAction:
     case ReloadType::Revolver:
-        if (v.open && clip < clipSize && reserve > 0 && (rt == ReloadType::BreakAction || !v.magIn))
+        if (rt == ReloadType::Revolver && v.open && v.magIn && clip == 0 && !v.casesOut)
+            snprintf(out, n, "tip it muzzle up: the cases out");
+        else if (v.open && clip < clipSize && reserve > 0 && (rt == ReloadType::BreakAction || !v.magIn))
             snprintf(out, n, rt == ReloadType::BreakAction ? "shells in, then %s or flick up to close"
                                                            : "speedloader in, then %s or flick to close", a);
         else if (v.open)

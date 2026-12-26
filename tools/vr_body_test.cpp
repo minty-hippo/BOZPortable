@@ -174,6 +174,16 @@ int main()
         CHECK(r.body.HeldItem(0) >= 0 && r.body.items[r.body.HeldItem(0)].kind == ItemKind::Magazine);
         float p[3];
         r.GunPart(1, GetGunProfile(GunType::Pistol).magwell, p);
+        // held sideways (turned 90 degrees about the barrel): it won't go in
+        const float qs = sqrtf(0.5f);
+        const float side[4] = { 0.0f, 0.0f, qs, qs }, level[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        memcpy(r.in.hand[0].grip.rot, side, sizeof(side));
+        r.Clear();
+        r.HandAt(0, p);
+        CHECK(r.N(BodyEventType::MagInsert) == 0);
+        CHECK(r.body.HeldItem(0) >= 0);
+        // lined up with the well: it seats
+        memcpy(r.in.hand[0].grip.rot, level, sizeof(level));
         r.Clear();
         r.HandAt(0, p);
         CHECK(r.N(BodyEventType::MagInsert) == 1);
@@ -635,6 +645,15 @@ int main()
         r.in.hand[1].vel[1] = 0.0f;
         r.Step(60);
         CHECK(r.body.items[r.body.HeldItem(1)].hinge > 1.0f);
+        CHECK(r.N(BodyEventType::CasesOut) == 0); // (held level: the cases stay in)
+        // tipped muzzle up: the ejector dumps the cases
+        const float qu = sqrtf(0.5f);
+        const float up[4] = { qu, 0.0f, 0.0f, qu }, level[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        memcpy(r.in.hand[1].grip.rot, up, sizeof(up));
+        r.Step();
+        CHECK(r.N(BodyEventType::CasesOut) == 1);
+        memcpy(r.in.hand[1].grip.rot, level, sizeof(level));
+        r.Step(10);
         r.HandTo(0, Body::ZoneHipLeft);
         r.Squeeze(0, true);
         CHECK(r.body.HeldItem(0) >= 0 && r.body.items[r.body.HeldItem(0)].kind == ItemKind::Magazine);
