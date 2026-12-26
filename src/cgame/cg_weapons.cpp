@@ -3619,7 +3619,7 @@ void __cdecl ProcessWeaponNoteTracks(int localClientNum, const playerState_s *pr
                     //v5 = XAnimClientNotify::GetNotifyStringName(notify);
                     v5 = notify->GetNotifyStringName();
                     // VR (the headset): a perk's bottle opening and the burp kept until the soda is drunk by hand
-                    if ( bo1vr::HoldDrinkSounds(weapDef, v5) )
+                    if ( bo1vr::HoldDrinkSounds(weapIndex, weapDef, v5) )
                         continue;
                     PlayNoteMappedSoundAliases(localClientNum, v5, weapDef);
                     //v6 = XAnimClientNotify::GetNotifyStringName(notify);

@@ -39,7 +39,7 @@ struct StereoViews
 int StereoMode();
 // a perk bottle's sounds (its notetracks: the cap, the gulp, the burp) held back until its soda is drunk by hand; true:
 // held (not to be played now)
-bool HoldDrinkSounds(const ::WeaponDef *weapDef, const char *noteName);
+bool HoldDrinkSounds(unsigned weapIndex, const ::WeaponDef *weapDef, const char *noteName);
 // the game's gun's muzzle in the world (the headset's hands): its shots' sound placed there
 bool GunMuzzle(float out[3]);
 

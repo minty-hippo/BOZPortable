@@ -4237,12 +4237,13 @@ bool GunMuzzle(float out[3])
     return true;
 }
 
-bool HoldDrinkSounds(const WeaponDef *weapDef, const char *noteName)
+bool HoldDrinkSounds(unsigned weapIndex, const WeaponDef *weapDef, const char *noteName)
 {
-    if (StereoMode() != 2 || !HandsActive() || !weapDef || !weapDef->szInternalName || !noteName)
+    if (StereoMode() != 2 || !HandsActive() || !weapDef || !noteName)
         return false;
-    const char *wn = weapDef->szInternalName;
-    if (!strstr(wn, "perk_bottle"))
+    const WeaponVariantDef *vd = BG_GetWeaponVariantDef(weapIndex);
+    const char *wn = vd && vd->szInternalName ? (const char *)vd->szInternalName : nullptr;
+    if (!wn || !strstr(wn, "perk_bottle"))
         return false;
     // the sound it would play: mapped from the note by the weapon, or named by it (sndnt#alias)
     unsigned alias = 0;
