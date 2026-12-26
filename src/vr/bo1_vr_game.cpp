@@ -2242,6 +2242,8 @@ struct HandGun
     int slot = 0;
     const DObj *obj = nullptr;
     cpose_t pose;
+    unsigned hideBase[5] = {}; // (the weapon's own hidden parts)
+    bool magHidden = false;
 };
 HandGun s_handGun[2];
 // (the hands' things' client object handles are also their scene entity numbers: the renderer finds a skinned
@@ -2505,8 +2507,28 @@ void AddHandGuns(int localClientNum)
             unsigned bits[5] = {};
             const int hidden = HideWeaponParts(obj, vd, bits);
             DObjSetHidePartBits(obj, bits);
+            memcpy(g.hideBase, bits, sizeof(bits));
+            g.magHidden = false;
             Com_Printf(8, "[vr] hand %d gun: %s (%s), %d parts hidden\n", h, vd ? (const char *)vd->szInternalName : "?",
                        (const char *)xm->name, hidden);
+        }
+        // its magazine gone while it's out
+        if (g.magHidden != !v.magIn)
+        {
+            unsigned bits[5];
+            memcpy(bits, g.hideBase, sizeof(bits));
+            const int mb = MagazineBone(xm);
+            if (!v.magIn && mb >= 0)
+                for (int b = 0; b < xm->numBones && b < 160; ++b)
+                {
+                    bool under = false;
+                    for (int a = b; a >= 0 && !under; a = a < xm->numRootBones ? -1 : a - xm->parentList[a - xm->numRootBones])
+                        under = a == mb;
+                    if (under)
+                        bits[b >> 5] |= 0x80000000u >> (b & 31);
+                }
+            DObjSetHidePartBits(obj, bits);
+            g.magHidden = !v.magIn;
         }
         // where the hand holds it
         float axis[3][3];
