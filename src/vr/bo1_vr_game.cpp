@@ -2357,7 +2357,7 @@ void Apply(int localClientNum)
                                               "grenade taken", "pin pulled", "grenade thrown", "soda drunk",
                                               "dropped", "grabbed", "pull started", "holstered", "melee",
                                               "holster reached", "opened", "closed", "alt mode", "mine set down",
-                                              "shot" };
+                                              "shot", "slide back", "hinge stop" };
         static_assert(sizeof(kNames) / sizeof(kNames[0]) == (size_t)BodyEventType::Count, "an event without a name");
         if (e.type != BodyEventType::ZoneEnter && e.type != BodyEventType::Shot && (int)e.type < (int)BodyEventType::Count)
             Com_Printf(8, "[vr] %s (hand %d, %d)\n", kNames[(int)e.type], e.hand, e.slot);
@@ -2413,6 +2413,7 @@ void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bo
 bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *boneOut, float *travel);
 int FindBoneAll(const DObj *obj, const char *name);
 bool GunHinge(const DObj *obj, const HandView &v, int slot, int *boneOut, float angles[3]);
+void MeasureSlideHome(const XModel *xm, int weapon);
 extern int s_restHingeBone;
 extern float s_restHingeAngles[3];
 void WriteRestSkeleton(const XModel *model, const cpose_t &pose, DObjAnimMat *mm, int movedBone, const float moved[3]);
