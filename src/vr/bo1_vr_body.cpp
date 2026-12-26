@@ -646,8 +646,20 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         hs.squeezing = was ? hi.squeeze > cfg.squeezeOff : hi.squeeze > cfg.squeezeOn;
         if (hs.squeezing && !was && hs.item < 0)
         {
-            // 1. a part of the gun in the other hand: its slide (or bolt, charging handle), its foregrip (or pump)
-            if (op && op->hasSlide && !op->pumpIsForegrip && Dist(hi.grip.pos, oBolt) < cfg.partReach)
+            // 1. a part of the gun in the other hand: an unlatched break-action's barrels or revolver's cylinder,
+            // its slide (or bolt, charging handle), its foregrip (or pump)
+            const ReloadType ort = og >= 0 ? in.reload[items[og].data >= 0 && items[og].data < 3 ? items[og].data : 0]
+                                           : ReloadType::Magazine;
+            float oBarrel[3] = {};
+            if (op && (ort == ReloadType::BreakAction || ort == ReloadType::Revolver))
+                HingeGrabPoint(oi.grip, o == 0, *op, ort, items[og].hinge, oBarrel);
+            if (op && items[og].open && (ort == ReloadType::BreakAction || ort == ReloadType::Revolver) &&
+                Dist(hi.grip.pos, oBarrel) < cfg.foregripReach)
+            {
+                hs.onBarrel = og;
+                Haptic(out, h, 0.3f);
+            }
+            else if (op && op->hasSlide && !op->pumpIsForegrip && Dist(hi.grip.pos, oBolt) < cfg.partReach)
             {
                 hs.onSlide = og;
                 hs.slideBack = 0.0f;
@@ -790,12 +802,18 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 if (g.chambered)
                     Push(out, BodyEventType::RoundEjected, h, g.data);
                 g.chambered = g.magIn && !g.open && Clip(in, g) + g.pending > 0;
-                Push(out, BodyEventType::Rack, h, g.data);
-                Haptic(out, h, 0.7f);
-                Haptic(out, o, 0.4f);
+                // (let go of at the back it slams home; ridden forward, it's eased home)
+                const float k[3] = { 0.25f + 0.75f * hs.slideBack, 0.0f, 0.0f };
+                Push(out, BodyEventType::Rack, h, g.data, k);
+                Haptic(out, h, 0.2f + 0.5f * k[0]);
+                Haptic(out, o, 0.2f + 0.5f * k[0]);
             }
+            if (hs.onBarrel >= 0 && hs.onBarrel < (int)items.size())
+                items[hs.onBarrel].hingeVel *= 0.5f; // (let go: swinging on as the hand moved it, a little less)
+            hs.onBarrel = -1;
             hs.onSlide = -1;
             hs.slideBack = 0.0f;
+            hs.slideStopHit = false;
             hs.onPin = false;
             if (hs.item >= 0)
                 Release(h, in, world, out, zone);
@@ -816,7 +834,26 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         if (hs.onSlide >= 0 && og == hs.onSlide && op)
         {
             const float travel = AlongBack(oi.grip, hi.grip.pos) - hs.slideStart;
+            const float before = hs.slideBack;
             hs.slideBack = op->slideTravel > 0.0f ? std::fmin(1.0f, std::fmax(0.0f, travel / op->slideTravel)) : 0.0f;
+            // felt as it slides (the faster, the more), and its stop as hard as it's hit
+            const float moved = fabsf(hs.slideBack - before);
+            if (moved > 0.01f)
+            {
+                Haptic(out, h, std::fmin(0.35f, 0.04f + moved * 3.0f));
+                Haptic(out, o, std::fmin(0.2f, moved * 2.0f));
+            }
+            if (hs.slideBack >= 0.98f && !hs.slideStopHit)
+            {
+                hs.slideStopHit = true;
+                const float dt = std::max(0.004f, std::min(0.05f, in.dt));
+                const float k[3] = { std::fmin(1.0f, moved / dt * op->slideTravel / 1.2f + 0.2f), 0.0f, 0.0f };
+                Push(out, BodyEventType::SlideBack, h, items[hs.onSlide].data, k);
+                Haptic(out, h, 0.25f + 0.6f * k[0]);
+                Haptic(out, o, 0.15f + 0.4f * k[0]);
+            }
+            else if (hs.slideBack < 0.8f)
+                hs.slideStopHit = false;
             const bool stripper =
                 in.reload[items[hs.onSlide].data >= 0 && items[hs.onSlide].data < 3 ? items[hs.onSlide].data : 0] ==
                 ReloadType::StripperBolt;
@@ -878,6 +915,19 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 Haptic(out, h, 0.8f);
                 Haptic(out, o, 0.3f);
             }
+        }
+
+        // the other hand's gun's barrels / cylinder held: swung on their hinge where the hand takes them
+        if (hs.onBarrel >= 0 && (hs.onBarrel != og || !items[og].open))
+            hs.onBarrel = -1;
+        if (hs.onBarrel >= 0 && op)
+        {
+            Item &g = items[og];
+            const ReloadType grt = in.reload[g.data >= 0 && g.data < 3 ? g.data : 0];
+            const float a = HingeAngleAt(oi.grip, o == 0, *op, grt, hi.grip.pos);
+            const float dt = std::max(0.004f, std::min(0.05f, in.dt));
+            g.hingeVel = (a - g.hinge) / dt;
+            g.hinge = a;
         }
 
         // the trigger, the buttons, and what the held thing does
@@ -978,7 +1028,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 {
                     it.chambered = true;
                     released = true;
-                    BodyEvent e = { BodyEventType::Rack, h, slot, { 0, 0, 0 }, it.dwLeft };
+                    BodyEvent e = { BodyEventType::Rack, h, slot, { 1.0f, 0, 0 }, it.dwLeft };
                     out.events.push_back(e);
                     Haptic(out, h, 0.7f);
                 }
@@ -990,28 +1040,12 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     out.events.push_back(e);
                     Haptic(out, h, 0.3f);
                 }
-                // or snapped shut with a flick of the gun hand (up for a break-action, any quick flick for a
-                // revolver's cylinder), once it's been open a moment
-                bool flick = false;
-                if (it.open && (rt == ReloadType::BreakAction || rt == ReloadType::Revolver))
-                {
-                    hs.openFor += 1;
-                    const float sp = sqrtf(hi.vel[0] * hi.vel[0] + hi.vel[1] * hi.vel[1] + hi.vel[2] * hi.vel[2]);
-                    flick = hs.openFor > 30 && (rt == ReloadType::BreakAction ? hi.vel[1] > 1.4f : sp > 1.8f);
-                }
-                else
-                    hs.openFor = 0;
-                if (((hi.buttonA && !hs.aWas) || flick) && (rt == ReloadType::BreakAction || rt == ReloadType::Revolver))
-                {
-                    it.open = !it.open;
-                    if (!it.open)
-                        it.chambered = it.magIn && rounds > 0;
-                    else if (rt == ReloadType::Revolver && rounds == 0)
-                        it.magIn = false; // an empty cylinder takes a speedloader
-                    BodyEvent e = { it.open ? BodyEventType::Opened : BodyEventType::Closed, h, slot, { 0, 0, 0 }, it.dwLeft };
-                    out.events.push_back(e);
-                    Haptic(out, h, it.open ? 0.4f : 0.6f);
-                }
+                // a break-action's barrels / a revolver's cylinder: A / X lets the latch go (they swing free on
+                // the hinge, with gravity and with the hand's moves: a flick up shuts the barrels, a quick roll or
+                // a flick the cylinder; the other hand can swing them too), A / X again pushes them shut; shut, they
+                // latch
+                if (rt == ReloadType::BreakAction || rt == ReloadType::Revolver)
+                    SwingHinge(in, h, it, slot, rt, out);
             }
             else if (it.kind == ItemKind::Grenade && it.data != 2 && hs.triggering && !twas && !it.pinPulled)
             {
@@ -1060,14 +1094,15 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     ev = it.kind == ItemKind::Magazine ? BodyEventType::MagInsert : BodyEventType::ShellInsert;
                     in_ = true;
                 }
-                else if (it.kind == ItemKind::Magazine && rt == ReloadType::Revolver && g.open && !g.magIn)
+                else if (it.kind == ItemKind::Magazine && rt == ReloadType::Revolver && g.open && !g.magIn &&
+                         g.hinge > 0.7f * HingeMax(rt))
                 {
                     g.magIn = true; // the speedloader: closing the cylinder chambers it
                     in_ = true;
                 }
                 else if (it.kind == ItemKind::Shell && rounds < in.clipSize[gs] &&
                          ((rt == ReloadType::TubePump || rt == ReloadType::TubeAuto) ||
-                          (rt == ReloadType::BreakAction && g.open) || (rt == ReloadType::SingleRound && !g.chambered)))
+                          (rt == ReloadType::BreakAction && g.open && g.hinge > 0.6f * HingeMax(rt)) || (rt == ReloadType::SingleRound && !g.chambered)))
                 {
                     ev = BodyEventType::ShellInsert;
                     ++g.pending;
@@ -1110,6 +1145,8 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         }
         hs.bWas = hi.buttonB;
         hs.aWas = hi.buttonA;
+        memcpy(hs.prevVel, hi.vel, sizeof(hs.prevVel));
+        hs.prevGrip = hi.grip;
 
         // a swing of an empty hand: melee (not working anything, not at a holster; a swing holding something is a toss);
         // with the knife in hand, a quicker slash or stab
@@ -1209,6 +1246,12 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         v.pinPulled = it.pinPulled;
         v.dwLeft = it.dwLeft;
         v.open = it.open;
+        if (it.kind == ItemKind::Gun)
+        {
+            const ReloadType vrt = in.reload[it.data >= 0 && it.data < 3 ? it.data : 0];
+            if (vrt == ReloadType::BreakAction || vrt == ReloadType::Revolver)
+                v.hinge = std::max(0.0f, std::min(1.0f, it.hinge / HingeMax(vrt)));
+        }
         v.chambered = it.chambered;
         v.magIn = it.magIn;
         if (it.kind != ItemKind::Gun)
@@ -1288,12 +1331,30 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         GunPoint(gv.pose, h == 0, gp.slide, sp);
         RotateByQuat(gv.pose.rot, kBack, back);
         const float travel = m_hand[o].slideBack * gp.slideTravel;
-        float up[3];
-        RotateByQuat(gv.pose.rot, kUp, up);
+        float at[3];
         for (int k = 0; k < 3; ++k)
-            ov.pose.pos[k] = sp[k] + back[k] * travel + up[k] * 0.025f; // (the palm over it, not in it)
-        memcpy(ov.pose.rot, gv.pose.rot, sizeof(ov.pose.rot));
+            at[k] = sp[k] + back[k] * travel;
+        PartGrip(gv.pose, h == 0, o == 0, gp.slide[0], at, ov.pose);
         ov.onSlide = true;
+    }
+    // the empty hand swinging the other hand's gun's barrels / cylinder: on them, where they are on the hinge
+    for (int h = 0; h < 2; ++h)
+    {
+        const int o = 1 - h;
+        HandView &gv = out.hands[h], &ov = out.hands[o];
+        if (gv.item < 0 || gv.kind != ItemKind::Gun || ov.item >= 0 || m_hand[o].onBarrel != m_hand[h].item ||
+            !in.hand[o].tracked)
+            continue;
+        const int gs = gv.data >= 0 && gv.data < 3 ? gv.data : 0;
+        const ReloadType rt = in.reload[gs];
+        const GunProfile &gp = ProfileFor(in, gs);
+        float at[3];
+        HingeGrabPoint(gv.pose, h == 0, gp, rt, items[m_hand[h].item].hinge, at);
+        // (a break-action's barrels held from below, a cylinder from its side)
+        PartGrip(gv.pose, h == 0, o == 0, rt == ReloadType::Revolver ? -0.05f : 0.0f, at, ov.pose,
+                 rt == ReloadType::BreakAction);
+        ov.onBarrel = true;
+        ov.onSlide = true; // (drawn on the gun, not pushed off it)
     }
     // the empty hand against the other hand's gun: it can't pass through it (drawn pushed out to its surface), but
     // where it holds it (on the foregrip, on the slide)
@@ -1355,4 +1416,233 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         ov.firmHold = m_hand[o].firm;
     }
 }
+float HingeMax(ReloadType rt)
+{
+    return rt == ReloadType::BreakAction ? 0.62f : 1.45f;
+}
+
+// a break-action's barrels or a revolver's cylinder on its hinge, worked by the hand holding the gun (and the latch)
+void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType rt, BodyOutput &out)
+{
+    HandState &hs = m_hand[h];
+    const HandInput &hi = in.hand[h];
+    const float maxA = HingeMax(rt);
+    const int rounds = Clip(in, it) + it.pending;
+    const float dt = std::max(0.004f, std::min(0.05f, in.dt));
+    if (hi.buttonA && !hs.aWas)
+    {
+        if (!it.open)
+        {
+            // the latch let go: they drop a little way on their own
+            it.open = true;
+            it.closing = false;
+            it.casesOut = false;
+            it.hingeVel = rt == ReloadType::BreakAction ? 1.5f : 2.5f;
+            const float k[3] = { 0.5f, 0.0f, 0.0f };
+            Push(out, BodyEventType::Opened, h, slot, k);
+            Haptic(out, h, 0.35f);
+        }
+        else
+            it.closing = true; // pushed shut (by the thumb)
+    }
+    if (!it.open)
+    {
+        it.hinge = 0.0f;
+        it.hingeVel = 0.0f;
+    }
+    else
+    {
+        // the gun's axes, and the hand's acceleration (felt by the barrels as gravity is)
+        float U[3], B[3], R[3];
+        RotateByQuat(hi.grip.rot, kUp, U);
+        RotateByQuat(hi.grip.rot, kBack, B);
+        Cross(U, B, R);
+        float g[3];
+        for (int k = 0; k < 3; ++k)
+            g[k] = (k == 1 ? -9.8f : 0.0f) - (hi.vel[k] - hs.prevVel[k]) / dt;
+        const float th = it.hinge;
+        float acc;
+        if (rt == ReloadType::BreakAction)
+        {
+            // the barrels: out ahead of the hinge (0.25 m), dropping toward the gun's underside
+            float d[3];
+            for (int k = 0; k < 3; ++k)
+                d[k] = B[k] * sinf(th) - U[k] * cosf(th);
+            acc = Dot(g, d) / 0.25f;
+        }
+        else
+        {
+            // the cylinder: on its crane beside the barrel's axis (0.03 m), swinging out to the gun's left; the gun
+            // rolled quickly to the left leaves it behind (swung shut), to the right throws it out
+            float d[3];
+            for (int k = 0; k < 3; ++k)
+                d[k] = -U[k] * sinf(th) - R[k] * cosf(th);
+            acc = Dot(g, d) / 0.03f;
+            float up0[3];
+            RotateByQuat(hs.prevGrip.rot, kUp, up0);
+            float c[3];
+            Cross(up0, U, c);
+            const float roll = atan2f(Dot(c, B), Dot(up0, U)) / dt; // (to the left: positive)
+            acc -= (roll - hs.prevRoll) / dt;
+            hs.prevRoll = roll;
+        }
+        if (hs.onBarrel < 0 && m_hand[1 - h].onBarrel != m_hand[h].item)
+        {
+            if (it.closing)
+                acc = std::min(acc, 0.0f) - 120.0f;
+            it.hingeVel += (acc - 1.5f * it.hingeVel) * dt;
+            it.hingeVel = std::max(-14.0f, std::min(14.0f, it.hingeVel));
+            it.hinge += it.hingeVel * dt;
+        }
+        if (it.hinge >= maxA)
+        {
+            // fully open: the stop (its thunk as hard as it hit); the spent cases thrown out the first time
+            if (it.hingeVel > 0.8f)
+            {
+                const float k[3] = { std::min(1.0f, it.hingeVel / 6.0f), 0.0f, 0.0f };
+                Push(out, BodyEventType::HingeStop, h, slot, k);
+                Haptic(out, h, 0.2f + 0.6f * k[0]);
+            }
+            if (!it.casesOut)
+            {
+                it.casesOut = true;
+                if (rt == ReloadType::Revolver && rounds == 0)
+                    it.magIn = false; // an empty cylinder takes a speedloader
+            }
+            it.hinge = maxA;
+            it.hingeVel = it.hingeVel > 0.0f ? -0.15f * it.hingeVel : it.hingeVel;
+        }
+        else if (it.hinge <= 0.0f)
+        {
+            // shut: it latches (as hard as it shut)
+            const float k[3] = { std::min(1.0f, -it.hingeVel / 6.0f + 0.25f), 0.0f, 0.0f };
+            it.hinge = 0.0f;
+            it.hingeVel = 0.0f;
+            it.open = false;
+            it.closing = false;
+            it.chambered = it.magIn && rounds > 0;
+            Push(out, BodyEventType::Closed, h, slot, k);
+            Haptic(out, h, 0.3f + 0.6f * k[0]);
+        }
+    }
+    if (rt == ReloadType::BreakAction)
+        it.magIn = true;
+    it.chambered = !it.open && it.magIn && rounds > 0;
+}
+
+
+// the hinge in the gun's own frame (as GunPoint takes: x right, y up, z back, metres): a break-action's below its
+// breech, across the gun; a revolver's crane along the barrel, below and left of the cylinder
+namespace
+{
+void HingeFrame(ReloadType rt, float pivot[3], float &reach)
+{
+    if (rt == ReloadType::BreakAction)
+    {
+        pivot[0] = 0.0f;
+        pivot[1] = -0.01f;
+        pivot[2] = -0.10f;
+        reach = 0.22f; // (to where the barrels are held)
+    }
+    else
+    {
+        pivot[0] = 0.0f;
+        pivot[1] = 0.01f;
+        pivot[2] = -0.05f;
+        reach = 0.03f;
+    }
+}
+} // namespace
+
+void HingeGrabPoint(const Pose &grip, bool leftHand, const GunProfile &, ReloadType rt, float angle, float out[3])
+{
+    float pv[3], reach;
+    HingeFrame(rt, pv, reach);
+    float local[3];
+    if (rt == ReloadType::BreakAction)
+    {
+        // along the barrels, dropped by the angle
+        local[0] = pv[0];
+        local[1] = pv[1] - sinf(angle) * reach;
+        local[2] = pv[2] - cosf(angle) * reach;
+    }
+    else
+    {
+        // the cylinder, over the crane, swung out to the left
+        local[0] = pv[0] - sinf(angle) * reach;
+        local[1] = pv[1] + cosf(angle) * reach;
+        local[2] = pv[2];
+    }
+    GunPoint(grip, leftHand, local, out);
+}
+
+float HingeAngleAt(const Pose &grip, bool leftHand, const GunProfile &gp, ReloadType rt, const float hand[3])
+{
+    float pv[3], reach;
+    HingeFrame(rt, pv, reach);
+    float pw[3], U[3], B[3], R[3];
+    GunPoint(grip, leftHand, pv, pw);
+    RotateByQuat(grip.rot, kUp, U);
+    RotateByQuat(grip.rot, kBack, B);
+    Cross(U, B, R);
+    if (leftHand)
+        for (float &r : R)
+            r = -r;
+    const float d[3] = { hand[0] - pw[0], hand[1] - pw[1], hand[2] - pw[2] };
+    float a;
+    if (rt == ReloadType::BreakAction)
+        a = atan2f(-Dot(d, U), -Dot(d, B)); // (below the line ahead of the hinge)
+    else
+        a = atan2f(-Dot(d, R), Dot(d, U)); // (out to the left of over it)
+    (void)gp;
+    return std::max(0.0f, std::min(HingeMax(rt), a));
+}
+
+
+// an empty hand on a part of a gun (a slide, a side lever or bolt handle, the barrels), turned as a hand takes it: on
+// top, palm down over it, the pinky side toward the muzzle; on a side, palm onto it: the hand on that side thumb-up,
+// the other hand reached over and around, its pinky side leading (as the M14's handle is taken with the left hand);
+// from below (the barrels), palm up under them
+void PartGrip(const Pose &gun, bool gunLeft, bool workerLeft, float partSide, const float at[3], Pose &hand,
+              bool fromBelow)
+{
+    float U[3], B[3], R[3];
+    RotateByQuat(gun.rot, kUp, U);
+    RotateByQuat(gun.rot, kBack, B);
+    Cross(U, B, R);
+    // which side of the gun (in the world, the left hand's gun drawn mirrored)
+    const float sideLocal = partSide > 0.02f ? 1.0f : partSide < -0.02f ? -1.0f : 0.0f;
+    const float side = gunLeft ? -sideLocal : sideLocal;
+    float N[3], Z[3];
+    if (fromBelow || side == 0.0f)
+    {
+        const float s = fromBelow ? 1.0f : -1.0f; // (palm up under it / palm down over it)
+        for (int k = 0; k < 3; ++k)
+        {
+            N[k] = U[k] * s;
+            Z[k] = -B[k];
+        }
+    }
+    else
+    {
+        const bool around = (side > 0.0f) == workerLeft; // (reached over from the other side)
+        for (int k = 0; k < 3; ++k)
+        {
+            N[k] = -R[k] * side;
+            Z[k] = around ? -B[k] : B[k];
+        }
+    }
+    // the palm's normal: -x for a right hand, +x for a left
+    float X[3], Y[3];
+    for (int k = 0; k < 3; ++k)
+        X[k] = workerLeft ? N[k] : -N[k];
+    Cross(Z, X, Y);
+    Normalize(Y);
+    Cross(X, Y, Z);
+    QuatFromAxes(X, Y, Z, hand.rot);
+    // the palm against it, not in it
+    for (int k = 0; k < 3; ++k)
+        hand.pos[k] = at[k] - N[k] * 0.03f;
+}
+
 } // namespace bo1vr

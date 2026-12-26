@@ -581,6 +581,8 @@ int main()
         r.Step();
         CHECK(Count(r.out, BodyEventType::Opened) == 1);
         r.in.hand[1].buttonA = false;
+        r.Step(60); // (the barrels drop open on the hinge)
+        CHECK(r.body.items[r.body.HeldItem(1)].hinge > 0.5f);
         r.Clear();
         for (int n = 0; n < 3; ++n)
         {
@@ -596,12 +598,26 @@ int main()
         r.Trigger(1, true);
         CHECK(Count(r.out, BodyEventType::DryFire) == 1); // still open
         r.Trigger(1, false);
+        r.Clear();
         r.in.hand[1].buttonA = true;
         r.Step();
-        CHECK(Count(r.out, BodyEventType::Closed) == 1);
         r.in.hand[1].buttonA = false;
+        r.Step(20); // (pushed shut: they swing up and latch)
+        CHECK(r.N(BodyEventType::Closed) == 1);
         r.Trigger(1, true);
         CHECK(Count(r.out, BodyEventType::Fire) == 1);
+        r.Trigger(1, false);
+        // opened again and flicked shut: the gun hand jerked up and stopped
+        r.in.hand[1].buttonA = true;
+        r.Step();
+        r.in.hand[1].buttonA = false;
+        r.Step(60);
+        r.Clear();
+        r.in.hand[1].vel[1] = 3.0f;
+        r.Step(4);
+        r.in.hand[1].vel[1] = 0.0f;
+        r.Step(30);
+        CHECK(r.N(BodyEventType::Closed) == 1);
     }
     {
         // a revolver: the cylinder out, a speedloader in, the cylinder shut
@@ -614,6 +630,11 @@ int main()
         r.in.hand[1].buttonA = true;
         r.Step();
         r.in.hand[1].buttonA = false;
+        r.in.hand[1].vel[1] = -2.0f; // (a flick down, then still: the cylinder thrown out)
+        r.Step(3);
+        r.in.hand[1].vel[1] = 0.0f;
+        r.Step(60);
+        CHECK(r.body.items[r.body.HeldItem(1)].hinge > 1.0f);
         r.HandTo(0, Body::ZoneHipLeft);
         r.Squeeze(0, true);
         CHECK(r.body.HeldItem(0) >= 0 && r.body.items[r.body.HeldItem(0)].kind == ItemKind::Magazine);
@@ -626,6 +647,7 @@ int main()
         r.in.hand[1].buttonA = true;
         r.Step();
         r.in.hand[1].buttonA = false;
+        r.Step(20);
         r.Trigger(1, true);
         CHECK(Count(r.out, BodyEventType::Fire) == 1);
     }

@@ -95,6 +95,41 @@ namespace
 // a perk bottle's sounds, held until the soda is drunk (HoldDrinkSounds)
 std::vector<unsigned> s_drinkSounds;
 int s_drinkHeldAt;
+// each gun's own sounds for its working parts, taken from its view model's animations' notes (sndnt#alias) as the
+// game shows it: the slide or bolt back and home, opened and shut, a shell in, the magazine out and in, cases out
+struct GunSounds
+{
+    unsigned back = 0, home = 0, open = 0, close = 0, shellIn = 0, magOut = 0, magIn = 0, cases = 0;
+};
+std::map<int, GunSounds> s_gunSounds;
+void NoteGunSound(GunSounds &gs, const char *alias)
+{
+    const unsigned id = SND_FindAliasId((char *)alias);
+    if (!id)
+        return;
+    auto has = [&](const char *k) { return strstr(alias, k) != nullptr; };
+    unsigned *to = nullptr;
+    if (has("slide_back") || has("bolt_back") || has("pull_charge") || has("charge_back") || has("bolt_pull") ||
+        has("_pull"))
+        to = &gs.back;
+    else if (has("slide_forward") || has("slide_release") || has("bolt_release") || has("bolt_forward") ||
+             has("bolt_fwd") || has("_charge") || has("_rechamber"))
+        to = &gs.home;
+    else if (has("_open"))
+        to = &gs.open;
+    else if (has("_close"))
+        to = &gs.close;
+    else if (has("shell_in") || has("_single") || has("bullet_in") || has("round_in") || has("shell_load"))
+        to = &gs.shellIn;
+    else if (has("mag_out") || has("clip_out"))
+        to = &gs.magOut;
+    else if (has("mag_in") || has("clip_in") || has("speedloader") || has("_load"))
+        to = &gs.magIn;
+    else if (has("_empty") || has("shells_out") || has("eject"))
+        to = &gs.cases;
+    if (to && !*to)
+        *to = id;
+}
 // (testing: the guns' placement and aim logged now and then: vr_gunLog 1)
 bool GunLogDvarOn()
 {
@@ -1233,6 +1268,7 @@ struct Step
     int arg;
     float squeeze, trigger;
     bool b;
+    bool a = false;
 };
 
 struct Script
@@ -1339,6 +1375,17 @@ const std::vector<Script> &Scripts()
             { 30, 0, Src::Stay, 0, 1, 1, false },
             { 20, 0, Src::Stay, 0, 1, 0, false },
             { 30, 0, Src::Stay, 0, 1, 1, false },
+            { 20, 0, Src::Stay, 0, 1, 0, false } } },
+        { "breakopen", {                                          // the latch let go (A): the barrels / cylinder drop open
+            { 3, 1, Src::Stay, 0, 1, 0, false, true },
+            { 50, 1, Src::Stay, 0, 1, 0, false } } },
+        { "breakflick", {                                         // the gun hand flicked up: they swing shut
+            { 6, 1, Src::Lift, 12, 1, 0, false },
+            { 30, 1, Src::Stay, 0, 1, 0, false } } },
+        { "breakhand", {                                          // the off hand takes the barrels, swings them half shut
+            { 10, 0, Src::GunPart, 2, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 10, 0, Src::Offset, -4, 1, 0, false },
             { 20, 0, Src::Stay, 0, 1, 0, false } } },
         { "swapright", {                                          // the gun hand's pistol over the right shoulder, the left shoulder's gun taken
             { 10, 1, Src::Zone, Body::ZoneShoulderRight, 1, 0, false },
@@ -1944,6 +1991,7 @@ void Simulate()
     hi.squeeze = st.squeeze;
     hi.trigger = st.trigger;
     hi.buttonB = st.b;
+    hi.buttonA = st.a;
     // the other hand keeps its grip on what it holds
     in.hand[o].squeeze = s_body.HeldItem(o) >= 0 ? 1.0f : 0.0f;
     in.hand[o].trigger = both ? st.trigger : 0.0f;
@@ -2130,8 +2178,40 @@ void Apply(int localClientNum)
         const bool gameGun =
             special || (inUse && e.slot >= 0 && e.slot < 3 && (int)eps->weapon == s_slotWeapon[e.slot] && gameReady);
         const int weapon = e.slot >= 0 && e.slot < 3 ? (e.dwLeft ? s_slotLeftWeapon[e.slot] : s_slotWeapon[e.slot]) : 0;
+        // a working part's sound, from the gun in that hand (louder the harder it was worked: e.vel[0], 0..1)
+        auto partSound = [&](unsigned GunSounds::*which, float how) {
+            auto f = s_gunSounds.find(weapon);
+            if (f == s_gunSounds.end() || !(f->second.*which))
+                return;
+            const int gh = e.hand >= 0 && e.hand < 2 && s_out.hands[e.hand].item >= 0 &&
+                                   s_out.hands[e.hand].kind == ItemKind::Gun
+                               ? e.hand
+                               : 1 - std::max(0, std::min(1, e.hand));
+            float at[3];
+            ToWorld(s_out.hands[gh].pose.pos, at);
+            const float vol = 0.3f + 0.7f * std::max(0.0f, std::min(1.0f, how));
+            CG_PlaySound(localClientNum, ENTITYNUM_NONE, at, 0, false, vol, f->second.*which);
+        };
         switch (e.type)
         {
+        case BodyEventType::SlideBack:
+            partSound(&GunSounds::back, e.vel[0]);
+            break;
+        case BodyEventType::Rack:
+            partSound(&GunSounds::home, e.vel[0] > 0.0f ? e.vel[0] : 1.0f);
+            break;
+        case BodyEventType::Opened:
+            partSound(&GunSounds::open, e.vel[0] > 0.0f ? e.vel[0] : 0.6f);
+            break;
+        case BodyEventType::HingeStop:
+            if (s_in.reload[e.slot >= 0 && e.slot < 3 ? e.slot : 0] == ReloadType::Revolver)
+                partSound(&GunSounds::cases, e.vel[0]);
+            else
+                partSound(&GunSounds::open, e.vel[0] * 0.6f);
+            break;
+        case BodyEventType::Closed:
+            partSound(&GunSounds::close, e.vel[0] > 0.0f ? e.vel[0] : 0.8f);
+            break;
         case BodyEventType::Fire:
             if (gameGun)
                 Cbuf_AddText(localClientNum, "+attack\n");
@@ -2174,6 +2254,7 @@ void Apply(int localClientNum)
             }
             break;
         case BodyEventType::MagEject:
+            partSound(&GunSounds::magOut, 0.8f);
             if (weapon > 0 && e.slot >= 0 && e.slot < 3 &&
                 (s_in.reload[e.slot] == ReloadType::Magazine || s_in.reload[e.slot] == ReloadType::MagazineBolt))
             {
@@ -2203,6 +2284,10 @@ void Apply(int localClientNum)
         }
         case BodyEventType::MagInsert:
         case BodyEventType::ShellInsert:
+            if (e.type == BodyEventType::ShellInsert)
+                partSound(&GunSounds::shellIn, 0.8f);
+            else
+                partSound(&GunSounds::magIn, 0.9f);
             if (weapon > 0)
             {
                 // loaded by hand: the rounds go in at once (the server moves them from the reserve), no animation
@@ -2320,6 +2405,9 @@ void HoverHighlight(int localClientNum)
 void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle = true);
 bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *boneOut, float *travel);
 int FindBoneAll(const DObj *obj, const char *name);
+bool GunHinge(const DObj *obj, const HandView &v, int slot, int *boneOut, float angles[3]);
+extern int s_restHingeBone;
+extern float s_restHingeAngles[3];
 void WriteRestSkeleton(const XModel *model, const cpose_t &pose, DObjAnimMat *mm, int movedBone, const float moved[3]);
 namespace
 {
@@ -2615,6 +2703,7 @@ void AddHandGuns(int localClientNum)
                 }
             }
         }
+        MeasureSlideHome(xm, w);
         // its magazine gone while it's out
         if (g.magHidden != !v.magIn)
         {
@@ -2656,7 +2745,11 @@ void AddHandGuns(int localClientNum)
             float travel = 0.0f;
             GunSlide(obj, v, slot, true, &bone, &travel);
             const float moved[3] = { travel, 0.0f, 0.0f };
+            int hb = -1;
+            if (GunHinge(obj, v, slot, &hb, s_restHingeAngles))
+                s_restHingeBone = hb;
             WriteRestSkeleton(xm, g.pose, mats, bone, moved);
+            s_restHingeBone = -1;
         }
         float lighting[3] = { g.pose.origin[0], g.pose.origin[1], g.pose.origin[2] };
         R_AddDObjToScene(obj, &g.pose, kHandGunHandle[h], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, textureOverride,
@@ -4412,6 +4505,14 @@ bool ManualReloads(int clientNum)
     return clientNum == 0 && StereoMode() == 2 && HandsActive();
 }
 
+float HingeRollSign()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_cylinderSide", 1.0f, -1.0f, 1.0f, 1u, "VR: which way a revolver's cylinder swings out (1 or -1)");
+    return d->current.value < 0.0f ? -1.0f : 1.0f;
+}
+
 float GunSpreadScale()
 {
     static const dvar_s *d;
@@ -5137,6 +5238,38 @@ bool BodyFrame(int localClientNum, float dt)
 
 // a gun's moving part (the slide, bolt, pump or charging handle) where the hand works it, or locked back while an
 // empty pistol's slide is
+// a gun model whose slide or bolt rests back in its model (the PM63's) drawn with it home: where the game's own idle
+// view model holds it, measured once per weapon (inches along the gun), for the hand guns drawn from their rest pose
+std::map<int, float> s_slideHome;
+void MeasureSlideHome(const XModel *xm, int weapon)
+{
+    if (!xm || weapon <= 0 || s_slideHome.count(weapon))
+        return;
+    cg_s *cg = CG_GetLocalClientGlobals(s_lc);
+    if ((int)cg->predictedPlayerState.weapon != weapon || cg->predictedPlayerState.weaponstate != WEAPON_READY)
+        return;
+    static const char *const kBones[] = { "j_slide", "tag_slide", "j_bolt", "j_charging_handle", "j_charginghandle",
+                                          "j_cocking_handle" };
+    const DObjAnimMat *bp = XModelGetBasePose(xm);
+    for (const char *name : kBones)
+    {
+        int b = -1;
+        for (int i = 0; i < xm->numBones && i < 160; ++i)
+            if (!strcmp(BoneName(xm, i), name))
+                b = i;
+        if (b < 0)
+            continue;
+        float pos[3], rows[3][3];
+        if (!ViewModelBoneInTag(name, pos, rows))
+            return; // (the view model not up yet: again later)
+        const float d = pos[0] - bp[b].trans[0];
+        s_slideHome[weapon] = fabsf(d) > 0.1f && fabsf(d) < 5.0f ? d : 0.0f;
+        Com_Printf(8, "[vr] %s's %s rests %.2f in from where the game holds it\n", (const char *)xm->name, name, d);
+        return;
+    }
+    s_slideHome[weapon] = 0.0f;
+}
+
 bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *boneOut, float *travel)
 {
     const GunProfile &gp = ProfileFor(s_in, slot);
@@ -5144,7 +5277,14 @@ bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *bon
     float back = std::max(v.slideBack, cycle ? v.cycle : 0.0f);
     if (!v.chambered && s_in.gunType[slot] == GunType::Pistol)
         back = 1.0f;
-    if (back <= 0.0f || gp.slideTravel <= 0.0f)
+    // (a hand gun drawn from its rest pose: its slide home where the game holds it)
+    float home = 0.0f;
+    if (cycle && slot >= 0 && slot < 3)
+    {
+        auto f = s_slideHome.find(v.dwLeft ? s_slotLeftWeapon[slot] : s_slotWeapon[slot]);
+        home = f != s_slideHome.end() ? f->second : 0.0f;
+    }
+    if ((back <= 0.0f || gp.slideTravel <= 0.0f) && home == 0.0f)
         return false;
     static const char *const kBones[] = { "j_slide", "tag_slide", "j_bolt", "j_pump", "j_charging_handle",
                                           "j_charginghandle", "j_cocking_handle" };
@@ -5154,29 +5294,61 @@ bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *bon
         if (bone < 0)
             continue;
         *boneOut = bone;
-        *travel = -back * gp.slideTravel * kIn;
+        *travel = home - back * gp.slideTravel * kIn;
         return true;
     }
     return false;
+}
+
+// a break-action's barrels (on j_bolt: pitched down) or a revolver's cylinder on its crane (tag_clip: rolled out to
+// the left) as far open as the hand has them
+bool GunHinge(const DObj *obj, const HandView &v, int slot, int *boneOut, float angles[3])
+{
+    if (slot < 0 || slot >= 3 || v.hinge <= 0.001f)
+        return false;
+    const ReloadType rt = s_in.reload[slot];
+    if (rt != ReloadType::BreakAction && rt != ReloadType::Revolver)
+        return false;
+    const int bone = FindBoneAll(obj, rt == ReloadType::BreakAction ? "j_bolt" : "tag_clip");
+    if (bone < 0)
+        return false;
+    const float deg = v.hinge * HingeMax(rt) * 57.2958f;
+    angles[0] = rt == ReloadType::BreakAction ? deg : 0.0f;
+    angles[1] = 0.0f;
+    angles[2] = rt == ReloadType::Revolver ? -deg * HingeRollSign() : 0.0f;
+    *boneOut = bone;
+    return true;
 }
 
 void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle)
 {
     int bone;
     float travel;
-    if (!GunSlide(obj, v, slot, cycle, &bone, &travel))
-        return;
-    const float trans[3] = { travel, 0.0f, 0.0f };
-    const float angles[3] = { 0.0f, 0.0f, 0.0f };
-    DObjSetLocalTag(obj, partBits, (unsigned)bone, trans, angles);
+    if (GunSlide(obj, v, slot, cycle, &bone, &travel))
+    {
+        const float trans[3] = { travel, 0.0f, 0.0f };
+        const float angles[3] = { 0.0f, 0.0f, 0.0f };
+        DObjSetLocalTag(obj, partBits, (unsigned)bone, trans, angles);
+    }
+    float hingeAngles[3];
+    if (GunHinge(obj, v, slot, &bone, hingeAngles))
+    {
+        const float zero[3] = { 0.0f, 0.0f, 0.0f };
+        DObjSetLocalTag(obj, partBits, (unsigned)bone, zero, hingeAngles);
+    }
 }
 
 // a single-model object's skeleton written in the world from its rest pose (the engine's own pass leaves such a model's
 // bones at its origin: AddArmsIk), one bone moved along its parent's axes (a gun's slide or bolt)
+int s_restHingeBone = -1;          // (WriteRestSkeleton: a bone turned in its parent's frame, as GunHinge says)
+float s_restHingeAngles[3];
 void WriteRestSkeleton(const XModel *model, const cpose_t &pose, DObjAnimMat *mm, int movedBone, const float moved[3])
 {
     if (!model || !mm)
         return;
+    float H[3][3];
+    if (s_restHingeBone >= 0)
+        AnglesToAxis(s_restHingeAngles, H);
     const DObjAnimMat *base = XModelGetBasePose(model);
     float A[3][3];
     AnglesToAxis(pose.angles, A);
@@ -5200,6 +5372,15 @@ void WriteRestSkeleton(const XModel *model, const cpose_t &pose, DObjAnimMat *mm
             for (int i = 0; i < 3; ++i)
                 for (int j = 0; j < 3; ++j)
                     t[i][j] = rest[i][0] * pr[j][0] + rest[i][1] * pr[j][1] + rest[i][2] * pr[j][2];
+            if (b == s_restHingeBone)
+            {
+                // turned on its hinge (in its parent's frame)
+                float u[3][3];
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        u[i][j] = t[i][0] * H[0][j] + t[i][1] * H[1][j] + t[i][2] * H[2][j];
+                memcpy(t, u, sizeof(t));
+            }
             for (int i = 0; i < 3; ++i)
                 for (int j = 0; j < 3; ++j)
                     R[b][i][j] = t[i][0] * R[p][0][j] + t[i][1] * R[p][1][j] + t[i][2] * R[p][2][j];
@@ -5231,6 +5412,29 @@ const DObj *s_viewModelObj; // the game's view model (arms and gun), as last see
 void HideViewModelArm(DObj *obj, unsigned *partBits)
 {
     s_viewModelObj = obj;
+    // the gun's own working sounds, from its animations' notes, once per weapon shown
+    if (obj && obj->tree && obj->tree->anims && obj->models && obj->numModels > 1)
+    {
+        const int w = (int)CG_GetLocalClientGlobals(s_lc)->predictedPlayerState.weapon;
+        if (w > 0 && !s_gunSounds.count(w))
+        {
+            GunSounds &gs = s_gunSounds[w];
+            const XAnim_s *an = obj->tree->anims;
+            for (unsigned i = 0; i < an->size && i < 256; ++i)
+            {
+                const XAnimParts *pt = an->entries[i].numAnims ? nullptr : (const XAnimParts *)an->entries[i].parts;
+                for (int n = 0; pt && pt->notify && n < pt->notifyCount; ++n)
+                {
+                    const char *nn = SL_ConvertToString(pt->notify[n].name, SCRIPTINSTANCE_SERVER);
+                    if (nn && !I_strnicmp(nn, "sndnt#", 6))
+                        NoteGunSound(gs, nn + 6);
+                }
+            }
+            Com_Printf(8, "[vr] gun sounds of weapon %d: back %d home %d open %d close %d shell %d mag out %d in %d cases %d\n",
+                       w, gs.back ? 1 : 0, gs.home ? 1 : 0, gs.open ? 1 : 0, gs.close ? 1 : 0, gs.shellIn ? 1 : 0,
+                       gs.magOut ? 1 : 0, gs.magIn ? 1 : 0, gs.cases ? 1 : 0);
+        }
+    }
     // (testing, vr_gunLog: the view model's animations' notes (their sounds), once per gun model)
     if (obj && obj->tree && obj->tree->anims && obj->models && obj->numModels > 1 && GunLogDvarOn())
     {

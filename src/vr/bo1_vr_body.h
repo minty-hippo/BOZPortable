@@ -159,6 +159,8 @@ enum class BodyEventType : uint8_t
     AltMode,       // A / X on a gun with a second mode (an underbarrel launcher or shotgun): switch to it and back
     MinePlaced,    // a mine let go of low down, near the floor: planted there (pos: where)
     Shot,          // a round went off from a gun in a hand (its rounds went down): the kick, the case (slot; dwLeft)
+    SlideBack,     // the slide / bolt / handle pulled to its stop (vel[0]: how hard, 0..1)
+    HingeStop,     // a break-action's barrels or a revolver's cylinder hit fully open (vel[0]: how hard)
     Count
 };
 
@@ -205,6 +207,14 @@ const GunRecoil &GetGunRecoil(GunType t);
 const GunProfile &GetGunProfile(GunType t);
 // a slot's gun's: its own model's where measured, else its kind's
 const GunProfile &ProfileFor(const BodyInput &in, int slot);
+// how far a break-action's barrels / a revolver's cylinder open on their hinge (rad)
+float HingeMax(ReloadType rt);
+// an empty hand on a part of a gun, turned as a hand takes it (partSide: the part's x in the gun's frame)
+void PartGrip(const Pose &gun, bool gunLeft, bool workerLeft, float partSide, const float at[3], Pose &hand,
+              bool fromBelow = false);
+// where a hand takes a break-action's barrels / a revolver's cylinder at an angle, and the angle a hand there puts them at
+void HingeGrabPoint(const Pose &grip, bool leftHand, const GunProfile &gp, ReloadType rt, float angle, float out[3]);
+float HingeAngleAt(const Pose &grip, bool leftHand, const GunProfile &gp, ReloadType rt, const float hand[3]);
 // the kind of gun a reload type is drawn as, where they differ
 bool ReloadUsesShells(ReloadType r);
 // a part's point in the tracking space, for a gun held in a hand (the left hand mirrors it)
@@ -225,6 +235,8 @@ struct HandView
     bool firmHold = false;  // ... gripped (squeezing), not resting
     int hover = -1;      // a thing in the world it points at (highlighted)
     bool onSlide = false; // an empty hand drawn on the other hand's gun's slide or bolt, working it
+    float hinge = 0.0f;   // a gun: a break-action's barrels / a revolver's cylinder open on the hinge (0 shut .. 1 fully)
+    bool onBarrel = false; // an empty hand drawn on the other hand's gun's barrels or cylinder, swinging them
 };
 
 struct PulledItem
@@ -283,7 +295,10 @@ public:
         // a gun's
         bool magIn = true, chambered = true;
         bool dwLeft = false; // a dual-wield weapon's left gun
-        bool open = false;   // a break-action / revolver opened
+        bool open = false;   // a break-action / revolver unlatched (its barrels or cylinder free on the hinge)
+        float hinge = 0.0f, hingeVel = 0.0f; // its barrels' / cylinder's angle on the hinge (rad), and speed
+        bool casesOut = false; // its spent cases thrown out this opening
+        bool closing = false;  // being pushed shut
         int pending = 0;     // rounds loaded the game hasn't counted yet
         // a soda's: drunk
         bool empty = false;
@@ -295,6 +310,7 @@ public:
     int HeldItem(int hand) const { return m_hand[hand].item; }
 
 private:
+    void SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType rt, BodyOutput &out);
     struct HandState
     {
         int item = -1;
@@ -305,7 +321,10 @@ private:
         // working a part of the gun in the other hand
         int onSlide = -1;     // the gun item
         float slideStart = 0.0f, slideBack = 0.0f;
-        int openFor = 0; // frames a break-action or cylinder has been open
+        int onBarrel = -1;   // the gun whose barrels / cylinder this hand holds on their hinge
+        float prevVel[3] = {}, prevRoll = 0.0f; // (the hand's motion last frame: its acceleration, its roll's)
+        Pose prevGrip = { { 0, 0, 0 }, { 0, 0, 0, 1 } };
+        bool slideStopHit = false;
         bool slideWentBack = false;
         bool onPin = false;
         float pinStart[3] = {};
