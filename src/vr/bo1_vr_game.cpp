@@ -2912,7 +2912,7 @@ void AddArmsIk(int localClientNum)
     // the miss: where the wrists, the elbows and the knuckles came out (in the model) against where they were wanted
     {
         static int s_n;
-        if (s_n++ % 300 == 0)
+        if (s_n++ % 3600 == 0)
             for (int h = 0; h < 2; ++h)
             {
                 if (!s_ikWanted[h])
