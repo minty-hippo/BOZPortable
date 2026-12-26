@@ -2345,6 +2345,103 @@ void AddDroppedGuns(int localClientNum)
         }
 }
 
+// a magazine in a hand: the gun's own magazine (its part of the gun's model: the bones under its magazine bone shown,
+// the rest hidden), held at the palm as it sits in the gun, the gun's way up as the hand is turned; not loose rounds
+constexpr unsigned kMagHandle[2] = { 1527, 1526 };
+struct HeldMag
+{
+    int weapon = 0;
+    bool drawn = false;
+    int magBone = -1;
+    cpose_t pose;
+};
+HeldMag s_heldMag[2];
+
+int MagazineBone(const XModel *m)
+{
+    static const char *const kNames[] = { "j_mag", "j_mag1", "j_magazine", "tag_clip", "j_clip", "tag_mag", "j_ammo" };
+    for (const char *n : kNames)
+        for (int b = 0; m && b < m->numBones; ++b)
+            if (!strcmp(BoneName(m, b), n))
+                return b;
+    return -1;
+}
+
+void AddHeldMags(int localClientNum)
+{
+    for (int h = 0; h < 2; ++h)
+    {
+        HeldMag &hm = s_heldMag[h];
+        hm.drawn = false;
+        const HandView &v = s_out.hands[h];
+        int w = 0;
+        if (s_have && v.item >= 0 && v.kind == ItemKind::Magazine && v.data >= 0 && v.data < 3)
+            w = s_slotWeapon[v.data];
+        const WeaponDef *d = w > 0 ? BG_GetWeaponDef((unsigned)w) : nullptr;
+        const XModel *xm = d && d->gunXModel ? (const XModel *)d->gunXModel[0] : nullptr;
+        const int mb = xm ? MagazineBone(xm) : -1;
+        DObj *obj = Com_GetClientDObj(kMagHandle[h], localClientNum);
+        if (mb < 0)
+        {
+            if (obj)
+                Com_SafeClientDObjFree(kMagHandle[h], localClientNum);
+            hm.weapon = 0;
+            continue;
+        }
+        if (hm.weapon != w || !obj)
+        {
+            if (obj)
+                Com_SafeClientDObjFree(kMagHandle[h], localClientNum);
+            DObjModel_s m = {};
+            m.model = (XModel *)xm;
+            obj = Com_ClientDObjCreate(&m, 1, nullptr, kMagHandle[h], localClientNum);
+            if (!obj)
+            {
+                hm.weapon = 0;
+                continue;
+            }
+            hm.weapon = w;
+            hm.magBone = mb;
+            memset(&hm.pose, 0, sizeof(hm.pose));
+            hm.pose.eType = 21;
+            hm.pose.localClientNum = (unsigned char)localClientNum;
+            // every bone hidden but the magazine's and those under it
+            unsigned bits[5] = {};
+            for (int b = 0; b < xm->numBones && b < 160; ++b)
+            {
+                bool under = false;
+                for (int a = b; a >= 0 && !under; a = a < xm->numRootBones ? -1 : a - xm->parentList[a - xm->numRootBones])
+                    under = a == mb;
+                if (!under)
+                    bits[b >> 5] |= 0x80000000u >> (b & 31);
+            }
+            DObjSetHidePartBits(obj, bits);
+            Com_Printf(8, "[vr] hand %d magazine: %s's (bone %s)\n", h, (const char *)xm->name, BoneName(xm, mb));
+        }
+        // the magazine's bone at the palm, the gun's axes the hand's
+        const DObjAnimMat *base = XModelGetBasePose(xm);
+        float hand[3], axis[3][3];
+        ToWorld(v.pose.pos, hand);
+        RotToWorldAxes(v.pose.rot, axis);
+        for (int k = 0; k < 3; ++k)
+            hm.pose.origin[k] = hand[k] - (base[mb].trans[0] * axis[0][k] + base[mb].trans[1] * axis[1][k] +
+                                           base[mb].trans[2] * axis[2][k]);
+        AxisToAngles(axis, hm.pose.angles);
+        DObjLock(obj);
+        DObjClearSkel(obj);
+        DObjUnlock(obj);
+        {
+            int all[5] = { -1, -1, -1, -1, -1 };
+            DObjAnimMat *mats = CG_DObjCalcPose(&hm.pose, obj, all);
+            const float none[3] = { 0.0f, 0.0f, 0.0f };
+            WriteRestSkeleton(xm, hm.pose, mats, -1, none);
+        }
+        R_AddDObjToScene(obj, &hm.pose, kMagHandle[h], 0x400004u, hand, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
+                         0.0f, 1.0f);
+        hm.drawn = true;
+    }
+}
+
 void AddHandGuns(int localClientNum)
 {
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
@@ -3991,7 +4088,7 @@ void BuildDrawList()
                 if (!s_handGun[h].drawn) // (drawn as its own engine object: AddHandGuns)
                     add(HeldGunModel(v.data), p);
             }
-            else
+            else if (!(v.kind == ItemKind::Magazine && s_heldMag[h].drawn)) // (the gun's own magazine: AddHeldMags)
                 addItem(v.kind, v.data, p);
         }
     }
@@ -4600,6 +4697,7 @@ bool BodyFrame(int localClientNum, float dt)
     HoverHighlight(localClientNum);
     AddHandGuns(localClientNum);
     AddDroppedGuns(localClientNum);
+    AddHeldMags(localClientNum);
     AddArms(localClientNum);
     MachineButtons(localClientNum);
     BuildDrawList();
