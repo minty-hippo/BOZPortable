@@ -78,6 +78,8 @@ PhysObjUserData *__cdecl DynEntPieces_SpawnPhysObj(const char *modelName, int st
                                                    const float *position, const float *quat, const float *velocity,
                                                    float *angularVelocity, const PhysPreset *physPreset);
 
+extern const DObj *g_vrDebugObj; // (cgame_mp/cg_pose_mp.cpp: testing)
+
 namespace bo1vr
 {
 namespace
@@ -2914,6 +2916,7 @@ void AddArmsIk(int localClientNum)
     }
     s_ikActive = true;
     a.obj = obj;
+    ::g_vrDebugObj = obj;
     DObjLock(obj);
     DObjClearSkel(obj);
     DObjUnlock(obj);

@@ -832,6 +832,7 @@ void __cdecl QuatMultiplyEquals(const float *in, float *inout)
     inout[3] = temp_12;
 }
 
+const DObj *g_vrDebugObj;
 DObjAnimMat *__cdecl CG_DObjCalcPose(const cpose_t *remote_pose, DObj *obj, int *partBits)
 {
     DObjAnimMat *boneMatrix; // [esp+0h] [ebp-8h] BYREF
@@ -845,12 +846,22 @@ DObjAnimMat *__cdecl CG_DObjCalcPose(const cpose_t *remote_pose, DObj *obj, int 
         __debugbreak();
     }
     DObjLock(obj);
-    if ( !CL_DObjCreateSkelForBones(obj, partBits, &boneMatrix) )
+    const int vrSkelExists = CL_DObjCreateSkelForBones(obj, partBits, &boneMatrix);
+    if ( !vrSkelExists )
     {
         pose = remote_pose;
         DObjCompleteHierarchyBits(obj, partBits);
         CG_DoControllers(pose, obj, partBits);
         DObjCalcSkel(obj, partBits);
+    }
+    if ( obj == g_vrDebugObj )
+    {
+        // VR testing (vr/bo1_vr_game.cpp): the one arms model's skeleton worked out or not
+        static int s_n;
+        if ( s_n++ % 600 == 0 )
+            Com_Printf(8, "[vr] arms calcpose: exists %d, mats %p, skel bits %08x %08x, anim %08x %08x, numBones %d\n",
+                       vrSkelExists, (void *)boneMatrix, obj->skel.partBits.skel[0], obj->skel.partBits.skel[1],
+                       obj->skel.partBits.anim[0], obj->skel.partBits.anim[1], (int)obj->numBones);
     }
     DObjUnlock(obj);
     return boneMatrix;
