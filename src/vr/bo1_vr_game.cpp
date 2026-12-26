@@ -2549,6 +2549,15 @@ const dvar_s *WristLimitDvar()
     return d;
 }
 
+const dvar_s *AmmoPoseDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_ammoOnInspect", true, 0,
+                               "VR: a gun's name and rounds shown only while it's held up and turned on its side");
+    return d;
+}
+
 const dvar_s *CrosshairDvar()
 {
     static const dvar_s *d;
@@ -4818,6 +4827,23 @@ void HudLabels(int localClientNum, std::vector<HudLabel> &out)
                                                              : s_slotWeapon[v.data];
         if (w <= 0)
             continue;
+        if (AmmoPoseDvar()->current.enabled)
+        {
+            // shown only when the gun is brought up and turned on its side to look at (rolled outward: a right hand's
+            // gun to the right, a left hand's to the left), as a gun is inspected
+            float up[3], fwd[3];
+            const float kU[3] = { 0.0f, 1.0f, 0.0f }, kF[3] = { 0.0f, 0.0f, -1.0f };
+            RotateByQuat(v.pose.rot, kU, up);
+            RotateByQuat(v.pose.rot, kF, fwd);
+            float side[3] = { -fwd[2], 0.0f, fwd[0] }; // (the horizontal to the gun's right: fwd x world up)
+            const float sl = sqrtf(side[0] * side[0] + side[2] * side[2]);
+            if (sl < 0.2f)
+                continue;
+            const float roll = (up[0] * side[0] + up[2] * side[2]) / sl * (h == 1 ? 1.0f : -1.0f);
+            const bool raised = v.pose.pos[1] > s_in.head.pos[1] - 0.45f;
+            if (roll < 0.55f || !raised)
+                continue;
+        }
         HudLabel l = {};
         // above the gun, a little behind its grip (where the eye falls on it)
         float p[3];
