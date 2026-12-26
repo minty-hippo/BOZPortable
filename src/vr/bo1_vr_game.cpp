@@ -5072,10 +5072,11 @@ bool GunAimAngles(const float headIn[3], float out[3])
         const float d[3] = { s_aimPoint[0] - eye[0], s_aimPoint[1] - eye[1], s_aimPoint[2] - eye[2] };
         if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 16.0f * 16.0f)
         {
+            // (in the world; the command's angles are the world's less the server's offset, delta_angles)
             float a[3];
             vectoangles(d, a);
             out[0] = a[0];
-            out[1] = a[1];
+            out[1] = a[1] - DeltaYaw();
         }
         static int s_an;
         if (++s_an % 400 == 1)
