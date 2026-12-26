@@ -2929,6 +2929,13 @@ void AddArmsIk(int localClientNum)
         int all[5] = { -1, -1, -1, -1, -1 };
         skelMats = CG_DObjCalcPose(&a.pose, obj, all);
     }
+    if (skelMats && s_ikTestDvar && s_ikTestDvar->current.string && !strcmp(s_ikTestDvar->current.string, "poke"))
+    {
+        // (testing: the worked-out skeleton moved straight, to see whether the drawing uses it)
+        DObjAnimMat *mm = const_cast<DObjAnimMat *>(skelMats);
+        for (int b = 0; b < model->numBones; ++b)
+            mm[b].trans[2] += 10.0f;
+    }
     {
         static int s_sn;
         if (skelMats && s_sn < 3000 && s_sn++ % 120 == 0)
