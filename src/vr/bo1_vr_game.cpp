@@ -68,6 +68,7 @@ int G_VrRound(); // game_sp/g_sp_headless_labs.cpp
 #include <client/screen_placement.h>
 #endif
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -2212,6 +2213,7 @@ void HoverHighlight(int localClientNum)
 } // namespace
 void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle = true);
 bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *boneOut, float *travel);
+int FindBoneAll(const DObj *obj, const char *name);
 void WriteRestSkeleton(const XModel *model, const cpose_t &pose, DObjAnimMat *mm, int movedBone, const float moved[3]);
 namespace
 {
@@ -2236,6 +2238,111 @@ void FreeHandGun(int localClientNum, int h)
     if (s_handGun[h].weapon && Com_GetClientDObj(kHandGunHandle[h], localClientNum))
         Com_SafeClientDObjFree(kHandGunHandle[h], localClientNum);
     s_handGun[h].weapon = 0;
+}
+
+// the parts a weapon hides (the attachments it doesn't have): its hide tags, found by name in the object's models
+int HideWeaponParts(const DObj *obj, const WeaponVariantDef *vd, unsigned bits[5])
+{
+    int n = 0;
+    for (int t = 0; vd && t < 32 && vd->hideTags[t]; ++t)
+    {
+        const char *name = SL_ConvertToString(vd->hideTags[t], SCRIPTINSTANCE_SERVER);
+        const int b = name && *name ? FindBoneAll(obj, name) : -1;
+        unsigned char bone = 254;
+        if (b < 0 && DObjGetBoneIndex(obj, vd->hideTags[t], &bone, -1))
+            bits[bone >> 5] |= 0x80000000u >> (bone & 31), ++n;
+        else if (b >= 0)
+            bits[b >> 5] |= 0x80000000u >> (b & 31), ++n;
+    }
+    return n;
+}
+
+// a gun let go of (on the floor, or flying to a hand): drawn as it's held (the model in the hand, its parts hidden as
+// the weapon hides them: no attachments it doesn't have), not as the weapon's world model with every part on
+struct DroppedGun
+{
+    int prop = -1, weapon = 0;
+    cpose_t pose;
+};
+DroppedGun s_dropped[4];
+constexpr unsigned kDroppedHandle[4] = { 1531, 1530, 1529, 1528 };
+std::set<int> s_droppedDrawn; // (the props drawn so: AddPropDrawSurfs leaves them)
+
+void AddDroppedGuns(int localClientNum)
+{
+    s_droppedDrawn.clear();
+    int used = 0;
+    bool keep[4] = {};
+    for (auto &kv : s_props)
+    {
+        const Prop &p = kv.second;
+        if (p.kind != ItemKind::Gun || used >= 4 || p.data < 0 || p.data >= 3)
+            continue;
+        const int w = s_slotWeapon[p.data];
+        const WeaponDef *d = w > 0 ? BG_GetWeaponDef((unsigned)w) : nullptr;
+        const XModel *xm = d && d->gunXModel ? (const XModel *)d->gunXModel[0] : nullptr;
+        if (!xm)
+            continue;
+        // its slot: the one it had, else a free one
+        int k = -1;
+        for (int i = 0; i < 4 && k < 0; ++i)
+            if (s_dropped[i].prop == kv.first)
+                k = i;
+        for (int i = 0; i < 4 && k < 0; ++i)
+            if (!keep[i] && (s_dropped[i].prop < 0 || !s_props.count(s_dropped[i].prop)))
+                k = i;
+        if (k < 0)
+            continue;
+        keep[k] = true;
+        ++used;
+        DroppedGun &dg = s_dropped[k];
+        DObj *obj = Com_GetClientDObj(kDroppedHandle[k], localClientNum);
+        if (dg.prop != kv.first || dg.weapon != w || !obj)
+        {
+            if (obj)
+                Com_SafeClientDObjFree(kDroppedHandle[k], localClientNum);
+            DObjModel_s m = {};
+            m.model = (XModel *)xm;
+            obj = Com_ClientDObjCreate(&m, 1, nullptr, kDroppedHandle[k], localClientNum);
+            if (!obj)
+            {
+                dg.prop = -1;
+                continue;
+            }
+            dg.prop = kv.first;
+            dg.weapon = w;
+            memset(&dg.pose, 0, sizeof(dg.pose));
+            dg.pose.eType = 21;
+            dg.pose.localClientNum = (unsigned char)localClientNum;
+            unsigned bits[5] = {};
+            HideWeaponParts(obj, BG_GetWeaponVariantDef((unsigned)w), bits);
+            DObjSetHidePartBits(obj, bits);
+        }
+        Vec3Copy(p.pos, dg.pose.origin);
+        float axis[3][3];
+        UnitQuatToAxis(p.quat, axis);
+        AxisToAngles(axis, dg.pose.angles);
+        DObjLock(obj);
+        DObjClearSkel(obj);
+        DObjUnlock(obj);
+        {
+            int all[5] = { -1, -1, -1, -1, -1 };
+            DObjAnimMat *mats = CG_DObjCalcPose(&dg.pose, obj, all);
+            const float none[3] = { 0.0f, 0.0f, 0.0f };
+            WriteRestSkeleton(xm, dg.pose, mats, -1, none);
+        }
+        float lighting[3] = { p.pos[0], p.pos[1], p.pos[2] + 4.0f };
+        R_AddDObjToScene(obj, &dg.pose, kDroppedHandle[k], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr,
+                         nullptr, 0.0f, 1.0f);
+        s_droppedDrawn.insert(kv.first);
+    }
+    for (int i = 0; i < 4; ++i)
+        if (!keep[i] && s_dropped[i].prop >= 0)
+        {
+            if (Com_GetClientDObj(kDroppedHandle[i], localClientNum))
+                Com_SafeClientDObjFree(kDroppedHandle[i], localClientNum);
+            s_dropped[i].prop = -1;
+        }
 }
 
 void AddHandGuns(int localClientNum)
@@ -2282,15 +2389,10 @@ void AddHandGuns(int localClientNum)
             // the parts the weapon hides (attachments it doesn't have)
             const WeaponVariantDef *vd = BG_GetWeaponVariantDef((unsigned)w);
             unsigned bits[5] = {};
-            for (int t = 0; vd && t < 32 && vd->hideTags[t]; ++t)
-            {
-                unsigned char bone = 254;
-                if (DObjGetBoneIndex(obj, vd->hideTags[t], &bone, -1))
-                    bits[bone >> 5] |= 0x80000000u >> (bone & 31);
-            }
+            const int hidden = HideWeaponParts(obj, vd, bits);
             DObjSetHidePartBits(obj, bits);
-            Com_Printf(8, "[vr] hand %d gun: %s (%s)\n", h, vd ? (const char *)vd->szInternalName : "?",
-                       (const char *)xm->name);
+            Com_Printf(8, "[vr] hand %d gun: %s (%s), %d parts hidden\n", h, vd ? (const char *)vd->szInternalName : "?",
+                       (const char *)xm->name, hidden);
         }
         // where the hand holds it
         float axis[3][3];
@@ -4405,6 +4507,7 @@ bool BodyFrame(int localClientNum, float dt)
     OffFireFrame(localClientNum);
     HoverHighlight(localClientNum);
     AddHandGuns(localClientNum);
+    AddDroppedGuns(localClientNum);
     AddArms(localClientNum);
     MachineButtons(localClientNum);
     BuildDrawList();
@@ -5276,7 +5379,7 @@ void AddPropDrawSurfs()
     for (auto &kv : s_props)
     {
         Prop &p = kv.second;
-        if (!p.model)
+        if (!p.model || s_droppedDrawn.count(kv.first))
             continue;
         Vec3Copy(p.pos, pl.base.origin);
         memcpy(pl.base.quat, p.quat, sizeof(pl.base.quat));
