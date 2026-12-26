@@ -4930,6 +4930,33 @@ bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], floa
         return false;
     memcpy(origin, hand, sizeof(hand));
     memcpy(axis, ha, sizeof(ha));
+    {
+        // (testing: where the slide and the foregrip are reached for, against where the game's gun draws them)
+        static int s_sn;
+        if (s_sn++ % 600 == 0)
+        {
+            const int slot = s_in.activeSlot >= 0 && s_in.activeSlot < 3 ? s_in.activeSlot : 0;
+            const GunProfile &gp = ProfileFor(s_in, slot);
+            float sb[3], sw[3], fb[3], fw[3];
+            GunPoint(s_in.hand[1].grip, false, gp.slide, sb);
+            GunPoint(s_in.hand[1].grip, false, gp.foregrip, fb);
+            ToWorld(sb, sw);
+            ToWorld(fb, fw);
+            float rp[3], rr[3][3];
+            const char *names[] = { "j_slide", "tag_slide", "j_bolt", "j_charging_handle", "j_cocking_handle", "j_pump" };
+            for (const char *n : names)
+                if (ViewModelBoneInTag(n, rp, rr))
+                {
+                    float vw[3];
+                    for (int k = 0; k < 3; ++k)
+                        vw[k] = hand[k] + rp[0] * ha[0][k] + rp[1] * ha[1][k] + rp[2] * ha[2][k];
+                    const float d[3] = { vw[0] - sw[0], vw[1] - sw[1], vw[2] - sw[2] };
+                    Com_Printf(8, "[vr] gun parts: %s drawn %.1f in from where it's reached for (foregrip reach at %.0f %.0f %.0f)\n", n,
+                               sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), fw[0], fw[1], fw[2]);
+                    break;
+                }
+        }
+    }
     // the game's view model holds its gun at tag_weapon, somewhere ahead of and below its own origin (where the
     // camera would be) and moving with its animations: placed so that tag_weapon is in the hand, the gun is where
     // the hand is and as the other guns are held (AddHandGuns), not floating off by the view model's offset
