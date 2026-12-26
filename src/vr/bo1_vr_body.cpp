@@ -1284,6 +1284,42 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         memcpy(ov.pose.rot, gv.pose.rot, sizeof(ov.pose.rot));
         ov.onSlide = true;
     }
+    // the empty hand against the other hand's gun: it can't pass through it (drawn pushed out to its surface), but
+    // where it holds it (on the foregrip, on the slide)
+    for (int h = 0; h < 2; ++h)
+    {
+        const int o = 1 - h;
+        HandView &gv = out.hands[h], &ov = out.hands[o];
+        if (gv.item < 0 || gv.kind != ItemKind::Gun || ov.item >= 0 || ov.onSlide || m_hand[o].hold > 0.05f ||
+            !in.hand[o].tracked)
+            continue;
+        const GunProfile &gp = ProfileFor(in, gv.data >= 0 && gv.data < 3 ? gv.data : 0);
+        // the gun as a capsule: from behind its grip to its muzzle (its foregrip's reach and more), 4 cm thick
+        const float len = std::max(0.18f, -gp.foregrip[2] + 0.20f);
+        float fwd[3], up[3], a[3], b[3];
+        RotateByQuat(gv.pose.rot, kBack, fwd);
+        RotateByQuat(gv.pose.rot, kUp, up);
+        for (int k = 0; k < 3; ++k)
+        {
+            fwd[k] = -fwd[k];
+            a[k] = gv.pose.pos[k] - fwd[k] * 0.06f + up[k] * 0.05f;
+            b[k] = gv.pose.pos[k] + fwd[k] * len + up[k] * 0.05f;
+        }
+        float ab[3], ap[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            ab[k] = b[k] - a[k];
+            ap[k] = ov.pose.pos[k] - a[k];
+        }
+        const float t = std::fmax(0.0f, std::fmin(1.0f, Dot(ap, ab) / std::fmax(1e-6f, Dot(ab, ab))));
+        float n[3];
+        for (int k = 0; k < 3; ++k)
+            n[k] = ov.pose.pos[k] - (a[k] + ab[k] * t);
+        const float d = Len(n), r = 0.045f;
+        if (d < r && d > 1e-4f)
+            for (int k = 0; k < 3; ++k)
+                ov.pose.pos[k] += n[k] / d * (r - d);
+    }
     // the empty hand on a gun: drawn eased onto its foregrip (as the gun is drawn, kick and all), the back of the hand
     // turned out and down under the handguard
     for (int h = 0; h < 2; ++h)
