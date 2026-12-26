@@ -5423,6 +5423,8 @@ LABEL_94:
                 aimSpreadAmount = (float)((float)(maxSpread - weaponDef->fAdsSpread) * aimSpreadScale) + weaponDef->fAdsSpread;
             else
                 aimSpreadAmount = (float)((float)(maxSpread - minSpread) * aimSpreadScale) + minSpread;
+            if ( bo1vr::GunAccurate(ent->nextState.number) )
+                aimSpreadAmount = weaponDef->fAdsSpread * bo1vr::GunSpreadScale(); // (as the server's: g_weapon.cpp)
             memset((unsigned __int8 *)&v41, 0, sizeof(v41));
             v41.weaponEntIndex = 1022;
             v41.ignoreEntIndex = ent->nextState.number;

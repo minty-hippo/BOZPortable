@@ -1490,7 +1490,7 @@ void __cdecl FireWeapon(gentity_s *ent, int gametime, int shotCount)
         // VR: the shot goes where the gun in the hand points, as accurate as the gun aimed down its sights (no hip
         // spread: the player aims the gun itself)
         if ( bo1vr::GunAccurate(ent->s.number) )
-            fAimSpreadAmount = wp.weapDef->fAdsSpread;
+            fAimSpreadAmount = wp.weapDef->fAdsSpread * bo1vr::GunSpreadScale();
         if ( wp.weapDef->weapType )
         {
             switch ( wp.weapDef->weapType )

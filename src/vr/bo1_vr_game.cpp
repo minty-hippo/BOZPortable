@@ -4251,6 +4251,15 @@ void UseByReach(int localClientNum)
     }
 }
 
+float GunSpreadScale()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_spread", 0.25f, 0.0f, 2.0f, 1u,
+                                "VR: the guns' spread, as a share of their aimed-down-the-sights spread (0: dead on)");
+    return d->current.value;
+}
+
 bool GunMuzzle(float out[3])
 {
     if (StereoMode() != 2 || !HandsActive() || !s_muzzleValid)
@@ -4838,22 +4847,27 @@ bool BodyFrame(int localClientNum, float dt)
         float tagPos[3], tagAx[3][3];
         if (s_out.gunHandForActive == 1 && GameGunTag(tagPos, tagAx, true))
         {
-            float fp[3], fr[3][3], from[3], end[3];
+            float fp[3], fr[3][3], from[3], end[3], dir[3];
             Vec3Copy(tagPos, from);
+            Vec3Copy(tagAx[0], dir);
             if (ViewModelBoneInTag("tag_flash", fp, fr))
                 for (int k = 0; k < 3; ++k)
+                {
                     from[k] = tagPos[k] + fp[0] * tagAx[0][k] + fp[1] * tagAx[1][k] + fp[2] * tagAx[2][k];
+                    // (the barrel's own line: the muzzle tag's forward, as the gun's model is drawn)
+                    dir[k] = fr[0][0] * tagAx[0][k] + fr[0][1] * tagAx[1][k] + fr[0][2] * tagAx[2][k];
+                }
             Vec3Copy(from, s_muzzle);
             s_muzzleValid = true;
             for (int k = 0; k < 3; ++k)
-                end[k] = from[k] + tagAx[0][k] * 6000.0f;
+                end[k] = from[k] + dir[k] * 6000.0f;
             trace_t tr;
             cg_s *cgA = CG_GetLocalClientGlobals(localClientNum);
             CG_LocationalTrace(&tr, from, end, cgA->clientNum, 0x280E833, false, nullptr);
             // (no nearer than a metre: something the muzzle is already in or against is aimed at along the barrel)
             const float dist = std::max(tr.fraction * 6000.0f, 40.0f);
             for (int k = 0; k < 3; ++k)
-                s_aimPoint[k] = from[k] + tagAx[0][k] * dist;
+                s_aimPoint[k] = from[k] + dir[k] * dist;
             s_aimPointValid = true;
         }
     }

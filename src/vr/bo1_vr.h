@@ -42,6 +42,8 @@ int StereoMode();
 bool HoldDrinkSounds(unsigned weapIndex, const ::WeaponDef *weapDef, const char *noteName);
 // the game's gun's muzzle in the world (the headset's hands): its shots' sound placed there
 bool GunMuzzle(float out[3]);
+// the guns' spread in the headset, a share of their aimed spread (vr_spread)
+float GunSpreadScale();
 
 // the eyes this frame: the headset's, or the preview's (vr_previewIpd millimetres apart, a headset-like field of view)
 bool GetStereoViews(const refdef_s *fd, StereoViews &out);
