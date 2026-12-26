@@ -2408,6 +2408,7 @@ void FreeArm(int localClientNum, int h)
 // takes it from where its parent leaves it to where it is wanted; how the engine reads a set bone's angles (in the
 // model's axes or the bone's own) is vr_ikMode's, and each frame's miss (the wrist and the knuckles from where they
 // were wanted) is logged.
+const dvar_s *s_ikTestDvar;
 struct IkSet
 {
     int bone;
@@ -2749,6 +2750,9 @@ void AddArmsIk(int localClientNum)
     s_ikSets.clear();
     s_ikActive = false;
     s_ikWanted[0] = s_ikWanted[1] = false;
+    if (!s_ikTestDvar)
+        s_ikTestDvar = _Dvar_RegisterString("vr_ikTest", "", 0, "VR testing: one arms bone (by name) turned 60 degrees "
+                                                                 "about the model's up and nothing else set");
     const XModel *model = ArmsModel(localClientNum);
     FreeArm(localClientNum, 1);
     ArmObj &a = s_arm[0];
@@ -4155,6 +4159,20 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
     if (s_ikActive && s_arm[0].ok && (pose == &s_arm[0].pose || armOf == 0 || obj == s_arm[0].obj))
     {
         const float none[3] = { 0.0f, 0.0f, 0.0f };
+        const dvar_s *s_test = s_ikTestDvar;
+        if (s_test && s_test->current.string && *s_test->current.string)
+        {
+            const int b = BoneIndex(s_arm[0].model, s_test->current.string);
+            const float ang[3] = { 0.0f, 60.0f, 0.0f };
+            if (b >= 0)
+                DObjSetLocalTag(obj, partBits, (unsigned)b, none, ang);
+            static int s_tn;
+            if (s_tn++ % 600 == 0)
+                Com_Printf(8, "[vr] arms test: %s (bone %d of %d, %d root bones, parent %d)\n", s_test->current.string, b,
+                           s_arm[0].model->numBones, (int)s_arm[0].model->numRootBones,
+                           b >= s_arm[0].model->numRootBones ? b - s_arm[0].model->parentList[b - s_arm[0].model->numRootBones] : -1);
+            return true;
+        }
         for (const IkSet &st : s_ikSets)
             DObjSetLocalTag(obj, partBits, (unsigned)st.bone, none, st.angles);
         return true;
