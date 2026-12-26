@@ -1457,6 +1457,29 @@ void __cdecl G_CalcMuzzlePoints(const gentity_s *ent, weaponParms *wp, int shotC
         {
             G_GetPlayerViewOrigin(ps, wp->muzzleTrace);
         }
+        // VR: the shot leaves the gun in the hand, from its muzzle along its barrel (as a real gun's does). The eye to
+        // the muzzle traced first: a muzzle pushed through a wall fires from this side of it
+        float vrStart[3], vrDir[3];
+        if ( wp->weapDef->weapType == WEAPTYPE_BULLET && bo1vr::GunRay(ent->s.number, vrStart, vrDir) )
+        {
+            trace_t tr;
+            G_LocationalTrace(&tr, wp->muzzleTrace, vrStart, ent->s.number, 0x280E831, nullptr, nullptr);
+            for ( int k = 0; k < 3; ++k )
+                wp->muzzleTrace[k] = wp->muzzleTrace[k] + (vrStart[k] - wp->muzzleTrace[k]) * tr.fraction * 0.95f;
+            if ( tr.fraction >= 1.0f )
+                Vec3Copy(vrStart, wp->muzzleTrace);
+            Vec3Copy(vrDir, wp->forward);
+            // (right and up across it, level)
+            float worldUp[3] = { 0.0f, 0.0f, 1.0f };
+            if ( fabsf(vrDir[2]) > 0.98f )
+            {
+                worldUp[0] = 1.0f;
+                worldUp[2] = 0.0f;
+            }
+            Vec3Cross(vrDir, worldUp, wp->right);
+            Vec3Normalize(wp->right);
+            Vec3Cross(wp->right, vrDir, wp->up);
+        }
     }
 }
 

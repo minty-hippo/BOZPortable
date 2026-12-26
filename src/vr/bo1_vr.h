@@ -44,6 +44,8 @@ bool HoldDrinkSounds(unsigned weapIndex, const ::WeaponDef *weapDef, const char 
 bool GunMuzzle(float out[3]);
 // the guns' spread in the headset, a share of their aimed spread (vr_spread)
 float GunSpreadScale();
+// a VR player's shot: from the gun's muzzle along its barrel (the world), when shooting from the muzzle
+bool GunRay(int clientNum, float start[3], float dir[3]);
 // the renderer's skinning (gfx_d3d/r_model_skin.cpp): a bone of the headset's arms narrowed about its arm's line (the
 // upper arm tapering to its cut edge): where the line passes (less the view offset), its direction, how narrow
 bool ArmTaper(const void *boneMat, int bone, const float viewOffset[3], float point[3], float axis[3], float *scale);

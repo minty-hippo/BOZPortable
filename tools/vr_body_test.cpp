@@ -290,8 +290,8 @@ int main()
         const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         for (float &v : d)
             v /= l;
-        // a rotation taking -z to d
-        const float f[3] = { 0.0f, 0.0f, -1.0f };
+        // a rotation taking the left palm (+x) to d
+        const float f[3] = { 1.0f, 0.0f, 0.0f };
         float ax[3] = { f[1] * d[2] - f[2] * d[1], f[2] * d[0] - f[0] * d[2], f[0] * d[1] - f[1] * d[0] };
         const float c = f[0] * d[0] + f[1] * d[1] + f[2] * d[2];
         float q[4] = { ax[0], ax[1], ax[2], 1.0f + c };
@@ -741,9 +741,19 @@ int main()
         Rig r;
         float chest0[3], chest1[3];
         r.body.ZonePoint(r.in.head, Body::ZoneChest, chest0);
+        // (the head turned about the neck, 10 cm under and 9 cm behind the eyes: the eyes move round it)
+        const float neck[3] = { r.in.head.pos[0], r.in.head.pos[1] - 0.10f, r.in.head.pos[2] + 0.09f };
+        auto turnHead = [&](float half) {
+            r.in.head.rot[1] = sinf(half);
+            r.in.head.rot[3] = cosf(half);
+            const float toNeck[3] = { 0.0f, -0.10f, 0.09f };
+            float n[3];
+            RotateByQuat(r.in.head.rot, toNeck, n);
+            for (int k = 0; k < 3; ++k)
+                r.in.head.pos[k] = neck[k] - n[k];
+        };
         const float a = 30.0f * 3.14159265f / 180.0f * 0.5f;
-        r.in.head.rot[1] = sinf(a);
-        r.in.head.rot[3] = cosf(a);
+        turnHead(a);
         r.Step();
         r.body.ZonePoint(r.in.head, Body::ZoneChest, chest1);
         CHECK(fabsf(chest1[0] - chest0[0]) < 1e-4f && fabsf(chest1[2] - chest0[2]) < 1e-4f);

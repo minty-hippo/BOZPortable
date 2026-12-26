@@ -154,6 +154,7 @@ float s_aimPoint[3];
 bool s_aimPointValid;
 float s_muzzle[3]; // (the game's gun's muzzle in the world: its shots' sound comes from there)
 bool s_muzzleValid;
+float s_barrelDir[3]; // (the barrel's line, out of the muzzle, in the world)
 bool s_aimValid;
 
 // this frame's game view (the head in the world): the mapping between the tracking space and the world
@@ -2440,6 +2441,7 @@ struct HandGun
     cpose_t pose;
     unsigned hideBase[5] = {}; // (the weapon's own hidden parts)
     bool magHidden = false;
+    int shells = -1; // (the live rounds its shells are drawn for)
 };
 HandGun s_handGun[2];
 // (the hands' things' client object handles are also their scene entity numbers: the renderer finds a skinned
@@ -2455,6 +2457,29 @@ void FreeHandGun(int localClientNum, int h)
 }
 
 // the parts a weapon hides (the attachments it doesn't have): its hide tags, found by name in the object's models
+// a break-action's shells drawn only for the live rounds in it (an emptied gun shows empty chambers): the bottom
+// barrel's for the first, the top's for the second; bits of the model's own bones from 'base'
+void ShellBits(const XModel *xm, int base, int loaded, unsigned bits[5])
+{
+    static const char *const kShells[] = { "j_shell_bottom", "j_shell_top" };
+    for (int s = 0; s < 2; ++s)
+    {
+        if (loaded > s)
+            continue;
+        for (int b = 0; xm && b < xm->numBones && base + b < 160; ++b)
+            if (!strcmp(BoneName(xm, b), kShells[s]))
+                bits[(base + b) >> 5] |= 0x80000000u >> ((base + b) & 31);
+    }
+}
+
+int LoadedRounds(int weapon)
+{
+    if (weapon <= 0)
+        return 0;
+    const playerState_s *ps = &CG_GetLocalClientGlobals(s_lc)->predictedPlayerState;
+    return BG_GetAmmoInClip(ps, weapon);
+}
+
 int HideWeaponParts(const DObj *obj, const WeaponVariantDef *vd, unsigned bits[5])
 {
     int n = 0;
@@ -2747,6 +2772,7 @@ void AddHandGuns(int localClientNum)
             DObjSetHidePartBits(obj, bits);
             memcpy(g.hideBase, bits, sizeof(bits));
             g.magHidden = false;
+            g.shells = -1;
             Com_Printf(8, "[vr] hand %d gun: %s (%s), %d parts hidden\n", h, vd ? (const char *)vd->szInternalName : "?",
                        (const char *)xm->name, hidden);
             // (testing, vr_gunLog: its bones, where they rest, once per model)
@@ -2764,11 +2790,15 @@ void AddHandGuns(int localClientNum)
             }
         }
         MeasureSlideHome(xm, w);
-        // its magazine gone while it's out
-        if (g.magHidden != !v.magIn)
+        // its magazine gone while it's out; a break-action's shells only for its live rounds
+        const int shells = v.data >= 0 && v.data < 3 && s_in.reload[v.data] == ReloadType::BreakAction ? LoadedRounds(w) : -1;
+        if (g.magHidden != !v.magIn || g.shells != shells)
         {
             unsigned bits[5];
             memcpy(bits, g.hideBase, sizeof(bits));
+            if (shells >= 0)
+                ShellBits(xm, 0, shells, bits);
+            g.shells = shells;
             const int mb = MagazineBone(xm);
             if (!v.magIn && mb >= 0)
                 for (int b = 0; b < xm->numBones && b < 160; ++b)
@@ -3706,6 +3736,32 @@ void RecordArmTaper(const XModel *model, const DObjAnimMat *mm)
                    s_taperHits.load());
     f.mats.store(mm);
     s_taperNext.store((s_taperNext.load() + 1) & 3);
+}
+
+// a gun held in a holster's reach (the right hip, over either shoulder): which (-1 none), felt as it comes into reach
+int s_holsterAt[2] = { -1, -1 };
+void HolsterTicks()
+{
+    static const Body::Zone kGunZones[] = { Body::ZoneHipRight, Body::ZoneShoulderLeft, Body::ZoneShoulderRight };
+    for (int h = 0; h < 2; ++h)
+    {
+        int at = -1;
+        if (s_in.hand[h].tracked && s_out.hands[h].item >= 0 && s_out.hands[h].kind == ItemKind::Gun)
+            for (const Body::Zone z : kGunZones)
+            {
+                float zp[3];
+                s_body.ZonePoint(s_in.head, z, zp);
+                const float d[3] = { s_in.hand[h].grip.pos[0] - zp[0], s_in.hand[h].grip.pos[1] - zp[1],
+                                     s_in.hand[h].grip.pos[2] - zp[2] };
+                if (sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) < (z == Body::ZoneHipRight ? 0.135f : 0.18f))
+                    at = z;
+            }
+#if defined(BO1Z_HAS_OPENXR)
+        if (at >= 0 && s_holsterAt[h] != at && StereoMode() == 2)
+            bo1xr::Haptic(h, 0.25f, 0.03f);
+#endif
+        s_holsterAt[h] = at;
+    }
 }
 
 void AddArmsIk(int localClientNum)
@@ -4715,6 +4771,20 @@ float GunSpreadScale()
     return d->current.value;
 }
 
+const dvar_s *VrFromMuzzleDvar();
+bool GunRay(int clientNum, float start[3], float dir[3])
+{
+    if (clientNum != 0 || StereoMode() != 2 || !HandsActive() || !s_muzzleValid || !VrFromMuzzleDvar()->current.enabled)
+        return false;
+    const float l = sqrtf(s_barrelDir[0] * s_barrelDir[0] + s_barrelDir[1] * s_barrelDir[1] + s_barrelDir[2] * s_barrelDir[2]);
+    if (l < 1e-3f)
+        return false;
+    Vec3Copy(s_muzzle, start);
+    for (int k = 0; k < 3; ++k)
+        dir[k] = s_barrelDir[k] / l;
+    return true;
+}
+
 bool GunMuzzle(float out[3])
 {
     if (StereoMode() != 2 || !HandsActive() || !s_muzzleValid)
@@ -5019,50 +5089,18 @@ void BuildVrUi(int localClientNum)
                 UiText(hp, right, up, how, kHow, s_useHold ? "using" : "reach out and grip", true);
             }
         }
-        // the gun holsters (the right hip, over each shoulder): a ring at each, fading in as a hand with a gun comes
-        // near it, brighter where the gun would go if let go now
+        // a gun brought into a holster's reach (the right hip, over each shoulder): a word at the hand, no more (the
+        // hand also feels it come into reach: HolsterTicks)
+        for (int h = 0; h < 2; ++h)
         {
-            static const Body::Zone kGunZones[] = { Body::ZoneHipRight, Body::ZoneShoulderLeft, Body::ZoneShoulderRight };
-            for (const Body::Zone z : kGunZones)
-            {
-                float zp[3];
-                s_body.ZonePoint(s_in.head, z, zp);
-                float near = 1e9f;
-                for (int h = 0; h < 2; ++h)
-                    if (s_in.hand[h].tracked && s_out.hands[h].item >= 0 && s_out.hands[h].kind == ItemKind::Gun)
-                    {
-                        const float d[3] = { s_in.hand[h].grip.pos[0] - zp[0], s_in.hand[h].grip.pos[1] - zp[1],
-                                             s_in.hand[h].grip.pos[2] - zp[2] };
-                        near = std::min(near, sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
-                    }
-                const float fade = std::max(0.0f, std::min(1.0f, (0.50f - near) / 0.32f));
-                if (fade <= 0.0f)
-                    continue;
-                const bool in = near < 0.18f * 0.9f;
-                const float c[4] = { in ? 0.45f : 0.6f, in ? 1.0f : 0.85f, in ? 0.55f : 1.0f, 0.75f * fade };
-                float wc[3];
-                ToWorld(zp, wc);
-                const float r = (z == Body::ZoneHipRight ? 0.12f : 0.16f) / 0.0254f;
-                float prev[3];
-                for (int i = 0; i <= 28; ++i)
-                {
-                    const float a = i * 6.2831853f / 28.0f;
-                    float p[3];
-                    for (int k = 0; k < 3; ++k)
-                        p[k] = wc[k] + (right[k] * cosf(a) + up[k] * sinf(a)) * r;
-                    if (i)
-                        UiLine(prev, p, c);
-                    memcpy(prev, p, sizeof(prev));
-                }
-                if (in)
-                {
-                    const float tc[4] = { 0.45f, 1.0f, 0.55f, 0.9f };
-                    float tp[3];
-                    for (int k = 0; k < 3; ++k)
-                        tp[k] = wc[k] + up[k] * (r + 1.5f);
-                    UiText(tp, right, up, 0.04f, tc, "let go to holster", true);
-                }
-            }
+            if (s_holsterAt[h] < 0)
+                continue;
+            static const float kTc[4] = { 0.55f, 1.0f, 0.6f, 0.85f };
+            float wp[3];
+            ToWorld(s_in.hand[h].grip.pos, wp);
+            for (int k = 0; k < 3; ++k)
+                wp[k] += up[k] * 3.0f;
+            UiText(wp, right, up, 0.035f, kTc, "let go to holster", true);
         }
         // the left wrist
         float pos[3], wr[3], wu[3];
@@ -5350,6 +5388,7 @@ bool BodyFrame(int localClientNum, float dt)
     s_in.dt = dt > 0.0f ? dt : 1.0f / 60.0f;
     s_world.Tick(s_in.dt);
     s_body.Update(s_in, s_world, s_out);
+    HolsterTicks();
 #if defined(BO1Z_HAS_OPENXR)
     if (StereoMode() == 2)
         for (int h = 0; h < 2; ++h)
@@ -5399,6 +5438,7 @@ bool BodyFrame(int localClientNum, float dt)
                     dir[k] = fr[0][0] * tagAx[0][k] + fr[0][1] * tagAx[1][k] + fr[0][2] * tagAx[2][k];
                 }
             Vec3Copy(from, s_muzzle);
+            Vec3Copy(dir, s_barrelDir);
             s_muzzleValid = true;
             for (int k = 0; k < 3; ++k)
                 end[k] = from[k] + dir[k] * 6000.0f;
@@ -5458,6 +5498,22 @@ bool BodyFrame(int localClientNum, float dt)
                                 want[(base + b) >> 5] &= ~bit;
                         }
                         s_vmMagHidden = out;
+                    }
+                    // a break-action's shells: only its live rounds (each frame: shown again when loaded)
+                    if (mi > 0 && s_in.activeSlot >= 0 && s_in.activeSlot < 3 &&
+                        s_in.reload[s_in.activeSlot] == ReloadType::BreakAction)
+                    {
+                        const int w = (int)CG_GetLocalClientGlobals(s_lc)->predictedPlayerState.weapon;
+                        unsigned sb[5] = {};
+                        ShellBits(gm, base, LoadedRounds(w), sb);
+                        for (int b = 0; b < gm->numBones && base + b < 160; ++b)
+                        {
+                            const char *bn = BoneName(gm, b);
+                            if (strcmp(bn, "j_shell_bottom") && strcmp(bn, "j_shell_top"))
+                                continue;
+                            const unsigned bit = 0x80000000u >> ((base + b) & 31);
+                            want[(base + b) >> 5] = (want[(base + b) >> 5] & ~bit) | (sb[(base + b) >> 5] & bit);
+                        }
                     }
                     base += gm->numBones;
                 }
@@ -5835,6 +5891,15 @@ bool ReplayHead(float pos[3], float rot[4])
     (void)rot;
     return false;
 #endif
+}
+
+const dvar_s *VrFromMuzzleDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_shootFromMuzzle", true, 1u,
+                               "VR: shots leave the gun's muzzle along its barrel (else from the eye toward where it points)");
+    return d;
 }
 
 bool GunAccurate(int clientNum)

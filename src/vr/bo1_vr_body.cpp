@@ -273,12 +273,19 @@ void GunPoint(const Pose &grip, bool leftHand, const float local[3], float out[3
 
 void Body::ZonePoint(const Pose &head, Zone z, float out[3]) const
 {
+    // from the neck, not the eyes: the head pitching or rolling (looking down at the vest) moves the eyes forward and
+    // down, not the body; the neck sits about 10 cm below and 9 cm behind the eyes, in the head's own frame (the
+    // zones are placed from the eyes held level: the same places then)
+    const float toNeck[3] = { 0.0f, -0.10f, 0.09f };
+    float n[3];
+    RotateByQuat(head.rot, toNeck, n);
+    const float neck[3] = { head.pos[0] + n[0], head.pos[1] + n[1], head.pos[2] + n[2] };
     const float c = cosf(m_torsoYaw), s = sinf(m_torsoYaw);
     const float right[3] = { c, 0.0f, -s }, back[3] = { s, 0.0f, c };
     const float *o = kZones[z];
     for (int i = 0; i < 3; ++i)
-        out[i] = head.pos[i] + right[i] * o[0] + back[i] * o[2];
-    out[1] += o[1];
+        out[i] = neck[i] + right[i] * o[0] + back[i] * (o[2] - toNeck[2]);
+    out[1] += o[1] - toNeck[1];
 }
 
 int Body::NewItem(ItemKind kind, int data)
@@ -620,9 +627,15 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         }
         hs.inZone = at;
 
-        // an empty hand pointing at a thing in the world (telekinesis): it is highlighted
-        float point[3];
-        RotateByQuat(hi.grip.rot, kForward, point);
+        // an empty hand's palm turned toward a thing in the world (telekinesis): it is highlighted; the palm's
+        // facing (the grip's -x for a right hand, +x for a left), from the middle of the palm
+        float point[3], palmAt[3];
+        {
+            const float side[3] = { h == 1 ? -1.0f : 1.0f, 0.0f, 0.0f };
+            RotateByQuat(hi.grip.rot, side, point);
+            for (int k = 0; k < 3; ++k)
+                palmAt[k] = hi.grip.pos[k] + point[k] * 0.03f;
+        }
         const int oldHover = hs.hover;
         hs.hover = -1;
         if (hs.item < 0 && !hs.squeezing && at < 0)
@@ -636,7 +649,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 Pose p;
                 if (!world.GetPose(i, p))
                     continue;
-                float v[3] = { p.pos[0] - hi.grip.pos[0], p.pos[1] - hi.grip.pos[1], p.pos[2] - hi.grip.pos[2] };
+                float v[3] = { p.pos[0] - palmAt[0], p.pos[1] - palmAt[1], p.pos[2] - palmAt[2] };
                 const float d = Len(v);
                 if (d < 1e-3f || d > cfg.pointRange)
                     continue;
@@ -705,20 +718,30 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             }
             if (hs.onSlide == -1 && !hs.onPin)
             {
-                // 3. a thing in reach
+                // 3. a thing in reach: the highlighted one first (the palm turned to it, near enough), else the
+                // nearest, things the palm faces counted nearer than those behind its back
                 int nearest = -1;
+                if (oldHover >= 0 && oldHover < (int)items.size() && items[oldHover].where == 3)
+                {
+                    Pose p;
+                    if (world.GetPose(oldHover, p) && Dist(p.pos, palmAt) < cfg.reach * 1.5f)
+                        nearest = oldHover;
+                }
                 float nd = cfg.reach;
-                for (int i = 0; i < (int)items.size(); ++i)
+                for (int i = 0; nearest < 0 && i < (int)items.size(); ++i)
                 {
                     if (items[i].where != 3 || (items[i].kind == ItemKind::Shell && items[i].empty))
                         continue; // (spent cases are left where they fall)
                     Pose p;
                     if (!world.GetPose(i, p))
                         continue;
-                    const float d = Dist(p.pos, hi.grip.pos);
-                    if (d < nd)
+                    float v[3] = { p.pos[0] - palmAt[0], p.pos[1] - palmAt[1], p.pos[2] - palmAt[2] };
+                    const float d = Len(v);
+                    const float facing = d > 1e-3f ? Dot(v, point) / d : 1.0f;
+                    const float score = d * (1.25f - 0.5f * std::max(-1.0f, std::min(1.0f, facing)));
+                    if (score < nd)
                     {
-                        nd = d;
+                        nd = score;
                         nearest = i;
                     }
                 }
@@ -1543,7 +1566,16 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
                     Pose sp = hi.grip;
                     GunPoint(hi.grip, h == 0, gp.magwell, sp.pos);
                     sp.pos[0] += (c - 0.5f * (n - 1)) * 0.012f;
-                    const float fall[3] = { hi.vel[0] + 0.15f * (c - 0.5f * (n - 1)), hi.vel[1] - 0.4f, hi.vel[2] + 0.3f };
+                    // a break-action's ejectors kick them out back over the shoulder (spring-loaded); a revolver's
+                    // cases drop out of the cylinder
+                    float U[3], B[3];
+                    RotateByQuat(hi.grip.rot, kUp, U);
+                    RotateByQuat(hi.grip.rot, kBack, B);
+                    const float kick = rt == ReloadType::BreakAction ? 2.6f : 0.0f, lift = rt == ReloadType::BreakAction ? 1.6f : 0.0f;
+                    float fall[3];
+                    for (int k = 0; k < 3; ++k)
+                        fall[k] = hi.vel[k] + B[k] * kick + U[k] * lift + (k == 1 ? -0.4f : 0.0f);
+                    fall[0] += 0.15f * (c - 0.5f * (n - 1));
                     world.Spawn(sh, ItemKind::Shell, slot, sp, fall);
                 }
                 Item &g = items[self];
