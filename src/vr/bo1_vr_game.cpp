@@ -3701,7 +3701,7 @@ void RecordArmTaper(const XModel *model, const DObjAnimMat *mm)
     for (int i = n; i < 6; ++i)
         f.bone[i] = -1;
     static int s_tn;
-    if (s_tn++ % 1800 == 0)
+    if (++s_tn % 300 == 0)
         Com_Printf(8, "[vr] arm taper: %d bones (%s), matched in skinning %d times\n", n, (const char *)model->name,
                    s_taperHits.load());
     f.mats.store(mm);
