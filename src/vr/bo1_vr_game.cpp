@@ -2913,9 +2913,28 @@ void AddArmsIk(int localClientNum)
     DObjLock(obj);
     DObjClearSkel(obj);
     DObjUnlock(obj);
+    const DObjAnimMat *skelMats = nullptr;
     {
         int all[5] = { -1, -1, -1, -1, -1 };
-        CG_DObjCalcPose(&a.pose, obj, all);
+        skelMats = CG_DObjCalcPose(&a.pose, obj, all);
+    }
+    {
+        static int s_sn;
+        if (skelMats && s_sn < 3000 && s_sn++ % 120 == 0)
+        {
+            const char *nm[6] = { "j_shoulder_le", "j_elbow_le", "j_wrist_le", "j_shoulder_ri", "j_elbow_ri", "j_wrist_ri" };
+            char line[512];
+            int o = 0;
+            for (int i = 0; i < 6; ++i)
+            {
+                const int b = BoneIndex(model, nm[i]);
+                if (b < 0)
+                    continue;
+                o += snprintf(line + o, sizeof(line) - o, " %s %.1f %.1f %.1f;", nm[i] + 2, skelMats[b].trans[0],
+                              skelMats[b].trans[1], skelMats[b].trans[2]);
+            }
+            Com_Printf(8, "[vr] arms skel:%s\n", line);
+        }
     }
     // the miss: where the wrists, the elbows and the knuckles came out (in the model) against where they were wanted
     {
