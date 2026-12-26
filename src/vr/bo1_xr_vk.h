@@ -40,6 +40,11 @@ bool Visible();
 bool LocateViews(View eyes[2], View &head);
 // the game centred on the head again (at the next LocateViews)
 void Recenter();
+// a menu up over the game: the flat screen shown in front of the eyes too (the game's thread sets it each frame)
+void WantScreen(bool want);
+bool WantsScreen();
+// where the flat screen is (in the game's centred space: metres), turned (a quaternion), and its size
+bool ScreenPose(float pos[3], float rot[4], float size[2]);
 // the controllers (the game's thread, after LocateViews: at the same time), in the headset's local space
 struct Controllers
 {

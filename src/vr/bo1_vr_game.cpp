@@ -61,6 +61,10 @@ int G_VrRound(); // game_sp/g_sp_headless_labs.cpp
 #include <mutex>
 #if defined(BO1Z_HAS_OPENXR)
 #include "bo1_xr_vk.h"
+#include <ui/keycodes.h>
+#include <ui/ui_main.h>
+#include <client/cl_keys.h>
+#include <client/screen_placement.h>
 #endif
 #include <map>
 #include <string>
@@ -77,6 +81,8 @@ struct PhysObjUserData;
 PhysObjUserData *__cdecl DynEntPieces_SpawnPhysObj(const char *modelName, int stype, const float *mins, const float *maxs,
                                                    const float *position, const float *quat, const float *velocity,
                                                    float *angularVelocity, const PhysPreset *physPreset);
+
+unsigned int __cdecl Sys_Milliseconds();
 
 namespace bo1vr
 {
@@ -1386,6 +1392,58 @@ const dvar_s *GripAnglesDvar();
 #if defined(BO1Z_HAS_OPENXR)
 bo1xr::Controllers s_xrc;
 
+// a menu up (paused, the game's own menus): it's shown on the flat screen in front of the eyes (bo1_xr.cpp), the right
+// controller points at it (the game's cursor where it points), its trigger clicks, B goes back
+void MenuPointer(int localClientNum, const bo1xr::Controllers &c)
+{
+    clientUIActive_t *clUI = CL_GetLocalClientUIGlobals(localClientNum);
+    const int uiCatchers = Com_IsSPLevel() ? 0x50 : 0x10;
+    const bool menu = clUI && (clUI->keyCatchers & uiCatchers) != 0;
+    bo1xr::WantScreen(menu);
+    static bool s_trig, s_b;
+    if (!menu)
+    {
+        s_trig = c.trigger[1] > 0.5f;
+        s_b = c.b[1];
+        return;
+    }
+    float sp[3], sr[4], size[2];
+    if (c.active[1] && bo1xr::ScreenPose(sp, sr, size))
+    {
+        const bo1xr::View &g = c.grip[1];
+        float fwd[3], n[3];
+        // (a hand points along its controller's forward, tilted down a little from the grip as a pointer is held)
+        const float kF[3] = { 0.0f, -0.5f, -0.87f }, kN[3] = { 0.0f, 0.0f, 1.0f };
+        RotateByQuat(g.rot, kF, fwd);
+        RotateByQuat(sr, kN, n);
+        const float denom = fwd[0] * n[0] + fwd[1] * n[1] + fwd[2] * n[2];
+        if (fabsf(denom) > 1e-3f)
+        {
+            const float d[3] = { sp[0] - g.pos[0], sp[1] - g.pos[1], sp[2] - g.pos[2] };
+            const float t = (d[0] * n[0] + d[1] * n[1] + d[2] * n[2]) / denom;
+            if (t > 0.0f)
+            {
+                const float hit[3] = { g.pos[0] + fwd[0] * t - sp[0], g.pos[1] + fwd[1] * t - sp[1],
+                                       g.pos[2] + fwd[2] * t - sp[2] };
+                float local[3];
+                InvRot(sr, hit, local);
+                const float u = local[0] / size[0] + 0.5f, v = 0.5f - local[1] / size[1];
+                const double k = ScrPlace_HiResGetScale();
+                UI_MouseEvent(localClientNum, (int)(u * 640.0f * k * scrPlaceFull.scaleVirtualToFull[0]),
+                              (int)(v * 480.0f * k * scrPlaceFull.scaleVirtualToFull[1]));
+            }
+        }
+    }
+    const unsigned now = (unsigned)Sys_Milliseconds();
+    const bool trig = c.trigger[1] > 0.5f;
+    if (trig != s_trig)
+        CL_KeyEvent(localClientNum, K_MOUSE1, trig ? 1 : 0, now);
+    s_trig = trig;
+    if (c.b[1] != s_b)
+        CL_KeyEvent(localClientNum, K_ESCAPE, c.b[1] ? 1 : 0, now);
+    s_b = c.b[1];
+}
+
 // the headset's head and controllers into the body's input; the sticks' clicks and the menu into the game's commands
 void Simulate();
 
@@ -1541,7 +1599,13 @@ void XrInput(int localClientNum)
     edge(c.stick[1][1] < -0.7f, s_crouch, "togglecrouch\n", nullptr);
     edge(c.stickClick[1], s_use, "+activate\n", "-activate\n");
     edge(c.stickClick[0], s_sprint, "+breath_sprint\n", "-breath_sprint\n");
-    edge(c.menu, s_menu, "togglemenu\n", nullptr);
+    // the menu button: as the keyboard's Escape (the game's own pause, and back out of its menus)
+    if (c.menu != s_menu)
+    {
+        CL_KeyEvent(localClientNum, K_ESCAPE, c.menu ? 1 : 0, (unsigned)Sys_Milliseconds());
+        s_menu = c.menu;
+    }
+    MenuPointer(localClientNum, c);
     s_xrc = c;
     static int s_n;
     if (s_n % 300 == 0 && c.active[1])

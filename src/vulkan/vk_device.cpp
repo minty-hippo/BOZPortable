@@ -2826,7 +2826,7 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         {
             xrFrame = true;
             eyes = render && XrCopyEyes();
-            if (render && !eyes)
+            if (render && (!eyes || bo1xr::WantsScreen()))
                 XrCopyScreen();
         }
         s_beginMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b0).count();

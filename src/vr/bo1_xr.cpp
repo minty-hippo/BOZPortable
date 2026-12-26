@@ -725,6 +725,12 @@ namespace
 // reads has this taken off, and every pose it hands back (the eyes' views, the flat screen) has it put back on.
 float s_center[3];
 bool s_centerSet;
+// the flat screen (menus, loading): placed in front of the head as it first shows, where it stays until it goes
+XrPosef s_lastHeadRaw = { { 0, 0, 0, 1 }, { 0, 0, 0 } };
+XrPosef s_screenPose = { { 0, 0, 0, 1 }, { 0, 0, -2 } };
+float s_screenSize[2] = { 1.8f, 1.0f };
+bool s_screenPlaced, s_screenWas;
+std::atomic<bool> s_wantScreen{ false };
 std::atomic<bool> s_recenter{ false };
 int64_t s_farSince;
 
@@ -808,12 +814,39 @@ bool LocateViews(View eyes[2], View &head)
     for (int e = 0; e < 2; ++e)
         ToView(xv[e].pose, &xv[e].fov, eyes[e]);
     ToView(sl.pose, nullptr, head);
+    s_lastHeadRaw = sl.pose;
     return true;
 }
 
 void Recenter()
 {
     s_recenter = true;
+}
+
+void WantScreen(bool want)
+{
+    s_wantScreen = want;
+}
+
+bool WantsScreen()
+{
+    return s_wantScreen;
+}
+
+bool ScreenPose(float pos[3], float rot[4], float size[2])
+{
+    if (!s_screenPlaced)
+        return false;
+    pos[0] = s_screenPose.position.x - s_center[0];
+    pos[1] = s_screenPose.position.y - s_center[1];
+    pos[2] = s_screenPose.position.z - s_center[2];
+    rot[0] = s_screenPose.orientation.x;
+    rot[1] = s_screenPose.orientation.y;
+    rot[2] = s_screenPose.orientation.z;
+    rot[3] = s_screenPose.orientation.w;
+    size[0] = s_screenSize[0];
+    size[1] = s_screenSize[1];
+    return true;
 }
 
 bool ReadControllers(Controllers &out)
@@ -1014,10 +1047,35 @@ void FrameEnd(bool withImages, const View eyes[2])
         quadLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
         quadLayer.subImage.swapchain = s_xr.quad;
         quadLayer.subImage.imageRect = { { 0, 0 }, { (int32_t)s_xr.quadW, (int32_t)s_xr.quadH } };
-        quadLayer.pose.orientation.w = 1.0f;
-        quadLayer.pose.position = { s_center[0], s_center[1], s_center[2] - 2.0f };
-        quadLayer.size = { 1.8f, 1.8f * (float)s_xr.quadH / (float)s_xr.quadW };
+        if (!s_screenWas)
+        {
+            // as it first shows: 1.6 m ahead of the head, level, turned to face it (its yaw only)
+            const XrQuaternionf &q = s_lastHeadRaw.orientation;
+            // (the head's forward, -z, flattened)
+            float fx = -(2.0f * (q.x * q.z + q.w * q.y)), fz = -(1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+            const float l = sqrtf(fx * fx + fz * fz);
+            if (l > 1e-3f)
+            {
+                fx /= l;
+                fz /= l;
+            }
+            else
+            {
+                fx = 0.0f;
+                fz = -1.0f;
+            }
+            const float yaw = atan2f(-fx, -fz);
+            s_screenPose.orientation = { 0.0f, sinf(yaw * 0.5f), 0.0f, cosf(yaw * 0.5f) };
+            s_screenPose.position = { s_lastHeadRaw.position.x + fx * 1.6f, s_lastHeadRaw.position.y - 0.1f,
+                                      s_lastHeadRaw.position.z + fz * 1.6f };
+            s_screenSize[0] = 1.6f;
+            s_screenSize[1] = 1.6f * (float)s_xr.quadH / (float)s_xr.quadW;
+            s_screenPlaced = true;
+        }
+        quadLayer.pose = s_screenPose;
+        quadLayer.size = { s_screenSize[0], s_screenSize[1] };
     }
+    s_screenWas = screen;
     for (int e = 0; e < 2; ++e)
         if (s_xr.acquired[e])
         {
@@ -1027,7 +1085,8 @@ void FrameEnd(bool withImages, const View eyes[2])
     XrCompositionLayerProjectionView pv[2] = { { XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW },
                                                { XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW } };
     XrCompositionLayerProjection layer = { XR_TYPE_COMPOSITION_LAYER_PROJECTION };
-    const XrCompositionLayerBaseHeader *layers[1] = { reinterpret_cast<XrCompositionLayerBaseHeader *>(&layer) };
+    const XrCompositionLayerBaseHeader *layers[2] = { reinterpret_cast<XrCompositionLayerBaseHeader *>(&layer),
+                                                      reinterpret_cast<XrCompositionLayerBaseHeader *>(&quadLayer) };
     XrFrameEndInfo ei = { XR_TYPE_FRAME_END_INFO };
     ei.displayTime = s_xr.displayTime;
     ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -1042,7 +1101,7 @@ void FrameEnd(bool withImages, const View eyes[2])
         layer.space = s_xr.local;
         layer.viewCount = 2;
         layer.views = pv;
-        ei.layerCount = 1;
+        ei.layerCount = screen ? 2 : 1; // (a menu over the game: the flat screen in front of it)
         ei.layers = layers;
     }
     else if (screen)
