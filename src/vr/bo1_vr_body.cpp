@@ -64,15 +64,18 @@ void PoseTransform(const Pose &p, const float local[3], float out[3])
 
 // the holsters, in the body's frame (metres from the head: x right, y up, z back)
 const float kZones[Body::ZoneCount][3] = {
-    { 0.06f, -0.30f, -0.10f }, // chest: grenades
-    { -0.19f, -0.62f, 0.00f }, // left hip: magazines / shells
-    { 0.19f, -0.62f, 0.00f },  // right hip: magazines / shells, and the third weapon
-    { -0.17f, -0.10f, 0.14f }, // over the left shoulder: the second weapon
-    { 0.17f, -0.10f, 0.14f },  // over the right shoulder: the first weapon
-    { -0.10f, -0.30f, -0.10f }, // the left of the chest: the tactical
-    { 0.0f, -0.60f, -0.16f },  // the front of the belt: mines
-    { 0.15f, -0.50f, -0.10f }, // the right of the waist, forward: the knife
+    { 0.12f, -0.28f, -0.03f },  // the right of the chest, on the vest: grenades
+    { -0.19f, -0.62f, 0.00f },  // left hip: magazines / shells
+    { 0.19f, -0.62f, 0.00f },   // right hip: magazines / shells, and the third weapon
+    { -0.17f, -0.10f, 0.14f },  // over the left shoulder: the second weapon
+    { 0.17f, -0.10f, 0.14f },   // over the right shoulder: the first weapon
+    { -0.12f, -0.28f, -0.03f }, // the left of the chest: the tactical
+    { 0.0f, -0.64f, -0.07f },   // the front of the belt: mines
+    { 0.0f, -0.44f, -0.04f },   // the middle of the vest, low, handle up: the knife
 };
+// how near a hand must be to each (the chest's small pouches close together, the shoulders' and hips' larger), as a
+// share of BodyConfig::zoneRadius
+const float kZoneReach[Body::ZoneCount] = { 0.5f, 0.75f, 0.75f, 1.0f, 1.0f, 0.5f, 0.6f, 0.5f };
 
 const Body::Zone kSlotZone[3] = { Body::ZoneShoulderRight, Body::ZoneShoulderLeft, Body::ZoneHipRight };
 } // namespace
@@ -485,7 +488,10 @@ void Body::SyncGuns(const BodyInput &in, World &world, BodyOutput &out)
             if (g >= 0)
             {
                 if (last > 0 && now == 0)
+                {
                     items[g].chambered = false;
+                    items[g].slideLocked = items[g].magIn; // (the magazine's follower holds it back)
+                }
                 if (now != last)
                     items[g].pending = 0;
             }
@@ -495,7 +501,10 @@ void Body::SyncGuns(const BodyInput &in, World &world, BodyOutput &out)
     if (ag >= 0)
     {
         if (m_lastActive == in.activeSlot && m_lastClip > 0 && in.clipAmmo == 0)
+        {
             items[ag].chambered = false;
+            items[ag].slideLocked = items[ag].magIn;
+        }
         out.magIn = items[ag].magIn;
         out.chambered = items[ag].chambered;
     }
@@ -594,10 +603,10 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
 
         // which holster the hand is at
         int at = -1;
-        float best = cfg.zoneRadius;
+        float best = 1.0f;
         for (int z = 0; z < ZoneCount; ++z)
         {
-            const float d = Dist(hi.grip.pos, zone[z]);
+            const float d = Dist(hi.grip.pos, zone[z]) / (cfg.zoneRadius * kZoneReach[z]);
             if (d < best)
             {
                 best = d;
@@ -621,7 +630,8 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             float bestCos = cosf(cfg.pointConeDeg * kPi / 180.0f);
             for (int i = 0; i < (int)items.size(); ++i)
             {
-                if (items[i].where != 3 || items[i].kind == ItemKind::Pin)
+                if (items[i].where != 3 || items[i].kind == ItemKind::Pin ||
+                    (items[i].kind == ItemKind::Shell && items[i].empty))
                     continue;
                 Pose p;
                 if (!world.GetPose(i, p))
@@ -700,8 +710,8 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 float nd = cfg.reach;
                 for (int i = 0; i < (int)items.size(); ++i)
                 {
-                    if (items[i].where != 3)
-                        continue;
+                    if (items[i].where != 3 || (items[i].kind == ItemKind::Shell && items[i].empty))
+                        continue; // (spent cases are left where they fall)
                     Pose p;
                     if (!world.GetPose(i, p))
                         continue;
@@ -802,6 +812,8 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 if (g.chambered)
                     Push(out, BodyEventType::RoundEjected, h, g.data);
                 g.chambered = g.magIn && !g.open && Clip(in, g) + g.pending > 0;
+                // (an empty magazine's follower holds it back; else it goes home)
+                g.slideLocked = g.magIn && Clip(in, g) + g.pending == 0;
                 // (let go of at the back it slams home; ridden forward, it's eased home)
                 const float k[3] = { 0.25f + 0.75f * hs.slideBack, 0.0f, 0.0f };
                 Push(out, BodyEventType::Rack, h, g.data, k);
@@ -1023,10 +1035,11 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 // A / X with the slide locked back on a loaded magazine: the slide release (it runs forward and
                 // chambers a round)
                 bool released = false;
-                if (hi.buttonA && !hs.aWas && magFed && rt == ReloadType::Magazine && !it.chambered && it.magIn &&
+                if (hi.buttonA && !hs.aWas && magFed && rt == ReloadType::Magazine && it.slideLocked && it.magIn &&
                     !it.open && rounds > 0 && m_hand[o].onSlide != hs.item)
                 {
                     it.chambered = true;
+                    it.slideLocked = false;
                     released = true;
                     BodyEvent e = { BodyEventType::Rack, h, slot, { 1.0f, 0, 0 }, it.dwLeft };
                     out.events.push_back(e);
@@ -1045,7 +1058,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 // a flick the cylinder; the other hand can swing them too), A / X again pushes them shut; shut, they
                 // latch
                 if (rt == ReloadType::BreakAction || rt == ReloadType::Revolver)
-                    SwingHinge(in, h, it, slot, rt, out);
+                    SwingHinge(in, h, it, slot, rt, world, out);
             }
             else if (it.kind == ItemKind::Grenade && it.data != 2 && hs.triggering && !twas && !it.pinPulled)
             {
@@ -1254,6 +1267,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         }
         v.chambered = it.chambered;
         v.magIn = it.magIn;
+        v.slideLocked = it.slideLocked;
         if (it.kind != ItemKind::Gun)
             continue;
         if (it.data == in.activeSlot && !it.dwLeft)
@@ -1422,7 +1436,17 @@ float HingeMax(ReloadType rt)
 }
 
 // a break-action's barrels or a revolver's cylinder on its hinge, worked by the hand holding the gun (and the latch)
-void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType rt, BodyOutput &out)
+// (SwingHinge's end, for the gun after new items were made)
+void SwingHingeRest(Body::Item &it, float maxA, int rounds, ReloadType rt)
+{
+    it.hinge = maxA;
+    it.hingeVel = it.hingeVel > 0.0f ? -0.15f * it.hingeVel : it.hingeVel;
+    if (rt == ReloadType::BreakAction)
+        it.magIn = true;
+    it.chambered = !it.open && it.magIn && rounds > 0;
+}
+
+void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType rt, World &world, BodyOutput &out)
 {
     HandState &hs = m_hand[h];
     const HandInput &hi = in.hand[h];
@@ -1505,9 +1529,31 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
             }
             if (!it.casesOut)
             {
+                // everything in it out (the spent cases and any live rounds, which go back to the pouch): they
+                // fall from the breech / the cylinder
                 it.casesOut = true;
-                if (rt == ReloadType::Revolver && rounds == 0)
-                    it.magIn = false; // an empty cylinder takes a speedloader
+                const int self = (int)(&it - items.data()); // (new items may move the list: it again after)
+                const int n = std::max(0, std::min(rt == ReloadType::BreakAction ? 2 : 6, in.clipSize[slot]));
+                const GunProfile &gp = ProfileFor(in, slot);
+                for (int c = 0; c < n; ++c)
+                {
+                    const int sh = NewItem(ItemKind::Shell, slot);
+                    items[sh].where = 3;
+                    items[sh].empty = true;
+                    Pose sp = hi.grip;
+                    GunPoint(hi.grip, h == 0, gp.magwell, sp.pos);
+                    sp.pos[0] += (c - 0.5f * (n - 1)) * 0.012f;
+                    const float fall[3] = { hi.vel[0] + 0.15f * (c - 0.5f * (n - 1)), hi.vel[1] - 0.4f, hi.vel[2] + 0.3f };
+                    world.Spawn(sh, ItemKind::Shell, slot, sp, fall);
+                }
+                Item &g = items[self];
+                g.pending = 0;
+                if (rt == ReloadType::Revolver)
+                    g.magIn = false; // an empty cylinder takes a speedloader (or rounds one at a time)
+                Push(out, BodyEventType::CasesOut, h, slot);
+                Haptic(out, h, 0.4f);
+                SwingHingeRest(items[self], maxA, rounds, rt);
+                return;
             }
             it.hinge = maxA;
             it.hingeVel = it.hingeVel > 0.0f ? -0.15f * it.hingeVel : it.hingeVel;

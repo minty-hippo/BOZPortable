@@ -161,6 +161,7 @@ enum class BodyEventType : uint8_t
     Shot,          // a round went off from a gun in a hand (its rounds went down): the kick, the case (slot; dwLeft)
     SlideBack,     // the slide / bolt / handle pulled to its stop (vel[0]: how hard, 0..1)
     HingeStop,     // a break-action's barrels or a revolver's cylinder hit fully open (vel[0]: how hard)
+    CasesOut,      // ... and everything in it fell out (the live rounds back to the pouch)
     Count
 };
 
@@ -228,7 +229,7 @@ struct HandView
     Pose pose;           // where to draw it (the gun: its grip, steadied when two-handed)
     bool twoHanded = false;
     bool pinPulled = false;
-    bool dwLeft = false, open = false, chambered = true, magIn = true;
+    bool dwLeft = false, open = false, chambered = true, magIn = true, slideLocked = false;
     float slideBack = 0.0f; // 0..1, for drawing the slide back (worked by hand)
     float cycle = 0.0f;     // 0..1, the slide / bolt cycling itself as a round goes off
     float hold = 0.0f;      // an empty hand: how far it has eased onto the other hand's gun (0..1); a gun: its support
@@ -294,6 +295,7 @@ public:
         bool pinPulled = false;
         // a gun's
         bool magIn = true, chambered = true;
+        bool slideLocked = false; // the slide held back (the last round fired with a magazine in)
         bool dwLeft = false; // a dual-wield weapon's left gun
         bool open = false;   // a break-action / revolver unlatched (its barrels or cylinder free on the hinge)
         float hinge = 0.0f, hingeVel = 0.0f; // its barrels' / cylinder's angle on the hinge (rad), and speed
@@ -310,7 +312,7 @@ public:
     int HeldItem(int hand) const { return m_hand[hand].item; }
 
 private:
-    void SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType rt, BodyOutput &out);
+    void SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType rt, World &world, BodyOutput &out);
     struct HandState
     {
         int item = -1;

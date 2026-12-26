@@ -2216,6 +2216,15 @@ void Apply(int localClientNum)
             else
                 partSound(&GunSounds::open, e.vel[0] * 0.6f);
             break;
+        case BodyEventType::CasesOut:
+            if (weapon > 0)
+            {
+                // the gun emptied: its rounds back to the reserve (the spent ones gone)
+                char cmd[64];
+                snprintf(cmd, sizeof(cmd), "bo1_vrreload %d -5", weapon);
+                CL_AddReliableCommand(localClientNum, cmd);
+            }
+            break;
         case BodyEventType::Closed:
             partSound(&GunSounds::close, e.vel[0] > 0.0f ? e.vel[0] : 0.8f);
             break;
@@ -2357,7 +2366,7 @@ void Apply(int localClientNum)
                                               "grenade taken", "pin pulled", "grenade thrown", "soda drunk",
                                               "dropped", "grabbed", "pull started", "holstered", "melee",
                                               "holster reached", "opened", "closed", "alt mode", "mine set down",
-                                              "shot", "slide back", "hinge stop" };
+                                              "shot", "slide back", "hinge stop", "cases out" };
         static_assert(sizeof(kNames) / sizeof(kNames[0]) == (size_t)BodyEventType::Count, "an event without a name");
         if (e.type != BodyEventType::ZoneEnter && e.type != BodyEventType::Shot && (int)e.type < (int)BodyEventType::Count)
             Com_Printf(8, "[vr] %s (hand %d, %d)\n", kNames[(int)e.type], e.hand, e.slot);
@@ -2562,8 +2571,43 @@ struct HeldMag
 HeldMag s_heldMag[2];
 bool s_vmMagHidden; // (the game's gun's magazine hidden by us: it's out)
 
+// how a magazine, a clip or a round sits in the hand holding it, by the kind of loading (the hand's frame: y up
+// through the top of the fist, -z out of its front): a magazine (a cell) in the fist with its top just out of the top
+// of it, ready to go in; a stripper or en-bloc clip, a speedloader, a shell or a single round between the thumb and
+// fingertips, pointing ahead
+void HeldInHand(ItemKind kind, int slot, Pose &p)
+{
+    if (kind != ItemKind::Magazine && kind != ItemKind::Shell)
+        return;
+    const ReloadType rt = slot >= 0 && slot < 3 ? s_in.reload[slot] : ReloadType::Magazine;
+    float local[3] = { 0.0f, 0.025f, -0.01f };
+    if (kind == ItemKind::Shell)
+    {
+        local[1] = 0.03f;
+        local[2] = -0.075f;
+    }
+    else if (rt == ReloadType::StripperBolt || rt == ReloadType::EnBloc)
+    {
+        local[1] = 0.035f;
+        local[2] = -0.065f;
+    }
+    else if (rt == ReloadType::Revolver)
+    {
+        local[1] = 0.02f;
+        local[2] = -0.07f;
+    }
+    float w[3];
+    RotateByQuat(p.rot, local, w);
+    for (int k = 0; k < 3; ++k)
+        p.pos[k] += w[k];
+}
+
 int MagazineBone(const XModel *m)
 {
+    // (a revolver: its speedloader, not the cylinder's crane)
+    for (int b = 0; m && b < m->numBones; ++b)
+        if (!strcmp(BoneName(m, b), "tag_speedloader"))
+            return b;
     static const char *const kNames[] = { "j_mag", "j_mag1", "j_magazine", "tag_clip", "j_clip", "tag_mag", "j_ammo" };
     for (const char *n : kNames)
         for (int b = 0; m && b < m->numBones; ++b)
@@ -2610,23 +2654,30 @@ void AddHeldMags(int localClientNum)
             memset(&hm.pose, 0, sizeof(hm.pose));
             hm.pose.eType = 21;
             hm.pose.localClientNum = (unsigned char)localClientNum;
-            // every bone hidden but the magazine's and those under it
+            // every bone hidden but the magazine's and those under it (a speedloader: its rounds too)
+            int mb2 = -1;
+            if (!strcmp(BoneName(xm, mb), "tag_speedloader"))
+                for (int b = 0; b < xm->numBones && b < 160; ++b)
+                    if (!strcmp(BoneName(xm, b), "tag_bullets"))
+                        mb2 = b;
             unsigned bits[5] = {};
             for (int b = 0; b < xm->numBones && b < 160; ++b)
             {
                 bool under = false;
                 for (int a = b; a >= 0 && !under; a = a < xm->numRootBones ? -1 : a - xm->parentList[a - xm->numRootBones])
-                    under = a == mb;
+                    under = a == mb || a == mb2;
                 if (!under)
                     bits[b >> 5] |= 0x80000000u >> (b & 31);
             }
             DObjSetHidePartBits(obj, bits);
             Com_Printf(8, "[vr] hand %d magazine: %s's (bone %s)\n", h, (const char *)xm->name, BoneName(xm, mb));
         }
-        // the magazine's bone at the palm, the gun's axes the hand's
+        // the magazine's bone (its top) where the hand holds it, the gun's axes the hand's
         const DObjAnimMat *base = XModelGetBasePose(xm);
         float hand[3], axis[3][3];
-        ToWorld(v.pose.pos, hand);
+        Pose held = v.pose;
+        HeldInHand(ItemKind::Magazine, v.data, held);
+        ToWorld(held.pos, hand);
         RotToWorldAxes(v.pose.rot, axis);
         for (int k = 0; k < 3; ++k)
             hm.pose.origin[k] = hand[k] - (base[mb].trans[0] * axis[0][k] + base[mb].trans[1] * axis[1][k] +
@@ -3046,6 +3097,16 @@ const dvar_s *AimParallaxDvar()
     return d;
 }
 
+const dvar_s *ForearmTwistDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_forearmTwist", 85.0f, 20.0f, 180.0f, 1u,
+                                "VR: how far (degrees) a forearm twists on the upper arm either way; beyond, the elbow "
+                                "swings round and the upper arm rolls");
+    return d;
+}
+
 const dvar_s *WristLimitDvar()
 {
     static const dvar_s *d;
@@ -3404,36 +3465,6 @@ bool ArmIk(IkPose &P, int h, const float wristT[3], const float hand[3][3], floa
     // the elbow: on the circle the two lengths allow, towards down, out and back
     const float a = (l1 * l1 - l2 * l2 + d * d) / (2.0f * d);
     const float r = sqrtf(std::max(0.0f, l1 * l1 - a * a));
-    float pole[3] = { -0.3f, h == 0 ? 0.5f : -0.5f, -1.0f };
-    const float pd = ik::Dot(pole, dir);
-    for (int k = 0; k < 3; ++k)
-        pole[k] -= pd * dir[k];
-    if (!ik::Norm(pole))
-        pole[2] = -1.0f;
-    float E[3], W[3];
-    for (int k = 0; k < 3; ++k)
-    {
-        E[k] = S[k] + dir[k] * a + pole[k] * r;
-        W[k] = S[k] + dir[k] * d;
-    }
-    float u[3], v[3], ms[3][3], restS[3][3], want[3][3];
-    memcpy(u, se, sizeof(u));
-    ik::Norm(u);
-    ik::Sub(E, S, v);
-    ik::Norm(v);
-    ik::Arc(u, v, ms);
-    P.Rest(sh, restS);
-    ik::Turned(ms, restS, want);
-    P.Set(sh, want);
-    // the elbow: the forearm as the shoulder's turn left it, onto the elbow-to-wrist line
-    float f0[3], f1[3], me2[3][3], me[3][3], restE[3][3];
-    ik::Apply(ms, ew, f0);
-    ik::Norm(f0);
-    ik::Sub(W, E, f1);
-    ik::Norm(f1);
-    ik::Arc(f0, f1, me2);
-    ik::Mul(me2, ms, me);
-    P.Rest(el, restE);
     float hb[3][3], kd[3], td[3], restW[3][3], mw[3][3];
     ik::Sub(base[kn].trans, W0, kd);
     ik::Sub(base[th].trans, W0, td);
@@ -3441,29 +3472,72 @@ bool ArmIk(IkPose &P, int h, const float wristT[3], const float hand[3][3], floa
         return false;
     // the hand as a wrist allows: bent no more than 75 degrees off the forearm's line (beyond, it's turned back toward
     // it), and its turn about the forearm taken by the forearm itself (a forearm twists; a wrist doesn't), so the
-    // wrist only bends
+    // wrist only bends; and the forearm twisted no further than a forearm turns on the upper arm (beyond, the elbow
+    // swings round the shoulder-to-wrist line: the upper arm rolls with it)
     float hc[3][3];
     memcpy(hc, hand, sizeof(hc));
-    if (WristLimitDvar()->current.enabled)
-    {
+    const bool limit = WristLimitDvar()->current.enabled;
+    const float maxTwist = ForearmTwistDvar()->current.value * 3.14159265f / 180.0f;
+    float E[3], W[3], ms[3][3], me[3][3], f1[3], restS[3][3], want[3][3];
+    // the arm solved with its elbow swung by 'turn' about the shoulder-to-wrist line: the forearm's twist it needs
+    auto solve = [&](float turn) -> float {
+        // the elbow: on the circle the two lengths allow, towards down, out and back (then swung)
+        const float a = (l1 * l1 - l2 * l2 + d * d) / (2.0f * d);
+        const float r = sqrtf(std::max(0.0f, l1 * l1 - a * a));
+        float pole[3] = { -0.3f, h == 0 ? 0.5f : -0.5f, -1.0f };
+        const float pd = ik::Dot(pole, dir);
+        for (int k = 0; k < 3; ++k)
+            pole[k] -= pd * dir[k];
+        if (!ik::Norm(pole))
+            pole[2] = -1.0f;
+        if (turn != 0.0f)
+        {
+            float rt[3][3], t[3];
+            ik::AxisAngle(dir, turn, rt);
+            ik::Apply(rt, pole, t);
+            memcpy(pole, t, sizeof(t));
+        }
+        for (int k = 0; k < 3; ++k)
+        {
+            E[k] = S[k] + dir[k] * a + pole[k] * r;
+            W[k] = S[k] + dir[k] * d;
+        }
+        float u[3], v[3];
+        memcpy(u, se, sizeof(u));
+        ik::Norm(u);
+        ik::Sub(E, S, v);
+        ik::Norm(v);
+        ik::Arc(u, v, ms);
+        // the elbow: the forearm as the shoulder's turn left it, onto the elbow-to-wrist line
+        float f0[3], me2[3][3];
+        ik::Apply(ms, ew, f0);
+        ik::Norm(f0);
+        ik::Sub(W, E, f1);
+        ik::Norm(f1);
+        ik::Arc(f0, f1, me2);
+        ik::Mul(me2, ms, me);
+        if (!limit)
+            return 0.0f;
+        // the hand bent back within reach of the wrist
+        memcpy(hc, hand, sizeof(hc));
         const float c = std::max(-1.0f, std::min(1.0f, ik::Dot(hc[0], f1)));
         const float bend = acosf(c), maxBend = 75.0f * 3.14159265f / 180.0f;
         if (bend > maxBend)
         {
-            float axis[3], r[3][3];
+            float axis[3], rr[3][3];
             ik::Cross(hc[0], f1, axis);
             if (ik::Norm(axis))
             {
-                ik::AxisAngle(axis, bend - maxBend, r);
+                ik::AxisAngle(axis, bend - maxBend, rr);
                 for (int i = 0; i < 3; ++i)
                 {
                     float t[3];
-                    ik::Apply(r, hc[i], t);
+                    ik::Apply(rr, hc[i], t);
                     memcpy(hc[i], t, sizeof(t));
                 }
             }
         }
-        // the forearm turned about its own line to where the hand's thumb side is
+        // the forearm's turn about its own line to where the hand's thumb side is
         float tn[3], tw[3];
         ik::Apply(me, hb[1], tn); // (the thumb's side, the hand as the forearm carries it at rest)
         memcpy(tw, hc[1], sizeof(tw));
@@ -3473,17 +3547,46 @@ bool ArmIk(IkPose &P, int h, const float wristT[3], const float hand[3][3], floa
             tn[k] -= dn * f1[k];
             tw[k] -= dw * f1[k];
         }
-        if (ik::Norm(tn) && ik::Norm(tw))
+        if (!ik::Norm(tn) || !ik::Norm(tw))
+            return 0.0f;
+        float cr[3];
+        ik::Cross(tn, tw, cr);
+        return atan2f(ik::Dot(cr, f1), ik::Dot(tn, tw));
+    };
+    float turn = 0.0f, roll = solve(0.0f);
+    if (limit && fabsf(roll) > maxTwist)
+    {
+        // the elbow swung to take the twist beyond the forearm's reach (whichever way lessens it), no more than 80
+        // degrees
+        const float excess = roll - std::max(-maxTwist, std::min(maxTwist, roll));
+        const float tries[2] = { std::max(-1.4f, std::min(1.4f, excess)), std::max(-1.4f, std::min(1.4f, -excess)) };
+        float best = fabsf(roll), bestTurn = 0.0f;
+        for (const float t : tries)
         {
-            float cr[3];
-            ik::Cross(tn, tw, cr);
-            const float roll = atan2f(ik::Dot(cr, f1), ik::Dot(tn, tw));
-            float r[3][3], t[3][3];
-            ik::AxisAngle(f1, roll, r);
-            ik::Mul(r, me, t);
-            memcpy(me, t, sizeof(t));
+            const float r2 = fabsf(solve(t));
+            if (r2 < best)
+            {
+                best = r2;
+                bestTurn = t;
+            }
         }
+        turn = bestTurn;
+        roll = solve(turn);
     }
+    P.Rest(sh, restS);
+    ik::Turned(ms, restS, want);
+    P.Set(sh, want);
+    if (limit)
+    {
+        // the forearm twisted as far as it goes
+        const float r = std::max(-maxTwist, std::min(maxTwist, roll));
+        float rr[3][3], t[3][3];
+        ik::AxisAngle(f1, r, rr);
+        ik::Mul(rr, me, t);
+        memcpy(me, t, sizeof(t));
+    }
+    float restE[3][3];
+    P.Rest(el, restE);
     ik::Turned(me, restE, want);
     P.Set(el, want);
     // the hand: its rest frame (wrist to middle knuckle, the thumb's side) onto the controller's
@@ -4332,7 +4435,10 @@ void BuildDrawList()
                     add(HeldGunModel(v.data), p);
             }
             else if (!(v.kind == ItemKind::Magazine && s_heldMag[h].drawn)) // (the gun's own magazine: AddHeldMags)
+            {
+                HeldInHand(v.kind, v.data, p);
                 addItem(v.kind, v.data, p);
+            }
         }
     }
     for (const PulledItem &p : s_out.pulling)
@@ -4834,6 +4940,51 @@ void BuildVrUi(int localClientNum)
                 UiText(hp, right, up, how, kHow, s_useHold ? "using" : "reach out and grip", true);
             }
         }
+        // the gun holsters (the right hip, over each shoulder): a ring at each, fading in as a hand with a gun comes
+        // near it, brighter where the gun would go if let go now
+        {
+            static const Body::Zone kGunZones[] = { Body::ZoneHipRight, Body::ZoneShoulderLeft, Body::ZoneShoulderRight };
+            for (const Body::Zone z : kGunZones)
+            {
+                float zp[3];
+                s_body.ZonePoint(s_in.head, z, zp);
+                float near = 1e9f;
+                for (int h = 0; h < 2; ++h)
+                    if (s_in.hand[h].tracked && s_out.hands[h].item >= 0 && s_out.hands[h].kind == ItemKind::Gun)
+                    {
+                        const float d[3] = { s_in.hand[h].grip.pos[0] - zp[0], s_in.hand[h].grip.pos[1] - zp[1],
+                                             s_in.hand[h].grip.pos[2] - zp[2] };
+                        near = std::min(near, sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+                    }
+                const float fade = std::max(0.0f, std::min(1.0f, (0.50f - near) / 0.32f));
+                if (fade <= 0.0f)
+                    continue;
+                const bool in = near < 0.18f * 0.9f;
+                const float c[4] = { in ? 0.45f : 0.6f, in ? 1.0f : 0.85f, in ? 0.55f : 1.0f, 0.75f * fade };
+                float wc[3];
+                ToWorld(zp, wc);
+                const float r = (z == Body::ZoneHipRight ? 0.12f : 0.16f) / 0.0254f;
+                float prev[3];
+                for (int i = 0; i <= 28; ++i)
+                {
+                    const float a = i * 6.2831853f / 28.0f;
+                    float p[3];
+                    for (int k = 0; k < 3; ++k)
+                        p[k] = wc[k] + (right[k] * cosf(a) + up[k] * sinf(a)) * r;
+                    if (i)
+                        UiLine(prev, p, c);
+                    memcpy(prev, p, sizeof(prev));
+                }
+                if (in)
+                {
+                    const float tc[4] = { 0.45f, 1.0f, 0.55f, 0.9f };
+                    float tp[3];
+                    for (int k = 0; k < 3; ++k)
+                        tp[k] = wc[k] + up[k] * (r + 1.5f);
+                    UiText(tp, right, up, 0.04f, tc, "let go to holster", true);
+                }
+            }
+        }
         // the left wrist
         float pos[3], wr[3], wu[3];
         if (ForearmPanel(localClientNum, pos, wr, wu))
@@ -5283,7 +5434,7 @@ bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *bon
     const GunProfile &gp = ProfileFor(s_in, slot);
     // worked by hand, or cycling as a round goes off (the game's own animated gun cycles itself: cycle false)
     float back = std::max(v.slideBack, cycle ? v.cycle : 0.0f);
-    if (!v.chambered && s_in.gunType[slot] == GunType::Pistol)
+    if (v.slideLocked && s_in.gunType[slot] == GunType::Pistol)
         back = 1.0f;
     // (a hand gun drawn from its rest pose: its slide home where the game holds it)
     float home = 0.0f;
@@ -5794,7 +5945,7 @@ void GunStep(const HandView &v, ReloadType rt, int clip, int reserve, int clipSi
         else if (clip == 0 && !v.chambered)
             snprintf(out, n, reserve > 0 ? "%s: magazine out" : "no ammo", b);
         else if (!v.chambered && rt == ReloadType::Magazine)
-            snprintf(out, n, "%s: slide release, or rack the slide", a);
+            snprintf(out, n, v.slideLocked ? "%s: slide release, or rack the slide" : "rack the slide", a);
         else if (!v.chambered)
             snprintf(out, n, "work the bolt");
         break;
