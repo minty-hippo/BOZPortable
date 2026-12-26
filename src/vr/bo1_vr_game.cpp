@@ -4175,6 +4175,21 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
         }
         for (const IkSet &st : s_ikSets)
             DObjSetLocalTag(obj, partBits, (unsigned)st.bone, none, st.angles);
+        static int s_cn;
+        if (s_cn++ % 600 == 0 && !s_ikSets.empty())
+        {
+            const int b = s_ikSets[0].bone;
+            const unsigned bit = 0x80000000u >> (b & 31);
+            const DObjAnimMat *rt = obj->skel.mat;
+            Com_Printf(8, "[vr] arms controls: %d set; bone %d: wanted %d, set %d, skel %d, control %d; stamp %d; its "
+                          "quat %.2f %.2f %.2f %.2f (angles %.0f %.0f %.0f); pose %p ours %p\n",
+                       (int)s_ikSets.size(), b, (partBits[b >> 5] & bit) ? 1 : 0,
+                       (obj->skel.partBits.anim[b >> 5] & bit) ? 1 : 0, (obj->skel.partBits.skel[b >> 5] & bit) ? 1 : 0,
+                       (obj->skel.partBits.control[b >> 5] & bit) ? 1 : 0, (int)obj->skel.timeStamp,
+                       rt ? rt[b].quat[0] : 0.0f, rt ? rt[b].quat[1] : 0.0f, rt ? rt[b].quat[2] : 0.0f,
+                       rt ? rt[b].quat[3] : 0.0f, s_ikSets[0].angles[0], s_ikSets[0].angles[1], s_ikSets[0].angles[2],
+                       (const void *)pose, (const void *)&s_arm[0].pose);
+        }
         return true;
     }
     for (int h = 0; h < 2; ++h)
