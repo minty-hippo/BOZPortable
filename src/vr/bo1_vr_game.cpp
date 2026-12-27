@@ -2753,7 +2753,12 @@ const MagShape &MeasureMag(const XModel *xm, int mb)
         ms.top[k] = t[k] / nt;
     }
     ms.ok = true;
-    Com_Printf(8, "[vr] %s's magazine: %.1f in long\n", (const char *)xm->name, len);
+    {
+        const DObjAnimMat *bp = XModelGetBasePose(xm);
+        Com_Printf(8, "[vr] %s's magazine: %.1f in long, base %.1f %.1f %.1f, top %.1f %.1f %.1f, its bone at %.1f %.1f %.1f\n",
+                   (const char *)xm->name, len, ms.base[0], ms.base[1], ms.base[2], ms.top[0], ms.top[1], ms.top[2],
+                   bp[mb].trans[0], bp[mb].trans[1], bp[mb].trans[2]);
+    }
     return ms;
 }
 
@@ -2883,6 +2888,17 @@ void AddHeldMags(int localClientNum)
             for (int k = 0; k < 3; ++k)
                 hm.pose.origin[k] = hand[k] - (base[mb].trans[0] * axis[0][k] + base[mb].trans[1] * axis[1][k] +
                                                base[mb].trans[2] * axis[2][k]);
+        if (GunLogDvarOn())
+        {
+            static unsigned s_magLogAt;
+            if (Sys_Milliseconds() - s_magLogAt > 1000)
+            {
+                s_magLogAt = Sys_Milliseconds();
+                Com_Printf(8, "[vr] held magazine at %.1f %.1f %.1f (hand %.1f %.1f %.1f), up %.2f %.2f %.2f\n",
+                           hm.pose.origin[0], hm.pose.origin[1], hm.pose.origin[2], hand[0], hand[1], hand[2],
+                           axis[2][0], axis[2][1], axis[2][2]);
+            }
+        }
         AxisToAngles(axis, hm.pose.angles);
         DObjLock(obj);
         DObjClearSkel(obj);
