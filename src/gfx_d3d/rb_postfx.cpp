@@ -1310,7 +1310,6 @@ void    RB_SetVisionSetColorCorrection(const GfxViewInfo *viewInfo)
     R_UpdateCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROLA, midSMul, midSAdd, midEMul, midEAdd);
 }
 
-extern void RB_BO1GpuMark(int idx);
 void __cdecl RB_BloomLDR(const GfxViewInfo *viewInfo)
 {
     float v1; // [esp+14h] [ebp-50h]
@@ -1344,7 +1343,6 @@ void __cdecl RB_BloomLDR(const GfxViewInfo *viewInfo)
     R_DirtyCodeConstant(&gfxCmdBufSourceState, CONST_SRC_CODE_POSTFX_CONTROL0);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
     RB_Filter(rgp.bloomDownsampleLDR, viewInfo);
-    RB_BO1GpuMark(13); // the Vulkan renderer's GPU phases: the bloom's full-resolution downsample
     R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_BLOOM_MIP2);
     R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP2);
     R_ClearRenderTargetForMultiGpu(gfxCmdBufContext, R_RENDERTARGET_BLOOM_MIP2);
@@ -1422,7 +1420,6 @@ void __cdecl RB_BloomLDR(const GfxViewInfo *viewInfo)
                          && gfxRenderTargets[R_RENDERTARGET_POST_SCRATCH].width == gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].width
                          && gfxRenderTargets[R_RENDERTARGET_POST_SCRATCH].height == gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].height;
     const GfxRenderTargetId applyRt = scratch ? R_RENDERTARGET_POST_SCRATCH : R_RENDERTARGET_SCENE;
-    RB_BO1GpuMark(14); // the bloom's small blurs
     R_SetRenderTargetSize(&gfxCmdBufSourceState, applyRt);
     R_SetRenderTarget(gfxCmdBufContext, applyRt);
     RB_SetFilmCurveConstants(viewInfo);
@@ -1430,7 +1427,6 @@ void __cdecl RB_BloomLDR(const GfxViewInfo *viewInfo)
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x23u, gfxRenderTargets[srcRt].image);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x24u, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
     RB_Filter(rgp.bloomApplyLDR, viewInfo);
-    RB_BO1GpuMark(15); // the bloom's apply (with the film curve)
     RB_SetVisionSetColorCorrection(viewInfo);
     if ( scratch )
     {
