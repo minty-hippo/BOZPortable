@@ -762,6 +762,26 @@ int main()
         CHECK(r.N(BodyEventType::Closed) == 1);
     }
     {
+        // a perk's bottle given to the empty hand (no squeeze: bought with the stick's click) stays, is drunk at the mouth
+        Rig r;
+        r.Step();
+        BodyOutput o;
+        r.body.GiveSoda(0, r.in, r.world, o, 'J');
+        r.Step(20);
+        CHECK(r.body.HoldingSoda());
+        // (the rig's head is unturned: the mouth just below and ahead of it)
+        const float mouth[3] = { r.in.head.pos[0], r.in.head.pos[1] - 0.09f, r.in.head.pos[2] - 0.07f };
+        // (the bottle's top at the mouth, tipped: the hand under it, its top pointing back toward the face)
+        r.in.hand[0].grip.pos[0] = mouth[0];
+        r.in.hand[0].grip.pos[1] = mouth[1] - 0.02f;
+        r.in.hand[0].grip.pos[2] = mouth[2] - 0.08f;
+        const float tip[4] = { 0.7071f, 0.0f, 0.0f, 0.7071f }; // (its top turned toward the face: up to +z)
+        memcpy(r.in.hand[0].grip.rot, tip, sizeof(tip));
+        r.Clear();
+        r.Step(200);
+        CHECK(r.N(BodyEventType::SodaDrunk) == 1);
+    }
+    {
         // Speed Cola: B tapped only lets the magazine go; B held reloads (once)
         Rig r;
         r.in.autoReload = true;

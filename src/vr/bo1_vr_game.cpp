@@ -1400,6 +1400,11 @@ const std::vector<Script> &Scripts()
             { 3, 1, Src::Stay, 0, 1, 0, false },
             { 10, 1, Src::Rest, 0, 1, 0, false },
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "drink", {                                             // the left hand's bottle to the mouth, drunk
+            { 12, 0, Src::Rest, 1, 1, 0, false },
+            { 60, 0, Src::Stay, 0, 1, 0, false },
+            { 10, 0, Src::Rest, 0, 1, 0, false },
+            { 2, 0, Src::Rest, 0, 0, 0, false } } },
         { "soda", {
             { 40, 0, Src::PointAt, 0, 0, 0, false },
             { 3, 0, Src::PointAt, 0, 1, 0, false },

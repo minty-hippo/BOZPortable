@@ -639,8 +639,9 @@ void Body::GiveSoda(int hand, const BodyInput &in, World &world, BodyOutput &out
     const int s = NewItem(ItemKind::Soda, letter);
     items[s].where = 0;
     Grab(hand, s, world, out);
-    // (held while the hand still squeezes from the machine's use; let go of, it falls)
+    // (held: with the hand's squeeze, or until it squeezes and lets go once)
     m_hand[hand].squeezing = true;
+    m_hand[hand].sodaStuck = true;
     Haptic(out, hand, 0.5f);
 }
 
@@ -822,8 +823,20 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         }
 
         // squeeze
-        const bool was = hs.squeezing;
+        bool was = hs.squeezing;
         hs.squeezing = was ? hi.squeeze > cfg.squeezeOff : hi.squeeze > cfg.squeezeOn;
+        // a bottle given to the hand (a perk bought): kept until the hand has squeezed it and let go once (bought with
+        // the stick's click, the hand wasn't squeezing)
+        if (hs.item >= 0 && items[hs.item].kind == ItemKind::Soda && hs.sodaStuck)
+        {
+            if (hi.squeeze > cfg.squeezeOn)
+                hs.sodaStuck = false;
+            else
+            {
+                hs.squeezing = true;
+                was = true;
+            }
+        }
         if (hs.squeezing && !was && hs.item < 0)
         {
             // 1. a part of the gun in the other hand: an unlatched break-action's barrels or revolver's cylinder,

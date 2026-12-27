@@ -339,6 +339,7 @@ private:
         float slideStart = 0.0f, slideBack = 0.0f;
         int onBarrel = -1;   // the gun whose barrels / cylinder this hand holds on their hinge
         float bHeld = 0.0f; // (how long B / Y has been held: Speed Cola's reload at 0.4 s)
+        bool sodaStuck = false; // (a bottle given to it: kept until squeezed and let go once)
         float stopQuiet = 0.0f; // (a hinge stop just felt: no other for a moment)
         float prevVel[3] = {}, prevRoll = 0.0f; // (the hand's motion last frame: its acceleration, its roll's)
         Pose prevGrip = { { 0, 0, 0 }, { 0, 0, 0, 1 } };
