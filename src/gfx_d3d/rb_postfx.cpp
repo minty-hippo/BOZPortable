@@ -2167,11 +2167,11 @@ void __cdecl RB_FlameFX(const GfxViewInfo *viewInfo)
     {
         fadeEffect = 1.0
             - ((viewInfo->flameFx.duration - (viewInfo->flameFx.currentTime - viewInfo->flameFx.startMSec))
-                / viewInfo->flameFx.duration);
+                / (float)viewInfo->flameFx.duration);
         if ((fadeEffect - 1.0) < 0.0)
             v2 = 1.0
             - ((viewInfo->flameFx.duration - (viewInfo->flameFx.currentTime - viewInfo->flameFx.startMSec))
-                / viewInfo->flameFx.duration);
+                / (float)viewInfo->flameFx.duration);
         else
             v2 = 1.0f;
         if ((0.0 - fadeEffect) < 0.0)
@@ -2228,11 +2228,11 @@ void __cdecl RB_ElectrifiedFX(const GfxViewInfo *viewInfo)
             - ((viewInfo->electrifiedFx.duration
                 - (viewInfo->electrifiedFx.currentTime
                     - viewInfo->electrifiedFx.startMSec))
-                / viewInfo->electrifiedFx.duration);
+                / (float)viewInfo->electrifiedFx.duration);
         if ((fadeEffect - 1.0) < 0.0)
             v2 = 1.0
             - ((viewInfo->electrifiedFx.duration - (viewInfo->electrifiedFx.currentTime - viewInfo->electrifiedFx.startMSec))
-                / viewInfo->electrifiedFx.duration);
+                / (float)viewInfo->electrifiedFx.duration);
         else
             v2 = 1.0f;
         if ((0.0 - fadeEffect) < 0.0)
@@ -2289,11 +2289,11 @@ void __cdecl RB_TransportedFX(const GfxViewInfo *viewInfo)
             - ((viewInfo->transportedFx.duration
                 - (viewInfo->transportedFx.currentTime
                     - viewInfo->transportedFx.startMSec))
-                / viewInfo->transportedFx.duration);
+                / (float)viewInfo->transportedFx.duration);
         if ((fadeEffect - 1.0) < 0.0)
             v2 = 1.0
             - ((viewInfo->transportedFx.duration - (viewInfo->transportedFx.currentTime - viewInfo->transportedFx.startMSec))
-                / viewInfo->transportedFx.duration);
+                / (float)viewInfo->transportedFx.duration);
         else
             v2 = 1.0f;
         if ((0.0 - fadeEffect) < 0.0)
@@ -2351,7 +2351,7 @@ void __cdecl RB_WaterSheetingFX(const GfxViewInfo *viewInfo)
         - ((viewInfo->waterSheetingFx.duration
             - (viewInfo->waterSheetingFx.currentTime
                 - viewInfo->waterSheetingFx.startMSec))
-            / viewInfo->waterSheetingFx.duration);
+            / (float)viewInfo->waterSheetingFx.duration);
     else
         fadeEffect = 0.0f;
     v4 = gameTimeVec[1] * 0.5;
