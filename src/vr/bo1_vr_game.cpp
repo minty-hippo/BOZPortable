@@ -3931,7 +3931,6 @@ std::mutex s_taperMx;
 std::mutex s_fadeMx;
 std::atomic<const void *> s_armSurfs[24];
 
-const dvar_s *ArmFadeDvar();
 const dvar_s *ArmTaperDvar()
 {
     static const dvar_s *d;
@@ -3946,7 +3945,10 @@ void RecordArmTaper(const XModel *model, const DObjAnimMat *mm)
     const float t = ArmTaperDvar()->current.value;
     // (the arms' lines are wanted by the fade as well as the taper)
     const bool taper = t < 0.999f;
-    if (!model || !mm || (!taper && ArmFadeDvar()->current.value <= 0.0f))
+    static const dvar_s *s_fade;
+    if (!s_fade)
+        s_fade = Dvar_FindVar("vr_armFade");
+    if (!model || !mm || (!taper && (!s_fade || s_fade->current.value <= 0.0f)))
         return;
     std::lock_guard<std::mutex> lk(s_taperMx);
     ArmTaperFrame &f = s_taper[s_taperNext.load() & 3];
