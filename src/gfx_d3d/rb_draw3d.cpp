@@ -1526,8 +1526,10 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
     const dvar_s *pausedDvar = Dvar_FindVar("cl_paused");
     TheaterYT_UpdateAudio(viewInfo->cullViewInfo.viewParms.origin, sndVol ? sndVol->current.value : 1.0f,
                           pausedDvar && pausedDvar->current.integer != 0);
+    RB_BO1GpuMark(8); // the Vulkan renderer's GPU phases: cloak, after emissive
     RB_EndSceneRendering(gfxCmdBufContext, &viewInfo->input, viewInfo);
   }
+  RB_BO1GpuMark(9); // end of the scene (the HDR resolve / tonemap)
   if ( applyPostFX )
     RB_StandardPostEffects(viewInfo);
   if ( !isRenderingFullScreen && !isMissileCam )

@@ -2464,7 +2464,10 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
     __debugbreak();
   }
   RB_GetResolvedScene();
+  extern void RB_BO1GpuMark(int idx);
+  RB_BO1GpuMark(10); // the Vulkan renderer's GPU phases: the scene's resolve
   RB_BloomLDR(viewInfo);
+  RB_BO1GpuMark(11); // bloom
   if ( RB_UsingPostEffects(viewInfo) )
   {
     RB_GetResolvedScene();
@@ -2547,6 +2550,7 @@ LABEL_29:
     }
     R_Resolve(gfxCmdBufContext, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0xAu, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
+    RB_BO1GpuMark(12); // the post effects proper (filters, depth of field, blur)
   }
 }
 

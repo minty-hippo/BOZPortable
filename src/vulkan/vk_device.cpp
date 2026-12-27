@@ -1967,7 +1967,7 @@ static bool GpuPhasesOn()
 
 void Device::GpuPhase(int phase, int eye)
 {
-    if (!GpuPhasesOn() || !TimestampsSupported() || phase < 0 || phase > 7)
+    if (!GpuPhasesOn() || !TimestampsSupported() || phase < 0 || phase > 15)
         return;
     DEVLOCK;
     if (!m_cur)
@@ -2020,13 +2020,17 @@ void Device::GpuPhaseCollect(bool report)
     }
     if (report && m_phaseFrames)
     {
-        static const char *const kNames[8] = { "before the view", "shadow maps", "depth prepass", "lit (opaque)",
-                                               "decals, sun, lights", "emissive (effects)", "post effects",
-                                               "after the views (eye copies, HUD, menus)" };
-        char line[1024];
+        // each mark ends a phase: the time since the mark before it
+        static const char *const kNames[16] = { "before the view", "shadow maps", "depth prepass", "lit (opaque)",
+                                                "decals, sun, lights", "emissive (effects)", "sun glare, the rest",
+                                                "after the views (eye copies, HUD, menus)", "cloak, brightening",
+                                                "end of the scene (tonemap)", "scene resolve", "bloom",
+                                                "filters, depth of field, blur", "?", "?", "?" };
+        static const int kOrder[] = { 0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 6, 7, 13, 14, 15 };
+        char line[2048];
         int n = snprintf(line, sizeof(line), "GPU by phase, ms per frame (%llu frames):", (unsigned long long)m_phaseFrames);
         for (int e = 0; e < 3; ++e)
-            for (int ph = 0; ph < 8; ++ph)
+            for (int ph : kOrder)
                 if (m_phaseN[e][ph] && n < (int)sizeof(line) - 80)
                     n += snprintf(line + n, sizeof(line) - n, " %s%s %.2f;", e == 0 ? "L " : e == 1 ? "R " : "", kNames[ph],
                                   m_phaseMs[e][ph] / (double)m_phaseFrames);
