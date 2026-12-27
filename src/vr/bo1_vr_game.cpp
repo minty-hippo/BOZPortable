@@ -3122,6 +3122,16 @@ const dvar_s *IkModeDvar()
     return d;
 }
 
+const dvar_s *FingerTrackDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_fingerTracking", true, 1u,
+                               "VR: each finger posed as the runtime tracks it (hand tracking, or the controllers' own "
+                               "finger sensing), where it does");
+    return d;
+}
+
 const dvar_s *IkCurlAxisDvar()
 {
     static const dvar_s *d;
@@ -3487,7 +3497,7 @@ bool GameGunTag(float tagPos[3], float tagAxes[3][3], bool palmToGrip)
     return true;
 }
 
-bool ArmIk(IkPose &P, int h, const float wristT[3], const float hand[3][3], float curlIndex, float curlGrip, float curlThumb)
+bool ArmIk(IkPose &P, int h, const float wristT[3], const float hand[3][3], const float curls[5])
 {
     const XModel *m = P.m;
     const DObjAnimMat *base = P.base;
@@ -3656,7 +3666,7 @@ bool ArmIk(IkPose &P, int h, const float wristT[3], const float hand[3][3], floa
     const float sign = IkCurlSignDvar()->current.value;
     for (int fi = 0; fi < 5; ++fi)
     {
-        const float curl = (fi == 0 ? curlIndex : fi == 4 ? curlThumb : curlGrip) * sign;
+        const float curl = curls[fi] * sign; // (index, middle, ring, little, thumb)
         for (int j = 1; j <= 3; ++j)
         {
             char fn[48];
@@ -4086,7 +4096,26 @@ void AddArmsIk(int localClientNum)
             }
         }
     gripDone:
-        if (ArmIk(P, h, wristT, hand, ci, cg, ct))
+        // each finger as the runtime tracks it, where it does: an empty hand's fingers all as they're held; a
+        // hand on something, its trigger finger and thumb (the rest wrapped round what it holds)
+        float curls[5] = { ci, cg, cg, cg, ct };
+#if defined(BO1Z_HAS_OPENXR)
+        if (s_xrc.fingersValid[h] && FingerTrackDvar()->current.enabled)
+        {
+            const float closed = curl * 1.2f;
+            auto ang = [&](float c) { return c < 0.15f ? -open * (1.0f - c / 0.15f) * 0.6f : closed * c; };
+            if (v.item < 0 && v.hold <= 0.0f)
+                for (int f = 0; f < 5; ++f)
+                    curls[f] = ang(s_xrc.finger[h][f]);
+            else if (v.item >= 0 && v.kind == ItemKind::Gun)
+            {
+                // (off the trigger: the finger straight along the frame; on it, as far as it's pulled or more)
+                curls[0] = std::max(ang(s_xrc.finger[h][0]) * 0.8f, trig > 0.05f ? ci : -1e9f);
+                curls[4] = std::max(ct * 0.6f, ang(s_xrc.finger[h][4]));
+            }
+        }
+#endif
+        if (ArmIk(P, h, wristT, hand, curls))
         {
             if (gameGrip)
                 for (int b = 0; b < 160 && b < model->numBones; ++b)

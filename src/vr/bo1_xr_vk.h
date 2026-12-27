@@ -56,6 +56,10 @@ struct Controllers
     bool stickClick[2], a[2], b[2]; // a: A / X, b: B / Y
     bool thumbTouch[2];      // the thumb resting on the stick or a face button
     bool menu;
+    // each finger's curl as the runtime tracks it (XR_EXT_hand_tracking: a hand seen, or estimated from the
+    // controller's own finger sensing), 0 straight .. 1 closed: index, middle, ring, little, thumb
+    bool fingersValid[2];
+    float finger[2][5];
 };
 bool ReadControllers(Controllers &out);
 // a buzz in a hand's controller

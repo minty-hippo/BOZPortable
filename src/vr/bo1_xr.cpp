@@ -6,6 +6,7 @@
 #include "bo1_xr.h"
 
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -268,6 +269,10 @@ struct Xr
     bool refreshExt = false;
     // the eyes (XR_EXT_eye_gaze_interaction): their gaze, as a pose
     bool gazeExt = false;
+    // the hands' joints (XR_EXT_hand_tracking)
+    bool handExt = false;
+    XrHandTrackerEXT handTracker[2] = {};
+    PFN_xrLocateHandJointsEXT locateJoints = nullptr;
     XrAction gaze = XR_NULL_HANDLE;
     XrSpace gazeSpace = XR_NULL_HANDLE;
     // the flat picture (loading screens, menus) on a screen in front of the player while there are no eyes
@@ -345,6 +350,11 @@ bool Init(const char *gameDir)
         enable.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
         s_xr.refreshExt = true;
     }
+    if (has(XR_EXT_HAND_TRACKING_EXTENSION_NAME))
+    {
+        enable.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME); // (each finger posed as it's held)
+        s_xr.handExt = true;
+    }
     if (has(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME))
     {
         enable.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME); // (eye-tracked foveation)
@@ -363,6 +373,16 @@ bool Init(const char *gameDir)
     gi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     if (!Check(Fn<PFN_xrGetSystem>(s_xr.inst, "xrGetSystem")(s_xr.inst, &gi, &s_xr.sys), "xrGetSystem"))
         return false;
+    if (s_xr.handExt)
+    {
+        XrSystemHandTrackingPropertiesEXT ht = { XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT };
+        XrSystemProperties sp = { XR_TYPE_SYSTEM_PROPERTIES };
+        sp.next = &ht;
+        if (auto props = Fn<PFN_xrGetSystemProperties>(s_xr.inst, "xrGetSystemProperties"))
+            props(s_xr.inst, s_xr.sys, &sp);
+        s_xr.handExt = ht.supportsHandTracking != XR_FALSE;
+        Com_Printf(8, "[xr] hand tracking: %s\n", s_xr.handExt ? "yes (each finger posed as tracked)" : "no");
+    }
     if (s_xr.gazeExt)
     {
         // the eyes tracked (the extension can be there with no eye tracker in the headset)
@@ -622,6 +642,19 @@ bool CreateSession(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, uint32_
     rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     Check(makeSpace(s_xr.session, &rs, &s_xr.view), "xrCreateReferenceSpace (view)");
     MakeActions();
+    if (s_xr.handExt)
+    {
+        auto create = Fn<PFN_xrCreateHandTrackerEXT>(s_xr.inst, "xrCreateHandTrackerEXT");
+        s_xr.locateJoints = Fn<PFN_xrLocateHandJointsEXT>(s_xr.inst, "xrLocateHandJointsEXT");
+        for (int h = 0; h < 2 && create && s_xr.locateJoints; ++h)
+        {
+            XrHandTrackerCreateInfoEXT hc = { XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT };
+            hc.hand = h ? XR_HAND_RIGHT_EXT : XR_HAND_LEFT_EXT;
+            hc.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+            if (!Check(create(s_xr.session, &hc, &s_xr.handTracker[h]), "xrCreateHandTrackerEXT"))
+                s_xr.handTracker[h] = XR_NULL_HANDLE;
+        }
+    }
     // the eyes' swap chains: sRGB 8-bit (the game's picture is gamma-encoded: copied in through sRGB views, unchanged)
     auto enumFormats = Fn<PFN_xrEnumerateSwapchainFormats>(s_xr.inst, "xrEnumerateSwapchainFormats");
     uint32_t nf = 0;
@@ -955,6 +988,65 @@ bool ReadControllers(Controllers &out)
                 out.vel[h][2] = vel.linearVelocity.z;
             }
         }
+    }
+    // each finger's curl from the hand's joints: the bends along it (between its bones), summed, as a share of a
+    // fully closed finger's
+    for (int h = 0; h < 2; ++h)
+    {
+        out.fingersValid[h] = false;
+        if (!s_xr.locateJoints || s_xr.handTracker[h] == XR_NULL_HANDLE)
+            continue;
+        XrHandJointLocationEXT j[XR_HAND_JOINT_COUNT_EXT];
+        XrHandJointLocationsEXT jl = { XR_TYPE_HAND_JOINT_LOCATIONS_EXT };
+        jl.jointCount = XR_HAND_JOINT_COUNT_EXT;
+        jl.jointLocations = j;
+        XrHandJointsLocateInfoEXT li = { XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT };
+        li.baseSpace = s_xr.local;
+        li.time = t;
+        if (s_xr.locateJoints(s_xr.handTracker[h], &li, &jl) != XR_SUCCESS || !jl.isActive)
+            continue;
+        // (the finger's joints, palm to tip; the thumb has no intermediate)
+        static const int kChains[5][5] = {
+            { XR_HAND_JOINT_INDEX_METACARPAL_EXT, XR_HAND_JOINT_INDEX_PROXIMAL_EXT, XR_HAND_JOINT_INDEX_INTERMEDIATE_EXT,
+              XR_HAND_JOINT_INDEX_DISTAL_EXT, XR_HAND_JOINT_INDEX_TIP_EXT },
+            { XR_HAND_JOINT_MIDDLE_METACARPAL_EXT, XR_HAND_JOINT_MIDDLE_PROXIMAL_EXT, XR_HAND_JOINT_MIDDLE_INTERMEDIATE_EXT,
+              XR_HAND_JOINT_MIDDLE_DISTAL_EXT, XR_HAND_JOINT_MIDDLE_TIP_EXT },
+            { XR_HAND_JOINT_RING_METACARPAL_EXT, XR_HAND_JOINT_RING_PROXIMAL_EXT, XR_HAND_JOINT_RING_INTERMEDIATE_EXT,
+              XR_HAND_JOINT_RING_DISTAL_EXT, XR_HAND_JOINT_RING_TIP_EXT },
+            { XR_HAND_JOINT_LITTLE_METACARPAL_EXT, XR_HAND_JOINT_LITTLE_PROXIMAL_EXT, XR_HAND_JOINT_LITTLE_INTERMEDIATE_EXT,
+              XR_HAND_JOINT_LITTLE_DISTAL_EXT, XR_HAND_JOINT_LITTLE_TIP_EXT },
+            { XR_HAND_JOINT_THUMB_METACARPAL_EXT, XR_HAND_JOINT_THUMB_PROXIMAL_EXT, XR_HAND_JOINT_THUMB_DISTAL_EXT,
+              XR_HAND_JOINT_THUMB_TIP_EXT, -1 },
+        };
+        bool ok = true;
+        for (int f = 0; f < 5 && ok; ++f)
+        {
+            float bend = 0.0f, prev[3] = {};
+            int n = 0;
+            for (int k = 0; k + 1 < 5 && kChains[f][k + 1] >= 0; ++k)
+            {
+                const XrHandJointLocationEXT &a = j[kChains[f][k]], &b = j[kChains[f][k + 1]];
+                if (!(a.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) ||
+                    !(b.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
+                {
+                    ok = false;
+                    break;
+                }
+                float d[3] = { b.pose.position.x - a.pose.position.x, b.pose.position.y - a.pose.position.y,
+                               b.pose.position.z - a.pose.position.z };
+                const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                if (l < 1e-4f)
+                    continue;
+                for (float &c : d)
+                    c /= l;
+                if (n++)
+                    bend += acosf(std::max(-1.0f, std::min(1.0f, prev[0] * d[0] + prev[1] * d[1] + prev[2] * d[2])));
+                memcpy(prev, d, sizeof(prev));
+            }
+            // (a closed finger bends about 230 degrees along its three joints, a thumb about 120 along its two)
+            out.finger[h][f] = std::max(0.0f, std::min(1.0f, bend / (f == 4 ? 2.1f : 4.0f)));
+        }
+        out.fingersValid[h] = ok;
     }
     // the eyes' gaze, in the head's frame (as the views' tangents): where foveation keeps full detail
     bool gazeOk = false;
