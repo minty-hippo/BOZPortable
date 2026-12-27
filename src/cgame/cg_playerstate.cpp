@@ -1,3 +1,4 @@
+#include <vr/bo1_vr.h>
 #include <portable/local_clients.h>
 #include <portable/bo1_padfx.h>
 #include "cg_playerstate.h"
@@ -129,6 +130,7 @@ void __cdecl CG_DamageFeedback(int localClientNum, int yawByte, int pitchByte, i
     int i; // [esp+54h] [ebp-4h]
 
     cgameGlob = CG_GetLocalClientGlobals(localClientNum);
+    bo1vr::DamageFrom(localClientNum, yawByte, pitchByte, damage); // VR: the hit's direction drawn round the view
     {
         // BOZportable: hit rumble (retail PC has none). Zombie swipes are ~40-50 damage of 100.
         const float d = damage > 0 ? (float)damage : 0.0f;

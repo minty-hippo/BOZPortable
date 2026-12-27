@@ -814,9 +814,30 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 hs.onBarrel = og;
                 Haptic(out, h, 0.3f);
             }
-            else if (op && op->hasSlide && !op->pumpIsForegrip && Dist(hi.grip.pos, oBolt) < cfg.partReach)
+            else if (op && op->hasSlide && !op->pumpIsForegrip &&
+                     (Dist(hi.grip.pos, oBolt) < cfg.partReach ||
+                      // (a top slide also from behind it: reached for at its rear, to pinch)
+                      (fabsf(op->slide[0]) < 0.02f && [&]() {
+                          float B[3], r[3];
+                          RotateByQuat(oi.grip.rot, kBack, B);
+                          for (int k = 0; k < 3; ++k)
+                              r[k] = oBolt[k] + B[k] * 0.06f;
+                          return Dist(hi.grip.pos, r) < cfg.partReach;
+                      }())))
             {
                 hs.onSlide = og;
+                {
+                    // a top slide: pinched at its rear when the hand comes from behind it (or its palm isn't down on
+                    // it), palmed over the top when it comes from above
+                    float B[3], U[3], X[3], rel[3];
+                    RotateByQuat(oi.grip.rot, kBack, B);
+                    RotateByQuat(oi.grip.rot, kUp, U);
+                    const float side[3] = { h == 1 ? -1.0f : 1.0f, 0.0f, 0.0f };
+                    RotateByQuat(hi.grip.rot, side, X); // (the palm's facing)
+                    for (int k = 0; k < 3; ++k)
+                        rel[k] = hi.grip.pos[k] - oBolt[k];
+                    hs.slidePinch = fabsf(op->slide[0]) < 0.02f && (Dot(rel, B) > 0.035f || Dot(X, U) > -0.4f);
+                }
                 hs.slideBack = 0.0f;
                 hs.slideWentBack = false;
                 hs.slideStart = AlongBack(oi.grip, hi.grip.pos);
@@ -1195,6 +1216,25 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     out.events.push_back(e);
                     Haptic(out, h, 0.4f);
                 }
+                // A / X with Speed Cola: the whole reload done for the hand (the game's own, animated); the gun as it
+                // is after one (a magazine in, a round chambered, the slide home, the barrels or cylinder shut). The
+                // press is spent on it
+                if (in.autoReload && hi.buttonA && !hs.aWas && !it.dwLeft && rounds < in.clipSize[slot])
+                {
+                    it.magIn = true;
+                    it.chambered = true;
+                    it.slideLocked = false;
+                    it.open = false;
+                    it.closing = false;
+                    it.hinge = 0.0f;
+                    it.hingeVel = 0.0f;
+                    it.casesOut = false;
+                    it.pending = 0;
+                    BodyEvent e = { BodyEventType::AutoReload, h, slot, { 0, 0, 0 }, false };
+                    out.events.push_back(e);
+                    Haptic(out, h, 0.3f);
+                    hs.aWas = true;
+                }
                 // A / X with the slide locked back on a loaded magazine: the slide release (it runs forward and
                 // chambers a round)
                 bool released = false;
@@ -1222,6 +1262,14 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 // latch
                 if (rt == ReloadType::BreakAction || rt == ReloadType::Revolver)
                     SwingHinge(in, h, it, slot, rt, world, out);
+            }
+            else if (it.kind == ItemKind::Grenade && it.data == 0 && it.pinPulled && !it.cooking && hi.buttonA &&
+                     !hs.aWas)
+            {
+                // A / X with its pin out: the lever let go (it flies off), the fuse burning in the hand: cooked
+                it.cooking = true;
+                Push(out, BodyEventType::GrenadeCook, h, hs.item);
+                Haptic(out, h, 0.5f);
             }
             else if (it.kind == ItemKind::Grenade && it.data != 2 && hs.triggering && !twas && !it.pinPulled)
             {
@@ -1476,6 +1524,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         v.kind = it.kind;
         v.data = it.kind == ItemKind::Soda && it.empty ? 0 : it.data;
         v.pinPulled = it.pinPulled;
+        v.cooking = it.cooking;
         v.dwLeft = it.dwLeft;
         v.open = it.open;
         v.casesOut = it.casesOut;
@@ -1602,7 +1651,29 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         float at[3];
         for (int k = 0; k < 3; ++k)
             at[k] = sp[k] + back[k] * travel;
-        PartGrip(gv.pose, h == 0, o == 0, gp.slide[0], at, ov.pose);
+        if (m_hand[o].slidePinch)
+        {
+            // pinched at its rear: the hand behind the slide, pointing along the gun at the muzzle, its palm to the
+            // gun's side (thumb on one side of the slide, the bent index finger on the other)
+            float U[3], R[3], X[3], Y[3], Z[3];
+            RotateByQuat(gv.pose.rot, kUp, U);
+            Cross(U, back, R);
+            const float s = o == 0 ? 1.0f : -1.0f; // (the left hand's palm faces right: +x is its palm)
+            for (int k = 0; k < 3; ++k)
+            {
+                Z[k] = back[k];
+                X[k] = R[k] * s * (o == 0 ? 1.0f : -1.0f);
+            }
+            Cross(Z, X, Y);
+            Normalize(Y);
+            Cross(X, Y, Z);
+            QuatFromAxes(X, Y, Z, ov.pose.rot);
+            for (int k = 0; k < 3; ++k)
+                ov.pose.pos[k] = at[k] + back[k] * 0.065f - U[k] * 0.015f;
+            ov.slidePinch = true;
+        }
+        else
+            PartGrip(gv.pose, h == 0, o == 0, gp.slide[0], at, ov.pose);
         ov.onSlide = true;
     }
     // the empty hand swinging the other hand's gun's barrels / cylinder: on them, where they are on the hinge
@@ -1672,7 +1743,32 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         float fg[3];
         // (where along a long gun's handguard it holds it; a pistol's grip, cupped)
         GunPoint(gv.pose, h == 0, -gp.foregrip[2] > 0.10f ? m_hand[o].guardAt : gp.foregrip, fg);
-        const float roll = (o == 0 ? 1.0f : -1.0f) * 110.0f * kPi / 180.0f;
+        float roll = (o == 0 ? 1.0f : -1.0f) * 110.0f * kPi / 180.0f;
+        const bool longGun = -gp.foregrip[2] > 0.10f;
+        if (longGun)
+        {
+            // a long gun's handguard: the hand turned about it as the controller is (wrapped round its side, palm in,
+            // or cupped under it, palm up), within what a wrist does there; the hand round the handguard to match
+            float gi[4] = { -gv.pose.rot[0], -gv.pose.rot[1], -gv.pose.rot[2], gv.pose.rot[3] }, rel[4];
+            QMul(gi, in.hand[o].grip.rot, rel);
+            float y[3];
+            RotateByQuat(rel, kUp, y);
+            const float actual = atan2f(-y[0], y[1]);
+            const float lo = 55.0f * kPi / 180.0f, hi = 175.0f * kPi / 180.0f;
+            roll = o == 0 ? std::max(lo, std::min(hi, actual)) : std::min(-lo, std::max(-hi, actual));
+            // (the foregrip point is under the handguard: the hand there swung about its middle, 2.5 cm above it)
+            float U[3], Bk[3];
+            RotateByQuat(gv.pose.rot, kUp, U);
+            RotateByQuat(gv.pose.rot, kBack, Bk);
+            const float turn = roll - (o == 0 ? 1.0f : -1.0f) * 110.0f * kPi / 180.0f;
+            float off[3], c[3];
+            for (int k = 0; k < 3; ++k)
+                off[k] = -U[k] * 0.025f;
+            Cross(Bk, off, c);
+            const float cs = cosf(turn), sn = sinf(turn);
+            for (int k = 0; k < 3; ++k)
+                fg[k] += -off[k] + off[k] * cs + c[k] * sn;
+        }
         const float qz[4] = { 0.0f, 0.0f, sinf(roll * 0.5f), cosf(roll * 0.5f) };
         float target[4], rot[4];
         QMul(gv.pose.rot, qz, target);

@@ -788,8 +788,6 @@ void G_VrReload(gentity_s *ent, int weapon, int count)
     const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
     if ( !v )
         return;
-    // no faster than hands can load (a magazine, or a round at a time): in a match with flatscreen players this is
-    // not a faster reload than theirs to be had by sending commands
     if ( count == -2 )
     {
         // an en-bloc clip let out part-spent: its rounds back to the reserve
@@ -812,14 +810,7 @@ void G_VrReload(gentity_s *ent, int weapon, int count)
         }
         return;
     }
-    static int s_lastLoad[64];
-    const int n = ent->s.number;
-    if ( n >= 0 && n < 64 )
-    {
-        if ( level.time - s_lastLoad[n] < (count < 0 ? 700 : 250) )
-            return;
-        s_lastLoad[n] = level.time;
-    }
+    // (as fast as the hands load: no wait between one load and the next)
     const int clip = BG_GetAmmoInClip(ps, w), reserve = BG_GetAmmoNotInClip(ps, w);
     // a magazine (-3): a full one, behind the round still in the chamber (one over the clip's size)
     int add = (count == -3 ? v->iClipSize + (clip > 0 ? 1 : 0) : v->iClipSize) - clip;
@@ -834,6 +825,77 @@ void G_VrReload(gentity_s *ent, int weapon, int count)
     BG_AddAmmoToClip(ps, BG_ClipForWeapon(w), add);
     BG_AddAmmoToPool(ps, w, -add);
     Com_Printf(0, "bo1_vrreload: client %d loaded %d into %s\n", ent->s.number, add, BG_WeaponName(w));
+}
+
+// VR: a hand's strike (the knife's blade, a fist, a gun swung), traced along the way it moved this frame (world
+// inches): a zombie (or anything that takes damage) it meets is hit there, at that part of it, for the melee weapon's
+// damage, and shoved along the strike (staggered: its stride stopped). kind: 0 the knife, 1 a fist, 2 a gun
+void G_VrMelee(gentity_s *ent, int kind, const float *from, const float *to)
+{
+    if ( !ent || !ent->client || ent->health <= 0 )
+        return;
+    playerState_s *ps = &ent->client->ps;
+    static int s_last[64];
+    const int n = ent->s.number;
+    if ( n < 0 || n >= 64 || level.time - s_last[n] < 250 ) // (one strike, not one per frame of it)
+        return;
+    // (no further than an arm reaches from the player: a hand's claim)
+    const float eye[3] = { ps->origin[0], ps->origin[1], ps->origin[2] + ps->viewHeightCurrent };
+    if ( Vec3DistanceSq(eye, to) > 60.0f * 60.0f || Vec3DistanceSq(eye, from) > 60.0f * 60.0f )
+        return;
+    trace_t tr;
+    G_LocationalTraceAllowChildren(&tr, from, to, n, 0x280E091, bulletPriorityMap); // (the zombies' melee mask)
+    if ( tr.fraction >= 1.0f )
+        return;
+    const int hit = Trace_GetEntityHitId(&tr);
+    if ( hit < 0 || hit >= 1022 )
+        return;
+    gentity_s *target = &g_entities[hit];
+    if ( !target->r.inuse || !target->takedamage || target == ent )
+        return;
+    s_last[n] = level.time;
+    float dir[3] = { to[0] - from[0], to[1] - from[1], to[2] - from[2] };
+    if ( Vec3Normalize(dir) < 0.01f )
+        return;
+    float point[3];
+    for ( int k = 0; k < 3; ++k )
+        point[k] = from[k] + (to[k] - from[k]) * tr.fraction;
+    const unsigned melee = ps->meleeWeapon ? ps->meleeWeapon : ps->weapon;
+    const WeaponDef *md = BG_GetWeaponDef(melee);
+    const int damage = (md ? md->iMeleeDamage : 150) + G_rand() % 5;
+    // a fist or a gun's bash does the melee's damage as the flat game's melee does (it is the knife there)
+    const int healthBefore = target->health;
+    G_Damage(target, ent, ent, dir, point, damage, 0, 7, melee, (hitLocation_t)tr.partGroup, tr.modelIndex,
+             tr.partName, 0);
+    // shoved along the strike (level), its stride stopped: a stagger
+    if ( target->actor && target->health > 0 )
+    {
+        actor_s *a = target->actor;
+        float push[3] = { dir[0], dir[1], 0.0f };
+        if ( Vec3Normalize(push) > 0.01f )
+        {
+            const float dist = kind == 0 ? 6.0f : 12.0f;
+            float a0[3], a1[3];
+            Vec3Copy(target->r.currentOrigin, a0);
+            a0[2] += 18.0f;
+            for ( int k = 0; k < 3; ++k )
+                a1[k] = a0[k] + push[k] * dist;
+            trace_t wt;
+            G_LocationalTrace(&wt, a0, a1, hit, 0x10011, nullptr, nullptr);
+            const float d = dist * wt.fraction * 0.9f;
+            float o[3];
+            for ( int k = 0; k < 3; ++k )
+                o[k] = target->r.currentOrigin[k] + push[k] * d;
+            G_SetOrigin(target, o);
+            Vec3Copy(o, a->Physics.vOrigin);
+            Vec3Clear(a->Physics.vVelocity);
+            Vec3Clear(a->Physics.vWishDelta);
+            SV_LinkEntity(target);
+        }
+    }
+    Com_Printf(0, "bo1_vrmelee: client %d %s hit entity %d (part %d) for %d: %d -> %d\n", n,
+               kind == 0 ? "knife" : kind == 1 ? "fist" : "gun", hit, (int)tr.partGroup, damage, healthBefore,
+               target->health);
 }
 
 gentity_s *__cdecl Weapon_Throw_Grenade(gentity_s *ent, int grenType, unsigned __int8 grenModel, weaponParms *wp)

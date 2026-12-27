@@ -1361,6 +1361,18 @@ void __cdecl ClientCommand(int clientNum)
                 G_VrReload(ent, atoi(b[0]), atoi(b[1]));
             return;
         }
+        if ( !I_stricmp(cmd, "bo1_vrmelee") )
+        {
+            // VR: a hand's strike: kind, then where it was and where it is (world inches)
+            char b[7][32] = {};
+            for ( int i = 0; i < 7; ++i )
+                SV_Cmd_ArgvBuffer(1 + i, b[i], sizeof(b[i]));
+            extern void G_VrMelee(gentity_s *ent, int kind, const float *from, const float *to);
+            const float f[3] = { (float)atof(b[1]), (float)atof(b[2]), (float)atof(b[3]) };
+            const float t[3] = { (float)atof(b[4]), (float)atof(b[5]), (float)atof(b[6]) };
+            G_VrMelee(ent, atoi(b[0]), f, t);
+            return;
+        }
         if ( !I_stricmp(cmd, "bo1_vrthrow") )
         {
             // VR: the velocity (inches/s, world) the player's next grenade throw gets, from the hand (game/g_weapon.cpp)

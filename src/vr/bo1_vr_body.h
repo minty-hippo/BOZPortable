@@ -109,6 +109,7 @@ struct BodyInput
     // barrel, the cases out of the port), else its kind's (GetGunProfile)
     GunProfile profile[3] = {};
     bool hasProfile[3] = { false, false, false };
+    bool autoReload = false; // (Speed Cola in VR: A reloads the gun in hand, the game's own reload playing)
     bool hasAlt[3] = { false, false, false }; // a slot's weapon has a second mode (A / X switches) // the tactical (monkey bomb ...) left: the left of the chest; no pin, thrown as it is let go
 };
 
@@ -162,6 +163,8 @@ enum class BodyEventType : uint8_t
     SlideBack,     // the slide / bolt / handle pulled to its stop (vel[0]: how hard, 0..1)
     HingeStop,     // a break-action's barrels or a revolver's cylinder hit fully open (vel[0]: how hard)
     CasesOut,      // ... and everything in it fell out (the live rounds back to the pouch)
+    AutoReload,    // A / X with Speed Cola: the gun reloaded by the game's own reload (its animation), the hands following
+    GrenadeCook,   // a lethal grenade's lever let go in the hand (A / X, its pin out): its fuse burning (the game's +frag held)
     Count
 };
 
@@ -190,7 +193,7 @@ struct BodyConfig
     float pullTime = 0.35f;
     float drinkTime = 0.6f;
     float squeezeOn = 0.7f, squeezeOff = 0.35f;
-    float triggerOn = 0.6f, triggerOff = 0.3f;
+    float triggerOn = 0.9f, triggerOff = 0.6f; // (fires at the end of the pull: before it, the trigger only moves)
     // the other hand near a held gun's foregrip eases onto it: from holdReach away (none) to holdSnap (on it); not
     // squeezing it rests there (a soft hold: half steadied), squeezing grips it (a firm hold: steadied)
     float holdReach = 0.16f, holdSnap = 0.05f, holdRate = 9.0f;
@@ -230,6 +233,7 @@ struct HandView
     Pose pose;           // where to draw it (the gun: its grip, steadied when two-handed)
     bool twoHanded = false;
     bool pinPulled = false;
+    bool cooking = false; // a grenade: its lever gone, its fuse burning in the hand
     bool dwLeft = false, open = false, chambered = true, magIn = true, slideLocked = false;
     float slideBack = 0.0f; // 0..1, for drawing the slide back (worked by hand)
     float cycle = 0.0f;     // 0..1, the slide / bolt cycling itself as a round goes off
@@ -237,6 +241,7 @@ struct HandView
     bool firmHold = false;  // ... gripped (squeezing), not resting
     int hover = -1;      // a thing in the world it points at (highlighted)
     bool onSlide = false; // an empty hand drawn on the other hand's gun's slide or bolt, working it
+    bool slidePinch = false; // ... a top slide pinched at its rear (thumb and index), not palmed over the top
     bool casesOut = false; // a gun opened: its cases thrown out this opening
     float hinge = 0.0f;   // a gun: a break-action's barrels / a revolver's cylinder open on the hinge (0 shut .. 1 fully)
     bool onBarrel = false; // an empty hand drawn on the other hand's gun's barrels or cylinder, swinging them
@@ -295,6 +300,7 @@ public:
         int zone;    // 2: which holster
     int home = -1;  // a gun's own holster (where it goes back to)
         bool pinPulled = false;
+        bool cooking = false; // (a lethal grenade: its lever let go in the hand, its fuse burning)
         // a gun's
         bool magIn = true, chambered = true;
         bool slideLocked = false; // the slide held back (the last round fired with a magazine in)
@@ -324,6 +330,7 @@ private:
         int hover = -1;
         // working a part of the gun in the other hand
         int onSlide = -1;     // the gun item
+        bool slidePinch = false; // (a top slide taken from behind: pinched at its rear)
         float slideStart = 0.0f, slideBack = 0.0f;
         int onBarrel = -1;   // the gun whose barrels / cylinder this hand holds on their hinge
         float stopQuiet = 0.0f; // (a hinge stop just felt: no other for a moment)
