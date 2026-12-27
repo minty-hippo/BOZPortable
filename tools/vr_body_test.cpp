@@ -762,6 +762,24 @@ int main()
         CHECK(r.N(BodyEventType::Closed) == 1);
     }
     {
+        // Speed Cola: B tapped only lets the magazine go; B held reloads (once)
+        Rig r;
+        r.in.autoReload = true;
+        r.in.clipAmmo = 3;
+        r.Step();
+        r.Clear();
+        r.in.hand[1].buttonB = true;
+        r.Step(10);
+        r.in.hand[1].buttonB = false;
+        r.Step(5);
+        CHECK(r.N(BodyEventType::AutoReload) == 0);
+        r.in.hand[1].buttonB = true;
+        r.Step(80);
+        r.in.hand[1].buttonB = false;
+        r.Step();
+        CHECK(r.N(BodyEventType::AutoReload) == 1);
+    }
+    {
         // a break-action held open with the hand's tracking jittering: the barrels rest against their stop (no
         // rattle of thunks), and a shell goes in with its tip (not the hand) at the breech
         Rig r;

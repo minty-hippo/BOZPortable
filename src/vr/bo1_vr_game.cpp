@@ -683,7 +683,7 @@ void ReadGame(int localClientNum)
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     playerState_s *ps = &cg->predictedPlayerState;
     {
-        // Speed Cola: in the headset, A reloads the gun in hand (the game's own reload, animated)
+        // Speed Cola: in the headset, B held reloads the gun in hand (the game's own reload, animated)
         static unsigned s_fastReload = ~0u;
         if (s_fastReload == ~0u)
             s_fastReload = BG_GetPerkIndexForName("specialty_fastreload");
@@ -2197,7 +2197,7 @@ void Later(int frames, const char *cmd)
 }
 
 bool s_cookHeld; // (a cooked grenade: the game's +frag held since its lever went)
-// Speed Cola's reload (A): the game's own reload let run (ManualReloads off for it), from its start until the weapon is
+// Speed Cola's reload (B held): the game's own reload let run (ManualReloads off for it), from its start until the weapon is
 // out of its reload states; the left hand eased onto the game's animated one meanwhile (s_autoBlend, 0..1)
 bool s_autoReload, s_autoReloadSeen;
 int s_autoReloadAt;

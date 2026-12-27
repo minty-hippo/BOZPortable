@@ -109,7 +109,7 @@ struct BodyInput
     // barrel, the cases out of the port), else its kind's (GetGunProfile)
     GunProfile profile[3] = {};
     bool hasProfile[3] = { false, false, false };
-    bool autoReload = false; // (Speed Cola in VR: A reloads the gun in hand, the game's own reload playing)
+    bool autoReload = false; // (Speed Cola in VR: B held reloads the gun in hand, the game's own reload playing)
     bool hasAlt[3] = { false, false, false }; // a slot's weapon has a second mode (A / X switches) // the tactical (monkey bomb ...) left: the left of the chest; no pin, thrown as it is let go
 };
 
@@ -163,7 +163,7 @@ enum class BodyEventType : uint8_t
     SlideBack,     // the slide / bolt / handle pulled to its stop (vel[0]: how hard, 0..1)
     HingeStop,     // a break-action's barrels or a revolver's cylinder hit fully open (vel[0]: how hard)
     CasesOut,      // ... and everything in it fell out (the live rounds back to the pouch)
-    AutoReload,    // A / X with Speed Cola: the gun reloaded by the game's own reload (its animation), the hands following
+    AutoReload,    // B / Y held with Speed Cola: the gun reloaded by the game's own reload (its animation), the hands following
     GrenadeCook,   // a lethal grenade's lever let go in the hand (A / X, its pin out): its fuse burning (the game's +frag held)
     Count
 };
@@ -333,6 +333,7 @@ private:
         bool slidePinch = false; // (a top slide taken from behind: pinched at its rear)
         float slideStart = 0.0f, slideBack = 0.0f;
         int onBarrel = -1;   // the gun whose barrels / cylinder this hand holds on their hinge
+        float bHeld = 0.0f; // (how long B / Y has been held: Speed Cola's reload at 0.4 s)
         float stopQuiet = 0.0f; // (a hinge stop just felt: no other for a moment)
         float prevVel[3] = {}, prevRoll = 0.0f; // (the hand's motion last frame: its acceleration, its roll's)
         Pose prevGrip = { { 0, 0, 0 }, { 0, 0, 0, 1 } };

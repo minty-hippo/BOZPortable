@@ -1216,10 +1216,12 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     out.events.push_back(e);
                     Haptic(out, h, 0.4f);
                 }
-                // A / X with Speed Cola: the whole reload done for the hand (the game's own, animated); the gun as it
-                // is after one (a magazine in, a round chambered, the slide home, the barrels or cylinder shut). The
-                // press is spent on it
-                if (in.autoReload && hi.buttonA && !hs.aWas && !it.dwLeft && rounds < in.clipSize[slot])
+                // B / Y held (0.4 s) with Speed Cola: the whole reload done for the hand (the game's own, animated);
+                // the gun as it is after one (a magazine in, a round chambered, the slide home, the barrels or
+                // cylinder shut). A tap still only lets the magazine go (a hand reload)
+                const float bWas = hs.bHeld;
+                hs.bHeld = hi.buttonB ? hs.bHeld + std::max(0.004f, std::min(0.05f, in.dt)) : 0.0f;
+                if (in.autoReload && hs.bHeld >= 0.4f && bWas < 0.4f && !it.dwLeft && rounds < in.clipSize[slot])
                 {
                     it.magIn = true;
                     it.chambered = true;
@@ -1233,7 +1235,6 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     BodyEvent e = { BodyEventType::AutoReload, h, slot, { 0, 0, 0 }, false };
                     out.events.push_back(e);
                     Haptic(out, h, 0.3f);
-                    hs.aWas = true;
                 }
                 // A / X with the slide locked back on a loaded magazine: the slide release (it runs forward and
                 // chambers a round)
