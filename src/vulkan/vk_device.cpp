@@ -2024,9 +2024,11 @@ void Device::GpuPhaseCollect(bool report)
         static const char *const kNames[16] = { "before the view", "shadow maps", "depth prepass", "lit (opaque)",
                                                 "decals, sun, lights", "emissive (effects)", "sun glare, the rest",
                                                 "after the views (eye copies, HUD, menus)", "cloak, brightening",
-                                                "end of the scene (tonemap)", "scene resolve", "bloom",
-                                                "filters, depth of field, blur", "?", "?", "?" };
-        static const int kOrder[] = { 0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 6, 7, 13, 14, 15 };
+                                                "end of the scene (tonemap)", "scene resolve",
+                                                "bloom: colour correction", "filters, depth of field, blur",
+                                                "bloom: full-res downsample", "bloom: small blurs",
+                                                "bloom: apply (film curve)" };
+        static const int kOrder[] = { 0, 1, 2, 3, 4, 5, 8, 9, 10, 13, 14, 15, 11, 12, 6, 7 };
         char line[2048];
         int n = snprintf(line, sizeof(line), "GPU by phase, ms per frame (%llu frames):", (unsigned long long)m_phaseFrames);
         for (int e = 0; e < 3; ++e)
