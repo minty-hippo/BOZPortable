@@ -58,6 +58,7 @@
 #include <game/g_hudelem.h>
 #include <bgame/bg_misc.h>
 #include <bgame/bg_perks.h>
+#include <universal/com_memory.h>
 int G_VrRound(); // game_sp/g_sp_headless_labs.cpp
 #include <clientscript/scr_const.h>
 
@@ -2855,6 +2856,23 @@ const MagShape &MeasureMag(const XModel *xm, int mb)
     auto f = s_magShapes.find(xm);
     if (f != s_magShapes.end())
         return f->second;
+    {
+        // (testing: the loaded models that are magazines or clips)
+        static bool s_listed;
+        if (!s_listed)
+        {
+            s_listed = true;
+            static std::string s_names;
+            DB_EnumXAssets(ASSET_TYPE_XMODEL,
+                           [](XAssetHeader h, void *) {
+                               const char *n = h.model && h.model->name ? (const char *)h.model->name : "";
+                               if (strstr(n, "clip") || strstr(n, "mag"))
+                                   s_names += std::string(" ") + n;
+                           },
+                           nullptr, false);
+            Com_Printf(8, "[vr] magazine models loaded:%s\n", s_names.c_str());
+        }
+    }
     {
         // (testing: the model's bones that carry vertices, and their parents)
         std::map<int, int> per;
