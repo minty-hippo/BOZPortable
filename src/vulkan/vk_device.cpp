@@ -2738,8 +2738,12 @@ void Device::FrameStats()
         m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
         Log("frame %llu: %.0f draws per frame joined to the one before", (unsigned long long)m_frame, m_mergedDraws / 300.0);
         m_mergedDraws = 0;
-        Log("frame %llu: pipeline choice reused for %llu draws; device lock found held by another thread %llu times",
-            (unsigned long long)m_frame, (unsigned long long)m_fastHits, (unsigned long long)g_devMx.TakeContended());
+        uint64_t bFast = 0, bSlow = 0, bRevokes = 0;
+        g_devMx.TakeBiasStats(bFast, bSlow, bRevokes);
+        Log("frame %llu: pipeline choice reused for %llu draws; device lock found held by another thread %llu times; "
+            "render thread's locks per frame %.0f without barriers, %.0f with the mutex; %.1f revocations per frame",
+            (unsigned long long)m_frame, (unsigned long long)m_fastHits, (unsigned long long)g_devMx.TakeContended(),
+            bFast / 300.0, bSlow / 300.0, bRevokes / 300.0);
         m_fastHits = 0;
         if (g_vkDrawProf)
         {
@@ -2800,6 +2804,7 @@ void Device::FrameStats()
 HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, const RGNDATA *)
 {
     DEVLOCK;
+    g_devMx.Rearm(); // the render thread's lock without barriers again, for the next frame
     if (g_vk.dumpGlsl && m_frame == 1200)
     {
         char b[80];

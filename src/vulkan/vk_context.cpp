@@ -49,6 +49,73 @@ uint64_t HashBytes(const void *data, size_t n, uint64_t h)
 Context g_vk;
 DevMutex g_devMx;
 
+#include <thread>
+#if defined(__linux__)
+#include <linux/membarrier.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+// a process-wide barrier: every thread of the game runs a full memory barrier before this returns (registered once)
+static int Membarrier(int cmd)
+{
+    return (int)syscall(__NR_membarrier, cmd, 0, 0);
+}
+static bool BiasSupported()
+{
+    static const bool ok = [] {
+        if (getenv("BO1_VK_NOBIAS"))
+            return false;
+        const int cmds = Membarrier(MEMBARRIER_CMD_QUERY);
+        if (cmds < 0 || !(cmds & MEMBARRIER_CMD_PRIVATE_EXPEDITED))
+            return false;
+        return Membarrier(MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED) == 0;
+    }();
+    return ok;
+}
+static void ProcessBarrier()
+{
+    Membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED);
+}
+#else
+static bool BiasSupported() { return false; }
+static void ProcessBarrier() {}
+#endif
+
+void DevMutex::Rearm()
+{
+    // the caller holds the lock: as the mutex's owner (a biased lock's caller is already the bias owner and unrevoked)
+    const uintptr_t self = Self();
+    if (m_owner.load(std::memory_order_relaxed) != self)
+        return;
+    if (!m_bias.load(std::memory_order_relaxed))
+    {
+        if (!BiasSupported())
+            return;
+        m_bias.store(self, std::memory_order_relaxed);
+    }
+    if (m_bias.load(std::memory_order_relaxed) == self)
+        m_revoked.store(0, std::memory_order_relaxed); // published by the mutex's unlock
+}
+
+void DevMutex::Revoke()
+{
+    // another thread holds the mutex: the bias owner's next lock takes the mutex too, once it is out of the section
+    // it may be in (its stores in there visible to this thread after the second barrier)
+    if (m_revoked.load(std::memory_order_relaxed))
+        return;
+    m_revoked.store(1, std::memory_order_seq_cst);
+    ProcessBarrier();
+    for (int spin = 0; m_inside.load(std::memory_order_relaxed); ++spin)
+    {
+        if (spin < 64)
+            std::this_thread::yield();
+        else
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    ProcessBarrier();
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    m_revokes.fetch_add(1, std::memory_order_relaxed);
+}
+
 std::mutex g_queueMx;
 std::atomic<bool> g_deviceLost{ false };
 

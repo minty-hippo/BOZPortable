@@ -212,6 +212,29 @@ class DevMutex
             ++m_depth;
             return;
         }
+        // the render thread's biased path: no atomic read-modify-write and no barrier per Direct3D call (the store
+        // release of a mutex's unlock waits for every store before it to drain, ~25% of the Steam Frame's render
+        // thread at ~10 calls per draw). Another thread first revokes the bias (Revoke: membarrier makes this
+        // thread's stores visible and its next check see the flag), then they share the mutex until Present
+        if (self == m_bias.load(std::memory_order_relaxed))
+        {
+            const unsigned in = m_inside.load(std::memory_order_relaxed);
+            if (in)
+            {
+                m_inside.store(in + 1, std::memory_order_relaxed);
+                return;
+            }
+            m_inside.store(1, std::memory_order_relaxed);
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            if (!m_revoked.load(std::memory_order_relaxed))
+            {
+                ++m_fast;
+                std::atomic_signal_fence(std::memory_order_seq_cst);
+                return;
+            }
+            m_inside.store(0, std::memory_order_relaxed);
+            ++m_slowBias;
+        }
         if (!m_mx.try_lock())
         {
             m_contended.fetch_add(1, std::memory_order_relaxed);
@@ -219,6 +242,8 @@ class DevMutex
         }
         m_owner.store(self, std::memory_order_relaxed);
         m_depth = 1;
+        if (m_bias.load(std::memory_order_relaxed) && self != m_bias.load(std::memory_order_relaxed))
+            Revoke();
     }
     bool try_lock()
     {
@@ -228,24 +253,55 @@ class DevMutex
             ++m_depth;
             return true;
         }
+        if (self == m_bias.load(std::memory_order_relaxed) && m_inside.load(std::memory_order_relaxed))
+        {
+            m_inside.store(m_inside.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+            return true;
+        }
+        if (self == m_bias.load(std::memory_order_relaxed))
+        {
+            lock(); // the bias owner only waits on a short revocation
+            return true;
+        }
         if (!m_mx.try_lock())
             return false;
         m_owner.store(self, std::memory_order_relaxed);
         m_depth = 1;
+        if (m_bias.load(std::memory_order_relaxed))
+            Revoke();
         return true;
     }
     void unlock()
     {
+        if (m_owner.load(std::memory_order_relaxed) != Self())
+        {
+            // the bias owner leaving a biased section
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            m_inside.store(m_inside.load(std::memory_order_relaxed) - 1, std::memory_order_relaxed);
+            return;
+        }
         if (--m_depth == 0)
         {
             m_owner.store(0, std::memory_order_relaxed);
             m_mx.unlock();
         }
     }
+    // the render thread asks for the bias (once a frame, from Present with the lock held): granted when the system
+    // has process-wide barriers (Linux membarrier), and given back for the rest of the frame on any other thread's lock
+    void Rearm();
     // times a thread found it held by another (frame stats)
     uint64_t TakeContended() { return m_contended.exchange(0, std::memory_order_relaxed); }
+    // frame stats: the bias owner's locks without and with the mutex, and revocations
+    void TakeBiasStats(uint64_t &fast, uint64_t &slow, uint64_t &revokes)
+    {
+        fast = m_fast;
+        slow = m_slowBias;
+        revokes = m_revokes.exchange(0, std::memory_order_relaxed);
+        m_fast = m_slowBias = 0;
+    }
 
   private:
+    void Revoke(); // with the mutex held by a thread that is not the bias owner
     static uintptr_t Self()
     {
         static thread_local char t_id;
@@ -255,6 +311,11 @@ class DevMutex
     std::atomic<uintptr_t> m_owner{ 0 };
     unsigned m_depth = 0;
     std::atomic<uint64_t> m_contended{ 0 };
+    alignas(64) std::atomic<uintptr_t> m_bias{ 0 }; // the thread with the bias
+    std::atomic<unsigned> m_revoked{ 1 };          // written with the mutex held
+    std::atomic<uint64_t> m_revokes{ 0 };
+    alignas(64) std::atomic<unsigned> m_inside{ 0 }; // the bias owner's depth in biased sections (its own line)
+    uint64_t m_fast = 0, m_slowBias = 0;               // the bias owner's own counters
 };
 extern DevMutex g_devMx;
 // the queue: submissions (render thread, the upscaler through the interop lock) and presents (the presenter thread)

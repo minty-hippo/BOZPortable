@@ -730,10 +730,22 @@ bool Device::UboReserve(VkDeviceSize worst)
 VkDescriptorSet Device::BindTextureSet(const TexKey &key, const VkWriteDescriptorSet *writes, uint32_t n)
 {
     const size_t used = offsetof(TexKey, e) + sizeof(TexKey::Entry) * (size_t)(__builtin_popcount(key.ps) + __builtin_popcount(key.vs));
-    const uint64_t h = HashBytes(&key, std::min(used, sizeof(key)), 0x7e5);
+    // the key is whole 8-byte words: hashed a word at a time (the byte-at-a-time hash and a compare of all 20
+    // entries were ~3% of the Steam Frame's render thread), compared over the entries in use (same masks, same size)
+    const size_t bytes = std::min(used, sizeof(key));
+    static_assert(offsetof(TexKey, e) == 8 && sizeof(TexKey::Entry) % 8 == 0, "TexKey is whole words");
+    uint64_t h = 0x7e5;
+    {
+        const uint64_t *w = reinterpret_cast<const uint64_t *>(&key);
+        for (size_t i = 0, nw = bytes / 8; i < nw; ++i)
+        {
+            h = (h ^ w[i]) * 0x9E3779B97F4A7C15ull;
+            h ^= h >> 29;
+        }
+    }
     auto range = m_texSets.equal_range(h);
     for (auto it = range.first; it != range.second; ++it)
-        if (memcmp(&it->second.key, &key, sizeof(key)) == 0)
+        if (memcmp(&it->second.key, &key, bytes) == 0)
             return it->second.set;
     constexpr uint32_t kSets = 4096;
     if (!m_texPool || m_texPoolUsed >= kSets)
@@ -925,8 +937,7 @@ void Device::PushConstantsAndTextures(const ShaderInfo &vi, const ShaderInfo &pi
     }
     if (nw)
     {
-        TexKey key;
-        memset(&key, 0, sizeof(key));
+        TexKey key; // only the entries in use are filled, hashed and compared
         key.ps = psUsed;
         key.vs = vsUsed;
         uint32_t e = 0;

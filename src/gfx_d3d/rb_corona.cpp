@@ -546,22 +546,37 @@ void __cdecl RB_HW_BeginOcclusionQuery(IDirect3DQuery9 *query)
 
 unsigned int __cdecl RB_HW_ReadOcclusionQuery(IDirect3DQuery9 *query)
 {
-    HRESULT hr; // [esp+4h] [ebp-8h]
-    unsigned int pixelCount; // [esp+8h] [ebp-4h] BYREF
-
-    DWORD flags = D3DGETDATA_FLUSH;
-    while ( 1 )
+    // never waits for the GPU: the stock code spun (Sleep(0)) until the query from a frame or two ago finished,
+    // and with both eyes drawn each frame that is often work still on the GPU (~8% of the Steam Frame's render
+    // thread asleep in the sun flare's query). A query not yet done reads as its last result: a flare's
+    // visibility a frame late
+    struct Last
     {
-        hr = query->GetData(&pixelCount, 4, flags);
-        if ( hr != 1 )
+        IDirect3DQuery9 *q;
+        unsigned int count;
+    };
+    static Last last[128];
+    static unsigned int next;
+    Last *slot = nullptr;
+    for (Last &l : last)
+        if (l.q == query)
+        {
+            slot = &l;
             break;
-        flags = 0;
-        Sleep(0);
-    }
-    if ( hr >= 0 )
-        return pixelCount;
-    else
+        }
+    unsigned int pixelCount = 0;
+    const HRESULT hr = query->GetData(&pixelCount, 4, 0); // no mid-frame submission for it either
+    if (hr == 1)
+        return slot ? slot->count : 0u;
+    if (hr < 0)
         return -1;
+    if (!slot)
+    {
+        slot = &last[next++ % 128];
+        slot->q = query;
+    }
+    slot->count = pixelCount;
+    return pixelCount;
 }
 
 void __cdecl RB_ResetCoronas()
