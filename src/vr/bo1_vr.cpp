@@ -6,8 +6,12 @@
 #include "bo1_xr_vk.h"
 #endif
 #include <universal/dvar.h>
+#include <win32/win_shared.h>
 
 #include <algorithm>
+#if defined(BO1Z_HAS_NATIVE_VK)
+float BO1Vk_GpuFrameMs(); // (vulkan/vk_d3d9.cpp: the GPU's time per frame lately)
+#endif
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -127,6 +131,36 @@ const dvar_s *VrFoveationDvar()
     return d;
 }
 
+float ResolutionScale()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_resolution", 1.0f, 0.6f, 1.6f, 1u,
+                                "VR: the eyes drawn at this times the headset's recommended size (taken as VR starts). Above 1 "
+                                "is sharper where you look; eye-tracked foveation keeps the rest light");
+    return std::clamp(d->current.value, 0.6f, 1.6f);
+}
+
+const dvar_s *FovAdaptiveDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_foveationAdaptive", true, 1u,
+                               "VR: foveation's full-detail area grows while the GPU has time to spare and shrinks as it nears "
+                               "the headset's frame time (the frame rate kept, the most detail where you look)");
+    return d;
+}
+
+namespace
+{
+// adaptive foveation: the areas' scale (1: as set), moved each frame by the GPU's time against the display's
+float s_fovAdapt = 1.0f;
+// the gaze: where it was (tangents), how fast it moves (a saccade widens the full-detail area for a moment), and how
+// often it's valid (reported)
+float s_gazePrev[2], s_saccade;
+unsigned s_gazeFrames, s_gazeValidFrames, s_gazeReportAt;
+} // namespace
+
 bool FoveationFor(int eye, float &cx, float &cy, float &inner, float &outer)
 {
     // (the headset's eyes: vr_foveation; the flat view: r_foveation)
@@ -135,6 +169,59 @@ bool FoveationFor(int eye, float &cx, float &cy, float &inner, float &outer)
         return false;
     inner = FovInnerDvar()->current.value;
     outer = std::max(inner, FovOuterDvar()->current.value);
+#if defined(BO1Z_HAS_OPENXR)
+    if (eye >= 0 && bo1xr::Running())
+    {
+        // once a frame (the first eye): the areas' scale by the GPU's time, the gaze's movement
+        if (eye == 0)
+        {
+#if defined(BO1Z_HAS_NATIVE_VK)
+            const float gpu = BO1Vk_GpuFrameMs();
+#else
+            const float gpu = 0.0f;
+#endif
+            const float budget = bo1xr::FramePeriodMs();
+            if (FovAdaptiveDvar()->current.enabled && gpu > 0.0f)
+            {
+                if (gpu > budget * 0.9f)
+                    s_fovAdapt -= 0.015f; // (over: quickly lighter)
+                else if (gpu < budget * 0.75f)
+                    s_fovAdapt += 0.004f; // (room: slowly more detail)
+                s_fovAdapt = std::clamp(s_fovAdapt, 0.6f, 1.8f);
+            }
+            else
+                s_fovAdapt = 1.0f;
+            ++s_gazeFrames;
+            if (s_gazeValid)
+            {
+                ++s_gazeValidFrames;
+                const float dx = s_gaze[0] - s_gazePrev[0], dy = s_gaze[1] - s_gazePrev[1];
+                // (a jump of the eyes: the full-detail area widened, easing back over about a tenth of a second)
+                s_saccade = std::max(s_saccade * 0.8f, std::min(0.12f, sqrtf(dx * dx + dy * dy) * 1.5f));
+                s_gazePrev[0] = s_gaze[0];
+                s_gazePrev[1] = s_gaze[1];
+            }
+            const unsigned now = (unsigned)Sys_Milliseconds();
+            if (now - s_gazeReportAt > 10000)
+            {
+                Com_Printf(8, "[vr] foveation: %s; gaze valid %u%% of frames (now %.2f %.2f); areas x%.2f; GPU %.2f ms of %.2f\n",
+                           mode == 2 ? "eye-tracked" : "fixed", s_gazeFrames ? s_gazeValidFrames * 100u / s_gazeFrames : 0u,
+                           s_gaze[0], s_gaze[1], s_fovAdapt, gpu, budget);
+                s_gazeReportAt = now;
+                s_gazeFrames = s_gazeValidFrames = 0;
+            }
+        }
+        // the eye tracker's focus is narrow and sure: a tighter full-detail area (its savings spent on the scale
+        // above), widened during a saccade; without it, the lens's centre with the areas as set
+        if (mode == 2 && s_gazeValid)
+        {
+            inner = inner * 0.75f + s_saccade;
+            outer = outer * 0.85f + s_saccade;
+        }
+        inner *= s_fovAdapt;
+        outer = std::max(inner + 0.05f, outer * s_fovAdapt);
+    }
+#endif
     cx = cy = 0.5f;
     EyeFov f = { -1.0f, 1.0f, 1.0f, -1.0f };
     if (eye >= 0 && eye < 2 && s_haveFov)

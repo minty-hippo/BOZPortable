@@ -33,6 +33,7 @@ bool CreateSession(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, uint32_
 void PollEvents();
 // the session runs: frames wanted
 bool Running();
+float FramePeriodMs(); // the display's time per frame (ms)
 // the headset shows the game (the session visible or focused: it's worn, and the game is the one in front)
 bool Visible();
 

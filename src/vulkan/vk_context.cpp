@@ -1036,7 +1036,7 @@ bool EnsureContext()
         vkGetPhysicalDeviceProperties2(g_vk.phys, &pp);
         auto getRates = (PFN_vkGetPhysicalDeviceFragmentShadingRatesKHR)vkGetInstanceProcAddr(
             g_vk.instance, "vkGetPhysicalDeviceFragmentShadingRatesKHR");
-        bool has2 = false, has4 = false;
+        bool has2 = false, has4 = false, has21 = false;
         if (getRates)
         {
             uint32_t n = 0;
@@ -1049,6 +1049,7 @@ bool EnsureContext()
                     continue;
                 has2 |= r.fragmentSize.width == 2 && r.fragmentSize.height == 2;
                 has4 |= r.fragmentSize.width == 4 && r.fragmentSize.height == 4;
+                has21 |= r.fragmentSize.width == 2 && r.fragmentSize.height == 1;
             }
         }
         if (q.pipelineFragmentShadingRate && q.attachmentFragmentShadingRate && has2)
@@ -1063,6 +1064,8 @@ bool EnsureContext()
             g_vk.fsrTexel = { std::min(32u, std::max(1u, mx.width)), std::min(32u, std::max(1u, mx.height)) };
             g_vk.fsrRateMid = 5;
             g_vk.fsrRateOuter = has4 ? 10 : 5;
+            // (just past the focus: 2x1, half the shading and hardly seen; else the middle rate from there)
+            g_vk.fsrRateNear = has21 ? 4 : 5;
         }
         Log("foveated rendering (shading rate image): %s; texel %ux%u, 4x4 %s", g_vk.fsr ? "yes" : "no",
             g_vk.fsrTexel.width, g_vk.fsrTexel.height, has4 ? "yes" : "no");

@@ -339,6 +339,10 @@ const std::vector<Setting> &Settings()
         combo("vr_foveation", "Foveated Rendering", "VR", G, { "0", "1", "2" }, { "Off", "Fixed (lens centre)", "Eye-tracked" },
               "2", nullptr, "Draws less detail away from where you look, for a faster frame. Eye-tracked follows your eyes; "
               "without eye tracking it falls back to the lens centre.");
+        combo("vr_resolution", "VR Resolution", "VR", G, { "0.8", "1.0", "1.15", "1.3" },
+              { "80% (lighter)", "100% (headset's recommended)", "115% (sharper)", "130% (sharpest)" }, "1.0", nullptr,
+              "The eyes drawn at this times the headset's recommended size. Higher is sharper where you look; with "
+              "eye-tracked foveation the rest stays light, and the foveated area shrinks if the GPU nears its frame time.");
         slider("vr_gunWeight", "Gun Weight", "VR", G, 0.0f, 2.0f, 0.1f, "%.1f", "1.0",
                "How much heavier guns held in one hand lag quick wrist turns (0: none). A second hand steadies them.");
         slider("vr_spread", "Gun Spread", "VR", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.25",

@@ -313,6 +313,16 @@ void BO1Vk_SetArmFade(bool on)
         bo1vk::g_device->SetArmFade(on);
 }
 
+namespace bo1vk
+{
+double GpuFrameRecentMs();
+}
+// the GPU's time per frame lately, ms (0: not timed yet)
+float BO1Vk_GpuFrameMs()
+{
+    return s_active ? (float)bo1vk::GpuFrameRecentMs() : 0.0f;
+}
+
 void BO1Vk_SetFoveation(int slot, float cx, float cy, float inner, float outer, unsigned viewW, unsigned viewH)
 {
     if (s_active && bo1vk::g_device)

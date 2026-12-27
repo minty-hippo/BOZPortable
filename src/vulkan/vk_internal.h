@@ -189,6 +189,7 @@ struct Context
     bool fsr = false;
     VkExtent2D fsrTexel = { 16, 16 }; // the pixels one rate texel covers
     uint8_t fsrRateMid = 5, fsrRateOuter = 10; // the rates used (KHR encoding: log2 w << 2 | log2 h): 2x2, 4x4
+    uint8_t fsrRateNear = 5; // (the ring just past the focus: 2x1 where the GPU has it)
     std::string cacheDir; // SPIR-V and pipeline cache files
     char deviceName[256] = {};
     bool dumpGlsl = false; // write each translated shader to cacheDir\glsl

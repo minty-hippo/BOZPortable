@@ -8,6 +8,7 @@
 namespace bo1vr
 {
 void SetGaze(bool valid, float tanX, float tanY); // (bo1_vr.cpp: where foveation keeps full detail)
+float ResolutionScale(); // (bo1_vr.cpp: vr_resolution)
 }
 
 #include <array>
@@ -409,8 +410,14 @@ bool Init(const char *gameDir)
     views(s_xr.inst, s_xr.sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, vn, &vn, vv.data());
     for (uint32_t i = 0; i < 2 && i < vn; ++i)
     {
-        s_xr.w[i] = vv[i].recommendedImageRectWidth;
-        s_xr.h[i] = vv[i].recommendedImageRectHeight;
+        // the runtime's recommended size, scaled (vr_resolution: sharper, or lighter); in steps of 16, within its max
+        const float sc = bo1vr::ResolutionScale();
+        auto scaled = [&](uint32_t r, uint32_t mx) {
+            uint32_t v = (uint32_t)(r * sc / 16.0f + 0.5f) * 16u;
+            return std::max(256u, std::min(v, mx ? mx : v));
+        };
+        s_xr.w[i] = scaled(vv[i].recommendedImageRectWidth, vv[i].maxImageRectWidth);
+        s_xr.h[i] = scaled(vv[i].recommendedImageRectHeight, vv[i].maxImageRectHeight);
     }
     s_xr.waitFrame = Fn<PFN_xrWaitFrame>(s_xr.inst, "xrWaitFrame");
     s_xr.beginFrame = Fn<PFN_xrBeginFrame>(s_xr.inst, "xrBeginFrame");
@@ -423,6 +430,9 @@ bool Init(const char *gameDir)
     s_xr.pollEvent = Fn<PFN_xrPollEvent>(s_xr.inst, "xrPollEvent");
     s_xr.beginSession = Fn<PFN_xrBeginSession>(s_xr.inst, "xrBeginSession");
     s_xr.endSession = Fn<PFN_xrEndSession>(s_xr.inst, "xrEndSession");
+    Com_Printf(8, "[xr] eyes drawn at %ux%u (%.0f%% of the recommended %ux%u)\n", s_xr.w[0], s_xr.h[0],
+               bo1vr::ResolutionScale() * 100.0f, vv.empty() ? 0u : vv[0].recommendedImageRectWidth,
+               vv.empty() ? 0u : vv[0].recommendedImageRectHeight);
     Com_Printf(8, "[xr] VR on: eyes %ux%u, Vulkan %u.%u to %u.%u\n", s_xr.w[0], s_xr.h[0],
                XR_VERSION_MAJOR(gr.minApiVersionSupported), XR_VERSION_MINOR(gr.minApiVersionSupported),
                XR_VERSION_MAJOR(gr.maxApiVersionSupported), XR_VERSION_MINOR(gr.maxApiVersionSupported));
@@ -788,6 +798,13 @@ void PollEvents()
         }
         ev = { XR_TYPE_EVENT_DATA_BUFFER };
     }
+}
+
+// the display's time per frame, ms (90 Hz's until the runtime says)
+float FramePeriodMs()
+{
+    const int64_t p = s_xr.period.load();
+    return p > 0 ? (float)(p / 1e6) : 1000.0f / 90.0f;
 }
 
 bool Running()

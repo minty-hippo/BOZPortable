@@ -144,6 +144,7 @@ struct FrameGpuTimer
     uint32_t cur = 0;
     double msSum = 0.0, msMax = 0.0;
     uint32_t n = 0;
+    double recent = 0.0; // (the GPU's time per frame, smoothed over the last few: for adaptive foveation)
 } g_ft;
 
 bool FrameTimerReady()
@@ -167,6 +168,11 @@ bool FrameTimerReady()
     return true;
 }
 
+double FrameTimerRecentMs()
+{
+    return g_ft.recent;
+}
+
 // the frame in slot k ended: its two timestamps, if the GPU is past them
 void FrameTimerCollect(uint32_t k)
 {
@@ -181,10 +187,17 @@ void FrameTimerCollect(uint32_t k)
         g_ft.msSum += ms;
         g_ft.msMax = std::max(g_ft.msMax, ms);
         ++g_ft.n;
+        g_ft.recent = g_ft.recent > 0.0 ? g_ft.recent + (ms - g_ft.recent) * 0.15 : ms;
     }
     g_ft.started[k] = g_ft.ended[k] = false;
 }
 } // namespace
+
+// the GPU's time per frame lately (smoothed; 0 before any frame is timed): for adaptive foveation
+double GpuFrameRecentMs()
+{
+    return FrameTimerRecentMs();
+}
 
 Device::~Device()
 {
@@ -1718,7 +1731,12 @@ void Device::SetFoveation(int slot, float cx, float cy, float inner, float outer
             {
                 const float u = ((x + 0.5f) * g_vk.fsrTexel.width) / viewW, v = ((y + 0.5f) * g_vk.fsrTexel.height) / viewH;
                 const float dx = (u - cx) * aspect, dy = v - cy, d = sqrtf(dx * dx + dy * dy);
-                b.ptr[y * tw + x] = d < inner ? 0 : d < outer ? g_vk.fsrRateMid : g_vk.fsrRateOuter;
+                // full at the focus; then 2x1 out to a third of the way to the outer edge, 2x2 to it, 4x4 beyond
+                const float nearEdge = inner + (outer - inner) * 0.35f;
+                b.ptr[y * tw + x] = d < inner      ? 0
+                                    : d < nearEdge ? g_vk.fsrRateNear
+                                    : d < outer    ? g_vk.fsrRateMid
+                                                   : g_vk.fsrRateOuter;
             }
         EndPass();
         Barrier();
