@@ -133,4 +133,12 @@ fi
 [ -d mods ] && cp -R mods/. "$RUN/mods/"
 cp -f Play.sh "$RUN/Play.sh" 2>/dev/null && chmod +x "$RUN/Play.sh" || true
 git rev-parse HEAD > "$RUN/SOURCE_COMMIT" 2>/dev/null || date > "$RUN/SOURCE_COMMIT"
+# the package: no debug information (the build folder keeps it, for symbolizing profiles and crashes) and no build
+# machine paths (its home folder, in the bundled libraries' strings)
+STRIP=$(command -v llvm-strip || command -v llvm-strip-18 || command -v aarch64-linux-gnu-strip || true)
+if [ -n "$STRIP" ]; then
+  "$STRIP" --strip-all "$RUN/BO1Zombies"
+  for so in "$RUN"/lib/*.so*; do [ -f "$so" ] && [ ! -L "$so" ] && "$STRIP" --strip-unneeded "$so"; done
+fi
+python3 tools/scrub_build_paths.py "$RUN" || { echo "!! build paths left in $RUN"; exit 1; }
 echo "== done: $RUN/BO1Zombies"

@@ -254,7 +254,8 @@ elseif(WIN32 AND BO1Z_64BIT)
             $<$<COMPILE_LANGUAGE:C>:-Wno-implicit-function-declaration -Wno-incompatible-function-pointer-types -Wno-incompatible-pointer-types>
         )
         set_property(TARGET BO1Zombies PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
-        target_link_options(BO1Zombies PRIVATE /DEBUG /LARGEADDRESSAWARE)
+        # the debug-symbols file by its name only (not the build folder's path, which names the build machine's user)
+        target_link_options(BO1Zombies PRIVATE /DEBUG /LARGEADDRESSAWARE "/PDBALTPATH:%_PDB%")
     endif()
 
     target_link_libraries(BO1Zombies PUBLIC
@@ -529,6 +530,8 @@ elseif(UNIX)
             -Wl,-rpath,$ORIGIN
             -Wl,-rpath,$ORIGIN/lib
         )
+        # only the run paths above: not the build machine's library folders CMake would add (they name its user)
+        set_target_properties(BO1Zombies PROPERTIES SKIP_BUILD_RPATH ON)
         if(BO1Z_DXVK)
             target_link_options(BO1Zombies PRIVATE -Wl,-rpath,${DXVK_ROOT}/lib -Wl,-rpath,${DXVK_ROOT}/lib32)
             target_link_libraries(BO1Zombies PUBLIC dxvk_d3d9)
