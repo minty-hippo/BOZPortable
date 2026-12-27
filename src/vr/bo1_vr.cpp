@@ -1,3 +1,4 @@
+#include <chrono>
 // BOZportable VR: stereo views (see bo1_vr.h)
 #include "bo1_vr.h"
 
@@ -531,6 +532,20 @@ bool ShareEyeShadows()
     return s_shareShadows && s_shareShadows->current.enabled;
 }
 
+int SharedShadowView(const void *frameData, int viewIndex)
+{
+    static const bool s_ownSetup = [] { // BO1_VR_EYE_SHADOW_SETUP=1: the second eye sets up its own (to compare)
+        const char *e = getenv("BO1_VR_EYE_SHADOW_SETUP");
+        return e && *e && *e != '0';
+    }();
+    if (s_ownSetup || !ShareEyeShadows() || viewIndex <= 0 || viewIndex >= 4 || EyeOfView(frameData, viewIndex) != 1)
+        return -1;
+    for (int v = viewIndex - 1; v >= 0; --v)
+        if (EyeOfView(frameData, v) == 0)
+            return v;
+    return -1;
+}
+
 bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, int))
 {
     ShareShadowsDvar();
@@ -586,7 +601,21 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
         g_projection = { true, f.tanLeft, f.tanRight, f.tanUp, f.tanDown };
         s_secondEye = e == 1;
         s_currentEye = e;
+        const auto sceneT0 = std::chrono::steady_clock::now();
         renderScene(&r, e == 0 ? frameTime : 0);
+        {
+            // the main thread's time per eye's scene (culling, sorting, the draw lists): logged every 600 frames
+            static double s_sceneMs[2];
+            static unsigned s_sceneN;
+            s_sceneMs[e] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sceneT0).count();
+            if (e == 1 && ++s_sceneN == 600)
+            {
+                Com_Printf(0, "[vr] scene setup per frame: first eye %.2f ms, second eye %.2f ms\n", s_sceneMs[0] / 600.0,
+                           s_sceneMs[1] / 600.0);
+                s_sceneMs[0] = s_sceneMs[1] = 0.0;
+                s_sceneN = 0;
+            }
+        }
         s_currentEye = -1;
         s_secondEye = false;
         // the renderer keeps the eye adaptation (exposure) in the refdef from frame to frame: the first eye's goes

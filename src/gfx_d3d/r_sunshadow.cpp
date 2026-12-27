@@ -39,8 +39,8 @@ const dvar_s *SunFarHalfRateDvar()
     static const dvar_s *d;
     if ( !d )
     {
-#ifdef __ANDROID__
-        const bool def = true; // handhelds and headsets: the far partition is most of the sun shadow's draws
+#if defined(__ANDROID__) || (defined(__linux__) && defined(__aarch64__))
+        const bool def = true; // handhelds and headsets (the Steam Frame): the far partition is most of the sun shadow's draws
 #else
         const bool def = false;
 #endif
@@ -161,8 +161,10 @@ void __cdecl R_SetupSunShadowMaps(const GfxViewParms *viewParms, GfxSunShadow *s
     {
         SunFarState &f = s_sunFar;
         const int now = (int)Sys_Milliseconds();
-        // two views a frame (VR): the other eye's far partition is not this one's
-        bool reuse = SunFarHalfRateDvar()->current.enabled && !bo1vr::TwoViewsPerFrame() && f.drawnValid && !f.reusedLast && rg.sunShadowFull
+        // two views a frame (VR): the other eye's far partition is not this one's, unless the second eye takes the
+        // first eye's sun shadow (vr_shareShadows: only the first eye's is set up, r_scene.cpp)
+        bool reuse = SunFarHalfRateDvar()->current.enabled && (!bo1vr::TwoViewsPerFrame() || bo1vr::ShareEyeShadows())
+                     && f.drawnValid && !f.reusedLast && rg.sunShadowFull
                      && f.drawnRes == sunShadowPartitionRes && f.drawnSampleSizeFar == f.sampleSizeFar
                      && now - f.drawnTime >= 0 && now - f.drawnTime < 100;
         for ( int i = 0; reuse && i < 3; ++i )

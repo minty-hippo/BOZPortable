@@ -3679,6 +3679,7 @@ void __cdecl R_GenerateSortedDrawSurfs(
                 const refdef_s *refdef,
                 bool forMissileCamView)
 {
+    bool vrShareSun = false; // VR: this view (the second eye) uses the first eye's sun shadow (below)
     int v6; // eax
     //jpeg_decompress_struct *v7; // [esp+10h] [ebp-280h]
     //jpeg_decompress_struct *v8; // [esp+10h] [ebp-280h]
@@ -3962,9 +3963,24 @@ void __cdecl R_GenerateSortedDrawSurfs(
                 && Com_BitCheckAssert(frontEndDataOut->shadowableLightHasShadowMap, rgp.world->sunPrimaryLightIndex, 32))
             {
                 rg.drawSunShadow = 1;
-                R_SetupSunShadowMaps(viewParmsDpvs, &frontEndDataOut->sunShadow);
-                R_SetSunShadowConstants(&viewInfo->input, &frontEndDataOut->sunShadow.sunProj);
-                R_SunShadowMaps();
+                // VR: the second eye is drawn with the first eye's sun shadow maps (rb_backend.cpp): it takes that
+                // eye's projection too (the shadow lookup then matches the maps drawn), and none of the partitions'
+                // culling and caster lists are made again
+                const int shadowsOf = bo1vr::SharedShadowView(frontEndDataOut, viewInfoIndex);
+                vrShareSun = shadowsOf >= 0
+                             && Com_BitCheckAssert(frontEndDataOut->viewShadows[shadowsOf].shadowableLightHasShadowMap,
+                                                   rgp.world->sunPrimaryLightIndex, 32);
+                if (vrShareSun)
+                {
+                    frontEndDataOut->sunShadow = frontEndDataOut->viewShadows[shadowsOf].sunShadow;
+                    R_SetSunShadowConstants(&viewInfo->input, &frontEndDataOut->sunShadow.sunProj);
+                }
+                else
+                {
+                    R_SetupSunShadowMaps(viewParmsDpvs, &frontEndDataOut->sunShadow);
+                    R_SetSunShadowConstants(&viewInfo->input, &frontEndDataOut->sunShadow.sunProj);
+                    R_SunShadowMaps();
+                }
             }
         }
         else
@@ -4003,6 +4019,7 @@ void __cdecl R_GenerateSortedDrawSurfs(
 
     if ( gfxDrawMethod.drawScene == GFX_DRAW_SCENE_STANDARD
         && dynamicShadowType == SHADOW_MAP
+        && !vrShareSun
         && Com_BitCheckAssert(frontEndDataOut->shadowableLightHasShadowMap, rgp.world->sunPrimaryLightIndex, 32) )
     {
         {
@@ -4090,7 +4107,7 @@ void __cdecl R_GenerateSortedDrawSurfs(
         PROF_SCOPED("Sun Shadow");
         if ( dynamicShadowType == SHADOW_MAP )
         {
-            if ( Com_BitCheckAssert(frontEndDataOut->shadowableLightHasShadowMap, rgp.world->sunPrimaryLightIndex, 32) )
+            if ( !vrShareSun && Com_BitCheckAssert(frontEndDataOut->shadowableLightHasShadowMap, rgp.world->sunPrimaryLightIndex, 32) )
             {
                 {
                     PROF_SCOPED("scene ent surfaces");

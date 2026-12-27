@@ -89,6 +89,9 @@ int EyeOfView(const void *frameData, int viewIndex);
 void SetBackendEye(int eye);
 // the second eye drawn with the first's shadow maps (vr_shareShadows), not drawing its own
 bool ShareEyeShadows();
+// the view (this frame, < 4) whose shadow maps the second eye's view viewIndex will be drawn with: the first eye's,
+// when the eyes share shadows; -1 otherwise (the view does its own)
+int SharedShadowView(const void *frameData, int viewIndex);
 int BackendEye();
 
 // foveated rendering for the view being drawn (eye -1: the flat view): the focus (0..1 of the view, from the top left)
