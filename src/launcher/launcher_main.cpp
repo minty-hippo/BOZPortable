@@ -183,6 +183,10 @@ Store g_store;
 std::string g_exePath;
 std::string DiscordAppId();
 SDL_Window *g_window;
+// the controller's pointer (PadPointer): on, where, its trigger held
+bool g_padPointer = false;
+float g_padPtr[2] = { -1.0f, -1.0f };
+bool g_padTrig = false;
 SDL_Renderer *g_renderer;
 bool g_running = true;
 std::vector<std::string> g_handoffArgs; // Android: the game's arguments once Play is pressed (StartGame)
@@ -4386,9 +4390,6 @@ void HandleEvent(const SDL_Event &e)
 // a pointer driven by a controller (a headset's controllers come to the launcher as a gamepad): the right stick moves
 // it (and brings it up), its trigger clicks; the left stick or the D-pad goes back to stepping through the rows (the
 // pointer hidden). Clicking the right stick swaps between the two.
-bool g_padPointer = false;
-float g_padPtr[2] = { -1.0f, -1.0f };
-bool g_padTrig = false;
 void PadPointer(Uint64 now)
 {
     static Uint64 s_last;
