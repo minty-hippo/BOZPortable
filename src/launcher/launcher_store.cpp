@@ -341,7 +341,7 @@ const std::vector<Setting> &Settings()
               "without eye tracking it falls back to the lens centre.");
         slider("vr_gunWeight", "Gun Weight", "VR", G, 0.0f, 2.0f, 0.1f, "%.1f", "1.0",
                "How much heavier guns held in one hand lag quick wrist turns (0: none). A second hand steadies them.");
-        slider("vr_armTaper", "Arm Taper", "VR", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.4",
+        slider("vr_armTaper", "Arm Taper", "VR", G, 0.0f, 1.0f, 0.05f, "%.2f", "1.00",
                "How narrow the upper arms are drawn where they end (1: not narrowed).");
         slider("vr_spread", "Gun Spread", "VR", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.25",
                "How much the guns' shots spread, as a share of their aimed-down-the-sights spread (0: dead on).");

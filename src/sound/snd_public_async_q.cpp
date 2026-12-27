@@ -1,5 +1,6 @@
 #include "snd_public_async_q.h"
 
+#include <atomic>
 #include <cstring>
 #include <win32/win_common.h>
 #include <qcommon/common.h>
@@ -151,7 +152,11 @@ unsigned int __cdecl SND_CommandPush(snd_command *cmd)
             __debugbreak();
         }
         cmd->timestamp = Sys_Milliseconds();
+        // (the other thread takes the queue without a lock: the command must be whole before it can see it, which
+        // x86 gives for free and ARM does not)
+        std::atomic_thread_fence(std::memory_order_release);
         g_snd.command_q[g_snd.command_q_head] = cmd;
+        std::atomic_thread_fence(std::memory_order_release);
         g_snd.command_q_head = SND_NextCommandIndex(g_snd.command_q_head);
         if ( g_snd.command_q_head < g_snd.command_q_tail )
             SND_LogCommandQHWM(g_snd.command_q_head + 1024 - g_snd.command_q_tail);
@@ -196,8 +201,10 @@ const snd_command *__cdecl SND_CommandPeek()
     }
     if ( g_snd.command_q_tail == g_snd.command_q_head )
         return 0;
-    else
-        return g_snd.command_q[g_snd.command_q_tail];
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const snd_command *const got = g_snd.command_q[g_snd.command_q_tail];
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return got;
 }
 
 void __cdecl SND_CommandPop()
@@ -252,6 +259,8 @@ void __cdecl SND_CommandPop()
     {
         __debugbreak();
     }
+    // (done with it before its slot is handed out again)
+    std::atomic_thread_fence(std::memory_order_release);
     g_snd.command_q[g_snd.command_q_tail]->type = SND_COMMAND_NOP;
     g_snd.command_q[g_snd.command_q_tail] = 0;
     g_snd.command_q_tail = SND_NextCommandIndex(g_snd.command_q_tail);
@@ -654,12 +663,20 @@ void __cdecl SND_NotifyPush(snd_notify *cmd)
         {
             __debugbreak();
         }
+        // (as for the commands: the notify must be whole before the main thread can see it)
+        std::atomic_thread_fence(std::memory_order_release);
         g_snd.notify_q[g_snd.notify_q_head] = cmd;
+        std::atomic_thread_fence(std::memory_order_release);
         g_snd.notify_q_head = SND_NextNotifyIndex(g_snd.notify_q_head);
         if (g_snd.notify_q_head < g_snd.notify_q_tail)
             SND_LogNotifyQHWM(g_snd.notify_q_head + 512 - g_snd.notify_q_tail);
         else
             SND_LogNotifyQHWM(g_snd.notify_q_head - g_snd.notify_q_tail);
+    }
+    else
+    {
+        Com_PrintError(9, "Failed to push sound notify: queue is full\n");
+        cmd->type = SND_NOTIFY_NOP; // (else its slot is never free again)
     }
     Sys_LeaveCriticalSection(CRITSECT_SOUND_NOTIFY_PUSH);
     //if (g_DXDeviceThread == GetCurrentThreadId())
@@ -700,8 +717,10 @@ const snd_notify *__cdecl SND_NotifyPeek()
     }
     if ( g_snd.notify_q_tail == g_snd.notify_q_head )
         return 0;
-    else
-        return g_snd.notify_q[g_snd.notify_q_tail];
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const snd_notify *const got = g_snd.notify_q[g_snd.notify_q_tail];
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return got;
 }
 
 void __cdecl SND_NotifyPop()
@@ -746,6 +765,8 @@ void __cdecl SND_NotifyPop()
     {
         __debugbreak();
     }
+    // (done with it before its slot is handed out again)
+    std::atomic_thread_fence(std::memory_order_release);
     g_snd.notify_q[g_snd.notify_q_tail]->type = SND_NOTIFY_NOP;
     g_snd.notify_q[g_snd.notify_q_tail] = 0;
     g_snd.notify_q_tail = SND_NextNotifyIndex(g_snd.notify_q_tail);

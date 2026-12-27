@@ -1294,6 +1294,12 @@ const std::vector<Script> &Scripts()
             { 6, 0, Src::Offset, 9, 1, 0, false },                // pull it back
             { 3, 0, Src::Stay, 0, 0, 0, false },                  // let go: racked
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "maghold", {                                            // (testing: a magazine held up to look at)
+            { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 20, 0, Src::Rest, 2, 1, 0, false },
+            { 600, 0, Src::Stay, 0, 1, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "grenade", {
             { 12, 0, Src::Zone, Body::ZoneChest, 0, 0, false },
             { 3, 0, Src::Stay, 0, 1, 0, false },                  // take one
@@ -3721,7 +3727,7 @@ const dvar_s *ArmTaperDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterFloat("vr_armTaper", 0.4f, 0.0f, 1.0f, 1u,
+        d = _Dvar_RegisterFloat("vr_armTaper", 1.0f, 0.0f, 1.0f, 1u,
                                 "VR: how narrow the upper arms are drawn at their cut edge (1: not narrowed)");
     return d;
 }

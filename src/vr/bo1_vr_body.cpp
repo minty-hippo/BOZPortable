@@ -65,8 +65,10 @@ void PoseTransform(const Pose &p, const float local[3], float out[3])
 // the holsters, in the body's frame (metres from the head: x right, y up, z back)
 const float kZones[Body::ZoneCount][3] = {
     { 0.12f, -0.28f, -0.03f },  // the right of the chest, on the vest: grenades
-    { -0.19f, -0.62f, 0.00f },  // left hip: magazines / shells
-    { 0.19f, -0.62f, 0.00f },   // right hip: magazines / shells, and the third weapon
+    // the hips' pouches: on the front of the hips, high enough to reach sitting down (a chair's arms and the thighs
+    // are where they'd be lower and further out)
+    { -0.18f, -0.55f, -0.05f }, // left hip: magazines / shells
+    { 0.18f, -0.55f, -0.05f },  // right hip: magazines / shells, and the third weapon
     { -0.17f, -0.10f, 0.14f },  // over the left shoulder: the second weapon
     { 0.17f, -0.10f, 0.14f },   // over the right shoulder: the first weapon
     { -0.12f, -0.28f, -0.03f }, // the left of the chest: the tactical
@@ -75,7 +77,13 @@ const float kZones[Body::ZoneCount][3] = {
 };
 // how near a hand must be to each (the chest's small pouches close together, the shoulders' and hips' larger), as a
 // share of BodyConfig::zoneRadius
-const float kZoneReach[Body::ZoneCount] = { 0.5f, 0.75f, 0.75f, 1.0f, 1.0f, 0.5f, 0.6f, 0.5f };
+const float kZoneReach[Body::ZoneCount] = { 0.5f, 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.6f, 0.5f };
+
+// about how far a thing reaches from its middle: a hand that near is on it
+float ItemRadius(ItemKind k)
+{
+    return k == ItemKind::Gun ? 0.15f : k == ItemKind::Knife ? 0.1f : 0.05f;
+}
 
 const Body::Zone kSlotZone[3] = { Body::ZoneShoulderRight, Body::ZoneShoulderLeft, Body::ZoneHipRight };
 } // namespace
@@ -710,7 +718,12 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         hs.hover = -1;
         if (hs.item < 0 && !hs.squeezing && at < 0)
         {
-            float bestCos = cosf(cfg.pointConeDeg * kPi / 180.0f);
+            // the cone the palm must point within: the thing's own size as seen from the palm, never under the
+            // configured one (a gun a hand's width away fills much of the view; one across the room, a few degrees).
+            // A hand right over it holds it highlighted unless the palm faces away; the one highlighted already
+            // keeps it a little longer, so it doesn't flicker between two
+            const float cone = cfg.pointConeDeg * kPi / 180.0f;
+            float best = 1.0f;
             for (int i = 0; i < (int)items.size(); ++i)
             {
                 if (items[i].where != 3 || items[i].kind == ItemKind::Pin ||
@@ -721,12 +734,21 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     continue;
                 float v[3] = { p.pos[0] - palmAt[0], p.pos[1] - palmAt[1], p.pos[2] - palmAt[2] };
                 const float d = Len(v);
-                if (d < 1e-3f || d > cfg.pointRange)
+                if (d > cfg.pointRange)
                     continue;
-                const float c = Dot(v, point) / d;
-                if (c > bestCos)
+                const float rad = ItemRadius(items[i].kind);
+                const float c = d > 1e-3f ? Dot(v, point) / d : 1.0f;
+                float score;
+                if (d < rad)
+                    score = c > -0.5f ? 0.5f * d / rad : 2.0f;
+                else
                 {
-                    bestCos = c;
+                    const float allowed = std::max(cone, atanf(rad / d)) * (i == oldHover ? 1.3f : 1.0f);
+                    score = acosf(std::max(-1.0f, std::min(1.0f, c))) / allowed;
+                }
+                if (score < best)
+                {
+                    best = score;
                     hs.hover = i;
                 }
             }
@@ -808,7 +830,9 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     float v[3] = { p.pos[0] - palmAt[0], p.pos[1] - palmAt[1], p.pos[2] - palmAt[2] };
                     const float d = Len(v);
                     const float facing = d > 1e-3f ? Dot(v, point) / d : 1.0f;
-                    const float score = d * (1.25f - 0.5f * std::max(-1.0f, std::min(1.0f, facing)));
+                    // (measured to its near side: a long gun is taken by a hand over its barrel or stock too)
+                    const float score = std::max(0.0f, d - 0.5f * ItemRadius(items[i].kind)) *
+                                        (1.25f - 0.5f * std::max(-1.0f, std::min(1.0f, facing)));
                     if (score < nd)
                     {
                         nd = score;
