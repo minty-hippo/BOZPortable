@@ -725,6 +725,7 @@ LABEL_50:
     for ( m = 0; m < 2; ++m )
         client->button_bits.array[m] = client->sess.cmd.button_bits.array[m];
     level.clientIsSpawning = 1;
+    unsigned int spawnFrag = 0; // zombies: the starting frags, given after the spawn
     client->lastSpawnTime = level.time;
     client->sess.cmd.serverTime = level.time;
     client->ps.commandTime = level.time - 100;
@@ -759,16 +760,18 @@ LABEL_50:
             if ( !fragIdx )
                 fragIdx = BG_GetWeaponIndexForName("frag_grenade_zm");
             if ( fragIdx && BG_GetAmmoInClip(&client->ps, fragIdx) == 0 )
-            {
-                extern void BO1_MarkSpawnFragGiven(int clientNum);
-                Add_Ammo(ent, fragIdx, 0, 2, 1);
-                BO1_MarkSpawnFragGiven(ent - g_entities);
-            }
+                spawnFrag = fragIdx; // (given once the spawn is done: no weapon is given mid-spawn)
         }
     }
     ClientEndFrame(ent);
     ClientThink_real(ent, &client->sess.cmd);
     level.clientIsSpawning = 0;
+    if ( spawnFrag )
+    {
+        extern void BO1_MarkSpawnFragGiven(int clientNum);
+        Add_Ammo(ent, spawnFrag, 0, 2, 1);
+        BO1_MarkSpawnFragGiven(ent - g_entities);
+    }
     BG_PlayerStateToEntityState(&client->ps, &ent->s, 1, 1u);
 }
 
