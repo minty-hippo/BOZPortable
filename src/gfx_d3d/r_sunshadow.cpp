@@ -44,7 +44,7 @@ const dvar_s *SunFarHalfRateDvar()
 #else
         const bool def = false;
 #endif
-        d = _Dvar_RegisterBool("r_sunShadowFarHalfRate", def, 1u,
+        d = _Dvar_RegisterBool("r_sunShadowFarHalf", def, 1u, // (renamed from r_sunShadowFarHalfRate: configs kept its old default, off)
                                "Draw the sun shadow's far partition every other frame (the near one every frame)");
     }
     return d;
@@ -199,7 +199,7 @@ void __cdecl R_SetupSunShadowMaps(const GfxViewParms *viewParms, GfxSunShadow *s
             if ( !s_said )
             {
                 s_said = true;
-                Com_Printf(8, "r_sunShadowFarHalfRate: the sun shadow's far partition is drawn every other frame\n");
+                Com_Printf(8, "r_sunShadowFarHalf: the sun shadow's far partition is drawn every other frame\n");
             }
         }
         else
