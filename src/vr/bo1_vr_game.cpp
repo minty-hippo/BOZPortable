@@ -2338,8 +2338,9 @@ void Apply(int localClientNum)
                     const float dd = (s_in.hand[h].grip.pos[k] + top[k]) - (s_in.head.pos[k] + mouth[k]);
                     d2 += dd * dd;
                 }
-                Com_Printf(8, "[vr] hand %d bottle: top %.3f m from the mouth (drinks within 0.10), up %.2f (under 0.5), squeeze %.2f\n",
-                           h, sqrtf(d2), up[1], s_in.hand[h].squeeze);
+                Com_Printf(8, "[vr] hand %d bottle: top %.3f m from the mouth (drinks within 0.10), up %.2f (under 0.5), squeeze %.2f, "
+                              "drinking %.2f s, dt %.3f\n",
+                           h, sqrtf(d2), up[1], s_in.hand[h].squeeze, s_out.hands[h].drink, s_in.dt);
             }
     }
     if (s_burpAt && cg->time >= s_burpAt)

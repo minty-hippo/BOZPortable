@@ -782,6 +782,26 @@ int main()
         CHECK(r.N(BodyEventType::SodaDrunk) == 1);
     }
     {
+        // as bought in the game: given to the gun hand (redirected to the empty one), squeezed throughout, drunk
+        Rig r;
+        r.Squeeze(1, true);
+        r.Step();
+        BodyOutput o;
+        r.body.GiveSoda(1, r.in, r.world, o, 'Q');
+        r.in.hand[0].squeeze = 1.0f;
+        r.Step(20);
+        CHECK(r.body.HoldingSoda());
+        const float mouth[3] = { r.in.head.pos[0], r.in.head.pos[1] - 0.09f, r.in.head.pos[2] - 0.07f };
+        r.in.hand[0].grip.pos[0] = mouth[0];
+        r.in.hand[0].grip.pos[1] = mouth[1] - 0.02f;
+        r.in.hand[0].grip.pos[2] = mouth[2] - 0.08f;
+        const float tip[4] = { 0.7071f, 0.0f, 0.0f, 0.7071f };
+        memcpy(r.in.hand[0].grip.rot, tip, sizeof(tip));
+        r.Clear();
+        r.Step(200);
+        CHECK(r.N(BodyEventType::SodaDrunk) == 1);
+    }
+    {
         // Speed Cola: B tapped only lets the magazine go; B held reloads (once)
         Rig r;
         r.in.autoReload = true;

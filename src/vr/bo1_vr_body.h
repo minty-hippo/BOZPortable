@@ -241,6 +241,7 @@ struct HandView
     bool firmHold = false;  // ... gripped (squeezing), not resting
     int hover = -1;      // a thing in the world it points at (highlighted)
     bool onSlide = false; // an empty hand drawn on the other hand's gun's slide or bolt, working it
+    float drink = 0.0f; // (a bottle held at the mouth: how long, s)
     bool slidePinch = false; // ... a top slide pinched at its rear (thumb and index), not palmed over the top
     bool casesOut = false; // a gun opened: its cases thrown out this opening
     float hinge = 0.0f;   // a gun: a break-action's barrels / a revolver's cylinder open on the hinge (0 shut .. 1 fully)

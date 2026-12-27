@@ -1426,7 +1426,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 RotateByQuat(hi.grip.rot, kUp, up);
                 if (Dist(top, mouth) < 0.10f && up[1] < 0.5f)
                 {
-                    hs.drinkTime += in.dt;
+                    hs.drinkTime += std::max(0.004f, std::min(0.05f, in.dt));
                     if (hs.drinkTime >= cfg.drinkTime)
                     {
                         it.empty = true;
@@ -1563,6 +1563,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         v.kind = it.kind;
         v.data = it.kind == ItemKind::Soda && it.empty ? 0 : it.data;
         v.pinPulled = it.pinPulled;
+        v.drink = m_hand[h].drinkTime;
         v.cooking = it.cooking;
         v.dwLeft = it.dwLeft;
         v.open = it.open;
