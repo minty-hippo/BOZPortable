@@ -1305,7 +1305,9 @@ unsigned int __cdecl R_TessXModelSkinnedDrawSurfList(
             drawSurfKey = drawSurf.packed & 0xFFFFFFFFF1FF0000uLL;
             do
             {
-                if (prepassContext.state)
+                // (VR: the arms faded toward their cut edge keep out of the depth prepass: the faded pixels the lit
+                // pass drops would otherwise still hide what's behind them)
+                if (prepassContext.state && !bo1vr::IsArmSurface(modelSurf->xsurf))
                     R_DrawXModelSkinnedModelSurf(prepassContext, modelSurf);
                 R_SetModelLightingCoordsForSource(modelSurf->info.lightingHandle, commonSource);
                 R_SetReflectionProbe(context, (drawSurf.packed >> 25) & 7);

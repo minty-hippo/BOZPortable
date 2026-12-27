@@ -3709,6 +3709,7 @@ struct ArmTaperFrame
 ArmTaperFrame s_taper[4];
 // the arms' lines (shoulder point, toward the elbow) as last recorded: the fade toward their cut edges
 float s_armLine[2][2][3];
+float s_armLen[2]; // (shoulder to elbow, inches)
 bool s_armLineSet[2];
 std::atomic<int> s_taperNext{ 0 };
 std::atomic<int> s_taperHits{ 0 };
@@ -3754,6 +3755,7 @@ void RecordArmTaper(const XModel *model, const DObjAnimMat *mm)
             std::lock_guard<std::mutex> lk2(s_fadeMx);
             Vec3Copy(mm[sh].trans, s_armLine[h][0]);
             Vec3Copy(ax, s_armLine[h][1]);
+            s_armLen[h] = l;
             s_armLineSet[h] = true;
         }
         // the shoulder's skin narrowest (the cut edge is its), the clavicle's with it, the upper arm's twist bone half
@@ -6694,11 +6696,12 @@ void ArmFadeVerts(const void *surface, void *vertsV, unsigned count, const float
     const float len = ArmFadeDvar()->current.value;
     if (!surface || !vertsV || !count || len <= 0.0f)
         return;
-    float line[2][2][3];
+    float line[2][2][3], armLen[2];
     bool set[2];
     {
         std::lock_guard<std::mutex> lk(s_fadeMx);
         memcpy(line, s_armLine, sizeof(line));
+        memcpy(armLen, s_armLen, sizeof(armLen));
         memcpy(set, s_armLineSet, sizeof(set));
     }
     if (!set[0] && !set[1])
@@ -6737,7 +6740,8 @@ void ArmFadeVerts(const void *surface, void *vertsV, unsigned count, const float
                 arm = h;
             }
         }
-        return best < 8.0f * 8.0f ? a : 1e9f; // (not near either arm's line: the hand, the fingers)
+        // (the upper arm only: near its line (within its girth), short of the elbow; the forearm, the hand: no)
+        return arm >= 0 && best < 4.5f * 4.5f && a < armLen[arm] - 1.0f ? a : 1e9f;
     };
     for (unsigned i = 0; i < count; ++i)
     {
