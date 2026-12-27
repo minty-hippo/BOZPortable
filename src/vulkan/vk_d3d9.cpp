@@ -310,7 +310,7 @@ bool BO1Vk_UpscaleSgsr2(IDirect3DSurface9 *color, IDirect3DBaseTexture9 *depth, 
 void BO1Vk_SetArmFade(bool on)
 {
     if (s_active && bo1vk::g_device)
-        bo1vk::g_device->m_armFade = on;
+        bo1vk::g_device->SetArmFade(on);
 }
 
 void BO1Vk_SetFoveation(int slot, float cx, float cy, float inner, float outer, unsigned viewW, unsigned viewH)

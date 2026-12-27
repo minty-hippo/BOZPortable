@@ -114,6 +114,7 @@ class Device final : public IDirect3DDevice9
     // foveated rendering: the scene's passes (viewW x viewH) shade coarser away from (cx, cy) (0..1 of the view):
     // full rate within inner, 2x2 to outer, 4x4 beyond (fractions of the view's height). slot: one rate image each
     // (the flat view, each eye); slot < 0: off
+    void SetArmFade(bool on) { m_armFade = on; } // (VR arms: the next draws faded toward their cut edge)
     void SetFoveation(int slot, float cx, float cy, float inner, float outer, uint32_t viewW, uint32_t viewH);
     HRESULT STDMETHODCALLTYPE StretchRect(IDirect3DSurface9 *src_surface, const RECT *src_rect, IDirect3DSurface9 *dst_surface, const RECT *dst_rect, D3DTEXTUREFILTERTYPE filter) override;
     HRESULT STDMETHODCALLTYPE ColorFill(IDirect3DSurface9 *surface, const RECT *rect, D3DCOLOR color) override;
