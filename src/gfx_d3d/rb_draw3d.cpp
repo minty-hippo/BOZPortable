@@ -1,3 +1,5 @@
+#include <unordered_map>
+#include <cstdlib>
 #include <vr/bo1_vr.h>
 #include "rb_draw3d.h"
 #include "../theater_yt.h"
@@ -1241,6 +1243,7 @@ static void RB_ShaderWarming(GfxViewInfo *viewInfo, GfxCmdBuf *cmdBuf)
     g_bo1WarmNext = 0;
 }
 
+bool RB_ViewNeedsResolvedPostSun(const GfxViewInfo *viewInfo);
 void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
 {
   GfxRenderTargetId depthPrepassRT; // [esp+7Fh] [ebp-51h]
@@ -1408,7 +1411,7 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
     memcpy(gfxCmdBufState.refSamplerState, gfxCmdBufState.refSamplerState, sizeof(gfxCmdBufState));
   }
   RB_BO1GpuMark(17); // the first depth copy (Resolve IntZ)
-  if ( (viewInfo->sceneComposition.renderingMode & 7) == 0 )
+  if ( (viewInfo->sceneComposition.renderingMode & 7) == 0 && RB_ViewNeedsResolvedPostSun(viewInfo) )
     R_ResolveDistortion(viewInfo);
   RB_BO1GpuMark(18); // the distortion's colour copy
   if ( drawReflected )
@@ -1780,6 +1783,63 @@ void __cdecl R_DrawPointLitSurfsCallback(const void *userData, GfxCmdBufContext 
     R_DrawSurfs(context, 0, info->drawSurfInfo);
     if ((info->viewInfo->sceneComposition.renderingMode & 7) == 0)
         R_HW_DisableScissor(context.state->prim.device);
+}
+
+// BOZportable: does anything drawn after the distortion copy read it (a technique flagged
+// MTL_TECHFLAG_NEEDS_RESOLVED_POST_SUN: heat haze, glass, water)? The copy is a whole-screen one per eye (~0.27 ms on
+// the Steam Frame) and most views have none of these. Each material is looked at once (all its techniques).
+// BO1_DISTORTION_COPY=1: always copied, as retail.
+static bool RB_MaterialReadsResolvedPostSun(const Material *material)
+{
+    static std::unordered_map<const Material *, bool> s_known;
+    auto it = s_known.find(material);
+    if ( it != s_known.end() )
+        return it->second;
+    bool reads = false;
+    const MaterialTechniqueSet *techSet = material->localTechniqueSet;
+    if ( techSet )
+    {
+        for ( int t = 0; t < 130 && !reads; ++t )
+        {
+            const MaterialTechnique *tech = techSet->techniques[t];
+            reads = tech && (tech->flags & 1) != 0;
+        }
+    }
+    else
+        reads = true; // (not known: copy)
+    if ( s_known.size() > 8192 )
+        s_known.clear(); // (materials come and go with levels)
+    s_known.emplace(material, reads);
+    return reads;
+}
+
+bool RB_ViewNeedsResolvedPostSun(const GfxViewInfo *viewInfo)
+{
+    static const bool s_always = [] {
+        const char *e = getenv("BO1_DISTORTION_COPY");
+        return e && *e && *e != '0';
+    }();
+    if ( s_always )
+        return true;
+    static const int kLists[] = { DRAWLIST_LIT_POST_RESOLVE, DRAWLIST_LIT_PUNCHTHROUGH, DRAWLIST_DECAL,
+                                  DRAWLIST_EMISSIVE, DRAWLIST_REFLECTED, DRAWLIST_CLOAKED, DRAWLIST_EMISSIVE_VIEWMODEL };
+    for ( int l : kLists )
+    {
+        const GfxDrawSurfListInfo &list = viewInfo->drawList[l];
+        const GfxDrawSurf *surfs = list.drawSurfs;
+        int last = -1;
+        for ( unsigned int i = 0; surfs && i < list.drawSurfCount; ++i )
+        {
+            const int index = surfs[i].fields.materialSortedIndex;
+            if ( index == last )
+                continue;
+            last = index;
+            const Material *material = rgp.sortedMaterials[index];
+            if ( !material || RB_MaterialReadsResolvedPostSun(material) )
+                return true;
+        }
+    }
+    return false;
 }
 
 void __cdecl R_ResolveDistortion(const GfxViewInfo *viewInfo)
