@@ -1414,6 +1414,12 @@ const std::vector<Script> &Scripts()
             { 3, 0, Src::Stay, 0, 1, 0, false },
             { 10, 0, Src::Offset, -4, 1, 0, false },
             { 20, 0, Src::Stay, 0, 1, 0, false } } },
+        { "takelong", {                                           // the pistol to the right hip, the long gun from over the right shoulder
+            { 10, 1, Src::Zone, Body::ZoneHipRight, 1, 0, false },
+            { 2, 1, Src::Stay, 0, 0, 0, false },
+            { 10, 1, Src::Zone, Body::ZoneShoulderRight, 0, 0, false },
+            { 3, 1, Src::Stay, 0, 1, 0, false },
+            { 10, 1, Src::Rest, 0, 1, 0, false } } },
         { "swapright", {                                          // the gun hand's pistol over the right shoulder, the left shoulder's gun taken
             { 10, 1, Src::Zone, Body::ZoneShoulderRight, 1, 0, false },
             { 2, 1, Src::Stay, 0, 0, 0, false },
