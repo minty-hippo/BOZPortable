@@ -12140,7 +12140,8 @@ void __cdecl GScr_GetDStat(scr_entref_t entref)
         Scr_AddInt(0, SCRIPTINSTANCE_SERVER);
     }
 #else
-    Scr_Error("Stats not implemented in BO1 Black.", 0);
+    // no player stats in this build: every stat reads 0 (an error here stopped the end of game's leaderboard upload
+    // part way, its later steps then failing on undefined values)
     Scr_AddInt(0, SCRIPTINSTANCE_SERVER);
 #endif
 }
