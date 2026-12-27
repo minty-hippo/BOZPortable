@@ -193,10 +193,17 @@ void FrameTimerCollect(uint32_t k)
 }
 } // namespace
 
-// the GPU's time per frame lately (smoothed; 0 before any frame is timed): for adaptive foveation
+// the GPU's time per frame lately (smoothed; 0 before any frame is timed). (A phone-class GPU's clock comes down to fill
+// the time a frame has: this follows the frame time there, not the work)
 double GpuFrameRecentMs()
 {
     return FrameTimerRecentMs();
+}
+// the headset's frames: the time from one to the next, smoothed (0 before the first)
+double g_xrFrameMs;
+double XrFrameRecentMs()
+{
+    return g_xrFrameMs;
 }
 
 Device::~Device()
@@ -2883,8 +2890,12 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
         }
         {
             const auto now = std::chrono::steady_clock::now();
-            s_frameMs += std::chrono::duration<double, std::milli>(now - s_last).count();
+            const double fm = std::chrono::duration<double, std::milli>(now - s_last).count();
+            s_frameMs += fm;
             s_last = now;
+            // (the headset's frames as they come, smoothed: adaptive foveation sees missed frames in it)
+            if (fm > 0.0 && fm < 200.0)
+                g_xrFrameMs = g_xrFrameMs > 0.0 ? g_xrFrameMs + (fm - g_xrFrameMs) * 0.1 : fm;
             if (++s_timed == 300)
             {
                 Log("VR frames: %.2f ms avg (%.0f fps); waiting for the runtime %.2f ms, for the GPU %.2f ms; GPU %.2f ms "

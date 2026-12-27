@@ -11,6 +11,7 @@
 #include <algorithm>
 #if defined(BO1Z_HAS_NATIVE_VK)
 float BO1Vk_GpuFrameMs(); // (vulkan/vk_d3d9.cpp: the GPU's time per frame lately)
+float BO1Vk_XrFrameMs();  // (... the headset's frames: from one to the next)
 #endif
 #include <cmath>
 #include <cstddef>
@@ -146,8 +147,8 @@ const dvar_s *FovAdaptiveDvar()
     static const dvar_s *d;
     if (!d)
         d = _Dvar_RegisterBool("vr_foveationAdaptive", true, 1u,
-                               "VR: foveation's full-detail area grows while the GPU has time to spare and shrinks as it nears "
-                               "the headset's frame time (the frame rate kept, the most detail where you look)");
+                               "VR: foveation's areas shrink when frames are missed, and come back to as set when they "
+                               "aren't (the frame rate kept)");
     return d;
 }
 
@@ -176,18 +177,21 @@ bool FoveationFor(int eye, float &cx, float &cy, float &inner, float &outer)
         if (eye == 0)
         {
 #if defined(BO1Z_HAS_NATIVE_VK)
-            const float gpu = BO1Vk_GpuFrameMs();
+            const float gpu = BO1Vk_GpuFrameMs(), frame = BO1Vk_XrFrameMs();
 #else
-            const float gpu = 0.0f;
+            const float gpu = 0.0f, frame = 0.0f;
 #endif
             const float budget = bo1xr::FramePeriodMs();
-            if (FovAdaptiveDvar()->current.enabled && gpu > 0.0f)
+            // the frames missed (they come later than the display's): the areas shrink quickly; on time, they come
+            // back slowly to as set. (Not the GPU's time: a phone-class GPU slows its clock to fill each frame, so its
+            // time says nothing of the room left; past as set is the resolution's to give: vr_resolution)
+            if (FovAdaptiveDvar()->current.enabled && frame > 0.0f)
             {
-                if (gpu > budget * 0.9f)
-                    s_fovAdapt -= 0.015f; // (over: quickly lighter)
-                else if (gpu < budget * 0.75f)
-                    s_fovAdapt += 0.004f; // (room: slowly more detail)
-                s_fovAdapt = std::clamp(s_fovAdapt, 0.6f, 1.8f);
+                if (frame > budget * 1.08f)
+                    s_fovAdapt -= 0.01f;
+                else
+                    s_fovAdapt += 0.002f;
+                s_fovAdapt = std::clamp(s_fovAdapt, 0.6f, 1.0f);
             }
             else
                 s_fovAdapt = 1.0f;
@@ -204,9 +208,10 @@ bool FoveationFor(int eye, float &cx, float &cy, float &inner, float &outer)
             const unsigned now = (unsigned)Sys_Milliseconds();
             if (now - s_gazeReportAt > 10000)
             {
-                Com_Printf(8, "[vr] foveation: %s; gaze valid %u%% of frames (now %.2f %.2f); areas x%.2f; GPU %.2f ms of %.2f\n",
+                Com_Printf(8, "[vr] foveation: %s; gaze valid %u%% of frames (now %.2f %.2f); areas x%.2f; frames %.2f ms of "
+                              "%.2f (GPU %.2f)\n",
                            mode == 2 ? "eye-tracked" : "fixed", s_gazeFrames ? s_gazeValidFrames * 100u / s_gazeFrames : 0u,
-                           s_gaze[0], s_gaze[1], s_fovAdapt, gpu, budget);
+                           s_gaze[0], s_gaze[1], s_fovAdapt, frame, budget, gpu);
                 s_gazeReportAt = now;
                 s_gazeFrames = s_gazeValidFrames = 0;
             }

@@ -316,6 +316,12 @@ void BO1Vk_SetArmFade(bool on)
 namespace bo1vk
 {
 double GpuFrameRecentMs();
+double XrFrameRecentMs();
+}
+// the headset's frames lately: the time from one to the next, ms (0: none yet)
+float BO1Vk_XrFrameMs()
+{
+    return s_active ? (float)bo1vk::XrFrameRecentMs() : 0.0f;
 }
 // the GPU's time per frame lately, ms (0: not timed yet)
 float BO1Vk_GpuFrameMs()
