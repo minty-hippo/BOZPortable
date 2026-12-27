@@ -4644,7 +4644,16 @@ void BuildDrawList()
         zp.rot[1] = sinf(yaw * 0.5f);
         zp.rot[2] = 0.0f;
         zp.rot[3] = cosf(yaw * 0.5f);
+        // (testing: vr_bodyGearHide hides some: 1 the hips' magazines, 2 the frag, 4 the tactical, 8 the mine, 16 the
+        // knife)
+        static const dvar_s *hideGear;
+        if (!hideGear)
+            hideGear = _Dvar_RegisterInt("vr_bodyGearHide", 0, 0, 31, 0, "VR testing: hide body gear (1 hip magazines, 2 frag, 4 tactical, 8 mine, 16 knife)");
+        const int hide = hideGear->current.integer;
         auto at = [&](Body::Zone z, ItemKind kind, int data) {
+            const int bit = z == Body::ZoneHipLeft || z == Body::ZoneHipRight ? 1 : z == Body::ZoneChest ? 2 : z == Body::ZoneChestLeft ? 4 : 8;
+            if (hide & bit)
+                return;
             s_body.ZonePoint(s_in.head, z, zp.pos);
             addItem(kind, data, zp);
         };
@@ -4663,7 +4672,7 @@ void BuildDrawList()
         if (s_in.mines > 0)
             at(Body::ZoneBelt, ItemKind::Grenade, 2);
         if (!(s_out.hands[0].item >= 0 && s_out.hands[0].kind == ItemKind::Knife) &&
-            !(s_out.hands[1].item >= 0 && s_out.hands[1].kind == ItemKind::Knife))
+            !(s_out.hands[1].item >= 0 && s_out.hands[1].kind == ItemKind::Knife) && !(hide & 16))
         {
             // the knife in its sheath on the vest: handle up, blade down, flat against the chest (as held its point
             // is ahead (-z) and its flat to the side (x): the point turned down, the flat out to the front)
