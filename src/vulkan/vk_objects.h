@@ -337,6 +337,11 @@ class Query : public Unknown<IDirect3DQuery9>
     uint64_t m_submission = 0; // the submission the end was recorded in
     unsigned m_unflushedPolls = 0;
     bool m_issued = false;
+    // occlusion: the issue before the current one, unread when the query was issued again (read instead while the
+    // current one is still on the GPU: with both eyes a frame, the engine issues again before the GPU is done)
+    std::vector<uint32_t> m_prevSlots;
+    uint64_t m_prevSubmission = 0;
+    bool m_prevValid = false;
     // occlusion: the device pool's slots it counted in (one per rendering scope)
     std::vector<uint32_t> m_slots;
     uint32_t m_slot = UINT32_MAX; // timestamp: its slot in the device's timestamp pool

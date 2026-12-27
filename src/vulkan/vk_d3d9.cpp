@@ -329,6 +329,13 @@ float BO1Vk_GpuFrameMs()
     return s_active ? (float)bo1vk::GpuFrameRecentMs() : 0.0f;
 }
 
+// a GPU timestamp at one of the renderer's scene phases (only with the phase timing on: Device::GpuPhase)
+void BO1Vk_GpuPhase(int phase, int eye)
+{
+    if (s_active && bo1vk::g_device)
+        bo1vk::g_device->GpuPhase(phase, eye);
+}
+
 void BO1Vk_SetFoveation(int slot, float cx, float cy, float inner, float outer, unsigned viewW, unsigned viewH)
 {
     if (s_active && bo1vk::g_device)

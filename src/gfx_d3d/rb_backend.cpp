@@ -5124,8 +5124,14 @@ void RB_BO1PresentEnd(long long presentStart)
 }
 
 // First issue per frame of GPU phase mark idx (the main view; later views of the frame do not move it).
+#ifdef BO1Z_HAS_NATIVE_VK
+extern void BO1Vk_GpuPhase(int phase, int eye);
+#endif
 void RB_BO1GpuMark(int idx)
 {
+#ifdef BO1Z_HAS_NATIVE_VK
+    BO1Vk_GpuPhase(idx, bo1vr::BackendEye()); // the Vulkan renderer's GPU time by phase (off unless asked for)
+#endif
     if (!g_bo1ProfOn || s_kgqFailed || s_kgqOpen < 0 || idx < 0 || idx >= BO1_GPU_SEGS - 1)
         return;
     BO1GpuQuerySet &q = s_kgq[s_kgqOpen];

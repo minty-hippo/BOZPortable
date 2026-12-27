@@ -1915,6 +1915,12 @@ void Device::QueryBegin(Query *q)
 {
     if (m_query)
         QueryEnd(m_query); // D3D allows one at a time here as well
+    if (q->m_issued && !q->m_slots.empty())
+    {
+        q->m_prevSlots.swap(q->m_slots);
+        q->m_prevSubmission = q->m_submission;
+        q->m_prevValid = true;
+    }
     q->m_slots.clear();
     m_query = q;
     if (m_inPass)
@@ -1939,6 +1945,96 @@ static constexpr uint32_t kTimestampSlots = 1024;
 bool Device::TimestampsSupported()
 {
     return g_vk.props.limits.timestampComputeAndGraphics && g_vk.props.limits.timestampPeriod > 0.0f;
+}
+
+static bool GpuPhasesOn()
+{
+    static const bool on = [] {
+        if (const char *e = getenv("BO1_VK_GPUPHASES"); e && *e && *e != '0')
+            return true;
+#if !defined(_WIN32)
+        if (const char *gd = getenv("BO1_GAME_DIR"); gd && *gd)
+            if (FILE *f = fopen((std::string(gd) + "/vk_gpuphases").c_str(), "rb"))
+            {
+                fclose(f);
+                return true;
+            }
+#endif
+        return false;
+    }();
+    return on;
+}
+
+void Device::GpuPhase(int phase, int eye)
+{
+    if (!GpuPhasesOn() || !TimestampsSupported() || phase < 0 || phase > 7)
+        return;
+    DEVLOCK;
+    if (!m_cur)
+        EnsureRecording();
+    const uint32_t slot = WriteTimestamp();
+    if (slot == UINT32_MAX)
+        return;
+    m_phaseMarks.push_back({ m_frame, slot, (int8_t)phase, (int8_t)(eye < 0 ? -1 : eye > 1 ? 1 : eye) });
+}
+
+// the marks of the frames the GPU has finished: each the time since the mark before it (in the same frame), by eye
+// (2: not an eye's) and the phase it ends
+void Device::GpuPhaseCollect(bool report)
+{
+    if (!m_phaseMarks.empty())
+    {
+        size_t done = 0;
+        const double msPerTick = g_vk.props.limits.timestampPeriod / 1e6;
+        while (done < m_phaseMarks.size())
+        {
+            // a whole frame's marks, all ready
+            const uint64_t f = m_phaseMarks[done].frame;
+            size_t end = done;
+            while (end < m_phaseMarks.size() && m_phaseMarks[end].frame == f)
+                ++end;
+            if (end == m_phaseMarks.size() && f + 1 >= m_frame)
+                break; // the frame may get more marks
+            std::vector<uint64_t> t(end - done);
+            bool ready = true;
+            for (size_t i = done; i < end && ready; ++i)
+                ready = TimestampResult(m_phaseMarks[i].slot, t[i - done]);
+            if (!ready)
+                break;
+            for (size_t i = done + 1; i < end; ++i)
+            {
+                const PhaseMark &m = m_phaseMarks[i];
+                const uint64_t a = t[i - 1 - done], b = t[i - done];
+                if (b < a)
+                    continue;
+                const int e = m.eye < 0 ? 2 : m.eye;
+                m_phaseMs[e][m.phase] += (double)(b - a) * msPerTick;
+                ++m_phaseN[e][m.phase];
+            }
+            ++m_phaseFrames;
+            done = end;
+        }
+        m_phaseMarks.erase(m_phaseMarks.begin(), m_phaseMarks.begin() + (ptrdiff_t)done);
+        if (m_phaseMarks.size() > 4096)
+            m_phaseMarks.clear(); // never read back (the timestamp pool went)
+    }
+    if (report && m_phaseFrames)
+    {
+        static const char *const kNames[8] = { "before the view", "shadow maps", "depth prepass", "lit (opaque)",
+                                               "decals, sun, lights", "emissive (effects)", "post effects",
+                                               "after the views (eye copies, HUD, menus)" };
+        char line[1024];
+        int n = snprintf(line, sizeof(line), "GPU by phase, ms per frame (%llu frames):", (unsigned long long)m_phaseFrames);
+        for (int e = 0; e < 3; ++e)
+            for (int ph = 0; ph < 8; ++ph)
+                if (m_phaseN[e][ph] && n < (int)sizeof(line) - 80)
+                    n += snprintf(line + n, sizeof(line) - n, " %s%s %.2f;", e == 0 ? "L " : e == 1 ? "R " : "", kNames[ph],
+                                  m_phaseMs[e][ph] / (double)m_phaseFrames);
+        Log("%s", line);
+        memset(m_phaseMs, 0, sizeof(m_phaseMs));
+        memset(m_phaseN, 0, sizeof(m_phaseN));
+        m_phaseFrames = 0;
+    }
 }
 
 uint32_t Device::WriteTimestamp()
@@ -2719,8 +2815,9 @@ void Device::FrameStats()
         g_ft.n = 0;
         m_frameMsSum = m_frameMsMax = 0.0;
         m_hitches = 0;
-        Log("frame %llu: occlusion queries %u read, %u not ready, %u flushes; %u submissions; per frame: draws %.2f ms CPU, "
-            "waiting for the GPU at Present %.2f ms", (unsigned long long)m_frame, m_qReads, m_qNotReady, m_qFlushes,
+        Log("frame %llu: occlusion queries %u read (%u from the issue before), %u not ready, %u flushes; %u submissions; "
+            "per frame: draws %.2f ms CPU, waiting for the GPU at Present %.2f ms", (unsigned long long)m_frame, m_qReads,
+            m_qPrevReads, m_qNotReady, m_qFlushes,
             m_submits, m_drawNs / 300.0 / 1e6, m_presentWaitNs / 300.0 / 1e6);
         Log("frame %llu: GPU waits %llu (%.2f ms per frame); %llu memory allocations, %llu buffers, %llu images made",
             (unsigned long long)m_frame, (unsigned long long)g_statWaits.exchange(0), g_statWaitNs.exchange(0) / 300.0 / 1e6,
@@ -2735,7 +2832,7 @@ void Device::FrameStats()
         m_acquireMs = m_presentMs = 0.0;
         m_submitNs = 0;
         m_drawNs = m_presentWaitNs = 0;
-        m_qReads = m_qNotReady = m_qFlushes = m_submits = 0;
+        m_qReads = m_qPrevReads = m_qNotReady = m_qFlushes = m_submits = 0;
         Log("frame %llu: %.0f draws per frame joined to the one before", (unsigned long long)m_frame, m_mergedDraws / 300.0);
         m_mergedDraws = 0;
         uint64_t bFast = 0, bSlow = 0, bRevokes = 0;
@@ -2805,6 +2902,8 @@ HRESULT STDMETHODCALLTYPE Device::Present(const RECT *, const RECT *, HWND, cons
 {
     DEVLOCK;
     g_devMx.Rearm(); // the render thread's lock without barriers again, for the next frame
+    GpuPhase(7, -1);
+    GpuPhaseCollect(m_frame % 300 == 299);
     if (g_vk.dumpGlsl && m_frame == 1200)
     {
         char b[80];

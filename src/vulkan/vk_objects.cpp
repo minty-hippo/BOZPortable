@@ -731,9 +731,23 @@ HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD flags)
         return S_OK;
     if (g_deviceLost)
         return D3DERR_DEVICELOST; // never comes: the engine's spin on it must end
+    // occlusion: while this issue is still on the GPU, the one before it when that has finished
+    auto readPrev = [&]() -> bool {
+        if (m_type != D3DQUERYTYPE_OCCLUSION || !m_prevValid || PollCompleted() < m_prevSubmission)
+            return false;
+        uint64_t samples = 0;
+        if (!g_device->QueryResult(m_prevSlots, samples))
+            return false;
+        ++g_device->m_qPrevReads;
+        if (data && size >= sizeof(DWORD))
+            *(DWORD *)data = (DWORD)std::min<uint64_t>(samples, 0xFFFFFFFFu);
+        return true;
+    };
     {
         if (PollCompleted() < m_submission)
         {
+            if (readPrev())
+                return S_OK;
             // the engine spins on this (GPU sync): submit what is recorded so it can finish. Without
             // D3DGETDATA_FLUSH too: a driver submits sooner or later, and a spin on unsubmitted work never ends
             if (g_recording.load() == m_submission && ((flags & D3DGETDATA_FLUSH) || ++m_unflushedPolls > 16))
@@ -778,9 +792,12 @@ HRESULT STDMETHODCALLTYPE Query::GetData(void *data, DWORD size, DWORD flags)
     uint64_t samples = 0;
     if (!g_device->QueryResult(m_slots, samples))
     {
+        if (readPrev())
+            return S_OK;
         ++g_device->m_qNotReady;
         return S_FALSE;
     }
+    m_prevValid = false;
     ++g_device->m_qReads;
     if (data && size >= sizeof(DWORD))
         *(DWORD *)data = (DWORD)std::min<uint64_t>(samples, 0xFFFFFFFFu);

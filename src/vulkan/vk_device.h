@@ -90,6 +90,20 @@ class Device final : public IDirect3DDevice9
     HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS* pPresentationParameters) override;
     HRESULT STDMETHODCALLTYPE Present(const RECT *src_rect, const RECT *dst_rect, HWND dst_window_override, const RGNDATA *dirty_region) override;
     void FrameStats(); // every 300 frames: the frame log (timing, draws, the draw profile)
+    // GPU time by phase of the scene (a "vk_gpuphases" file in the game folder, or BO1_VK_GPUPHASES=1): a timestamp
+    // at each of the renderer's phase marks, per eye, averaged in the frame log
+    void GpuPhase(int phase, int eye);
+    void GpuPhaseCollect(bool report);
+    struct PhaseMark
+    {
+        uint64_t frame;
+        uint32_t slot;
+        int8_t phase, eye;
+    };
+    std::vector<PhaseMark> m_phaseMarks;
+    double m_phaseMs[3][8] = {};
+    unsigned m_phaseN[3][8] = {};
+    uint64_t m_phaseFrames = 0;
     HRESULT STDMETHODCALLTYPE GetBackBuffer(UINT iSwapChain, UINT iBackBuffer, D3DBACKBUFFER_TYPE Type, IDirect3DSurface9** ppBackBuffer) override;
     HRESULT STDMETHODCALLTYPE GetRasterStatus(UINT iSwapChain, D3DRASTER_STATUS* pRasterStatus) override;
     HRESULT STDMETHODCALLTYPE SetDialogBoxMode(BOOL bEnableDialogs) override;
@@ -462,7 +476,7 @@ class Device final : public IDirect3DDevice9
   public:
     // occlusion query counters (frame stats): results read, reads not ready yet (the engine spins on those), flushes
     // they forced, submissions
-    unsigned m_qReads = 0, m_qNotReady = 0, m_qFlushes = 0, m_submits = 0;
+    unsigned m_qReads = 0, m_qPrevReads = 0, m_qNotReady = 0, m_qFlushes = 0, m_submits = 0;
   private:
     unsigned m_savedJobs = 0; // m_jobsDone when the pipeline cache was last saved
     InteropDevice m_interop;

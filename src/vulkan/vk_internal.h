@@ -370,12 +370,18 @@ template <class Iface> class Unknown : public Iface
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
-    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refs; }
+    // the device takes and drops a reference on every shader, texture and buffer it binds: a new reference needs no
+    // ordering, and a dropped one only a release, with an acquire before the delete (the full barriers of ++ / -- were
+    // ~4% of the Steam Frame's render thread)
+    ULONG STDMETHODCALLTYPE AddRef() override { return m_refs.fetch_add(1, std::memory_order_relaxed) + 1; }
     ULONG STDMETHODCALLTYPE Release() override
     {
-        const ULONG r = --m_refs;
+        const ULONG r = m_refs.fetch_sub(1, std::memory_order_release) - 1;
         if (r == 0)
+        {
+            std::atomic_thread_fence(std::memory_order_acquire);
             delete this;
+        }
         return r;
     }
 
