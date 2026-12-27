@@ -336,6 +336,9 @@ const std::vector<Setting> &Settings()
         toggle("vr_aimFromEye", "Aim Along the Barrel", "VR", G, "1",
                "Shots land where the barrel points (aimed from the eye at what the barrel points at).");
         toggle("vr_crosshair", "Crosshairs", "VR", G, "0", "A crosshair where each gun points.");
+        combo("vr_foveation", "Foveated Rendering", "VR", G, { "0", "1", "2" }, { "Off", "Fixed (lens centre)", "Eye-tracked" },
+              "2", nullptr, "Draws less detail away from where you look, for a faster frame. Eye-tracked follows your eyes; "
+              "without eye tracking it falls back to the lens centre.");
         slider("vr_gunWeight", "Gun Weight", "VR", G, 0.0f, 2.0f, 0.1f, "%.1f", "1.0",
                "How much heavier guns held in one hand lag quick wrist turns (0: none). A second hand steadies them.");
         slider("vr_armTaper", "Arm Taper", "VR", G, 0.0f, 1.0f, 0.05f, "%.2f", "0.4",

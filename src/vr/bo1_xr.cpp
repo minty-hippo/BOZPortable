@@ -266,6 +266,10 @@ struct Xr
     XrPath hand[2] = {};
     XrSpace gripSpace[2] = {};
     bool refreshExt = false;
+    // the eyes (XR_EXT_eye_gaze_interaction): their gaze, as a pose
+    bool gazeExt = false;
+    XrAction gaze = XR_NULL_HANDLE;
+    XrSpace gazeSpace = XR_NULL_HANDLE;
     // the flat picture (loading screens, menus) on a screen in front of the player while there are no eyes
     XrSwapchain quad = XR_NULL_HANDLE;
     std::vector<VkImage> quadImages;
@@ -341,6 +345,11 @@ bool Init(const char *gameDir)
         enable.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
         s_xr.refreshExt = true;
     }
+    if (has(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME))
+    {
+        enable.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME); // (eye-tracked foveation)
+        s_xr.gazeExt = true;
+    }
     XrInstanceCreateInfo ci = { XR_TYPE_INSTANCE_CREATE_INFO };
     snprintf(ci.applicationInfo.applicationName, sizeof(ci.applicationInfo.applicationName), "BOZportable");
     snprintf(ci.applicationInfo.engineName, sizeof(ci.applicationInfo.engineName), "BOZportable");
@@ -354,6 +363,17 @@ bool Init(const char *gameDir)
     gi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     if (!Check(Fn<PFN_xrGetSystem>(s_xr.inst, "xrGetSystem")(s_xr.inst, &gi, &s_xr.sys), "xrGetSystem"))
         return false;
+    if (s_xr.gazeExt)
+    {
+        // the eyes tracked (the extension can be there with no eye tracker in the headset)
+        XrSystemEyeGazeInteractionPropertiesEXT eye = { XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT };
+        XrSystemProperties sp = { XR_TYPE_SYSTEM_PROPERTIES };
+        sp.next = &eye;
+        if (auto props = Fn<PFN_xrGetSystemProperties>(s_xr.inst, "xrGetSystemProperties"))
+            props(s_xr.inst, s_xr.sys, &sp);
+        s_xr.gazeExt = eye.supportsEyeGazeInteraction != XR_FALSE;
+        Com_Printf(8, "[xr] eye tracking: %s\n", s_xr.gazeExt ? "yes (eye-tracked foveation available: r_foveation 2)" : "no");
+    }
     // (required before the session)
     XrGraphicsRequirementsVulkan2KHR gr = { XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN2_KHR };
     Fn<PFN_xrGetVulkanGraphicsRequirements2KHR>(s_xr.inst, "xrGetVulkanGraphicsRequirements2KHR")(s_xr.inst, s_xr.sys, &gr);
@@ -545,6 +565,31 @@ void MakeActions()
         ci.poseInActionSpace.orientation.w = 1.0f;
         Check(Fn<PFN_xrCreateActionSpace>(s_xr.inst, "xrCreateActionSpace")(s_xr.session, &ci, &s_xr.gripSpace[h]),
               "xrCreateActionSpace");
+    }
+    if (s_xr.gazeExt)
+    {
+        XrActionCreateInfo ai = { XR_TYPE_ACTION_CREATE_INFO };
+        snprintf(ai.actionName, sizeof(ai.actionName), "eye_gaze");
+        snprintf(ai.localizedActionName, sizeof(ai.localizedActionName), "Eye gaze");
+        ai.actionType = XR_ACTION_TYPE_POSE_INPUT;
+        if (Check(Fn<PFN_xrCreateAction>(s_xr.inst, "xrCreateAction")(s_xr.set, &ai, &s_xr.gaze), "eye_gaze"))
+        {
+            XrPath prof = XR_NULL_PATH, path = XR_NULL_PATH;
+            auto toPath = Fn<PFN_xrStringToPath>(s_xr.inst, "xrStringToPath");
+            toPath(s_xr.inst, "/interaction_profiles/ext/eye_gaze_interaction", &prof);
+            toPath(s_xr.inst, "/user/eyes_ext/input/gaze_ext/pose", &path);
+            XrActionSuggestedBinding b = { s_xr.gaze, path };
+            XrInteractionProfileSuggestedBinding sb = { XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
+            sb.interactionProfile = prof;
+            sb.countSuggestedBindings = 1;
+            sb.suggestedBindings = &b;
+            Check(suggest(s_xr.inst, &sb), "xrSuggestInteractionProfileBindings (eye gaze)");
+            XrActionSpaceCreateInfo ci = { XR_TYPE_ACTION_SPACE_CREATE_INFO };
+            ci.action = s_xr.gaze;
+            ci.poseInActionSpace.orientation.w = 1.0f;
+            Check(Fn<PFN_xrCreateActionSpace>(s_xr.inst, "xrCreateActionSpace")(s_xr.session, &ci, &s_xr.gazeSpace),
+                  "xrCreateActionSpace (eye gaze)");
+        }
     }
     XrSessionActionSetsAttachInfo at = { XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO };
     at.countActionSets = 1;
@@ -911,6 +956,29 @@ bool ReadControllers(Controllers &out)
             }
         }
     }
+    // the eyes' gaze, in the head's frame (as the views' tangents): where foveation keeps full detail
+    bool gazeOk = false;
+    if (s_xr.gazeSpace != XR_NULL_HANDLE)
+    {
+        XrSpaceLocation gl = { XR_TYPE_SPACE_LOCATION };
+        if (s_xr.locateSpace(s_xr.gazeSpace, s_xr.view, t, &gl) == XR_SUCCESS &&
+            (gl.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) &&
+            (gl.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT))
+        {
+            // the gaze's -z, turned by its orientation
+            const XrQuaternionf &q = gl.pose.orientation;
+            const float dx = -2.0f * (q.x * q.z + q.w * q.y);
+            const float dy = -2.0f * (q.y * q.z - q.w * q.x);
+            const float dz = -(1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+            if (dz < -0.2f)
+            {
+                bo1vr::SetGaze(true, dx / -dz, dy / -dz);
+                gazeOk = true;
+            }
+        }
+    }
+    if (!gazeOk)
+        bo1vr::SetGaze(false, 0.0f, 0.0f);
     return true;
 }
 

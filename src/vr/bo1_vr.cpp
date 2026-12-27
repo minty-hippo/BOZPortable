@@ -116,9 +116,21 @@ void SetGaze(bool valid, float tanX, float tanY)
     s_gaze[1] = tanY;
 }
 
+const dvar_s *VrFoveationDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterInt("vr_foveation", 2, 0, 2, 1u,
+                              "Foveated rendering in the headset: 0 off, 1 coarser away from each lens's centre, 2 away "
+                              "from where the eyes look (eye tracking; the lens's centre without it). The flat screen: "
+                              "r_foveation");
+    return d;
+}
+
 bool FoveationFor(int eye, float &cx, float &cy, float &inner, float &outer)
 {
-    const int mode = FoveationDvar()->current.integer;
+    // (the headset's eyes: vr_foveation; the flat view: r_foveation)
+    const int mode = eye >= 0 ? VrFoveationDvar()->current.integer : FoveationDvar()->current.integer;
     if (mode == 0)
         return false;
     inner = FovInnerDvar()->current.value;
