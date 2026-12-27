@@ -2999,9 +2999,13 @@ void DrawUpdates()
         s_gameSized = true;
     }
     const std::string gameText = s_gameSized ? ToolBytes(s_gameBytes) : "measuring...";
-    ImGui::TextColored(kDim, "Installed build: %s      Build tools: %s      Portable game: %s",
-                       g_sourceCommit.empty() ? "unknown" : g_sourceCommit.substr(0, 7).c_str(), toolsText.c_str(),
-                       gameText.c_str());
+    if (update::Prebuilt())
+        ImGui::TextColored(kDim, "Installed build: %s      Portable game: %s",
+                           g_sourceCommit.empty() ? "unknown" : g_sourceCommit.substr(0, 7).c_str(), gameText.c_str());
+    else
+        ImGui::TextColored(kDim, "Installed build: %s      Build tools: %s      Portable game: %s",
+                           g_sourceCommit.empty() ? "unknown" : g_sourceCommit.substr(0, 7).c_str(), toolsText.c_str(),
+                           gameText.c_str());
     ImGui::TextColored(kDim, "Source: %s%s", st.sourceDir.c_str(), st.haveSource ? "" : "  (not downloaded)");
     if (!st.message.empty())
     {
@@ -3048,6 +3052,23 @@ void DrawUpdates()
     }
     if (ButtonRow(r++, busy ? "Working..." : "Check for Updates", !busy))
         update::Check();
+    if (update::Prebuilt())
+    {
+        // (this device updates from prebuilt packages: no source or build tools here)
+        if (st.state == update::State::UpdateAvailable && ButtonRow(r++, "Download and Install Update", !busy))
+            OpenConfirm("Download and install the newer build now? Your game files, profiles and settings are kept.",
+                        [] { update::UpdateAndBuild(); });
+        if (ButtonRow(r++, "Package Latest Logs to Desktop (.zip)", !busy))
+            update::PackageLatestLogs();
+        if (st.state == update::State::Done)
+            if (ButtonRow(r++, ">>  Restart Launcher"))
+            {
+                update::Restart();
+                g_running = false;
+            }
+    }
+    else
+    {
     if (st.state == update::State::UpdateAvailable &&
         ButtonRow(r++, "Update and Rebuild", !busy))
         OpenConfirm("Download the update and rebuild the game now? This takes a few minutes (longer the first time, "
@@ -3077,6 +3098,7 @@ void DrawUpdates()
             update::Restart();
             g_running = false;
         }
+    }
     {
         // repository (for "Download Source")
         const std::string repo = g_store.GetGlobal("_repo", kDefaultRepo);

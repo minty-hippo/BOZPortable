@@ -38,6 +38,8 @@ void Init(const std::string &gameDir, const std::string &exePath, const std::str
 void SetChannel(const std::string &branch);
 std::string Channel();
 void Shutdown();
+// updates come as prebuilt packages (Linux arm64: the Steam Frame), not a source checkout built here
+bool Prebuilt();
 void Check();
 void DownloadSource();
 void UpdateAndBuild();

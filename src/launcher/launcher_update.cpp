@@ -5,6 +5,11 @@
 // next to the old one and restarts. The checkout is the first folder above the game that is a git repository with
 // CMakeLists.txt, else <game>/source (cloned on first use). Missing build tools (Git, the compiler, CMake, vcpkg; on macOS
 // the Command Line Tools and Homebrew) are installed first, with the player's permission. git never prompts in a terminal.
+//
+// Linux arm64 (the Steam Frame, SteamOS: no compilers there) updates from prebuilt packages instead: each channel's
+// build is a GitHub release ("frame-main", "frame-experimental") whose asset BOZportable-linux-arm64.tar.gz is the
+// game folder tools/linux/build_arm64.sh makes (the program, lib/, the project's own data; never the game's files) and
+// whose notes begin "commit <sha>". The launcher compares that with SOURCE_COMMIT, downloads, unpacks and installs it.
 #include "launcher_update.h"
 #include <portable/bo1_import.h>
 
@@ -34,6 +39,12 @@ extern char **environ;
 #endif
 
 namespace fs = std::filesystem;
+
+#if defined(__linux__) && defined(__aarch64__) && !defined(__ANDROID__)
+#define BO1L_PREBUILT 1
+#else
+#define BO1L_PREBUILT 0
+#endif
 
 namespace bo1l::update
 {
@@ -644,8 +655,232 @@ bool HasGit(const std::string &dir)
     return fs::exists(fs::path(dir) / ".git", ec);
 }
 
+#if BO1L_PREBUILT
+bool Replace(const fs::path &from, const fs::path &to); // (below)
+const char *const kFrameAsset = "BOZportable-linux-arm64.tar.gz";
+
+// "owner/repo" of the repository URL (https://github.com/owner/repo(.git))
+std::string RepoSlug()
+{
+    std::string u = g_repoUrl;
+    const std::string host = "github.com/";
+    const size_t at = u.find(host);
+    if (at != std::string::npos)
+        u = u.substr(at + host.size());
+    if (u.size() > 4 && u.compare(u.size() - 4, 4, ".git") == 0)
+        u.resize(u.size() - 4);
+    while (!u.empty() && u.back() == '/')
+        u.pop_back();
+    return u;
+}
+
+// a JSON string's value after "key": (the first from `from`), its escapes undone; empty if none
+std::string JsonString(const std::string &j, const std::string &key, size_t from = 0, size_t *end = nullptr)
+{
+    const std::string k = "\"" + key + "\"";
+    size_t at = j.find(k, from);
+    if (at == std::string::npos)
+        return {};
+    at = j.find(':', at + k.size());
+    if (at == std::string::npos)
+        return {};
+    at = j.find_first_not_of(" \t\r\n", at + 1);
+    if (at == std::string::npos || j[at] != '"')
+        return {};
+    std::string v;
+    size_t i = at + 1;
+    for (; i < j.size() && j[i] != '"'; ++i)
+    {
+        if (j[i] == '\\' && i + 1 < j.size())
+        {
+            const char c = j[++i];
+            if (c == 'n')
+                v += '\n';
+            else if (c == 'r')
+                ;
+            else if (c == 't')
+                v += '\t';
+            else if (c == 'u' && i + 4 < j.size())
+            {
+                const int cp = (int)strtol(j.substr(i + 1, 4).c_str(), nullptr, 16);
+                v += cp < 0x80 ? (char)cp : '?';
+                i += 4;
+            }
+            else
+                v += c;
+        }
+        else
+            v += j[i];
+    }
+    if (end)
+        *end = i;
+    return v;
+}
+
+// the channel's release (its JSON) from GitHub's API
+bool FrameRelease(std::string &json)
+{
+    json.clear();
+    const std::string url = "https://api.github.com/repos/" + RepoSlug() + "/releases/tags/frame-" + Branch();
+    return Run("curl -fsSL --max-time 30 -H \"Accept: application/vnd.github+json\" " + Quote(url), "", &json) == 0 &&
+           json.find("\"tag_name\"") != std::string::npos;
+}
+
+std::string InstalledCommit()
+{
+    std::ifstream f(fs::path(g_gameDir) / "SOURCE_COMMIT");
+    std::string c;
+    std::getline(f, c);
+    return Trim(c);
+}
+
+void DoCheckPrebuilt()
+{
+    SetState(State::Checking, "Checking GitHub for a newer build...", 0.35f, "Checking GitHub...");
+    const std::string branch = Branch();
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_status.sourceDir = "GitHub release frame-" + branch + " (prebuilt for this device)";
+        g_status.haveSource = true;
+        g_status.branch = branch;
+    }
+    std::string json;
+    if (!FrameRelease(json))
+    {
+        SetState(State::Failed, "Could not reach GitHub, or no build for this device has been published on the '" +
+                                    branch + "' channel yet.");
+        return;
+    }
+    // its notes: "commit <sha>", then what changed (a line each)
+    const std::string body = JsonString(json, "body");
+    std::string remote, changes;
+    {
+        size_t a = 0;
+        while (a < body.size())
+        {
+            size_t b = body.find('\n', a);
+            if (b == std::string::npos)
+                b = body.size();
+            const std::string line = Trim(body.substr(a, b - a));
+            if (remote.empty() && line.compare(0, 7, "commit ") == 0)
+                remote = Trim(line.substr(7));
+            else if (!line.empty())
+                changes += (changes.empty() ? "" : "\n") + line;
+            a = b + 1;
+        }
+    }
+    const std::string installed = InstalledCommit();
+    const bool same = !remote.empty() && installed.size() >= 7 && remote.compare(0, 7, installed.substr(0, 7)) == 0;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_status.localCommit = installed.substr(0, std::min<size_t>(7, installed.size()));
+        g_status.remoteCommit = remote.substr(0, std::min<size_t>(7, remote.size()));
+        g_status.behind = same || remote.empty() ? 0 : 1;
+        g_status.changes = changes;
+    }
+    if (remote.empty())
+        SetState(State::Failed, "The published build doesn't say which commit it is.");
+    else if (same)
+        SetState(State::UpToDate, "Up to date.");
+    else
+        SetState(State::UpdateAvailable, "A newer build is available (" + remote.substr(0, 7) + ").");
+}
+
+void DoUpdatePrebuilt()
+{
+    SetState(State::Working, "Finding the build...", 0.05f, "Checking GitHub...");
+    std::string json;
+    if (!FrameRelease(json))
+    {
+        SetState(State::Failed, "Could not reach GitHub. Check your connection.");
+        return;
+    }
+    // its asset's download address
+    std::string url;
+    for (size_t at = 0; (at = json.find("\"browser_download_url\"", at)) != std::string::npos;)
+    {
+        size_t end = at;
+        const std::string u = JsonString(json, "browser_download_url", at, &end);
+        if (u.find(kFrameAsset) != std::string::npos)
+        {
+            url = u;
+            break;
+        }
+        at = end + 1;
+    }
+    if (url.empty())
+    {
+        SetState(State::Failed, "The published build has no package for this device.");
+        return;
+    }
+    std::error_code ec;
+    const fs::path tmp = fs::temp_directory_path(ec) / "bozportable_frame_update";
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp / "unpack", ec);
+    const fs::path tar = tmp / kFrameAsset;
+    SetState(State::Working, "Downloading the update...", 0.15f, "Downloading...");
+    if (Run("curl -fL --retry 3 --max-time 1800 -s -o " + Quote(tar.string()) + " " + Quote(url), "") != 0)
+    {
+        SetState(State::Failed, "The download failed. Check your connection.");
+        return;
+    }
+    SetState(State::Working, "Unpacking...", 0.7f, "Unpacking...");
+    // (the package's game folder: at its top, or in its one folder, linux-arm64/)
+    fs::path root = tmp / "unpack";
+    if (Run("tar -xzf " + Quote(tar.string()) + " -C " + Quote(root.string()), "") == 0 &&
+        !fs::exists(root / "BO1Zombies", ec))
+        for (const auto &e : fs::directory_iterator(tmp / "unpack", ec))
+            if (e.is_directory(ec) && fs::exists(e.path() / "BO1Zombies", ec))
+                root = e.path();
+    if (!fs::exists(root / "BO1Zombies", ec))
+    {
+        SetState(State::Failed, "Could not unpack the update.");
+        return;
+    }
+    SetState(State::Working, "Installing...", 0.85f, "Installing update...");
+    // every file of the package over the game's (the running ones moved aside first: Replace); what's only the
+    // player's (profiles, settings, the game's own files) isn't in it and stays
+    int n = 0;
+    for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec))
+    {
+        if (!it->is_regular_file(ec))
+            continue;
+        const fs::path rel = fs::relative(it->path(), root, ec);
+        const fs::path to = fs::path(g_gameDir) / rel;
+        fs::create_directories(to.parent_path(), ec);
+        if (!Replace(it->path(), to))
+        {
+            SetState(State::Failed, "Could not install " + rel.string() + ".");
+            return;
+        }
+        ++n;
+    }
+    for (const char *x : { "BO1Zombies", "Play.sh" })
+        fs::permissions(fs::path(g_gameDir) / x,
+                        fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read |
+                            fs::perms::others_exec,
+                        fs::perm_options::replace, ec);
+    fs::remove_all(tmp, ec);
+    AddLine("installed " + std::to_string(n) + " files");
+    const std::string now = InstalledCommit();
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_status.localCommit = now.substr(0, std::min<size_t>(7, now.size()));
+        g_status.behind = 0;
+    }
+    SetState(State::Done, "Updated to " + now.substr(0, std::min<size_t>(7, now.size())) +
+                              ". Restart the launcher to use it.",
+             1.0f, "Update installed");
+}
+#endif
+
 void DoCheck()
 {
+#if BO1L_PREBUILT
+    DoCheckPrebuilt();
+    return;
+#endif
     SetState(State::Checking, "Checking GitHub for updates...", 0.35f, "Checking GitHub...");
     std::string src = FindSource();
     {
@@ -773,6 +1008,10 @@ bool Replace(const fs::path &from, const fs::path &to)
 
 void DoUpdate()
 {
+#if BO1L_PREBUILT
+    DoUpdatePrebuilt();
+    return;
+#endif
     const std::string src = FindSource();
     if (!HasGit(src))
     {
@@ -1054,6 +1293,11 @@ void Shutdown()
         g_worker.join();
     if (g_toolsThread.joinable())
         g_toolsThread.join();
+}
+
+bool Prebuilt()
+{
+    return BO1L_PREBUILT != 0;
 }
 
 void Check()
