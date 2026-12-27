@@ -1994,7 +1994,7 @@ ParseValue __cdecl ParseBottomRankExpr(ScriptTokenizer *tokenizer, scriptInstanc
                 AnimTreeCompileError(inst, v6);
                 ret.scriptExprData = 0;
                 ret.exprType = NUMBER;
-                //return 0;
+                return ret; // (fell off the end: undefined)
         }
     }
 }

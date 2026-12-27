@@ -521,20 +521,20 @@ char __cdecl WorldPosToScreenPos(int localClientNum, const float *worldPos, floa
         outScreenPos[0] = -projections[1];
         //*((unsigned int *)outScreenPos + 1) = LODWORD(projections[2]) ^ _mask__NegFloat_;
         outScreenPos[1] = -projections[1];
-        if ( fabsf(*(unsigned int *)outScreenPos) >= 0.001
-            || fabsf((unsigned int)outScreenPos[1]) >= 0.001 )
+        if ( fabsf(outScreenPos[0]) >= 0.001
+            || fabsf(outScreenPos[1]) >= 0.001 )
         {
-            if (fabsf(*(unsigned int *)outScreenPos) < 0.001 )
+            if (fabsf(outScreenPos[0]) < 0.001 )
                 *outScreenPos = 0.001f;
-            if (fabsf((unsigned int)outScreenPos[1]) < 0.001 )
+            if (fabsf(outScreenPos[1]) < 0.001 )
                 outScreenPos[1] = 0.001f;
-            while ( scrPlace->realViewportSize[0] > fabsf(*(unsigned int *)outScreenPos) )
+            while ( scrPlace->realViewportSize[0] > fabsf(outScreenPos[0]) )
             {
                 v5 = scrPlace->realViewportSize[0];
                 *outScreenPos = v5 * *outScreenPos;
                 outScreenPos[1] = v5 * outScreenPos[1];
             }
-            while ( scrPlace->realViewportSize[1] > fabsf((unsigned int)outScreenPos[1]) )
+            while ( scrPlace->realViewportSize[1] > fabsf(outScreenPos[1]) )
             {
                 v4 = scrPlace->realViewportSize[1];
                 *outScreenPos = v4 * *outScreenPos;
@@ -606,20 +606,20 @@ char __cdecl WorldPosToExtraCamScreenPos(int localClientNum, const float *worldP
         outScreenPos[0] = -projections[1];
         //*((unsigned int *)outScreenPos + 1) = LODWORD(projections[2]) ^ _mask__NegFloat_;
         outScreenPos[1] = -projections[2];
-        if ( fabsf(*(unsigned int *)outScreenPos) >= 0.001
-            || fabsf((unsigned int)outScreenPos[1]) >= 0.001 )
+        if ( fabsf(outScreenPos[0]) >= 0.001
+            || fabsf(outScreenPos[1]) >= 0.001 )
         {
-            if (fabsf(*(unsigned int *)outScreenPos) < 0.001 )
+            if (fabsf(outScreenPos[0]) < 0.001 )
                 *outScreenPos = 0.001f;
-            if (fabsf((unsigned int)outScreenPos[1]) < 0.001 )
+            if (fabsf(outScreenPos[1]) < 0.001 )
                 outScreenPos[1] = 0.001f;
-            while ( scrPlace->realViewportSize[0] > fabsf(*(unsigned int *)outScreenPos) )
+            while ( scrPlace->realViewportSize[0] > fabsf(outScreenPos[0]) )
             {
                 v5 = scrPlace->realViewportSize[0];
                 *outScreenPos = v5 * *outScreenPos;
                 outScreenPos[1] = v5 * outScreenPos[1];
             }
-            while ( scrPlace->realViewportSize[1] > fabsf((unsigned int)outScreenPos[1]) )
+            while ( scrPlace->realViewportSize[1] > fabsf(outScreenPos[1]) )
             {
                 v4 = scrPlace->realViewportSize[1];
                 *outScreenPos = v4 * *outScreenPos;

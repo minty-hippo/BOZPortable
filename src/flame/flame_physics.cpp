@@ -779,7 +779,7 @@ void __cdecl Flame_Impact_Process(bool is_server, flameGeneric_s *gen, trace_t *
         if ( trace->fraction > 0.0 )
         {
             //isWall = COERCE_FLOAT(trace->normal.vec.u[2] & _mask__AbsFloat_) < 0.30000001;
-            isWall = fabsf(trace->normal.vec.u[2]) < 0.30000001;
+            isWall = fabsf(trace->normal.vec.v[2]) < 0.30000001;
             if ((trace->sflags & 0x3F00000) != 0x1400000)
             {
                 if ( isWall )
