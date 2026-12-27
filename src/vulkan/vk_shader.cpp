@@ -435,6 +435,12 @@ class Translator
             if (!declared)
                 s += Fmt("    vec4 v%d = vec4(0.0);\n", k);
         }
+        // (VR arm fade: the vertex colour's alpha carries the fade, read above for the dither; the material's own use
+        // of the colour sees it whole, as the model has it)
+        if (v.fadeColor)
+            for (auto &in : m_info.inputs)
+                if (in.sem.usage == U_COLOR && in.sem.index == 0)
+                    s += Fmt("    v%d.w = 1.0;\n", in.reg);
         if (m_p.major >= 3)
             for (int k = 0; k <= std::max(m_maxOut, 11); ++k)
                 s += Fmt("    precise vec4 o%d = vec4(0.0);\n", k);

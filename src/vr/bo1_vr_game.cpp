@@ -1295,6 +1295,12 @@ const std::vector<Script> &Scripts()
             { 6, 0, Src::Offset, 9, 1, 0, false },                // pull it back
             { 3, 0, Src::Stay, 0, 0, 0, false },                  // let go: racked
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "shellhold", {                                          // (testing: a round or a shell held up to look at)
+            { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 20, 0, Src::Rest, 2, 1, 0, false },
+            { 600, 0, Src::Stay, 0, 1, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "maghold", {                                            // (testing: a magazine held up to look at)
             { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
             { 3, 0, Src::Stay, 0, 1, 0, false },
@@ -3299,6 +3305,23 @@ std::vector<IkSet> s_ikSets;
 bool s_ikActive;
 float s_ikWant[2][2][3]; // each hand's wanted wrist and middle knuckle, in the world
 bool s_ikWanted[2];
+// where each hand's thumb and index fingertips pinch (the world, after the arms are posed), and the way out of the hand
+// through them (from the wrist): a round, a shell or a clip held there, clear of the fingers
+float s_pinch[2][3], s_pinchDir[2][3];
+bool s_pinchValid[2];
+// what a hand holds between its fingertips rather than in its fist: a round, a shell, a stripper or en-bloc clip, a
+// speedloader
+bool PinchHeld(const HandView &v)
+{
+    if (v.item < 0)
+        return false;
+    if (v.kind == ItemKind::Shell)
+        return true;
+    if (v.kind != ItemKind::Magazine)
+        return false;
+    const ReloadType rt = v.data >= 0 && v.data < 3 ? s_in.reload[v.data] : ReloadType::Magazine;
+    return rt == ReloadType::Revolver || rt == ReloadType::StripperBolt || rt == ReloadType::EnBloc;
+}
 
 const dvar_s *IkModeDvar()
 {
@@ -3908,6 +3931,7 @@ std::mutex s_taperMx;
 std::mutex s_fadeMx;
 std::atomic<const void *> s_armSurfs[24];
 
+const dvar_s *ArmFadeDvar();
 const dvar_s *ArmTaperDvar()
 {
     static const dvar_s *d;
@@ -3920,7 +3944,9 @@ const dvar_s *ArmTaperDvar()
 void RecordArmTaper(const XModel *model, const DObjAnimMat *mm)
 {
     const float t = ArmTaperDvar()->current.value;
-    if (!model || !mm || t >= 0.999f)
+    // (the arms' lines are wanted by the fade as well as the taper)
+    const bool taper = t < 0.999f;
+    if (!model || !mm || (!taper && ArmFadeDvar()->current.value <= 0.0f))
         return;
     std::lock_guard<std::mutex> lk(s_taperMx);
     ArmTaperFrame &f = s_taper[s_taperNext.load() & 3];
@@ -3957,7 +3983,7 @@ void RecordArmTaper(const XModel *model, const DObjAnimMat *mm)
         {
             snprintf(nm, sizeof(nm), b.fmt, sd);
             const int bi = BoneIndex(model, nm);
-            if (bi < 0 || n >= 6)
+            if (!taper || bi < 0 || n >= 6)
                 continue;
             f.bone[n] = bi;
             f.scale[n] = b.s;
@@ -4008,6 +4034,7 @@ void AddArmsIk(int localClientNum)
     s_ikSets.clear();
     s_ikActive = false;
     s_ikWanted[0] = s_ikWanted[1] = false;
+    s_pinchValid[0] = s_pinchValid[1] = false;
     if (!s_ikTestDvar)
         s_ikTestDvar = _Dvar_RegisterString("vr_ikTest", "", 0, "VR testing: one arms bone (by name) turned 60 degrees "
                                                                  "about the model's up and nothing else set");
@@ -4303,6 +4330,15 @@ void AddArmsIk(int localClientNum)
         // each finger as the runtime tracks it, where it does: an empty hand's fingers all as they're held; a
         // hand on something, its trigger finger and thumb (the rest wrapped round what it holds)
         float curls[5] = { ci, cg, cg, cg, ct };
+        if (PinchHeld(v))
+        {
+            // (a pinch: the thumb and index part closed on it, the middle finger lightly under it, the others tucked
+            // into the palm out of its way)
+            curls[0] = curl * 0.45f;
+            curls[1] = curl * 0.6f;
+            curls[2] = curls[3] = curl * 1.15f;
+            curls[4] = curl * 0.55f;
+        }
 #if defined(BO1Z_HAS_OPENXR)
         if (s_xrc.fingersValid[h] && FingerTrackDvar()->current.enabled)
         {
@@ -4397,6 +4433,34 @@ void AddArmsIk(int localClientNum)
             mm[b].transWeight = l2 > 0.0f ? 2.0f / l2 : 2.0f;
         }
     }
+    if (skelMats)
+        for (int h = 0; h < 2; ++h)
+        {
+            if (!s_ikWanted[h])
+                continue;
+            const char *sd = h ? "ri" : "le";
+            char n[40];
+            auto bi = [&](const char *f, int j) {
+                snprintf(n, sizeof(n), f, sd, j);
+                return BoneIndex(model, n);
+            };
+            const int i2 = bi("j_index_%s_%d", 2), i3 = bi("j_index_%s_%d", 3), t2 = bi("j_thumb_%s_%d", 2),
+                      t3 = bi("j_thumb_%s_%d", 3);
+            snprintf(n, sizeof(n), "j_wrist_%s", sd);
+            const int wb = BoneIndex(model, n);
+            if (i2 < 0 || i3 < 0 || t2 < 0 || t3 < 0 || wb < 0)
+                continue;
+            // each fingertip: its last joint, on past it by most of the joint before it (the pad)
+            float it[3], tt[3];
+            for (int k = 0; k < 3; ++k)
+            {
+                it[k] = skelMats[i3].trans[k] + (skelMats[i3].trans[k] - skelMats[i2].trans[k]) * 0.8f;
+                tt[k] = skelMats[t3].trans[k] + (skelMats[t3].trans[k] - skelMats[t2].trans[k]) * 0.8f;
+                s_pinch[h][k] = (it[k] + tt[k]) * 0.5f;
+                s_pinchDir[h][k] = s_pinch[h][k] - skelMats[wb].trans[k];
+            }
+            s_pinchValid[h] = Vec3Normalize(s_pinchDir[h]) > 0.5f;
+        }
     if (skelMats)
         RecordArmTaper(model, skelMats);
     // the miss: where the wrists and the middle knuckles came out against where they were wanted (in the world)
@@ -4829,8 +4893,52 @@ void BuildDrawList()
             }
             else if (!(v.kind == ItemKind::Magazine && s_heldMag[h].drawn)) // (the gun's own magazine: AddHeldMags)
             {
-                HeldInHand(v.kind, v.data, p);
-                addItem(v.kind, v.data, p);
+                const XModel *sm = v.kind == ItemKind::Shell ? ModelFor(v.kind, v.data) : nullptr;
+                if (PinchHeld(v) && s_pinchValid[h] && sm && s_draw.size() < 64)
+                {
+                    // a round or a shell pinched by its rear quarter, the rest of it out past the fingertips, along
+                    // the way out of the hand (its long axis, the case models' y), its side to the hand's top
+                    float mins[3], maxs[3];
+                    XModelGetBounds(sm, mins, maxs);
+                    const int la = 1;
+                    const float sign = maxs[la] >= -mins[la] ? 1.0f : -1.0f;
+                    const float len = maxs[la] - mins[la];
+                    float held[3];
+                    for (int i = 0; i < 3; ++i)
+                        held[i] = (mins[i] + maxs[i]) * 0.5f;
+                    held[la] = (sign > 0.0f ? mins[la] : maxs[la]) + sign * 0.25f * len;
+                    float hax[3][3];
+                    RotToWorldAxes(v.pose.rot, hax); // forward, left, up
+                    float dir[3][3];
+                    for (int k = 0; k < 3; ++k)
+                        dir[1][k] = s_pinchDir[h][k] * sign;
+                    // (x: the hand's up, square to the round; z completes them)
+                    const float d = Vec3Dot(hax[2], dir[1]);
+                    for (int k = 0; k < 3; ++k)
+                        dir[0][k] = hax[2][k] - d * dir[1][k];
+                    if (Vec3Normalize(dir[0]) < 1e-3f)
+                        Vec3Copy(hax[1], dir[0]);
+                    Vec3Cross(dir[0], dir[1], dir[2]);
+                    DrawItem di;
+                    di.model = sm;
+                    for (int k = 0; k < 3; ++k)
+                        di.pos[k] = s_pinch[h][k] - (held[0] * dir[0][k] + held[1] * dir[1][k] + held[2] * dir[2][k]);
+                    AxisToQuat(dir, di.quat);
+                    s_draw.push_back(di);
+                }
+                else
+                {
+                    HeldInHand(v.kind, v.data, p);
+                    if (PinchHeld(v) && s_pinchValid[h])
+                    {
+                        // a clip or a speedloader: at the fingertips, an inch out past them
+                        float w[3];
+                        for (int k = 0; k < 3; ++k)
+                            w[k] = s_pinch[h][k] + s_pinchDir[h][k] * 1.0f;
+                        ToTracking(w, p.pos);
+                    }
+                    addItem(v.kind, v.data, p);
+                }
             }
         }
     }
@@ -6898,8 +7006,8 @@ const dvar_s *ArmFadeDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterFloat("vr_armFade", 0.0f, 0.0f, 12.0f, 1u,
-                                "VR: the arms fade out toward their cut edge over this many inches (0: a hard edge)");
+        d = _Dvar_RegisterFloat("vr_armFade", 3.0f, 0.0f, 12.0f, 1u,
+                                "VR: the upper arms fade out toward their cut edge, on the chest's side, over this many inches (0: a hard edge)");
     return d;
 }
 
@@ -6962,13 +7070,49 @@ void ArmFadeVerts(const void *surface, void *vertsV, unsigned count, const float
         if (arm >= 0 && a < 1e8f)
             minAlong[arm] = std::min(minAlong[arm], a);
     }
+    // only the cut edge's side toward the chest fades (the inside of the arm, where the cut shows against the body); its
+    // outside, seen from the side and behind, stays whole. Toward the chest: from each shoulder toward the point between
+    // the two, across the arm
+    float toChest[2][3] = {};
+    bool chest[2] = { false, false };
+    if (set[0] && set[1])
+        for (int h = 0; h < 2; ++h)
+        {
+            float c[3];
+            for (int k = 0; k < 3; ++k)
+                c[k] = (line[0][0][k] + line[1][0][k]) * 0.5f - line[h][0][k];
+            const float t = c[0] * line[h][1][0] + c[1] * line[h][1][1] + c[2] * line[h][1][2];
+            for (int k = 0; k < 3; ++k)
+                c[k] -= t * line[h][1][k];
+            const float l = sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+            if (l > 0.5f)
+            {
+                for (int k = 0; k < 3; ++k)
+                    toChest[h][k] = c[k] / l;
+                chest[h] = true;
+            }
+        }
     for (unsigned i = 0; i < count; ++i)
     {
         int arm;
         const float a = along(v[i].xyz, arm);
         float f = 1.0f;
         if (arm >= 0 && a < 1e8f && minAlong[arm] < 1e8f)
+        {
             f = std::max(0.0f, std::min(1.0f, (a - minAlong[arm]) / len));
+            if (chest[arm] && f < 1.0f)
+            {
+                float r[3];
+                for (int k = 0; k < 3; ++k)
+                    r[k] = v[i].xyz[k] - line[arm][0][k] - a * line[arm][1][k];
+                const float rl = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+                const float inner = rl > 1e-3f ? (r[0] * toChest[arm][0] + r[1] * toChest[arm][1] + r[2] * toChest[arm][2]) / rl : 1.0f;
+                // (full on the chest's side, none from the arm's side round to its outside: eased between)
+                const float x = std::max(0.0f, std::min(1.0f, (inner + 0.25f) / 0.75f));
+                const float w = x * x * (3.0f - 2.0f * x);
+                f = 1.0f - w * (1.0f - f);
+            }
+        }
         v[i].color.array[3] = (unsigned char)(f * 255.0f + 0.5f);
     }
     {
