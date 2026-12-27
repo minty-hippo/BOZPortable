@@ -866,6 +866,14 @@ const XModel *FindModel(const char *name)
     return DB_FindXAssetHeader(ASSET_TYPE_XMODEL, (char *)name, false, -1).model;
 }
 
+// the knife in its hammer grip: how far its blade leans ahead of the fist's top (radians), and where along it a strike
+// is felt (metres from the fist: the blade's middle)
+float KnifeBladeLean()
+{
+    return 35.0f * 3.14159265f / 180.0f;
+}
+const float kKnifeStrikeAt = 0.2f;
+
 // the perk bottles (their models, and the game's drinking weapons: the same names), by the perk's letter
 const char *const kBottleNames[][2] = {
     { "J", "zombie_perk_bottle_jugg" },     { "Q", "zombie_perk_bottle_revive" },
@@ -5507,14 +5515,6 @@ void UiLine(const float a[3], const float b[3], const float color[4])
     memcpy(l.color, color, sizeof(l.color));
     s_uiLinesBuild.push_back(l);
 }
-
-// the knife in its hammer grip: how far its blade leans ahead of the fist's top (radians), and where along it a strike
-// is felt (metres from the fist: the blade's middle)
-float KnifeBladeLean()
-{
-    return 35.0f * 3.14159265f / 180.0f;
-}
-const float kKnifeStrikeAt = 0.2f;
 
 // hits taken (the game's damage feedback): where each came from (a world direction, level), when, how hard; drawn as
 // red marks round the view toward it, fading
