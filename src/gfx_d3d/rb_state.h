@@ -51,7 +51,10 @@ enum GfxRenderTargetId : unsigned __int8
     R_RENDERTARGET_SHADOWMAP_SPOT_3 = 41,
     R_RENDERTARGET_SHADOWMAP_SPOT_HI_0 = 42,
     R_RENDERTARGET_SHADOWMAP_SPOT_HI_1 = 43,
-    R_RENDERTARGET_COUNT = 44,
+    // BOZportable: a scene-sized target like the resolved scene, for post passes that would otherwise copy the scene
+    // between two full-screen passes (the bloom's apply and colour correction, RB_BloomLDR)
+    R_RENDERTARGET_POST_SCRATCH = 44,
+    R_RENDERTARGET_COUNT = 45,
 };
 
 enum GfxViewMode : __int32

@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "rb_postfx.h"
 #include "r_dvars.h"
 #include "r_foliage.h"
@@ -1406,16 +1407,38 @@ void __cdecl RB_BloomLDR(const GfxViewInfo *viewInfo)
     tmp = srcRt;
     srcRt = dstRt;
     dstRt = tmp;
-    R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_SCENE);
-    R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_SCENE);
+    // BOZportable: the bloom is applied into a scratch target that the colour correction then reads, instead of into
+    // the scene and a full-screen copy of it back to the resolved scene (a whole-screen copy per eye; ~0.3 ms each on
+    // the Steam Frame). The colour correction reads the same image either way; the resolved scene keeps the copy from
+    // before the bloom (it is copied again before any later post effect). BO1_BLOOM_COPY=1: as retail.
+    static const bool s_bloomCopy = [] {
+        const char *e = getenv("BO1_BLOOM_COPY");
+        return e && *e && *e != '0';
+    }();
+    const bool scratch = !s_bloomCopy && gfxRenderTargets[R_RENDERTARGET_POST_SCRATCH].image
+                         && gfxRenderTargets[R_RENDERTARGET_POST_SCRATCH].surface.color
+                         && gfxRenderTargets[R_RENDERTARGET_POST_SCRATCH].width == gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].width
+                         && gfxRenderTargets[R_RENDERTARGET_POST_SCRATCH].height == gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].height;
+    const GfxRenderTargetId applyRt = scratch ? R_RENDERTARGET_POST_SCRATCH : R_RENDERTARGET_SCENE;
+    R_SetRenderTargetSize(&gfxCmdBufSourceState, applyRt);
+    R_SetRenderTarget(gfxCmdBufContext, applyRt);
     RB_SetFilmCurveConstants(viewInfo);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x22u, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x23u, gfxRenderTargets[srcRt].image);
     R_SetCodeImageTexture(&gfxCmdBufSourceState, 0x24u, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
     RB_Filter(rgp.bloomApplyLDR, viewInfo);
     RB_SetVisionSetColorCorrection(viewInfo);
-    R_Resolve(gfxCmdBufContext, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
-    R_SetCodeImageTexture(&gfxCmdBufSourceState, 0xAu, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
+    if ( scratch )
+    {
+        R_SetRenderTargetSize(&gfxCmdBufSourceState, R_RENDERTARGET_SCENE);
+        R_SetRenderTarget(gfxCmdBufContext, R_RENDERTARGET_SCENE);
+        R_SetCodeImageTexture(&gfxCmdBufSourceState, 0xAu, gfxRenderTargets[R_RENDERTARGET_POST_SCRATCH].image);
+    }
+    else
+    {
+        R_Resolve(gfxCmdBufContext, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
+        R_SetCodeImageTexture(&gfxCmdBufSourceState, 0xAu, gfxRenderTargets[R_RENDERTARGET_RESOLVED_SCENE].image);
+    }
     RB_Filter(rgp.postFxColorMaterial, viewInfo);
 }
 

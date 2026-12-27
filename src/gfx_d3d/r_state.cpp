@@ -14,7 +14,7 @@
 #include "r_reflection_probe.h"
 
 
-const GfxViewportBehavior s_viewportBehaviorForRenderTarget[44] =
+const GfxViewportBehavior s_viewportBehaviorForRenderTarget[R_RENDERTARGET_COUNT] =
 {
   GFX_USE_VIEWPORT_FULL,
   GFX_USE_VIEWPORT_FULL,
@@ -59,7 +59,8 @@ const GfxViewportBehavior s_viewportBehaviorForRenderTarget[44] =
   GFX_USE_VIEWPORT_FULL,
   GFX_USE_VIEWPORT_FULL,
   GFX_USE_VIEWPORT_FULL,
-  GFX_USE_VIEWPORT_FULL
+  GFX_USE_VIEWPORT_FULL,
+  GFX_USE_VIEWPORT_FOR_VIEW // R_RENDERTARGET_POST_SCRATCH: drawn as the scene is
 };
 
 

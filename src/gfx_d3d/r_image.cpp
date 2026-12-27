@@ -18,7 +18,7 @@
 #include "rb_state.h"
 #include <qcommon/common.h>
 
-const char *g_imageProgNames[29] =
+const char *g_imageProgNames[30] =
 {
   "$shadowmap_sun",
   "$shadowmap_spot",
@@ -48,7 +48,8 @@ const char *g_imageProgNames[29] =
   "$bloom_mip3",
   "$bloom_mip3_ping",
   "$bloom_mip3_pong",
-  "$bloom_streak1"
+  "$bloom_streak1",
+  "$post_scratch" // BOZportable: R_RENDERTARGET_POST_SCRATCH
 };
 
 
@@ -63,7 +64,7 @@ struct //$240FF632105687D15E57E43F247C9BAA // sizeof=0x2014
 } imageGlobals;
 
 int Image_TrackBytes;
-GfxImage g_imageProgs[29];
+GfxImage g_imageProgs[30];
 
 void __cdecl Image_TrackTotalMemory(GfxImage *image, int platform, int memory)
 {
