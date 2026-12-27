@@ -1646,23 +1646,74 @@ bo1xr::Controllers s_xrc;
 
 // a menu up (paused, the game's own menus): it's shown on the flat screen in front of the eyes (bo1_xr.cpp), the right
 // controller points at it (the game's cursor where it points), its trigger clicks, B goes back
+// a menu up (paused, the game's own menus): it's shown on the flat screen in front of the eyes (bo1_xr.cpp). Two ways
+// to work it, swapped as they're used: a pointer (a controller points at it, the game's cursor where it points, its
+// trigger clicks) taken up with either controller's grip (that one points); or the sticks (either: up / down / left /
+// right step through it, A / X chooses) taken up by moving one. B / Y goes back in both.
 void MenuPointer(int localClientNum, const bo1xr::Controllers &c)
 {
     clientUIActive_t *clUI = CL_GetLocalClientUIGlobals(localClientNum);
     const int uiCatchers = Com_IsSPLevel() ? 0x50 : 0x10;
     const bool menu = clUI && (clUI->keyCatchers & uiCatchers) != 0;
     bo1xr::WantScreen(menu);
-    static bool s_trig, s_b;
+    static bool s_trig, s_b, s_a, s_grip[2], s_pointer = true;
+    static int s_hand = 1, s_dir;
+    static unsigned s_repeatAt;
+    const unsigned now = (unsigned)Sys_Milliseconds();
     if (!menu)
     {
-        s_trig = c.trigger[1] > 0.5f;
-        s_b = c.b[1];
+        s_trig = c.trigger[s_hand] > 0.5f;
+        s_b = c.b[0] || c.b[1];
+        s_a = c.a[0] || c.a[1];
+        s_grip[0] = c.squeeze[0] > 0.6f;
+        s_grip[1] = c.squeeze[1] > 0.6f;
         return;
     }
-    float sp[3], sr[4], size[2];
-    if (c.active[1] && bo1xr::ScreenPose(sp, sr, size))
+    // a grip pressed: that controller points
+    for (int h = 0; h < 2; ++h)
     {
-        const bo1xr::View &g = c.grip[1];
+        const bool g = c.squeeze[h] > 0.6f;
+        if (g && !s_grip[h] && c.active[h])
+        {
+            s_pointer = true;
+            s_hand = h;
+            s_trig = c.trigger[h] > 0.5f;
+        }
+        s_grip[h] = g;
+    }
+    // a stick moved: the sticks step through it (as the arrow keys), held: repeated
+    int dir = 0;
+    for (int h = 0; h < 2 && !dir; ++h)
+    {
+        const float x = c.stick[h][0], y = c.stick[h][1];
+        if (fabsf(y) > 0.6f && fabsf(y) >= fabsf(x))
+            dir = y > 0 ? K_UPARROW : K_DOWNARROW;
+        else if (fabsf(x) > 0.6f)
+            dir = x > 0 ? K_RIGHTARROW : K_LEFTARROW;
+    }
+    if (dir)
+        s_pointer = false;
+    if (dir != s_dir || (dir && now >= s_repeatAt))
+    {
+        if (s_dir && s_dir != dir)
+            CL_KeyEvent(localClientNum, s_dir, 0, now);
+        if (dir)
+        {
+            CL_KeyEvent(localClientNum, dir, 1, now);
+            CL_KeyEvent(localClientNum, dir, 0, now);
+            s_repeatAt = now + (dir == s_dir ? 120 : 400);
+        }
+        s_dir = dir;
+    }
+    // A / X: chooses what the sticks are on
+    const bool a = c.a[0] || c.a[1];
+    if (a != s_a && !s_pointer)
+        CL_KeyEvent(localClientNum, K_ENTER, a ? 1 : 0, now);
+    s_a = a;
+    float sp[3], sr[4], size[2];
+    if (s_pointer && c.active[s_hand] && bo1xr::ScreenPose(sp, sr, size))
+    {
+        const bo1xr::View &g = c.grip[s_hand];
         float fwd[3], n[3];
         // (a hand points along its controller's forward, tilted down a little from the grip as a pointer is held)
         const float kF[3] = { 0.0f, -0.5f, -0.87f }, kN[3] = { 0.0f, 0.0f, 1.0f };
@@ -1686,14 +1737,15 @@ void MenuPointer(int localClientNum, const bo1xr::Controllers &c)
             }
         }
     }
-    const unsigned now = (unsigned)Sys_Milliseconds();
-    const bool trig = c.trigger[1] > 0.5f;
+    // the pointing controller's trigger clicks
+    const bool trig = s_pointer && c.trigger[s_hand] > 0.5f;
     if (trig != s_trig)
         CL_KeyEvent(localClientNum, K_MOUSE1, trig ? 1 : 0, now);
     s_trig = trig;
-    if (c.b[1] != s_b)
-        CL_KeyEvent(localClientNum, K_ESCAPE, c.b[1] ? 1 : 0, now);
-    s_b = c.b[1];
+    const bool b = c.b[0] || c.b[1];
+    if (b != s_b)
+        CL_KeyEvent(localClientNum, K_ESCAPE, b ? 1 : 0, now);
+    s_b = b;
 }
 
 // the headset's head and controllers into the body's input; the sticks' clicks and the menu into the game's commands
@@ -2857,23 +2909,6 @@ const MagShape &MeasureMag(const XModel *xm, int mb)
     if (f != s_magShapes.end())
         return f->second;
     {
-        // (testing: the loaded models that are magazines or clips)
-        static bool s_listed;
-        if (!s_listed)
-        {
-            s_listed = true;
-            static std::string s_names;
-            DB_EnumXAssets(ASSET_TYPE_XMODEL,
-                           [](XAssetHeader h, void *) {
-                               const char *n = h.model && h.model->name ? (const char *)h.model->name : "";
-                               if (strstr(n, "clip") || strstr(n, "mag"))
-                                   s_names += std::string(" ") + n;
-                           },
-                           nullptr, false);
-            Com_Printf(8, "[vr] magazine models loaded:%s\n", s_names.c_str());
-        }
-    }
-    {
         // (testing: the model's bones that carry vertices, and their parents)
         std::map<int, int> per;
         XSurface *sf0 = nullptr;
@@ -3128,6 +3163,107 @@ bool ChamberMouths(float mouth[2][3], float into[3])
     for (int k = 0; k < 3; ++k)
         into[k] = br[0][0] * tagAx[0][k] + br[0][1] * tagAx[1][k] + br[0][2] * tagAx[2][k];
     return Vec3Normalize(into) > 0.5f;
+}
+
+// magazines lying in the world or flying to a hand: the gun's own magazine (its model with all but the magazine
+// hidden), as held ones are, not a stack of rounds (Kino's guns have no magazine models of their own)
+constexpr unsigned kDroppedMagHandle[4] = { 1525, 1524, 1523, 1522 };
+struct DroppedMag
+{
+    int prop = -1, weapon = 0;
+    cpose_t pose;
+};
+DroppedMag s_droppedMag[4];
+void AddDroppedMags(int localClientNum)
+{
+    bool keep[4] = {};
+    int used = 0;
+    for (auto &kv : s_props)
+    {
+        const Prop &p = kv.second;
+        if (p.kind != ItemKind::Magazine || used >= 4 || p.data < 0 || p.data >= 3)
+            continue;
+        const int w = s_slotWeapon[p.data];
+        const WeaponDef *d = w > 0 ? BG_GetWeaponDef((unsigned)w) : nullptr;
+        if (d && d->worldClipModel)
+            continue; // (its own model: drawn as is)
+        const XModel *xm = d && d->gunXModel ? (const XModel *)d->gunXModel[0] : nullptr;
+        const int mb = xm ? MagazineBone(xm) : -1;
+        if (mb < 0 || !strcmp(BoneName(xm, mb), "tag_speedloader"))
+            continue;
+        int k = -1;
+        for (int i = 0; i < 4 && k < 0; ++i)
+            if (s_droppedMag[i].prop == kv.first)
+                k = i;
+        for (int i = 0; i < 4 && k < 0; ++i)
+            if (!keep[i] && (s_droppedMag[i].prop < 0 || !s_props.count(s_droppedMag[i].prop)))
+                k = i;
+        if (k < 0)
+            continue;
+        keep[k] = true;
+        ++used;
+        DroppedMag &dm = s_droppedMag[k];
+        DObj *obj = Com_GetClientDObj(kDroppedMagHandle[k], localClientNum);
+        if (dm.prop != kv.first || dm.weapon != w || !obj)
+        {
+            if (obj)
+                Com_SafeClientDObjFree(kDroppedMagHandle[k], localClientNum);
+            DObjModel_s m = {};
+            m.model = (XModel *)xm;
+            obj = Com_ClientDObjCreate(&m, 1, nullptr, kDroppedMagHandle[k], localClientNum);
+            if (!obj)
+            {
+                dm.prop = -1;
+                continue;
+            }
+            dm.prop = kv.first;
+            dm.weapon = w;
+            memset(&dm.pose, 0, sizeof(dm.pose));
+            dm.pose.eType = 21;
+            dm.pose.localClientNum = (unsigned char)localClientNum;
+            unsigned bits[5] = {};
+            for (int b = 0; b < xm->numBones && b < 160; ++b)
+            {
+                bool under = false;
+                for (int a = b; a >= 0 && !under; a = a < xm->numRootBones ? -1 : a - xm->parentList[a - xm->numRootBones])
+                    under = a == mb;
+                if (!under)
+                    bits[b >> 5] |= 0x80000000u >> (b & 31);
+            }
+            DObjSetHidePartBits(obj, bits);
+        }
+        // the magazine's middle where the prop is, the prop's axes the gun's
+        float axis[3][3];
+        UnitQuatToAxis(p.quat, axis);
+        const MagShape &ms = MeasureMag(xm, mb);
+        const DObjAnimMat *base = XModelGetBasePose(xm);
+        float mid[3];
+        for (int c = 0; c < 3; ++c)
+            mid[c] = ms.ok ? (ms.top[c] + ms.base[c]) * 0.5f : base[mb].trans[c];
+        for (int c = 0; c < 3; ++c)
+            dm.pose.origin[c] = p.pos[c] - (mid[0] * axis[0][c] + mid[1] * axis[1][c] + mid[2] * axis[2][c]);
+        AxisToAngles(axis, dm.pose.angles);
+        DObjLock(obj);
+        DObjClearSkel(obj);
+        DObjUnlock(obj);
+        {
+            int all[5] = { -1, -1, -1, -1, -1 };
+            DObjAnimMat *mats = CG_DObjCalcPose(&dm.pose, obj, all);
+            const float none[3] = { 0.0f, 0.0f, 0.0f };
+            WriteRestSkeleton(xm, dm.pose, mats, -1, none);
+        }
+        float lighting[3] = { p.pos[0], p.pos[1], p.pos[2] + 4.0f };
+        R_AddDObjToScene(obj, &dm.pose, kDroppedMagHandle[k], 0x400004u, lighting, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr,
+                         nullptr, 0.0f, 1.0f);
+        s_droppedDrawn.insert(kv.first);
+    }
+    for (int i = 0; i < 4; ++i)
+        if (!keep[i] && s_droppedMag[i].prop >= 0)
+        {
+            if (Com_GetClientDObj(kDroppedMagHandle[i], localClientNum))
+                Com_SafeClientDObjFree(kDroppedMagHandle[i], localClientNum);
+            s_droppedMag[i].prop = -1;
+        }
 }
 
 void AddHeldMags(int localClientNum)
@@ -6570,6 +6706,7 @@ bool BodyFrame(int localClientNum, float dt)
     HoverHighlight(localClientNum);
     AddHandGuns(localClientNum);
     AddDroppedGuns(localClientNum);
+    AddDroppedMags(localClientNum);
     AddHeldMags(localClientNum);
     AddArms(localClientNum);
     MachineButtons(localClientNum);

@@ -1839,6 +1839,7 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
             it.open = true;
             it.closing = false;
             it.casesOut = false;
+            it.openFor = 0.0f;
             it.hingeVel = rt == ReloadType::BreakAction ? 1.5f : 2.5f;
             const float k[3] = { 0.5f, 0.0f, 0.0f };
             Push(out, BodyEventType::Opened, h, slot, k);
@@ -1892,6 +1893,19 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
             const float roll = atan2f(Dot(c, B), Dot(up0, U)) / dt; // (to the left: positive)
             acc -= (roll - hs.prevRoll) / dt;
             hs.prevRoll = roll;
+        }
+        // a break-action flicked shut: a sharp snap of the gun nose up, or a hard jerk up, once it has been open a
+        // moment, commits it to closing (as the barrels' own swing would; that alone depended on the flick's exact
+        // shape)
+        if (rt == ReloadType::BreakAction)
+        {
+            it.openFor += dt;
+            float B0[3];
+            RotateByQuat(hs.prevGrip.rot, kBack, B0);
+            const float pitchUp = -(B[1] - B0[1]) / dt; // (the back end dropping: the muzzle coming up)
+            const float jerkUp = Dot(a, U);
+            if (!it.closing && it.openFor > 0.3f && (pitchUp > 6.0f || jerkUp > 35.0f))
+                it.closing = true;
         }
         if (hs.onBarrel < 0 && m_hand[1 - h].onBarrel != m_hand[h].item)
         {

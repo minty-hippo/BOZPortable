@@ -4311,6 +4311,15 @@ void HandleEvent(const SDL_Event &e)
         g_lastPad = id;
         switch (e.gbutton.button)
         {
+        case SDL_GAMEPAD_BUTTON_RIGHT_STICK:
+            // the pointer and the rows, swapped
+            g_padPointer = !g_padPointer;
+            if (g_padPointer)
+            {
+                SDL_WarpMouseInWindow(g_window, g_padPtr[0], g_padPtr[1]);
+                SDL_ShowCursor();
+            }
+            break;
         case SDL_GAMEPAD_BUTTON_DPAD_UP: g_act.up = true; g_heldDpad = { 1, SDL_GetTicks() + 400 }; break;
         case SDL_GAMEPAD_BUTTON_DPAD_DOWN: g_act.down = true; g_heldDpad = { 2, SDL_GetTicks() + 400 }; break;
         case SDL_GAMEPAD_BUTTON_DPAD_LEFT: g_act.left = true; g_heldDpad = { 3, SDL_GetTicks() + 400 }; break;
@@ -4374,10 +4383,66 @@ void HandleEvent(const SDL_Event &e)
     }
 }
 
+// a pointer driven by a controller (a headset's controllers come to the launcher as a gamepad): the right stick moves
+// it (and brings it up), its trigger clicks; the left stick or the D-pad goes back to stepping through the rows (the
+// pointer hidden). Clicking the right stick swaps between the two.
+bool g_padPointer = false;
+float g_padPtr[2] = { -1.0f, -1.0f };
+bool g_padTrig = false;
+void PadPointer(Uint64 now)
+{
+    static Uint64 s_last;
+    const float dt = s_last ? std::min(0.05f, (now - s_last) / 1000.0f) : 0.016f;
+    s_last = now;
+    int w = 0, h = 0;
+    SDL_GetWindowSize(g_window, &w, &h);
+    if (g_padPtr[0] < 0.0f)
+    {
+        g_padPtr[0] = w * 0.5f;
+        g_padPtr[1] = h * 0.5f;
+    }
+    bool nav = false;
+    for (PadState &p : g_pads)
+    {
+        const float rx = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f;
+        const float ry = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f;
+        const float lx = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0f;
+        const float ly = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f;
+        const float rm = sqrtf(rx * rx + ry * ry);
+        if (rm > 0.25f)
+        {
+            g_padPointer = true;
+            // (faster the further it's pushed: fine near the middle, across the window in about a second at full)
+            const float sp = (rm - 0.25f) / 0.75f;
+            const float speed = (0.15f + 1.1f * sp * sp) * (float)std::max(w, h);
+            g_padPtr[0] = std::clamp(g_padPtr[0] + rx / rm * speed * dt * sp, 0.0f, (float)w - 1.0f);
+            g_padPtr[1] = std::clamp(g_padPtr[1] + ry / rm * speed * dt * sp, 0.0f, (float)h - 1.0f);
+            SDL_WarpMouseInWindow(g_window, g_padPtr[0], g_padPtr[1]);
+            SDL_ShowCursor();
+        }
+        if (sqrtf(lx * lx + ly * ly) > 0.6f)
+            nav = true;
+        if (g_padPointer)
+        {
+            const bool trig = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000;
+            if (trig != g_padTrig)
+            {
+                ImGuiIO &io = ImGui::GetIO();
+                io.AddMousePosEvent(g_padPtr[0], g_padPtr[1]);
+                io.AddMouseButtonEvent(0, trig);
+                g_padTrig = trig;
+            }
+        }
+    }
+    if (nav && g_padPointer && !g_padTrig)
+        g_padPointer = false;
+}
+
 // left stick and held D-pad repeat
 void PollHeld()
 {
     const Uint64 now = SDL_GetTicks();
+    PadPointer(now);
     if (!(SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS))
     {
         // in the background: no stick navigation (a press brings the launcher forward first)

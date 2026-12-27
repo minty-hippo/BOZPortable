@@ -313,6 +313,7 @@ public:
         float hinge = 0.0f, hingeVel = 0.0f; // its barrels' / cylinder's angle on the hinge (rad), and speed
         bool casesOut = false; // its spent cases thrown out this opening
         bool closing = false;  // being pushed shut
+        float openFor = 0.0f;  // (a break-action: how long it has been open, s)
         int pending = 0;     // rounds loaded the game hasn't counted yet
         // a soda's: drunk
         bool empty = false;
