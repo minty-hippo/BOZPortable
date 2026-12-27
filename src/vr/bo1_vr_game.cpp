@@ -4664,7 +4664,24 @@ void BuildDrawList()
             at(Body::ZoneBelt, ItemKind::Grenade, 2);
         if (!(s_out.hands[0].item >= 0 && s_out.hands[0].kind == ItemKind::Knife) &&
             !(s_out.hands[1].item >= 0 && s_out.hands[1].kind == ItemKind::Knife))
-            at(Body::ZoneKnife, ItemKind::Knife, 0);
+        {
+            // the knife in its sheath on the vest: handle up, blade down, flat against the chest (as held its point
+            // is ahead (-z) and its flat to the side (x): the point turned down, the flat out to the front)
+            const float kx[3] = { 0.0f, 0.0f, -1.0f }, ky[3] = { -1.0f, 0.0f, 0.0f }, kz[3] = { 0.0f, 1.0f, 0.0f };
+            float sheath[4], q[4];
+            QuatFromAxes(kx, ky, kz, sheath);
+            {
+                const float *a = zp.rot, *b = sheath; // (the body's turn, then the sheath's)
+                q[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+                q[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+                q[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+                q[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+            }
+            Pose kp;
+            s_body.ZonePoint(s_in.head, Body::ZoneKnife, kp.pos);
+            memcpy(kp.rot, q, sizeof(q));
+            addItem(ItemKind::Knife, 0, kp);
+        }
     }
 }
 } // namespace

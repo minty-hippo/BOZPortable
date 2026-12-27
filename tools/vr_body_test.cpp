@@ -605,6 +605,32 @@ int main()
         CHECK(dHere < 0.05f && dFixed > dHere);
     }
     {
+        // the vest's pouches don't take a reach meant for the gun: the free hand at the chest's grenade while also at
+        // the rifle's magazine well takes no grenade; the gun moved away, the same reach does
+        Rig r;
+        r.in.gunType[0] = GunType::Rifle;
+        r.in.grenades = 2;
+        r.Step();
+        float chest[3];
+        r.body.ZonePoint(r.in.head, Body::ZoneChest, chest);
+        const GunProfile &gp = GetGunProfile(GunType::Rifle);
+        for (int k = 0; k < 3; ++k)
+            r.in.hand[1].grip.pos[k] = chest[k] - gp.magwell[k];
+        r.Step();
+        r.HandAt(0, chest);
+        r.Clear();
+        r.Squeeze(0, true);
+        CHECK(r.N(BodyEventType::GrenadeTaken) == 0);
+        r.Squeeze(0, false);
+        r.Rest(1);
+        r.Rest(0);
+        r.Step(5);
+        r.HandAt(0, chest);
+        r.Clear();
+        r.Squeeze(0, true);
+        CHECK(r.N(BodyEventType::GrenadeTaken) == 1);
+    }
+    {
         // a heavy gun held in one hand lags the wrist's sudden turn, then catches up; a pistol doesn't lag
         for (int heavy = 0; heavy < 2; ++heavy)
         {

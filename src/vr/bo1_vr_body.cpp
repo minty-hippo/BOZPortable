@@ -655,11 +655,34 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 oBolt[k] += back[k] * op->slideTravel;
         }
 
-        // which holster the hand is at
+        // which holster the hand is at (the vest's pouches and the belt's not while the hand is working the gun in
+        // the other hand: along it from its grip to past its foregrip, or at its magazine well, its slide)
+        bool atGun = false;
+        if (op)
+        {
+            float far[3], mw[3];
+            const float fl[3] = { op->foregrip[0], op->foregrip[1], op->foregrip[2] * 1.4f - 0.04f };
+            GunPoint(oi.grip, o == 0, fl, far);
+            GunPoint(oi.grip, o == 0, op->magwell, mw);
+            // (the nearest point of the grip-to-far segment)
+            float seg[3], rel[3];
+            for (int k = 0; k < 3; ++k)
+            {
+                seg[k] = far[k] - oi.grip.pos[k];
+                rel[k] = hi.grip.pos[k] - oi.grip.pos[k];
+            }
+            const float t = std::max(0.0f, std::min(1.0f, Dot(rel, seg) / std::max(1e-6f, Dot(seg, seg))));
+            float nearPt[3];
+            for (int k = 0; k < 3; ++k)
+                nearPt[k] = oi.grip.pos[k] + seg[k] * t;
+            atGun = Dist(hi.grip.pos, nearPt) < 0.12f || Dist(hi.grip.pos, mw) < 0.14f || Dist(hi.grip.pos, oBolt) < 0.12f;
+        }
         int at = -1;
         float best = 1.0f;
         for (int z = 0; z < ZoneCount; ++z)
         {
+            if (atGun && (z == ZoneChest || z == ZoneChestLeft || z == ZoneKnife || z == ZoneBelt))
+                continue;
             const float d = Dist(hi.grip.pos, zone[z]) / (cfg.zoneRadius * kZoneReach[z]);
             if (d < best)
             {
