@@ -1803,7 +1803,7 @@ bool Device::BeginPass()
         Image &img = *s->m_img;
         color[i].imageView = img.AttachView(s->m_level, s->m_layer, srgb);
         color[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        color[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        color[i].loadOp = m_passOverwrites && i == 0 ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
         color[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         m_passColor[i] = img.AttachFormat(srgb);
         ++img.renders;
@@ -1835,6 +1835,8 @@ bool Device::BeginPass()
     }
     if (w == UINT32_MAX || (!ncolor && m_passDepth == VK_FORMAT_UNDEFINED))
         return false;
+    if (m_passOverwrites)
+        ++m_overwritePasses;
     VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
     ri.renderArea = { { 0, 0 }, { w, h } };
     ri.layerCount = 1;
@@ -2840,7 +2842,9 @@ void Device::FrameStats()
         m_submitNs = 0;
         m_drawNs = m_presentWaitNs = 0;
         m_qReads = m_qPrevReads = m_qNotReady = m_qFlushes = m_submits = 0;
-        Log("frame %llu: %.0f draws per frame joined to the one before", (unsigned long long)m_frame, m_mergedDraws / 300.0);
+        Log("frame %llu: %.0f draws per frame joined to the one before; %.1f scopes a frame not loading their target",
+            (unsigned long long)m_frame, m_mergedDraws / 300.0, m_overwritePasses / 300.0);
+        m_overwritePasses = 0;
         m_mergedDraws = 0;
         uint64_t bFast = 0, bSlow = 0, bRevokes = 0;
         g_devMx.TakeBiasStats(bFast, bSlow, bRevokes);

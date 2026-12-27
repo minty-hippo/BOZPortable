@@ -329,6 +329,13 @@ float BO1Vk_GpuFrameMs()
     return s_active ? (float)bo1vk::GpuFrameRecentMs() : 0.0f;
 }
 
+// the next draw is a full-screen filter (its scope needn't load the target when it covers it: Device::FullScreenNext)
+void BO1Vk_FullScreenNext(bool on)
+{
+    if (s_active && bo1vk::g_device)
+        bo1vk::g_device->FullScreenNext(on);
+}
+
 // a GPU timestamp at one of the renderer's scene phases (only with the phase timing on: Device::GpuPhase)
 void BO1Vk_GpuPhase(int phase, int eye)
 {

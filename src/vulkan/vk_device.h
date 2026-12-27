@@ -93,6 +93,12 @@ class Device final : public IDirect3DDevice9
     // GPU time by phase of the scene (a "vk_gpuphases" file in the game folder, or BO1_VK_GPUPHASES=1): a timestamp
     // at each of the renderer's phase marks, per eye, averaged in the frame log
     void GpuPhase(int phase, int eye);
+    // the engine's next draw is a full-screen filter: if it starts a rendering scope and overwrites every pixel of the
+    // colour target (opaque, all channels, the whole target, no discard), the scope doesn't load the target's old
+    // contents (a whole-target read from memory on a tiled GPU). BO1_VK_LOADALL=1: always loaded.
+    void FullScreenNext(bool on) { m_fullScreenNext = on; } // (off again after the filter: never another draw's)
+    bool m_fullScreenNext = false, m_passOverwrites = false;
+    unsigned m_overwritePasses = 0;
     void GpuPhaseCollect(bool report);
     struct PhaseMark
     {

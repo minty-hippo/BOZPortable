@@ -39,6 +39,7 @@ struct ShaderInfo
     bool usesIntOrBool = false;
     uint32_t colorOutputs = 0;
     bool writesDepth = false;
+    bool kills = false; // ps: texkill (discards pixels)
 };
 
 ShaderInfo AnalyzeShader(const uint32_t *code, size_t words);

@@ -1517,7 +1517,26 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
         return D3D_OK;
     }
 
-    if (!BeginPass())
+    {
+        // a full-screen filter that starts a scope and covers the whole colour target with opaque pixels: the scope
+        // needn't load what was there (Device::FullScreenNext)
+        static const bool loadAll = [] {
+            const char *e = getenv("BO1_VK_LOADALL");
+            return e && *e && *e != '0';
+        }();
+        const bool hint = m_fullScreenNext;
+        m_fullScreenNext = false;
+        const bool starts = !m_inPass || m_passDirty || (m_rs[D3DRS_SRGBWRITEENABLE] != 0) != m_passSrgb;
+        m_passOverwrites = false;
+        if (hint && starts && !loadAll && m_rt[0] && !m_rt[1] && !m_rt[2] && !m_rt[3] && m_rt[0]->m_img && !ps.m_info.kills
+            && !m_rs[D3DRS_ALPHABLENDENABLE] && !m_rs[D3DRS_ALPHATESTENABLE] && !m_rs[D3DRS_SCISSORTESTENABLE]
+            && (m_rs[D3DRS_COLORWRITEENABLE] & 0xF) == 0xF && !m_rs[D3DRS_STENCILENABLE] && m_vp.X == 0 && m_vp.Y == 0
+            && m_vp.Width >= m_rt[0]->m_w && m_vp.Height >= m_rt[0]->m_h)
+            m_passOverwrites = true;
+    }
+    const bool began = BeginPass();
+    m_passOverwrites = false;
+    if (!began)
     {
         ++m_dropPass;
         return D3D_OK;

@@ -263,6 +263,8 @@ class Translator
         const int maxF = m_p.pixel ? 223 : 255;
         for (const Instr &in : m_p.instrs)
         {
+            if (in.op == OP_TEXKILL)
+                m_info.kills = true;
             if (in.op == OP_DCL)
             {
                 const Param &d = in.dst;

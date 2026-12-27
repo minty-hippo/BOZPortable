@@ -635,13 +635,27 @@ void __cdecl RB_FullScreenFilter(const Material *material)
   RB_FullScreenColoredFilter(material, 0xFFFFFFFF);
 }
 
+#ifdef BO1Z_HAS_NATIVE_VK
+extern void BO1Vk_FullScreenNext(bool on);
+#endif
 void __cdecl RB_Filter(const Material *material, const GfxViewInfo *viewInfo)
 {
     // BOZportable splitscreen: intermediate targets (bloom mips, blur ping-pong) are viewport-less (whole target);
     // only targets that follow the view's viewport get the split-screen quad. Retail PC only ever ran full screen.
     if ( (viewInfo->sceneComposition.renderingMode & 7) != 0 || viewInfo->isRenderingFullScreen
          || gfxCmdBufSourceState.viewportBehavior == GFX_USE_VIEWPORT_FULL )
+    {
+#ifdef BO1Z_HAS_NATIVE_VK
+        // (pending tessellation is drawn first: the hint is for the filter's own quad)
+        if ( tess.indexCount )
+            RB_EndTessSurface();
+        BO1Vk_FullScreenNext(true);
+#endif
         RB_FullScreenFilter(material);
+#ifdef BO1Z_HAS_NATIVE_VK
+        BO1Vk_FullScreenNext(false);
+#endif
+    }
     else
         RB_SplitScreenFilter(material, viewInfo, 0xFFFFFFFF);
 }
