@@ -1,3 +1,9 @@
+#include <thread>
+#if defined(__linux__)
+#include <linux/membarrier.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include <map>
 // BOZportable native Vulkan renderer: the Vulkan instance and device, formats, memory, submission tracking.
 #include <chrono>
@@ -49,11 +55,7 @@ uint64_t HashBytes(const void *data, size_t n, uint64_t h)
 Context g_vk;
 DevMutex g_devMx;
 
-#include <thread>
 #if defined(__linux__)
-#include <linux/membarrier.h>
-#include <sys/syscall.h>
-#include <unistd.h>
 // a process-wide barrier: every thread of the game runs a full memory barrier before this returns (registered once)
 static int Membarrier(int cmd)
 {
