@@ -6686,7 +6686,7 @@ const dvar_s *ArmFadeDvar()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterFloat("vr_armFade", 4.0f, 0.0f, 12.0f, 1u,
+        d = _Dvar_RegisterFloat("vr_armFade", 0.0f, 0.0f, 12.0f, 1u,
                                 "VR: the arms fade out toward their cut edge over this many inches (0: a hard edge)");
     return d;
 }
