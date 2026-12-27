@@ -99,6 +99,9 @@ namespace bo1vr
 {
 namespace
 {
+// the game's perk drink held for the bottle in the hand (PerkDrinkState): let go once it's drunk, or after its time
+bool s_drinkRelease;
+unsigned s_drinkSince;
 // a perk bottle's sounds, held until the soda is drunk (HoldDrinkSounds)
 std::vector<unsigned> s_drinkSounds;
 int s_drinkHeldAt;
@@ -863,15 +866,33 @@ const XModel *FindModel(const char *name)
     return DB_FindXAssetHeader(ASSET_TYPE_XMODEL, (char *)name, false, -1).model;
 }
 
+// the perk bottles (their models, and the game's drinking weapons: the same names), by the perk's letter
+const char *const kBottleNames[][2] = {
+    { "J", "zombie_perk_bottle_jugg" },     { "Q", "zombie_perk_bottle_revive" },
+    { "S", "zombie_perk_bottle_sleight" },  { "D", "zombie_perk_bottle_doubletap" },
+    { "M", "zombie_perk_bottle_marathon" }, { "P", "zombie_perk_bottle_nuke" },
+    { "X", "zombie_perk_bottle_deadshot" }, { "K", "zombie_perk_bottle_additionalprimaryweapon" },
+};
+// a perk's letter from its bottle weapon's name (the longest name it begins with: "..._doubletap" not "..._d")
+char PerkLetterForBottle(const char *wn)
+{
+    char best = 0;
+    size_t bl = 0;
+    for (const auto &n : kBottleNames)
+    {
+        const size_t l = strlen(n[1]);
+        if (wn && !strncmp(wn, n[1], l) && l > bl)
+        {
+            best = n[0][0];
+            bl = l;
+        }
+    }
+    return best ? best : '?';
+}
+
 const XModel *SodaModel(int letter)
 {
-    // the perk bottles' models (the drinking animation's), by the perk's letter
-    static const char *const kNames[][2] = {
-        { "J", "zombie_perk_bottle_jugg" },     { "Q", "zombie_perk_bottle_revive" },
-        { "S", "zombie_perk_bottle_sleight" },  { "D", "zombie_perk_bottle_doubletap" },
-        { "M", "zombie_perk_bottle_marathon" }, { "P", "zombie_perk_bottle_nuke" },
-        { "X", "zombie_perk_bottle_deadshot" }, { "K", "zombie_perk_bottle_additionalprimaryweapon" },
-    };
+    const auto &kNames = kBottleNames;
     static std::map<int, const XModel *> s_cache;
     auto it = s_cache.find(letter);
     if (it != s_cache.end())
@@ -2196,6 +2217,7 @@ void Later(int frames, const char *cmd)
     s_delayed.push_back({ frames, cmd });
 }
 
+int s_burpAt; // (the burp after a perk drunk, when)
 bool s_cookHeld; // (a cooked grenade: the game's +frag held since its lever went)
 // Speed Cola's reload (B held): the game's own reload let run (ManualReloads off for it), from its start until the weapon is
 // out of its reload states; the left hand eased onto the game's animated one meanwhile (s_autoBlend, 0..1)
@@ -2232,6 +2254,12 @@ void Apply(int localClientNum)
             ++i;
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     AutoReloadFrame(cg);
+    if (s_burpAt && cg->time >= s_burpAt)
+    {
+        s_burpAt = 0;
+        if (const unsigned id = SND_FindAliasId((char *)"evt_belch"))
+            CG_PlaySound(localClientNum, cg->clientNum, nullptr, 0, 0, 1.0f, id);
+    }
     for (const BodyEvent &e : s_out.events)
     {
         // a gun's effects the game's own gun model doesn't make here: a live round out of the port (racking), and for
@@ -2416,10 +2444,14 @@ void Apply(int localClientNum)
         {
             // the bottle's sounds (held from the game's own drink: HoldDrinkSounds) now, as it's drunk by hand
             cg_s *cgd = CG_GetLocalClientGlobals(localClientNum);
-            for (unsigned a : s_drinkSounds)
-                CG_PlaySound(localClientNum, cgd->clientNum, nullptr, 0, 0, 1.0f, a);
-            Com_Printf(8, "[vr] soda drunk: %d bottle sounds\n", (int)s_drinkSounds.size());
+            // drunk: the swallow now, the burp after it; the game's drink let go (the perk given as it ends)
+            for (const char *a : { "evt_perk_swallow", "evt_bottle_break" })
+                if (const unsigned id = SND_FindAliasId((char *)a))
+                    CG_PlaySound(localClientNum, cgd->clientNum, nullptr, 0, 0, 1.0f, id);
+            s_burpAt = cgd->time + 900;
+            s_drinkRelease = true;
             s_drinkSounds.clear();
+            Com_Printf(8, "[vr] soda drunk: the game's drink let go\n");
             break;
         }
         case BodyEventType::MagInsert:
@@ -2815,6 +2847,25 @@ const MagShape &MeasureMag(const XModel *xm, int mb)
     auto f = s_magShapes.find(xm);
     if (f != s_magShapes.end())
         return f->second;
+    {
+        // (testing: the model's bones that carry vertices, and their parents)
+        std::map<int, int> per;
+        XSurface *sf0 = nullptr;
+        const int ns = XModelGetSurfaces(xm, &sf0, 0);
+        for (int si = 0; sf0 && si < ns; ++si)
+            for (int li = 0; sf0[si].vertList && li < sf0[si].vertListCount; ++li)
+                per[sf0[si].vertList[li].boneOffset >> 6] += sf0[si].vertList[li].vertCount;
+        std::string line;
+        for (auto &kv : per)
+        {
+            const int b = kv.first;
+            const int par = b < xm->numRootBones || b >= xm->numBones ? -1 : b - xm->parentList[b - xm->numRootBones];
+            char t[96];
+            snprintf(t, sizeof(t), " %s(%d)<%s", BoneName(xm, b), kv.second, par >= 0 ? BoneName(xm, par) : "-");
+            line += t;
+        }
+        Com_Printf(8, "[vr] %s's skinned bones:%s\n", (const char *)xm->name, line.c_str());
+    }
     MagShape &ms = s_magShapes[xm];
     std::vector<std::array<float, 3>> pts;
     XSurface *surfs = nullptr;
@@ -5138,19 +5189,20 @@ void BuildDrawList()
         const KnifeShape &ks = f->second;
         float axis[3][3];
         RotToWorldAxes(p.rot, axis); // forward, left, up
-        // (ahead of the fist, tipped up 15 degrees)
-        const float c = cosf(15.0f * 3.14159265f / 180.0f), sn = sinf(15.0f * 3.14159265f / 180.0f);
-        float fwd[3], up[3];
+        // a hammer grip: the handle through the fist as a pistol's grip goes, the blade out of its top (the thumb's
+        // side) leaning ahead (KnifeBladeLean), its edge leading
+        const float c = cosf(KnifeBladeLean()), sn = sinf(KnifeBladeLean());
+        float blade[3], edge[3];
         for (int k = 0; k < 3; ++k)
         {
-            fwd[k] = axis[0][k] * c + axis[2][k] * sn;
-            up[k] = axis[2][k] * c - axis[0][k] * sn;
+            blade[k] = axis[2][k] * c + axis[0][k] * sn;
+            edge[k] = axis[0][k] * c - axis[2][k] * sn;
         }
         float dir[3][3];
         for (int k = 0; k < 3; ++k)
         {
-            dir[ks.la][k] = fwd[k] * ks.sign;
-            dir[ks.wb][k] = up[k];
+            dir[ks.la][k] = blade[k] * ks.sign;
+            dir[ks.wb][k] = edge[k];
         }
         const float cyc = (ks.wb == (ks.la + 1) % 3) ? 1.0f : -1.0f;
         dir[ks.wc][0] = cyc * (dir[ks.la][1] * dir[ks.wb][2] - dir[ks.la][2] * dir[ks.wb][1]);
@@ -5456,6 +5508,14 @@ void UiLine(const float a[3], const float b[3], const float color[4])
     s_uiLinesBuild.push_back(l);
 }
 
+// the knife in its hammer grip: how far its blade leans ahead of the fist's top (radians), and where along it a strike
+// is felt (metres from the fist: the blade's middle)
+float KnifeBladeLean()
+{
+    return 35.0f * 3.14159265f / 180.0f;
+}
+const float kKnifeStrikeAt = 0.2f;
+
 // hits taken (the game's damage feedback): where each came from (a world direction, level), when, how hard; drawn as
 // red marks round the view toward it, fading
 struct DamageMark
@@ -5498,8 +5558,8 @@ void VrStrikes(int localClientNum)
         else if (v.kind == ItemKind::Knife)
         {
             kind = 0;
-            reach = 0.17f; // (the blade's last part, ahead of the fist and tipped up: the hold drawn in addKnife)
-            speed = 1.3f;
+            reach = kKnifeStrikeAt; // (the blade's middle: the hammer grip drawn in addKnife)
+            speed = 1.0f;
         }
         else if (v.kind == ItemKind::Gun)
         {
@@ -5515,9 +5575,10 @@ void VrStrikes(int localClientNum)
         float axis[3][3], hand[3], p[3];
         RotToWorldAxes(v.pose.rot, axis);
         ToWorld(v.pose.pos, hand);
-        const float c = kind == 0 ? 0.966f : 1.0f, sn = kind == 0 ? 0.259f : 0.0f;
         for (int k = 0; k < 3; ++k)
-            p[k] = hand[k] + (axis[0][k] * c + axis[2][k] * sn) * reach / 0.0254f;
+            p[k] = hand[k] + (kind == 0 ? axis[2][k] * cosf(KnifeBladeLean()) + axis[0][k] * sinf(KnifeBladeLean())
+                                        : axis[0][k]) *
+                                 reach / 0.0254f;
         if (s_have[h] && dt > 0.0f && Vec3Distance(p, s_prev[h]) * 0.0254f / dt > speed && now - s_lastHit[h] > 250)
         {
             // (from a little behind where it was: a strike that began inside a zombie still meets it)
@@ -5568,6 +5629,8 @@ void VrStrikes(int localClientNum)
 // it stays gripped
 bool s_useHold;
 
+int s_useHand = 1; // the hand that last used something (a perk machine: its bottle goes into it)
+unsigned s_useHandAt;
 void UseByReach(int localClientNum)
 {
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
@@ -5589,6 +5652,8 @@ void UseByReach(int localClientNum)
     {
         Cbuf_AddText(localClientNum, "+activate\n");
         Com_Printf(8, "[vr] use by reaching (hand %d)\n", by);
+        s_useHand = by;
+        s_useHandAt = Sys_Milliseconds();
 #if defined(BO1Z_HAS_OPENXR)
         if (StereoMode() == 2)
             bo1xr::Haptic(by, 0.5f, 0.06f);
@@ -5696,6 +5761,21 @@ bool GunMuzzle(float out[3])
         return false;
     Vec3Copy(s_muzzle, out);
     return true;
+}
+
+// the game's perk drink, held while its bottle is in a hand undrunk (1), then hurried through (2: the perk at once);
+// 0 not a bottle. Never held longer than 45 s (a bottle lost)
+int PerkDrinkState(const playerState_s *ps)
+{
+    if (!ps || ps->clientNum != 0 || StereoMode() != 2 || !HandsActive())
+        return 0;
+    const WeaponVariantDef *vd = ps->weapon ? BG_GetWeaponVariantDef(ps->weapon) : nullptr;
+    const char *wn = vd && vd->szInternalName ? (const char *)vd->szInternalName : nullptr;
+    if (!wn || !strstr(wn, "perk_bottle"))
+        return 0;
+    if (s_drinkRelease || !s_drinkSince || Sys_Milliseconds() - s_drinkSince > 45000)
+        return 2;
+    return 1;
 }
 
 bool HoldDrinkSounds(unsigned weapIndex, const WeaponDef *weapDef, const char *noteName)
@@ -6179,6 +6259,22 @@ void BuildVrUi(int localClientNum)
                 if (hp > 0.0f)
                     UiLine(a0, f1, col);
             }
+            // the perks had, under the health, each in its machine's colour
+            static const struct { char letter; const char *name; float c[4]; } kPerks[] = {
+                { 'J', "JUGGERNOG", { 1.0f, 0.2f, 0.15f, 1.0f } },     { 'Q', "QUICK REVIVE", { 0.35f, 0.75f, 1.0f, 1.0f } },
+                { 'S', "SPEED COLA", { 0.3f, 1.0f, 0.3f, 1.0f } },     { 'D', "DOUBLE TAP", { 1.0f, 0.7f, 0.15f, 1.0f } },
+                { 'M', "STAMIN-UP", { 1.0f, 0.95f, 0.3f, 1.0f } },     { 'P', "PHD FLOPPER", { 0.8f, 0.4f, 1.0f, 1.0f } },
+                { 'X', "DEADSHOT", { 0.75f, 0.75f, 0.7f, 1.0f } },     { 'K', "MULE KICK", { 0.45f, 0.85f, 0.35f, 1.0f } } };
+            int row = 0;
+            for (char c : s_perksSeen)
+                for (const auto &kp : kPerks)
+                    if (kp.letter == c)
+                    {
+                        for (int k = 0; k < 3; ++k)
+                            tp[k] = pos[k] - wu[k] * (0.6f + row * 0.32f);
+                        UiText(tp, wr, wu, 0.032f, kp.c, kp.name, true);
+                        ++row;
+                    }
         }
     }
     std::lock_guard<std::mutex> lk(s_uiMx);
@@ -6235,9 +6331,28 @@ bool BodyFrame(int localClientNum, float dt)
         }
     }
     if (const char perk = NewPerk(localClientNum))
+        Com_Printf(8, "[vr] perk '%c' acquired\n", perk);
     {
-        s_body.SpawnSoda(s_in, s_world, perk);
-        Com_Printf(8, "[vr] perk '%c': its soda\n", perk);
+        // a perk bought: the game's drinking weapon (its bottle) comes up. Its bottle into the hand that used the
+        // machine at once; the game's drink waits for it (PerkDrinkState), drunk at the lips
+        const playerState_s *ps = &cg->predictedPlayerState;
+        const WeaponVariantDef *vd = ps->weapon ? BG_GetWeaponVariantDef(ps->weapon) : nullptr;
+        const char *wn = vd && vd->szInternalName ? (const char *)vd->szInternalName : nullptr;
+        const bool bottle = wn && strstr(wn, "perk_bottle");
+        static bool s_bottleUp;
+        if (bottle && !s_bottleUp && StereoMode() == 2 && HandsActive())
+        {
+            const char letter = PerkLetterForBottle(wn);
+            const int hand = Sys_Milliseconds() - s_useHandAt < 4000 ? s_useHand : 1;
+            BodyOutput tmp;
+            s_body.GiveSoda(hand, s_in, s_world, tmp, letter);
+            s_drinkRelease = false;
+            s_drinkSince = Sys_Milliseconds();
+            Com_Printf(8, "[vr] perk '%c' bought (%s): its bottle into hand %d\n", letter, wn, hand);
+        }
+        if (!bottle && s_bottleUp)
+            s_drinkSounds.clear(); // (the game's drink done: what it held is not wanted)
+        s_bottleUp = bottle;
     }
     if (HandsDvar()->current.integer == 3 && s_script < 0)
     {

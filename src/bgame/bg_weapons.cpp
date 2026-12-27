@@ -1197,6 +1197,15 @@ void __cdecl PM_Weapon(pmove_t *pm, pml_t *pml)
     if ( !pm->ps && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\bgame\\bg_weapons.cpp", 5280, 0, "%s", "ps") )
         __debugbreak();
     weapDef = BG_GetWeaponDef(ps->weapon);
+    // VR: a perk's drink waits while its bottle is in the player's hand (drunk at the lips there), then runs through
+    // at once (the script gives the perk as it ends)
+    if ( const int vrDrink = bo1vr::PerkDrinkState(ps) )
+    {
+        if ( vrDrink == 1 )
+            return;
+        ps->weaponTime = 0;
+        ps->weaponDelay = 0;
+    }
     if ( !ps->bRunLeftGun || weapDef->bDualWield )
     {
         if ( ps->weaponstate != 21

@@ -273,6 +273,10 @@ public:
     void Update(const BodyInput &in, World &world, BodyOutput &out);
     // a bought perk's soda, floating in front of the player
     void SpawnSoda(const BodyInput &in, World &world, char letter);
+    // a perk's bottle straight into a hand (the one that used the machine; else the other, if empty; else in front)
+    void GiveSoda(int hand, const BodyInput &in, World &world, BodyOutput &out, char letter);
+    // a hand holds an unopened bottle (any perk's)
+    bool HoldingSoda() const;
 
     enum Zone
     {

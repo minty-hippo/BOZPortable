@@ -627,6 +627,31 @@ void Body::SpawnSoda(const BodyInput &in, World &world, char letter)
     world.Spawn(s, ItemKind::Soda, letter, p, kZero);
 }
 
+void Body::GiveSoda(int hand, const BodyInput &in, World &world, BodyOutput &out, char letter)
+{
+    if (hand < 0 || hand > 1 || m_hand[hand].item >= 0)
+        hand = hand >= 0 && hand <= 1 && m_hand[1 - hand].item < 0 ? 1 - hand : -1;
+    if (hand < 0)
+    {
+        SpawnSoda(in, world, letter);
+        return;
+    }
+    const int s = NewItem(ItemKind::Soda, letter);
+    items[s].where = 0;
+    Grab(hand, s, world, out);
+    // (held while the hand still squeezes from the machine's use; let go of, it falls)
+    m_hand[hand].squeezing = true;
+    Haptic(out, hand, 0.5f);
+}
+
+bool Body::HoldingSoda() const
+{
+    for (const Item &it : items)
+        if (it.kind == ItemKind::Soda && !it.empty && it.where != 0)
+            return true;
+    return false;
+}
+
 void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
 {
     out.events.clear();

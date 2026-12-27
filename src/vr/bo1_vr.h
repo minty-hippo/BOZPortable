@@ -8,6 +8,8 @@
 
 #include <vector>
 
+struct playerState_s;
+
 struct refdef_s;
 struct cpose_t;
 struct DObj;
@@ -57,6 +59,7 @@ bool IsArmSurface(const void *surface);
 bool ArmTaper(const void *boneMat, int bone, const float viewOffset[3], float point[3], float axis[3], float *scale);
 // the guns reloaded by hand only (the headset with hands, the local player): the game starts no reload of its own
 bool ManualReloads(int clientNum);
+int PerkDrinkState(const ::playerState_s *ps); // (the game's perk drink: 0 none, 1 held for the bottle in hand, 2 hurried)
 
 // the eyes this frame: the headset's, or the preview's (vr_previewIpd millimetres apart, a headset-like field of view)
 bool GetStereoViews(const refdef_s *fd, StereoViews &out);
