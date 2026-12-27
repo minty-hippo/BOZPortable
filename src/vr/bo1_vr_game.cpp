@@ -6755,6 +6755,18 @@ void ArmFadeVerts(const void *surface, void *vertsV, unsigned count, const float
             f = std::max(0.0f, std::min(1.0f, (a - minAlong[arm]) / len));
         v[i].color.array[3] = (unsigned char)(f * 255.0f + 0.5f);
     }
+    {
+        // (testing, vr_gunLog: what the fade did)
+        static std::atomic<int> s_n{ 0 };
+        if (s_n.fetch_add(1) % 900 == 0 && GunLogDvarOn())
+        {
+            int faded = 0;
+            for (unsigned i = 0; i < count; ++i)
+                faded += v[i].color.array[3] < 250;
+            Com_Printf(8, "[vr] arm fade: surface %p, %u vertices, %d faded; cut at %.1f / %.1f in along the arms\n",
+                       surface, count, faded, minAlong[0], minAlong[1]);
+        }
+    }
 }
 
 bool IsArmSurface(const void *surface)

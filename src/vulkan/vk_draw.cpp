@@ -1190,6 +1190,12 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
     pv.alphaTest = m_rs[D3DRS_ALPHATESTENABLE] != 0 && m_rs[D3DRS_ALPHAFUNC] != D3DCMP_ALWAYS;
     // (VR arms: faded toward their cut edge, its share of pixels dropped by their vertices' alpha)
     const bool fade = m_armFade && !upVerts && m_decl;
+    if (m_armFade)
+    {
+        static int s_fn;
+        if (s_fn++ % 3000 == 0)
+            Log("arm fade draw: %s (vertex declaration %s)", fade ? "faded" : "not", m_decl ? "set" : "none");
+    }
 
     // the targets (their formats are part of the pipeline)
     const bool srgb = m_rs[D3DRS_SRGBWRITEENABLE] != 0;
