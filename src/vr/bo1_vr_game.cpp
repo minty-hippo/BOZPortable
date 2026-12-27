@@ -47,6 +47,7 @@
 #include <cgame/cg_local.h>
 #include <client_mp/cl_main_mp.h>
 #include <xanim/xmodel_utils.h>
+#include <array>
 #include <cgame/cg_world.h>
 #include <cgame/cg_drawtools.h>
 #include <cgame_mp/cg_ents_mp.h>
@@ -1963,6 +1964,16 @@ void Simulate()
         {
             const float d[3] = { p.pos[0] - hi.grip.pos[0], p.pos[1] - hi.grip.pos[1], p.pos[2] - hi.grip.pos[2] };
             LookQuat(d, hi.grip.rot);
+            // (the palm to it, not the knuckles: turned a quarter about the fist's top, the left hand's +x and the
+            // right's -x onto where it pointed)
+            const float hs = (h == 0 ? 1.0f : -1.0f) * 0.70710678f;
+            const float qy[4] = { 0.0f, hs, 0.0f, 0.70710678f };
+            const float *a = hi.grip.rot;
+            const float r[4] = { a[3] * qy[0] + a[0] * qy[3] + a[1] * qy[2] - a[2] * qy[1],
+                                 a[3] * qy[1] - a[0] * qy[2] + a[1] * qy[3] + a[2] * qy[0],
+                                 a[3] * qy[2] + a[0] * qy[1] - a[1] * qy[0] + a[2] * qy[3],
+                                 a[3] * qy[3] - a[0] * qy[0] - a[1] * qy[1] - a[2] * qy[2] };
+            memcpy(hi.grip.rot, r, sizeof(r));
         }
         break;
     }
@@ -2433,6 +2444,8 @@ void HoverHighlight(int localClientNum)
             FX_ThroughWithEffect(localClientNum, s_hoverFx[h], true);
         s_hoverFx[h] = 0;
         s_hoverFxItem[h] = now;
+        if (GunLogDvarOn())
+            Com_Printf(8, "[vr] hand %d highlights %d\n", h, now);
         if (now >= 0 && s_glow)
         {
             const float axis[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
@@ -2668,6 +2681,82 @@ int MagazineBone(const XModel *m)
     return -1;
 }
 
+// a magazine's own size, from its vertices in the gun's model (they're kept as the model rests): its base's middle and
+// its top's middle (the lowest and highest sixth of it), in the model's inches; measured once a model
+struct MagShape
+{
+    bool ok = false;
+    float base[3], top[3];
+};
+std::map<const XModel *, MagShape> s_magShapes;
+const MagShape &MeasureMag(const XModel *xm, int mb)
+{
+    auto f = s_magShapes.find(xm);
+    if (f != s_magShapes.end())
+        return f->second;
+    MagShape &ms = s_magShapes[xm];
+    std::vector<std::array<float, 3>> pts;
+    XSurface *surfs = nullptr;
+    const int n = XModelGetSurfaces(xm, &surfs, 0);
+    for (int si = 0; surfs && si < n; ++si)
+    {
+        const XSurface &sf = surfs[si];
+        const GfxPackedVertex *vx = sf.verts0;
+        const XRigidVertList *vl = sf.vertList;
+        if (!vx || !vl)
+            continue;
+        for (int li = 0; li < sf.vertListCount; ++li)
+        {
+            const int b = vl[li].boneOffset >> 6;
+            bool under = false;
+            for (int a = b; a >= 0 && a < xm->numBones && !under;
+                 a = a < xm->numRootBones ? -1 : a - xm->parentList[a - xm->numRootBones])
+                under = a == mb;
+            for (int k = 0; k < vl[li].vertCount; ++k, ++vx)
+                if (under)
+                    pts.push_back({ vx->xyz[0], vx->xyz[1], vx->xyz[2] });
+        }
+    }
+    if (pts.size() < 8)
+        return ms;
+    float lo = 1e9f, hi = -1e9f;
+    for (const auto &q : pts)
+    {
+        lo = std::min(lo, q[2]);
+        hi = std::max(hi, q[2]);
+    }
+    const float len = hi - lo;
+    if (len < 1.0f || len > 30.0f) // (not a magazine's size, in inches)
+        return ms;
+    float b[3] = {}, t[3] = {};
+    int nb = 0, nt = 0;
+    for (const auto &q : pts)
+    {
+        if (q[2] < lo + len / 6.0f)
+        {
+            for (int k = 0; k < 3; ++k)
+                b[k] += q[k];
+            ++nb;
+        }
+        else if (q[2] > hi - len / 6.0f)
+        {
+            for (int k = 0; k < 3; ++k)
+                t[k] += q[k];
+            ++nt;
+        }
+    }
+    if (!nb || !nt)
+        return ms;
+    for (int k = 0; k < 3; ++k)
+    {
+        ms.base[k] = b[k] / nb;
+        ms.top[k] = t[k] / nt;
+    }
+    ms.ok = true;
+    Com_Printf(8, "[vr] %s's magazine: %.1f in long\n", (const char *)xm->name, len);
+    return ms;
+}
+
 void AddHeldMags(int localClientNum)
 {
     for (int h = 0; h < 2; ++h)
@@ -2731,9 +2820,69 @@ void AddHeldMags(int localClientNum)
         HeldInHand(ItemKind::Magazine, v.data, held);
         ToWorld(held.pos, hand);
         RotToWorldAxes(v.pose.rot, axis);
-        for (int k = 0; k < 3; ++k)
-            hm.pose.origin[k] = hand[k] - (base[mb].trans[0] * axis[0][k] + base[mb].trans[1] * axis[1][k] +
-                                           base[mb].trans[2] * axis[2][k]);
+        const ReloadType mrt = v.data >= 0 && v.data < 3 ? s_in.reload[v.data] : ReloadType::Magazine;
+        const MagShape &ms = mrt == ReloadType::Magazine ? MeasureMag(xm, mb) : MagShape();
+        if (ms.ok)
+        {
+            // a box magazine as it's held to go in: its base in the palm, the rest of it standing up out of the top
+            // of the fist and leaning a little forward, its rounds facing ahead (the index finger along its front)
+            float palm[3], upW[3], aheadW[3];
+            {
+                const float lp[3] = { 0.0f, -0.02f, 0.0f };
+                float w[3], q[3];
+                RotateByQuat(v.pose.rot, lp, w);
+                for (int k = 0; k < 3; ++k)
+                    q[k] = v.pose.pos[k] + w[k];
+                ToWorld(q, palm);
+                const float up[3] = { 0.0f, 0.966f, -0.259f }; // (15 degrees ahead of the fist's top)
+                for (int k = 0; k < 3; ++k)
+                    q[k] = v.pose.pos[k];
+                float a[3], wu[3];
+                RotateByQuat(v.pose.rot, up, wu);
+                for (int k = 0; k < 3; ++k)
+                    a[k] = q[k] + wu[k];
+                float h0[3], h1[3];
+                ToWorld(q, h0);
+                ToWorld(a, h1);
+                for (int k = 0; k < 3; ++k)
+                    upW[k] = h1[k] - h0[k];
+                Vec3Normalize(upW);
+                (void)aheadW;
+            }
+            // the magazine's own base-to-top in the world as the hand's axes hold it, turned onto that
+            float m[3], magW[3];
+            for (int k = 0; k < 3; ++k)
+                m[k] = ms.top[k] - ms.base[k];
+            for (int k = 0; k < 3; ++k)
+                magW[k] = m[0] * axis[0][k] + m[1] * axis[1][k] + m[2] * axis[2][k];
+            Vec3Normalize(magW);
+            float ax[3];
+            Vec3Cross(magW, upW, ax);
+            const float sn = Vec3Length(ax), cs = Vec3Dot(magW, upW);
+            if (sn > 1e-4f)
+            {
+                for (int k = 0; k < 3; ++k)
+                    ax[k] /= sn;
+                const float ang = atan2f(sn, cs);
+                // (Rodrigues: each axis turned about ax by ang)
+                for (int i = 0; i < 3; ++i)
+                {
+                    float c[3], r[3];
+                    Vec3Cross(ax, axis[i], c);
+                    const float d = Vec3Dot(ax, axis[i]);
+                    for (int k = 0; k < 3; ++k)
+                        r[k] = axis[i][k] * cosf(ang) + c[k] * sinf(ang) + ax[k] * d * (1.0f - cosf(ang));
+                    memcpy(axis[i], r, sizeof(r));
+                }
+            }
+            for (int k = 0; k < 3; ++k)
+                hm.pose.origin[k] = palm[k] - (ms.base[0] * axis[0][k] + ms.base[1] * axis[1][k] +
+                                               ms.base[2] * axis[2][k]);
+        }
+        else
+            for (int k = 0; k < 3; ++k)
+                hm.pose.origin[k] = hand[k] - (base[mb].trans[0] * axis[0][k] + base[mb].trans[1] * axis[1][k] +
+                                               base[mb].trans[2] * axis[2][k]);
         AxisToAngles(axis, hm.pose.angles);
         DObjLock(obj);
         DObjClearSkel(obj);
