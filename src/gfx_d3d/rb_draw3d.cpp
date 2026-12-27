@@ -1392,6 +1392,7 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
       PROF_SCOPED("Lit");
       R_DrawLit(viewInfo, &cmdBuf, 0, LIT_PHASE_MAIN);
   }
+  RB_BO1GpuMark(16); // the Vulkan renderer's GPU phases: the main lit draw
   // zombies: SP warms the shaders here, after the main lit draw (SP 0x006D265F); r_shaderWarming is NULL in MP
   if ( r_shaderWarming && rgp.needMaterialPreload )
       RB_ShaderWarming(viewInfo, &cmdBuf);
@@ -1406,8 +1407,10 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
     R_ResolveIntZ_PC();
     memcpy(gfxCmdBufState.refSamplerState, gfxCmdBufState.refSamplerState, sizeof(gfxCmdBufState));
   }
+  RB_BO1GpuMark(17); // the first depth copy (Resolve IntZ)
   if ( (viewInfo->sceneComposition.renderingMode & 7) == 0 )
     R_ResolveDistortion(viewInfo);
+  RB_BO1GpuMark(18); // the distortion's colour copy
   if ( drawReflected )
   {
     R_InitContext(data, &cmdBuf);
@@ -1457,6 +1460,7 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
     RB_DrawCoronas(viewInfo->localClientNum);
   if ( !isMissileCam && !vrSecondEye )
     RB_DrawSuperFlareOccluders(viewInfo);
+  RB_BO1GpuMark(20); // before the second depth copy
   if ( dx.supportsIntZ && !viewInfo->isMissileCamera )
   {
       PROF_SCOPED("Resolve IntZ");
@@ -1467,6 +1471,7 @@ void __cdecl RB_StandardDrawCommands(GfxViewInfo *viewInfo)
     R_ResolveIntZ_PC();
     memcpy(gfxCmdBufState.refSamplerState, gfxCmdBufState.refSamplerState, sizeof(gfxCmdBufState));
   }
+  RB_BO1GpuMark(19); // the second depth copy
   memcpy(gfxCmdBufState.refSamplerState, gfxCmdBufState.refSamplerState, sizeof(gfxCmdBufState));
   if ( r_enableDlights->current.enabled )
   {

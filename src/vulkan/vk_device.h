@@ -101,8 +101,8 @@ class Device final : public IDirect3DDevice9
         int8_t phase, eye;
     };
     std::vector<PhaseMark> m_phaseMarks;
-    double m_phaseMs[3][16] = {};
-    unsigned m_phaseN[3][16] = {};
+    double m_phaseMs[3][24] = {};
+    unsigned m_phaseN[3][24] = {};
     uint64_t m_phaseFrames = 0;
     HRESULT STDMETHODCALLTYPE GetBackBuffer(UINT iSwapChain, UINT iBackBuffer, D3DBACKBUFFER_TYPE Type, IDirect3DSurface9** ppBackBuffer) override;
     HRESULT STDMETHODCALLTYPE GetRasterStatus(UINT iSwapChain, D3DRASTER_STATUS* pRasterStatus) override;
