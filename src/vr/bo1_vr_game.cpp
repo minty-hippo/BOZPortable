@@ -2829,7 +2829,7 @@ void AddHeldMags(int localClientNum)
         static const dvar_s *s_magPalm;
         if (!s_magPalm)
             s_magPalm = _Dvar_RegisterBool("vr_magPalm", 1, 1u, "VR: a box magazine held base in the palm (0: hanging through the fist)");
-        static const MagShape kNone;
+        static const MagShape kNone{};
         const MagShape &ms = mrt == ReloadType::Magazine && s_magPalm->current.enabled ? MeasureMag(xm, mb) : kNone;
         if (ms.ok)
         {
