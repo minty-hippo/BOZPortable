@@ -48,6 +48,10 @@ float GunSpreadScale();
 bool GunRay(int clientNum, float start[3], float dir[3]);
 // the renderer's skinning (gfx_d3d/r_model_skin.cpp): a bone of the headset's arms narrowed about its arm's line (the
 // upper arm tapering to its cut edge): where the line passes (less the view offset), its direction, how narrow
+// (the renderer, after skinning the headset's arms: their vertices' alpha the fade toward the cut edge; and whether a
+// surface is theirs, drawn faded)
+void ArmFadeVerts(const void *surface, void *verts, unsigned count, const float viewOffset[3]);
+bool IsArmSurface(const void *surface);
 bool ArmTaper(const void *boneMat, int bone, const float viewOffset[3], float point[3], float axis[3], float *scale);
 // the guns reloaded by hand only (the headset with hands, the local player): the game starts no reload of its own
 bool ManualReloads(int clientNum);

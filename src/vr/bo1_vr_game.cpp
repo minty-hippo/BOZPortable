@@ -3707,9 +3707,14 @@ struct ArmTaperFrame
     float point[6][3] = {}, axis[6][3] = {}, key[6][3] = {};
 };
 ArmTaperFrame s_taper[4];
+// the arms' lines (shoulder point, toward the elbow) as last recorded: the fade toward their cut edges
+float s_armLine[2][2][3];
+bool s_armLineSet[2];
 std::atomic<int> s_taperNext{ 0 };
 std::atomic<int> s_taperHits{ 0 };
 std::mutex s_taperMx;
+std::mutex s_fadeMx;
+std::atomic<const void *> s_armSurfs[24];
 
 const dvar_s *ArmTaperDvar()
 {
@@ -3745,6 +3750,12 @@ void RecordArmTaper(const XModel *model, const DObjAnimMat *mm)
             continue;
         for (float &a : ax)
             a /= l;
+        {
+            std::lock_guard<std::mutex> lk2(s_fadeMx);
+            Vec3Copy(mm[sh].trans, s_armLine[h][0]);
+            Vec3Copy(ax, s_armLine[h][1]);
+            s_armLineSet[h] = true;
+        }
         // the shoulder's skin narrowest (the cut edge is its), the clavicle's with it, the upper arm's twist bone half
         // way (toward the elbow, where the elbow's weight takes over, full width)
         const struct { const char *fmt; float s; } kB[] = { { "j_shoulder_%s", t }, { "j_clavicle_%s", t },
@@ -6669,6 +6680,93 @@ void AddPropDrawSurfs()
         R_FilterXModelIntoScene(d.model, &pl, 0, &s_drawLighting[i], 0.0f);
     }
 }
+const dvar_s *ArmFadeDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_armFade", 4.0f, 0.0f, 12.0f, 1u,
+                                "VR: the arms fade out toward their cut edge over this many inches (0: a hard edge)");
+    return d;
+}
+
+void ArmFadeVerts(const void *surface, void *vertsV, unsigned count, const float viewOffset[3])
+{
+    const float len = ArmFadeDvar()->current.value;
+    if (!surface || !vertsV || !count || len <= 0.0f)
+        return;
+    float line[2][2][3];
+    bool set[2];
+    {
+        std::lock_guard<std::mutex> lk(s_fadeMx);
+        memcpy(line, s_armLine, sizeof(line));
+        memcpy(set, s_armLineSet, sizeof(set));
+    }
+    if (!set[0] && !set[1])
+        return;
+    for (int h = 0; h < 2; ++h)
+        for (int k = 0; k < 3; ++k)
+            line[h][0][k] -= viewOffset[k]; // (the skinned vertices are less the view offset)
+    // which surfaces are the arms' (their draws faded)
+    bool known = false;
+    for (auto &a : s_armSurfs)
+        if (a.load() == surface)
+            known = true;
+    for (int i = 0; !known && i < 24; ++i)
+    {
+        const void *e = nullptr;
+        if (s_armSurfs[i].compare_exchange_strong(e, surface))
+            known = true;
+    }
+    GfxPackedVertex *v = (GfxPackedVertex *)vertsV;
+    // each vertex's arm (the line it's nearer), how far along it from the shoulder; the cut edge: the least along
+    float minAlong[2] = { 1e9f, 1e9f };
+    auto along = [&](const float p[3], int &arm) {
+        float best = 1e9f, a = 0.0f;
+        arm = -1;
+        for (int h = 0; h < 2; ++h)
+        {
+            if (!set[h])
+                continue;
+            const float d[3] = { p[0] - line[h][0][0], p[1] - line[h][0][1], p[2] - line[h][0][2] };
+            const float t = d[0] * line[h][1][0] + d[1] * line[h][1][1] + d[2] * line[h][1][2];
+            const float perp2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - t * t;
+            if (perp2 < best)
+            {
+                best = perp2;
+                a = t;
+                arm = h;
+            }
+        }
+        return best < 8.0f * 8.0f ? a : 1e9f; // (not near either arm's line: the hand, the fingers)
+    };
+    for (unsigned i = 0; i < count; ++i)
+    {
+        int arm;
+        const float a = along(v[i].xyz, arm);
+        if (arm >= 0 && a < 1e8f)
+            minAlong[arm] = std::min(minAlong[arm], a);
+    }
+    for (unsigned i = 0; i < count; ++i)
+    {
+        int arm;
+        const float a = along(v[i].xyz, arm);
+        float f = 1.0f;
+        if (arm >= 0 && a < 1e8f && minAlong[arm] < 1e8f)
+            f = std::max(0.0f, std::min(1.0f, (a - minAlong[arm]) / len));
+        v[i].color.array[3] = (unsigned char)(f * 255.0f + 0.5f);
+    }
+}
+
+bool IsArmSurface(const void *surface)
+{
+    if (!surface || ArmFadeDvar()->current.value <= 0.0f)
+        return false;
+    for (auto &a : s_armSurfs)
+        if (a.load() == surface)
+            return true;
+    return false;
+}
+
 bool ArmTaper(const void *boneMat, int bone, const float viewOffset[3], float point[3], float axis[3], float *scale)
 {
     if (!boneMat)

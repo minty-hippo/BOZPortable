@@ -494,6 +494,7 @@ void R_SkinXModelCmd(SkinXModelCmd *data)
 
     PROF_SCOPED("R_SkinXModelCmd");
 
+    bool isArms = false; // (VR: the headset's arms: their vertices faded toward the cut edge after skinning)
     useSSE = sys_SSE->current.enabled && r_sse_skinning->current.enabled;
     useSSE_ = useSSE;
     sseStateUsed = 0;
@@ -551,6 +552,7 @@ void R_SkinXModelCmd(SkinXModelCmd *data)
                 float tp[3], ta[3], ts;
                 if (bo1vr::ArmTaper(&mat[j], j, skinCmd->viewoffset, tp, ta, &ts))
                 {
+                    isArms = true;
                     DObjSkelMat &bm = boneSkelMats[j];
                     for (int r = 0; r < 3; ++r)
                     {
@@ -623,6 +625,14 @@ void R_SkinXModelCmd(SkinXModelCmd *data)
         else
         {
             R_SkinXSurfaceSkinned(xsurf, &boneSkelMats[boneIndex], skinVerticesOut);
+        }
+        if (isArms)
+        {
+            const unsigned int nv = (xsurf->flags & 0x80) != 0
+                ? (unsigned int)(xsurf->vertInfo.vertCount[0] + xsurf->vertInfo.vertCount[1]
+                                 + xsurf->vertInfo.vertCount[2] + xsurf->vertInfo.vertCount[3])
+                : (unsigned int)xsurf->vertCount;
+            bo1vr::ArmFadeVerts(xsurf, skinVerticesOut, nv, skinCmd->viewoffset);
         }
         {
             // diag (BO1_SKINDIAG=1, macOS bring-up: weighted models were invisible): first verts in and out

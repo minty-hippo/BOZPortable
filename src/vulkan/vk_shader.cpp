@@ -411,6 +411,8 @@ class Translator
         }
         for (const Semantic &sem : m_info.varyings)
             s += Fmt("layout(location = %d) out vec4 %s;\n", VaryingLocation(sem), SemName(sem).c_str());
+        if (v.fadeColor)
+            s += "layout(location = 15) in vec4 vrFadeIn;\nlayout(location = 30) out float vrFade;\n";
         s += Uniforms(false);
         if (m_usesRelConst)
             s += RelConstFn();
@@ -473,6 +475,8 @@ class Translator
             if (m_info.writesPointSize)
                 s += "    gl_PointSize = oPts.x;\n";
         }
+        if (v.fadeColor)
+            s += "    vrFade = vrFadeIn.w;\n";
         // D3D9 pixel centres (half a pixel off Vulkan's); the y flip is the viewport's (negative height)
         s += "    precise vec4 pos_ = " + pos + ";\n";
         s += "    pos_.xy += du.halfPixel * pos_.w;\n";
@@ -504,6 +508,8 @@ class Translator
             }
         if (!anyColor && !m_info.writesDepth)
             s += "layout(location = 0) out vec4 c0;\n";
+        if (v.fadeDither)
+            s += "layout(location = 30) in float vrFade;\n";
         s += Uniforms(true);
         if (m_usesRelConst)
             s += RelConstFn();
@@ -538,6 +544,16 @@ class Translator
             return false;
         if (v.alphaTest)
             s += "    if (du.alphaFunc != 8 && !AlphaPass(du.alphaFunc, oC0.w, du.alphaRef)) discard;\n";
+        if (v.fadeDither)
+        {
+            // a 4x4 ordered dither: the fade's share of the pixels kept (a fade at the headset's resolution)
+            s += "    {\n"
+                 "        const float bayer[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0,"
+                 " 15.0, 7.0, 13.0, 5.0);\n"
+                 "        ivec2 q = ivec2(gl_FragCoord.xy) & 3;\n"
+                 "        if (vrFade < (bayer[q.y * 4 + q.x] + 0.5) / 16.0) discard;\n"
+                 "    }\n";
+        }
         if (v.srgbWrite)
             for (int k = 0; k < 4; ++k)
                 s += Fmt("    oC%d.xyz = d3dSrgb(oC%d.xyz);\n", k, k);

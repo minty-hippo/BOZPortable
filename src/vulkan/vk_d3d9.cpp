@@ -306,6 +306,13 @@ bool BO1Vk_UpscaleSgsr2(IDirect3DSurface9 *color, IDirect3DBaseTexture9 *depth, 
 }
 
 // foveated rendering on the scene's passes (Device::SetFoveation); slot < 0: off. Nothing without the native renderer
+// (VR) the next draws are the arms, faded toward their cut edge by their vertices' alpha (rb_tess.cpp)
+void BO1Vk_SetArmFade(bool on)
+{
+    if (s_active && bo1vk::g_device)
+        bo1vk::g_device->m_armFade = on;
+}
+
 void BO1Vk_SetFoveation(int slot, float cx, float cy, float inner, float outer, unsigned viewW, unsigned viewH)
 {
     if (s_active && bo1vk::g_device)

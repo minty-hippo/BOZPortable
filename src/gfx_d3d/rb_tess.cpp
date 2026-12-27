@@ -1,3 +1,4 @@
+#include <vr/bo1_vr.h>
 #include "rb_tess.h"
 #include "r_dvars.h"
 #include "r_debug.h"
@@ -1038,10 +1039,21 @@ void __cdecl R_DrawXModelSkinnedModelSurf(GfxCmdBufContext context, const GfxMod
     }
     if ( !modelSurf->xsurf || (uintptr_t)modelSurf->xsurf >= UINTPTR_MAX - 1 )
         return;
+#ifdef BO1Z_HAS_NATIVE_VK
+    // VR: the headset's arms drawn fading toward their cut edge (their vertices' alpha: R_SkinXModelCmd)
+    extern void BO1Vk_SetArmFade(bool on);
+    const bool armFade = bo1vr::IsArmSurface(modelSurf->xsurf);
+    if ( armFade )
+        BO1Vk_SetArmFade(true);
+#endif
     if ( modelSurf->skinnedCachedOffset < 0 )
         R_DrawXModelSkinnedUncached(context, modelSurf->xsurf, modelSurf->skinnedVert);
     else
         R_DrawXModelSkinnedCached(context, modelSurf);
+#ifdef BO1Z_HAS_NATIVE_VK
+    if ( armFade )
+        BO1Vk_SetArmFade(false);
+#endif
 }
 
 void __cdecl R_DrawXModelSkinnedCached(GfxCmdBufContext context, const GfxModelSkinnedSurface *modelSurf)

@@ -321,10 +321,12 @@ static float AsFloat(DWORD v)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // vertex layouts and shader variants
-Layout *Device::GetLayout(Shader &vs, bool up, UINT upStride)
+Layout *Device::GetLayout(Shader &vs, bool up, UINT upStride, bool fade)
 {
     const VertexDecl *decl = static_cast<const VertexDecl *>(m_decl);
     uint64_t key = Mix(Mix(vs.m_hash, decl ? decl->m_hash : 0), up ? upStride : 0);
+    if (fade)
+        key = Mix(key, 0xFADE1A7ull);
     if (!up)
         for (int st = 0; st < 16; ++st)
             key = Mix(key, (uint64_t)m_streams[st].stride << 8 | (uint64_t)st);
@@ -360,6 +362,21 @@ Layout *Device::GetLayout(Shader &vs, bool up, UINT upStride)
             break;
         }
     }
+    // (VR arms: the vertex colour, for its alpha, at attribute 15: the fade)
+    if (fade && decl)
+        for (const D3DVERTEXELEMENT9 &e : decl->m_elems)
+            if (e.Usage == D3DDECLUSAGE_COLOR && e.UsageIndex == 0 && DeclFormat(e.Type) != VK_FORMAT_UNDEFINED)
+            {
+                VkVertexInputAttributeDescription a = {};
+                a.location = 15;
+                a.binding = e.Stream;
+                a.format = DeclFormat(e.Type);
+                a.offset = e.Offset;
+                le->attrs.push_back(a);
+                le->streamsUsed |= 1u << e.Stream;
+                le->variant.fadeColor = true;
+                break;
+            }
     for (uint32_t m = le->streamsUsed; m; m &= m - 1)
     {
         const uint32_t st = (uint32_t)__builtin_ctz(m);
@@ -398,6 +415,8 @@ Layout *Device::GetLayout(Shader &vs, bool up, UINT upStride)
 std::shared_ptr<ShaderModule> Device::VsModule(Shader &vs, const VertexVariant &v, bool points)
 {
     uint64_t key = HashBytes(v.inputTypes.data(), v.inputTypes.size() * sizeof(int), points ? 7 : 3);
+    if (v.fadeColor)
+        key = Mix(key, 0xFADEC0102ull);
     std::lock_guard<std::mutex> lock(vs.m_mx);
     auto &slot = vs.m_variants[key];
     if (!slot)
@@ -409,6 +428,8 @@ std::shared_ptr<ShaderModule> Device::PsModule(Shader &ps, const PixelVariant &v
 {
     uint64_t key = HashBytes(v.provided.data(), v.provided.size() * sizeof(Semantic), 11);
     key = Mix(Mix(Mix(key, v.depthSamplers), (uint64_t)v.compareSamplers << 20), v.alphaTest ? 1 : 2);
+    if (v.fadeDither)
+        key = Mix(key, 0xFADED17ull);
     std::lock_guard<std::mutex> lock(ps.m_mx);
     auto &slot = ps.m_variants[key];
     if (!slot)
@@ -1167,6 +1188,8 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
         }
     }
     pv.alphaTest = m_rs[D3DRS_ALPHATESTENABLE] != 0 && m_rs[D3DRS_ALPHAFUNC] != D3DCMP_ALWAYS;
+    // (VR arms: faded toward their cut edge, its share of pixels dropped by their vertices' alpha)
+    const bool fade = m_armFade && !upVerts && m_decl;
 
     // the targets (their formats are part of the pipeline)
     const bool srgb = m_rs[D3DRS_SRGBWRITEENABLE] != 0;
@@ -1236,7 +1259,8 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
         for (int st = 0; st < 16; ++st)
             fk.strides[st] = m_streams[st].stride;
     fk.topo = (uint32_t)topoClass | (uint32_t)points << 4 | (uint32_t)pv.alphaTest << 5 | (uint32_t)blend << 6 |
-              (uint32_t)atoc << 7 | (uint32_t)wire << 8 | (uint32_t)depthStencil << 9 | (uint32_t)red << 10;
+              (uint32_t)atoc << 7 | (uint32_t)wire << 8 | (uint32_t)depthStencil << 9 | (uint32_t)red << 10 |
+              (uint32_t)fade << 11;
     fk.depthSamplers = pv.depthSamplers;
     fk.compareSamplers = pv.compareSamplers;
     for (int i = 0; i < 4; ++i)
@@ -1263,9 +1287,10 @@ HRESULT Device::DrawImpl(D3DPRIMITIVETYPE type, UINT startVertex, UINT primCount
     }
     else
     {
-    le = GetLayout(vs, upVerts != nullptr, upStride);
+    le = GetLayout(vs, upVerts != nullptr, upStride, fade);
     std::shared_ptr<ShaderModule> vm = VsModule(vs, le->variant, points);
     pv.provided = vs.m_info.varyings;
+    pv.fadeDither = le->variant.fadeColor;
     std::shared_ptr<ShaderModule> pm = PsModule(ps, pv);
     uint64_t pk = Mix(Mix((uint64_t)(uintptr_t)vm.get(), (uint64_t)(uintptr_t)pm.get()), le->hash);
     for (int i = 0; i < 4; ++i)

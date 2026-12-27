@@ -47,6 +47,7 @@ ShaderInfo AnalyzeShader(const uint32_t *code, size_t words);
 struct VertexVariant
 {
     std::vector<int> inputTypes;
+    bool fadeColor = false; // (VR arms) the vertex colour's alpha passed on as the fade (attribute 15 -> varying 30)
 };
 
 struct PixelVariant
@@ -56,6 +57,7 @@ struct PixelVariant
     uint32_t compareSamplers = 0;   // ... sampled with a shadow comparison
     bool srgbWrite = false;         // D3DRS_SRGBWRITEENABLE on a non-sRGB target view
     bool alphaTest = false;         // D3DRS_ALPHATESTENABLE && D3DRS_ALPHAFUNC != ALWAYS
+    bool fadeDither = false;        // (VR arms) pixels dropped in an ordered pattern as the fade (varying 30) falls
 };
 
 bool TranslateVertexShader(const uint32_t *code, size_t words, const VertexVariant &v, std::string &glsl, ShaderInfo &info);
