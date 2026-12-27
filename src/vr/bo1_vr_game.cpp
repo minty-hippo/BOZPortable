@@ -2320,6 +2320,28 @@ void Apply(int localClientNum)
             ++i;
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     AutoReloadFrame(cg);
+    if (GunLogDvarOn())
+    {
+        // (testing: a held bottle's top against the mouth, and how far it's tipped, as the body judges the drink)
+        static int s_n;
+        for (int h = 0; h < 2; ++h)
+            if (s_out.hands[h].item >= 0 && s_out.hands[h].kind == ItemKind::Soda && ++s_n % 20 == 0)
+            {
+                float mouth[3], top[3], up[3];
+                const float kMouth[3] = { 0.0f, -0.09f, -0.07f }, kTop[3] = { 0.0f, 0.10f, 0.0f }, kUp[3] = { 0, 1, 0 };
+                RotateByQuat(s_in.head.rot, kMouth, mouth);
+                RotateByQuat(s_in.hand[h].grip.rot, kTop, top);
+                RotateByQuat(s_in.hand[h].grip.rot, kUp, up);
+                float d2 = 0.0f;
+                for (int k = 0; k < 3; ++k)
+                {
+                    const float dd = (s_in.hand[h].grip.pos[k] + top[k]) - (s_in.head.pos[k] + mouth[k]);
+                    d2 += dd * dd;
+                }
+                Com_Printf(8, "[vr] hand %d bottle: top %.3f m from the mouth (drinks within 0.10), up %.2f (under 0.5), squeeze %.2f\n",
+                           h, sqrtf(d2), up[1], s_in.hand[h].squeeze);
+            }
+    }
     if (s_burpAt && cg->time >= s_burpAt)
     {
         s_burpAt = 0;
