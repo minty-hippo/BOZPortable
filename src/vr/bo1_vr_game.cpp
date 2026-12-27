@@ -6182,6 +6182,18 @@ bool GunAccurate(int clientNum)
     return clientNum == 0 && StereoMode() == 2;
 }
 
+void XrSimLook(float &yaw, float &side)
+{
+    static const dvar_s *y, *x;
+    if (!y)
+    {
+        y = _Dvar_RegisterFloat("vr_xrSimYaw", 0.0f, -180.0f, 180.0f, 0, "vr_xrSim: the simulated head's yaw, degrees (left +)");
+        x = _Dvar_RegisterFloat("vr_xrSimSide", 0.0f, -2.0f, 2.0f, 0, "vr_xrSim: the simulated head moved right, metres");
+    }
+    yaw = y->current.value;
+    side = x->current.value;
+}
+
 float XrSimPitch()
 {
     return XrSimPitchDvar()->current.value;

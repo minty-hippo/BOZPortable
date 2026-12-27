@@ -164,6 +164,7 @@ bool XrSimulated();
 // the player whose shots are as accurate as the gun aimed down its sights (the headset's: the gun in the hand aims)
 bool GunAccurate(int clientNum);
 float XrSimPitch();
+void XrSimLook(float &yaw, float &side); // (testing: the simulated head turned and moved aside)
 // testing: a recorded head pose being played back in vr_xrSim (vr_replay)
 bool ReplayHead(float pos[3], float rot[4]);
 // the head as the headset draws it: the game's view (vieworg, viewaxis) turned by the body's yaw, then the headset's pose

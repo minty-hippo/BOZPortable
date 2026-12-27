@@ -269,8 +269,16 @@ bool XrUpdate(bool force)
         {
             s_xrHead.pos[1] = 1.7f; // (the simulated poses' head; drawn at the game's eyes: XrHeadFrame)
             const float hp = -XrSimPitch() * 3.14159265f / 360.0f;
-            s_xrHead.rot[0] = sinf(hp);
-            s_xrHead.rot[3] = cosf(hp);
+            // (testing: the head turned (yaw, left +) and moved aside, to see the hands from another side)
+            float yaw = 0.0f, side = 0.0f;
+            XrSimLook(yaw, side);
+            const float hy = yaw * 3.14159265f / 360.0f;
+            // yaw * pitch
+            s_xrHead.rot[0] = cosf(hy) * sinf(hp);
+            s_xrHead.rot[1] = sinf(hy) * cosf(hp);
+            s_xrHead.rot[2] = -sinf(hy) * sinf(hp);
+            s_xrHead.rot[3] = cosf(hy) * cosf(hp);
+            s_xrHead.pos[0] = side;
         }
         for (int e = 0; e < 2; ++e)
         {
