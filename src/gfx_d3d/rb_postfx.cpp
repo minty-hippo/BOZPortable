@@ -2496,7 +2496,23 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
   RB_BO1GpuMark(10); // the Vulkan renderer's GPU phases: the scene's resolve
   RB_BloomLDR(viewInfo);
   RB_BO1GpuMark(11); // bloom
-  if ( RB_UsingPostEffects(viewInfo) )
+  // BOZportable: the block below copies the scene out and back (two whole-screen copies, ~0.5 ms per eye on the Steam
+  // Frame) around its effects; with none of them on (the film's colour alone keeps RB_UsingPostEffects true, and the
+  // film curve is the bloom's apply, above) nothing is drawn in between, and the copies are skipped. Later readers of
+  // the resolved scene then see it as when no post effect is on. BO1_POSTFX_COPIES=1: as retail.
+  static const bool s_postFxCopies = [] {
+      const char *e = getenv("BO1_POSTFX_COPIES");
+      return e && *e && *e != '0';
+  }();
+  const bool postFxDraws = s_postFxCopies || r_showFbColorDebug->current.integer == 2 || RB_UsingBlur(viewInfo)
+                           || RB_UsingReviveFX(viewInfo) || RB_UsingFlameFX(viewInfo) || RB_UsingElectrifiedFX(viewInfo)
+                           || RB_UsingTransportedFX(viewInfo) || RB_UsingWaterSheetingFX(viewInfo)
+                           || R_UsingDoubleVision(viewInfo) || (RB_UsingGenericFilter(viewInfo) && !rg.renderHiResShot)
+                           || RB_UsingPoison(viewInfo) || RB_UsingDepthOfFieldFX(viewInfo)
+                           || viewInfo->saveScreenFx.saveScreenParam.mode
+                           || viewInfo->saveScreenFx.blendFlashedParam.enabled
+                           || viewInfo->saveScreenFx.blendBlurredParam.enabled;
+  if ( postFxDraws && RB_UsingPostEffects(viewInfo) )
   {
     {
         // which post effects run (logged every ~10 s while any do: the Vulkan renderer's GPU phases count them)
