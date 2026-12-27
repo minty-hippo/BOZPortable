@@ -495,6 +495,7 @@ class Translator
     {
         m_depthSamplers = v.depthSamplers;
         m_compareSamplers = v.compareSamplers;
+        ChooseRelaxedTemps();
         auto provided = [&](Semantic sem) {
             for (const Semantic &p : v.provided)
                 if (p == sem)
@@ -676,6 +677,68 @@ class Translator
         return s;
     }
 
+    // pixel shaders: which temporaries can be half precision (mediump; Adreno runs half floats at twice the rate and
+    // in half the registers). Kept at full precision: every temporary that feeds a texture coordinate (a coordinate,
+    // a shadow / depth comparison, gradients) or the depth output, and every one that holds a depth texture's value
+    // or anything computed from it. The colour math is the rest. BO1_VK_HALF=0: all full precision.
+    void ChooseRelaxedTemps()
+    {
+        m_relaxedTemps = 0;
+        static const bool off = [] {
+            const char *e = getenv("BO1_VK_HALF");
+            return e && *e == '0';
+        }();
+        if (off || !m_p.pixel || m_p.major < 2 || m_maxTemp < 0 || m_maxTemp >= 64)
+            return;
+        uint64_t keep = 0, depthVal = 0; // temporaries kept full precision (coordinates), holding depth values
+        auto bit = [](const Param &p) -> uint64_t {
+            return p.type() == REG_TEMP && p.num() < 64 ? 1ull << p.num() : 0ull;
+        };
+        for (const Instr &in : m_p.instrs)
+        {
+            if (in.op == OP_TEX || in.op == OP_TEXLDL || in.op == OP_TEXLDD)
+            {
+                keep |= bit(in.src[0]);
+                if (in.op == OP_TEXLDD)
+                    keep |= bit(in.src[2]) | bit(in.src[3]);
+                const int k = in.src[1].num();
+                if (k < 16 && (m_depthSamplers & (1u << k)) && in.hasDst)
+                    depthVal |= bit(in.dst);
+            }
+            if (in.hasDst && in.dst.type() == REG_DEPTHOUT)
+                for (int k = 0; k < in.nsrc; ++k)
+                    keep |= bit(in.src[k]);
+        }
+        // flow-insensitive: a kept destination keeps its sources; a depth value's results are depth values
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            for (const Instr &in : m_p.instrs)
+            {
+                if (!in.hasDst || in.dst.type() != REG_TEMP || in.op == OP_DCL || in.op == OP_DEF)
+                    continue;
+                const uint64_t d = bit(in.dst);
+                uint64_t srcs = 0;
+                for (int k = 0; k < in.nsrc && k < 4; ++k)
+                    srcs |= bit(in.src[k]);
+                if (in.op == OP_TEX || in.op == OP_TEXLDL || in.op == OP_TEXLDD)
+                    srcs = 0; // a sample's result doesn't carry its coordinate's precision
+                if ((keep & d) && (srcs & ~keep))
+                {
+                    keep |= srcs;
+                    changed = true;
+                }
+                if ((depthVal & srcs) && !(depthVal & d))
+                {
+                    depthVal |= d;
+                    changed = true;
+                }
+            }
+        }
+        const uint64_t all = m_maxTemp >= 63 ? ~0ull : (1ull << (m_maxTemp + 1)) - 1;
+        m_relaxedTemps = all & ~keep & ~depthVal;
+    }
+
     std::string Locals() const
     {
         std::string s;
@@ -683,7 +746,7 @@ class Translator
         // bit-identical results (a depth prepass and the lit pass compare depth for LESSEQUAL / EQUAL)
         const char *q = m_p.pixel ? "" : "precise ";
         for (int k = 0; k <= m_maxTemp; ++k)
-            s += Fmt("    %svec4 r%d = vec4(0.0);\n", q, k);
+            s += Fmt("    %s%svec4 r%d = vec4(0.0);\n", q, k < 64 && (m_relaxedTemps >> k & 1) ? "mediump " : "", k);
         if (m_usesA0)
             s += "    ivec4 a0 = ivec4(0);\n";
         if (m_usesAL)
@@ -1137,6 +1200,7 @@ class Translator
     std::map<int, std::pair<size_t, size_t>> m_labels;
     std::vector<int> m_loopStack;
     int m_maxTemp = -1, m_maxInput = -1, m_maxOut = -1, m_loopId = 0;
+    uint64_t m_relaxedTemps = 0; // pixel shaders: temporaries declared mediump (RelaxedPrecision: half floats)
     bool m_usesA0 = false, m_usesAL = false, m_usesP0 = false, m_usesVPos = false, m_usesVFace = false,
          m_usesRelConst = false;
     uint32_t m_depthSamplers = 0, m_compareSamplers = 0;
