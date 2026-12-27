@@ -287,6 +287,32 @@ int main()
         CHECK(Count(r.out, BodyEventType::GrenadeThrow) == 1);
     }
     {
+        // a gun let go of near a holster (not quite in it), or slowly against the chest, is holstered, not dropped
+        for (int where = 0; where < 2; ++where)
+        {
+            Rig r;
+            r.Squeeze(1, true);
+            float p[3];
+            if (where == 0)
+            {
+                r.body.ZonePoint(r.in.head, Body::ZoneHipRight, p);
+                p[0] += 0.12f;
+                p[1] += 0.12f;
+            }
+            else
+            {
+                p[0] = 0.05f;
+                p[1] = r.in.head.pos[1] - 0.45f;
+                p[2] = r.in.head.pos[2] - 0.12f;
+            }
+            r.HandAt(1, p);
+            r.Clear();
+            r.Squeeze(1, false);
+            CHECK(r.N(BodyEventType::Holstered) == 1);
+            CHECK(r.N(BodyEventType::ItemDropped) == 0);
+        }
+    }
+    {
         // a gun dropped, then pulled back by pointing the other hand at it (telekinesis), and fired left-handed
         Rig r;
         r.in.hand[1].vel[0] = 0.5f;
@@ -734,6 +760,44 @@ int main()
         r.in.hand[1].vel[1] = 0.0f;
         r.Step(30);
         CHECK(r.N(BodyEventType::Closed) == 1);
+    }
+    {
+        // a break-action held open with the hand's tracking jittering: the barrels rest against their stop (no
+        // rattle of thunks), and a shell goes in with its tip (not the hand) at the breech
+        Rig r;
+        r.in.gunType[0] = GunType::BreakShotgun;
+        r.in.reload[0] = ReloadType::BreakAction;
+        r.in.clipSize[0] = 2;
+        r.in.clipAmmo = 0;
+        r.Step();
+        r.in.hand[1].buttonA = true;
+        r.Step();
+        r.in.hand[1].buttonA = false;
+        r.Step(60);
+        r.Clear();
+        unsigned seed = 1;
+        for (int i = 0; i < 180; ++i)
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                seed = seed * 1103515245u + 12345u;
+                r.in.hand[1].vel[k] = ((seed >> 16) % 1000 / 1000.0f - 0.5f) * 0.12f; // (+-6 cm/s)
+            }
+            r.Step();
+        }
+        memset(r.in.hand[1].vel, 0, sizeof(r.in.hand[1].vel));
+        CHECK(r.N(BodyEventType::HingeStop) == 0);
+        CHECK(r.body.items[r.body.HeldItem(1)].open);
+        r.HandTo(0, Body::ZoneHipLeft);
+        r.Squeeze(0, true);
+        float p[3];
+        r.GunPart(1, GetGunProfile(GunType::BreakShotgun).magwell, p);
+        p[2] += 0.075f; // (the hand back, the shell's tip at the breech)
+        p[1] -= 0.03f;
+        r.Clear();
+        r.HandAt(0, p);
+        r.Squeeze(0, false);
+        CHECK(r.N(BodyEventType::ShellInsert) == 1);
     }
     {
         // a revolver: the cylinder out, a speedloader in, the cylinder shut

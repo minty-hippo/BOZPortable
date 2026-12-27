@@ -46,6 +46,7 @@ bool GunMuzzle(float out[3]);
 float GunSpreadScale();
 // a VR player's shot: from the gun's muzzle along its barrel (the world), when shooting from the muzzle
 bool GunRay(int clientNum, float start[3], float dir[3]);
+bool GunLogOn(); // (testing: vr_gunLog)
 // the renderer's skinning (gfx_d3d/r_model_skin.cpp): a bone of the headset's arms narrowed about its arm's line (the
 // upper arm tapering to its cut edge): where the line passes (less the view offset), its direction, how narrow
 // (the renderer, after skinning the headset's arms: their vertices' alpha the fade toward the cut edge; and whether a

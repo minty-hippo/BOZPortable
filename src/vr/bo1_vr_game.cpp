@@ -1396,6 +1396,16 @@ const std::vector<Script> &Scripts()
         { "breakopen", {                                          // the latch let go (A): the barrels / cylinder drop open
             { 3, 1, Src::Stay, 0, 1, 0, false, true },
             { 50, 1, Src::Stay, 0, 1, 0, false } } },
+        { "breakload", {                                          // a shell from the hip into each barrel
+            { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 12, 0, Src::GunPart, 0, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 12, 0, Src::Zone, Body::ZoneHipLeft, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 12, 0, Src::GunPart, 0, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 0, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "breakflick", {                                         // the gun hand flicked up: they swing shut
             { 6, 1, Src::Lift, 12, 1, 0, false },
             { 30, 1, Src::Stay, 0, 1, 0, false } } },
@@ -5039,6 +5049,11 @@ float GunSpreadScale()
     return d->current.value;
 }
 
+bool GunLogOn()
+{
+    return GunLogDvarOn();
+}
+
 const dvar_s *VrFromMuzzleDvar();
 bool GunRay(int clientNum, float start[3], float dir[3])
 {
@@ -5842,8 +5857,12 @@ void MeasureSlideHome(const XModel *xm, int weapon)
 bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *boneOut, float *travel)
 {
     const GunProfile &gp = ProfileFor(s_in, slot);
+    // a pistol's slide is always ours, the game's own animated gun's too: the game plays its slide-back idle whenever
+    // its own count is empty (with manual reloads, often while a round is chambered here); shut unless worked, locked
+    // back or cycling
+    const bool ours = slot >= 0 && slot < 3 && s_in.gunType[slot] == GunType::Pistol && gp.slideTravel > 0.0f;
     // worked by hand, or cycling as a round goes off (the game's own animated gun cycles itself: cycle false)
-    float back = std::max(v.slideBack, cycle ? v.cycle : 0.0f);
+    float back = std::max(v.slideBack, cycle || ours ? v.cycle : 0.0f);
     if (v.slideLocked && s_in.gunType[slot] == GunType::Pistol)
         back = 1.0f;
     // (a hand gun drawn from its rest pose: its slide home where the game holds it)
@@ -5853,7 +5872,7 @@ bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *bon
         auto f = s_slideHome.find(v.dwLeft ? s_slotLeftWeapon[slot] : s_slotWeapon[slot]);
         home = f != s_slideHome.end() ? f->second : 0.0f;
     }
-    if ((back <= 0.0f || gp.slideTravel <= 0.0f) && home == 0.0f)
+    if ((back <= 0.0f || gp.slideTravel <= 0.0f) && home == 0.0f && !ours)
         return false;
     static const char *const kBones[] = { "j_slide", "tag_slide", "j_bolt", "j_pump", "j_charging_handle",
                                           "j_charginghandle", "j_cocking_handle" };

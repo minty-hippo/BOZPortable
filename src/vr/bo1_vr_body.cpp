@@ -398,7 +398,7 @@ void ThrowVelocity(const float hist[6][3], int at, const float now[3], float out
         out[k] = 0.5f * hist[best][k] + 0.25f * hist[a][k] + 0.25f * (b == at ? now[k] : hist[b][k]);
 }
 
-void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out, const float (*)[3])
+void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out, const float (*zp)[3])
 {
     const int item = m_hand[hand].item;
     if (item < 0)
@@ -420,13 +420,53 @@ void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out,
         }
         return;
     }
-    if (it.kind == ItemKind::Gun && it.data >= 0 && it.data < 3 && zone == it.home)
+    if (it.kind == ItemKind::Gun && it.data >= 0 && it.data < 3)
     {
-        it.where = 2;
-        it.zone = zone;
-        Push(out, BodyEventType::Holstered, hand, it.data);
-        Haptic(out, hand, 0.4f);
-        return;
+        // a gun let go of goes into a holster readily: its own, or the nearest free one (a shoulder or the right
+        // hip) within a generous reach of it; and let go of near the body without being thrown (the hand still
+        // slow, by the torso), back in its own. Only one tossed, or let go of held out away from the body, falls
+        int to = zone == it.home ? zone : -1;
+        if (to < 0 && zp)
+        {
+            const Zone gz[4] = { (Zone)it.home, ZoneShoulderRight, ZoneShoulderLeft, ZoneHipRight };
+            float bd = cfg.zoneRadius * 1.3f;
+            for (Zone z : gz)
+            {
+                if (z < 0 || z >= ZoneCount)
+                    continue;
+                bool taken = false;
+                for (int i = 0; i < (int)items.size(); ++i)
+                    if (i != item && items[i].kind == ItemKind::Gun && items[i].where != 0 && !items[i].dwLeft &&
+                        items[i].home == z)
+                        taken = true;
+                const float d = Dist(hi.grip.pos, zp[z]);
+                if (!taken && d < bd)
+                {
+                    bd = d;
+                    to = z;
+                }
+            }
+        }
+        if (to < 0 && it.home >= 0)
+        {
+            // (against the chest or at the sides and back, measured along the torso's facing: not out in front,
+            // where guns are worked)
+            const float dx = hi.grip.pos[0] - in.head.pos[0], dz = hi.grip.pos[2] - in.head.pos[2];
+            const float c = cosf(m_torsoYaw), sn = sinf(m_torsoYaw);
+            const float fwd = -(dx * sn + dz * c), side = dx * c - dz * sn;
+            const float below = in.head.pos[1] - hi.grip.pos[1];
+            if (fwd < 0.2f && fabsf(side) < 0.45f && fwd > -0.35f && below > -0.1f && below < 0.95f &&
+                Len(hi.vel) < 1.5f)
+                to = it.home;
+        }
+        if (to >= 0)
+        {
+            it.where = 2;
+            it.zone = it.home = to;
+            Push(out, BodyEventType::Holstered, hand, it.data);
+            Haptic(out, hand, 0.4f);
+            return;
+        }
     }
     if ((it.kind == ItemKind::Grenade && !it.pinPulled && zone == ZoneChest) ||
         ((it.kind == ItemKind::Magazine || it.kind == ItemKind::Shell) && (zone == ZoneHipLeft || zone == ZoneHipRight)))
@@ -1197,8 +1237,21 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 Haptic(out, h, 0.8f);
             }
             else if ((it.kind == ItemKind::Magazine || it.kind == ItemKind::Shell) && op && !it.empty &&
-                     Dist(hi.grip.pos, TopLoaded(in.reload[items[og].data >= 0 && items[og].data < 3 ? items[og].data : 0])
-                                           ? oSlide : oMagwell) < cfg.partReach)
+                     [&]() {
+                         const ReloadType grt = in.reload[items[og].data >= 0 && items[og].data < 3 ? items[og].data : 0];
+                         const float *to = TopLoaded(grt) ? oSlide : oMagwell;
+                         // (the hand, or what it holds where it goes in: a round's or a clip's tip at the fingertips, a
+                         // box magazine's top standing out of the fist)
+                         float local[3] = { 0.0f, 0.03f, -0.075f };
+                         if (it.kind == ItemKind::Magazine && !TopLoaded(grt) && grt != ReloadType::Revolver)
+                         {
+                             local[1] = 0.075f;
+                             local[2] = -0.02f;
+                         }
+                         float tip[3];
+                         PoseTransform(hi.grip, local, tip);
+                         return std::min(Dist(hi.grip.pos, to), Dist(tip, to)) < cfg.partReach;
+                     }())
             {
                 // into the gun in the other hand, as its kind of reload takes it
                 Item &g = items[og];
@@ -1655,6 +1708,7 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
     const float maxA = HingeMax(rt);
     const int rounds = Clip(in, it) + it.pending;
     const float dt = std::max(0.004f, std::min(0.05f, in.dt));
+    hs.stopQuiet = std::max(0.0f, hs.stopQuiet - dt);
     if (hi.buttonA && !hs.aWas)
     {
         if (!it.open)
@@ -1683,9 +1737,14 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
         RotateByQuat(hi.grip.rot, kUp, U);
         RotateByQuat(hi.grip.rot, kBack, B);
         Cross(U, B, R);
-        float g[3];
+        // (the hand's acceleration, less a dead zone: tracking's jitter differenced reads as 5-15 m/s/s, and would keep
+        // the barrels rattling against their stop; a real flick is well over a hundred)
+        float g[3], a[3];
         for (int k = 0; k < 3; ++k)
-            g[k] = (k == 1 ? -9.8f : 0.0f) - (hi.vel[k] - hs.prevVel[k]) / dt;
+            a[k] = std::max(-250.0f, std::min(250.0f, (hi.vel[k] - hs.prevVel[k]) / dt));
+        const float al = Len(a), keep = al > 15.0f ? (al - 15.0f) / al : 0.0f;
+        for (int k = 0; k < 3; ++k)
+            g[k] = (k == 1 ? -9.8f : 0.0f) - a[k] * keep;
         const float th = it.hinge;
         float acc;
         if (rt == ReloadType::BreakAction)
@@ -1769,11 +1828,13 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
         if (it.hinge >= maxA)
         {
             // fully open: the stop (its thunk as hard as it hit); the spent cases thrown out the first time
-            if (it.hingeVel > 0.8f)
+            // (a real swing onto the stop: not the barrels settling against it, nor another within a moment)
+            if (it.hingeVel > 2.0f && hs.stopQuiet <= 0.0f)
             {
                 const float k[3] = { std::min(1.0f, it.hingeVel / 6.0f), 0.0f, 0.0f };
                 Push(out, BodyEventType::HingeStop, h, slot, k);
                 Haptic(out, h, 0.2f + 0.6f * k[0]);
+                hs.stopQuiet = 0.3f;
             }
             if (!it.casesOut && rt == ReloadType::BreakAction)
             {
@@ -1781,7 +1842,8 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
                 return;
             }
             it.hinge = maxA;
-            it.hingeVel = it.hingeVel > 0.0f ? -0.15f * it.hingeVel : it.hingeVel;
+            // (a small bounce dies: it rests against the stop)
+            it.hingeVel = it.hingeVel > 1.0f ? -0.15f * it.hingeVel : std::min(it.hingeVel, 0.0f);
         }
         else if (it.hinge <= 0.0f)
         {

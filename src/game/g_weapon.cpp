@@ -1480,6 +1480,11 @@ void __cdecl G_CalcMuzzlePoints(const gentity_s *ent, weaponParms *wp, int shotC
             Vec3Normalize(wp->right);
             Vec3Cross(wp->right, vrDir, wp->up);
         }
+        if ( bo1vr::GunLogOn() && ent->s.number == 0 )
+            Com_Printf(15, "[vr] shot from %.0f %.0f %.0f along %.2f %.2f %.2f (%s; view pitch %.0f yaw %.0f)\n",
+                       wp->muzzleTrace[0], wp->muzzleTrace[1], wp->muzzleTrace[2], wp->forward[0], wp->forward[1],
+                       wp->forward[2], wp->weapDef->weapType == WEAPTYPE_BULLET && bo1vr::GunRay(0, vrStart, vrDir) ? "the muzzle" : "the eye",
+                       ent->client->ps.viewangles[0], ent->client->ps.viewangles[1]);
     }
 }
 

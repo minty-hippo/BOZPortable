@@ -326,6 +326,7 @@ private:
         int onSlide = -1;     // the gun item
         float slideStart = 0.0f, slideBack = 0.0f;
         int onBarrel = -1;   // the gun whose barrels / cylinder this hand holds on their hinge
+        float stopQuiet = 0.0f; // (a hinge stop just felt: no other for a moment)
         float prevVel[3] = {}, prevRoll = 0.0f; // (the hand's motion last frame: its acceleration, its roll's)
         Pose prevGrip = { { 0, 0, 0 }, { 0, 0, 0, 1 } };
         bool slideStopHit = false;
