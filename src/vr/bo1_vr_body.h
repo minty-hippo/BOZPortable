@@ -333,7 +333,8 @@ private:
         bool lagSet = false;
         float velHist[6][3] = {}; // (the hand's last few frames' speeds: a throw is as fast as the swing was)
         int velAt = 0;
-        bool onGun = false; // on the other hand's gun's foregrip (held there through its swings)
+        bool onGun = false;
+        float guardAt[3] = {}; // where (the gun's frame) it holds the other hand's long gun along its handguard // on the other hand's gun's foregrip (held there through its swings)
         bool slideWentBack = false;
         bool onPin = false;
         float pinStart[3] = {};

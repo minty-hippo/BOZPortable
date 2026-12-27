@@ -585,6 +585,26 @@ int main()
         CHECK(r.out.hands[0].hold < 0.2f);
     }
     {
+        // a long gun held anywhere along its handguard: taken further out than the foregrip, the hand holds it there
+        Rig r;
+        r.in.gunType[0] = GunType::Rifle;
+        r.Step();
+        const GunProfile &gp = GetGunProfile(GunType::Rifle);
+        const float out[3] = { gp.foregrip[0], gp.foregrip[1], gp.foregrip[2] * 1.25f };
+        float p[3];
+        r.GunPart(1, out, p);
+        r.HandAt(0, p);
+        r.Step(30);
+        CHECK(r.out.hands[1].hold > 0.95f);
+        float fixedFg[3];
+        r.GunPart(1, gp.foregrip, fixedFg);
+        auto dist = [](const float *a, const float *b) {
+            return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+        };
+        const float dHere = dist(r.out.hands[0].pose.pos, p), dFixed = dist(r.out.hands[0].pose.pos, fixedFg);
+        CHECK(dHere < 0.05f && dFixed > dHere);
+    }
+    {
         // a heavy gun held in one hand lags the wrist's sudden turn, then catches up; a pistol doesn't lag
         for (int heavy = 0; heavy < 2; ++heavy)
         {

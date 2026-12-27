@@ -271,6 +271,24 @@ void GunPoint(const Pose &grip, bool leftHand, const float local[3], float out[3
     PoseTransform(grip, l, out);
 }
 
+// where on a long gun's handguard the other hand at 'hand' holds it: the foregrip's height and side, as far along
+// the gun as the hand is (from just ahead of the magazine well to a third past the foregrip), in the gun's frame
+void HandguardPoint(const Pose &grip, bool leftHand, const GunProfile &gp, const float hand[3], float local[3])
+{
+    float U[3], B[3], R[3];
+    RotateByQuat(grip.rot, kUp, U);
+    RotateByQuat(grip.rot, kBack, B);
+    Cross(U, B, R);
+    const float d[3] = { hand[0] - grip.pos[0], hand[1] - grip.pos[1], hand[2] - grip.pos[2] };
+    const float along = Dot(d, B); // (negative ahead)
+    const float nearZ = std::min(gp.foregrip[2] * 0.55f, gp.magwell[2] - 0.04f), farZ = gp.foregrip[2] * 1.35f;
+    local[0] = gp.foregrip[0];
+    local[1] = gp.foregrip[1];
+    local[2] = std::max(farZ, std::min(nearZ, along));
+    (void)R;
+    (void)leftHand;
+}
+
 void Body::ZonePoint(const Pose &head, Zone z, float out[3]) const
 {
     // from the neck, not the eyes: the head pitching or rolling (looking down at the vest) moves the eyes forward and
@@ -1306,7 +1324,17 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             const Item &it = items[hs.item];
             const GunProfile &gp = ProfileFor(in, it.data >= 0 && it.data < 3 ? it.data : 0);
             float fg[3];
-            GunPoint(in.hand[h].grip, h == 0, gp.foregrip, fg);
+            if (-gp.foregrip[2] > 0.10f)
+            {
+                // (a long gun: held anywhere along its handguard)
+                HandguardPoint(in.hand[h].grip, h == 0, gp, in.hand[o].grip.pos, os.guardAt);
+                GunPoint(in.hand[h].grip, h == 0, os.guardAt, fg);
+            }
+            else
+            {
+                memcpy(os.guardAt, gp.foregrip, sizeof(os.guardAt));
+                GunPoint(in.hand[h].grip, h == 0, gp.foregrip, fg);
+            }
             const float d = Dist(in.hand[o].grip.pos, fg);
             target = SmoothStep(cfg.holdReach, cfg.holdSnap, d);
             firm = os.onSlide == -2;
@@ -1477,32 +1505,6 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         PartGrip(gv.pose, h == 0, o == 0, gp.slide[0], at, ov.pose);
         ov.onSlide = true;
     }
-    // the other hand holding a long gun's foregrip: on it where the gun is drawn (its weight's lag, its kick: the
-    // hand goes with it, not left where the controller is), palm up under it, as much as it's held (the game's own
-    // gun in the right hand: its view model's left hand takes it the rest of the way, AddArmsIk)
-    for (int h = 0; h < 2; ++h)
-    {
-        const int o = 1 - h;
-        HandView &gv = out.hands[h], &ov = out.hands[o];
-        const HandState &os = m_hand[o];
-        if (gv.item < 0 || gv.kind != ItemKind::Gun || ov.item >= 0 || ov.onSlide || ov.onBarrel || !in.hand[o].tracked ||
-            gv.hold <= 0.0f) // (the gun hand's view says how firmly the other holds its gun)
-            continue;
-        const int gs = gv.data >= 0 && gv.data < 3 ? gv.data : 0;
-        const GunProfile &gp = ProfileFor(in, gs);
-        if (-gp.foregrip[2] <= 0.10f || os.onSlide >= 0)
-            continue;
-        float at[3];
-        GunPoint(gv.pose, h == 0, gp.foregrip, at);
-        Pose on;
-        PartGrip(gv.pose, h == 0, o == 0, 0.0f, at, on, true);
-        const float t = std::min(1.0f, gv.hold);
-        for (int k = 0; k < 3; ++k)
-            ov.pose.pos[k] += (on.pos[k] - ov.pose.pos[k]) * t;
-        float q[4];
-        QNlerp(ov.pose.rot, on.rot, t, q);
-        memcpy(ov.pose.rot, q, sizeof(q));
-    }
     // the empty hand swinging the other hand's gun's barrels / cylinder: on them, where they are on the hinge
     for (int h = 0; h < 2; ++h)
     {
@@ -1568,7 +1570,8 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             continue;
         const GunProfile &gp = ProfileFor(in, gv.data >= 0 && gv.data < 3 ? gv.data : 0);
         float fg[3];
-        GunPoint(gv.pose, h == 0, gp.foregrip, fg);
+        // (where along a long gun's handguard it holds it; a pistol's grip, cupped)
+        GunPoint(gv.pose, h == 0, -gp.foregrip[2] > 0.10f ? m_hand[o].guardAt : gp.foregrip, fg);
         const float roll = (o == 0 ? 1.0f : -1.0f) * 110.0f * kPi / 180.0f;
         const float qz[4] = { 0.0f, 0.0f, sinf(roll * 0.5f), cosf(roll * 0.5f) };
         float target[4], rot[4];
