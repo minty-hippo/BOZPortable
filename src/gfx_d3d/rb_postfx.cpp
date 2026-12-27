@@ -1,3 +1,4 @@
+#include <win32/win_shared.h>
 #include <cstdlib>
 #include "rb_postfx.h"
 #include "r_dvars.h"
@@ -2497,6 +2498,23 @@ void __cdecl RB_ProcessPostEffects(const GfxViewInfo *viewInfo)
   RB_BO1GpuMark(11); // bloom
   if ( RB_UsingPostEffects(viewInfo) )
   {
+    {
+        // which post effects run (logged every ~10 s while any do: the Vulkan renderer's GPU phases count them)
+        static int s_said;
+        const int now = (int)Sys_Milliseconds();
+        if ( now - s_said > 10000 )
+        {
+            s_said = now;
+            Com_Printf(8, "post effects: flame %d revive %d electrified %d transported %d water %d poison %d dof %d "
+                          "filter %d blur %d doubleVision %d saveScreen %d\n",
+                       RB_UsingFlameFX(viewInfo), RB_UsingReviveFX(viewInfo), RB_UsingElectrifiedFX(viewInfo),
+                       RB_UsingTransportedFX(viewInfo), RB_UsingWaterSheetingFX(viewInfo), RB_UsingPoison(viewInfo),
+                       RB_UsingDepthOfFieldFX(viewInfo), RB_UsingGenericFilter(viewInfo), RB_UsingBlur(viewInfo),
+                       R_UsingDoubleVision(viewInfo),
+                       viewInfo->saveScreenFx.blendBlurredParam.enabled || viewInfo->saveScreenFx.blendFlashedParam.enabled
+                           || viewInfo->saveScreenFx.saveScreenParam.mode);
+        }
+    }
     RB_GetResolvedScene();
     if ( RB_UsingFlameFX(viewInfo) )
     {
