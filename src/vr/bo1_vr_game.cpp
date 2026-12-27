@@ -2826,7 +2826,11 @@ void AddHeldMags(int localClientNum)
         ToWorld(held.pos, hand);
         RotToWorldAxes(v.pose.rot, axis);
         const ReloadType mrt = v.data >= 0 && v.data < 3 ? s_in.reload[v.data] : ReloadType::Magazine;
-        const MagShape &ms = mrt == ReloadType::Magazine ? MeasureMag(xm, mb) : MagShape();
+        static const dvar_s *s_magPalm;
+        if (!s_magPalm)
+            s_magPalm = _Dvar_RegisterBool("vr_magPalm", 1, 1u, "VR: a box magazine held base in the palm (0: hanging through the fist)");
+        static const MagShape kNone;
+        const MagShape &ms = mrt == ReloadType::Magazine && s_magPalm->current.enabled ? MeasureMag(xm, mb) : kNone;
         if (ms.ok)
         {
             // a box magazine as it's held to go in: its base in the palm, the rest of it standing up out of the top
