@@ -5,6 +5,11 @@
 // to vr_probe.txt in the game folder and the console log, and goes on as a flat game.
 #include "bo1_xr.h"
 
+namespace bo1vr
+{
+void SetGaze(bool valid, float tanX, float tanY); // (bo1_vr.cpp: where foveation keeps full detail)
+}
+
 #include <array>
 #include <algorithm>
 #include <cmath>
