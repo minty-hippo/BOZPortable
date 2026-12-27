@@ -5364,6 +5364,26 @@ void __cdecl DrawBulletImpacts(
             tracerStart[1] = gunOrient.origin[1];
             tracerStart[2] = gunOrient.origin[2];
             AngleVectors(viewang, orient.axis[0], orient.axis[1], orient.axis[2]);
+            // VR: the client's own bullets (their impacts and tracers) leave the gun's muzzle along its barrel, as the
+            // server's do (g_weapon.cpp); else they went from the eye where the head looks
+            float vrStart[3], vrDir[3];
+            if ( weaponDef->weapType == WEAPTYPE_BULLET && bo1vr::GunRay(ps->clientNum, vrStart, vrDir) )
+            {
+                origin[0] = vrStart[0];
+                origin[1] = vrStart[1];
+                origin[2] = vrStart[2];
+                float worldUp[3] = { 0.0f, 0.0f, 1.0f };
+                if ( fabsf(vrDir[2]) > 0.98f )
+                {
+                    worldUp[0] = 1.0f;
+                    worldUp[2] = 0.0f;
+                }
+                Vec3Copy(vrDir, orient.axis[0]);
+                // (forward, right, up: as AngleVectors gives them)
+                Vec3Cross(vrDir, worldUp, orient.axis[1]);
+                Vec3Normalize(orient.axis[1]);
+                Vec3Cross(orient.axis[1], vrDir, orient.axis[2]);
+            }
         }
         goto LABEL_94;
     }
