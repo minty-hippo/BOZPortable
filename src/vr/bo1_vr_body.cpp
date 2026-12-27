@@ -734,15 +734,15 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         bool atGun = false;
         if (op)
         {
-            float far[3], mw[3];
+            float farPt[3], mw[3];
             const float fl[3] = { op->foregrip[0], op->foregrip[1], op->foregrip[2] * 1.4f - 0.04f };
-            GunPoint(oi.grip, o == 0, fl, far);
+            GunPoint(oi.grip, o == 0, fl, farPt);
             GunPoint(oi.grip, o == 0, op->magwell, mw);
             // (the nearest point of the grip-to-far segment)
             float seg[3], rel[3];
             for (int k = 0; k < 3; ++k)
             {
-                seg[k] = far[k] - oi.grip.pos[k];
+                seg[k] = farPt[k] - oi.grip.pos[k];
                 rel[k] = hi.grip.pos[k] - oi.grip.pos[k];
             }
             const float t = std::max(0.0f, std::min(1.0f, Dot(rel, seg) / std::max(1e-6f, Dot(seg, seg))));

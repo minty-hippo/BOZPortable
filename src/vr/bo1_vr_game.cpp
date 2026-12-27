@@ -1111,7 +1111,7 @@ void ToNearestTrigger(int localClientNum, int n)
 {
     if (!com_sv_running || !com_sv_running->current.enabled)
         return;
-    std::vector<std::pair<float, int>> near;
+    std::vector<std::pair<float, int>> nearby;
     for (int i = 0; i < 1022; ++i)
     {
         const gentity_s *g = &g_entities[i];
@@ -1119,12 +1119,12 @@ void ToNearestTrigger(int localClientNum, int n)
             continue;
         const float dx = (g->r.absmin[0] + g->r.absmax[0]) * 0.5f - s_viewOrg[0],
                     dy = (g->r.absmin[1] + g->r.absmax[1]) * 0.5f - s_viewOrg[1];
-        near.push_back({ dx * dx + dy * dy, i });
+        nearby.push_back({ dx * dx + dy * dy, i });
     }
-    std::sort(near.begin(), near.end());
-    if ((int)near.size() < n)
+    std::sort(nearby.begin(), nearby.end());
+    if ((int)nearby.size() < n)
         return;
-    const gentity_s *g = &g_entities[near[n - 1].second];
+    const gentity_s *g = &g_entities[nearby[n - 1].second];
     const float c[3] = { (g->r.absmin[0] + g->r.absmax[0]) * 0.5f, (g->r.absmin[1] + g->r.absmax[1]) * 0.5f,
                          g->r.absmin[2] };
     // from where the player is now, stopping 20 in short of its middle
@@ -1136,7 +1136,7 @@ void ToNearestTrigger(int localClientNum, int n)
     snprintf(cmd, sizeof(cmd), "setviewpos %.0f %.0f %.0f %.0f\n", c[0] - d[0] * 20.0f, c[1] - d[1] * 20.0f, c[2] + 2.0f,
              atan2f(d[1], d[0]) * 180.0f / 3.14159265f);
     Cbuf_AddText(localClientNum, cmd);
-    Com_Printf(8, "[vr] to use trigger %d (%.0f %.0f %.0f .. %.0f %.0f %.0f): %s", near[n - 1].second, g->r.absmin[0],
+    Com_Printf(8, "[vr] to use trigger %d (%.0f %.0f %.0f .. %.0f %.0f %.0f): %s", nearby[n - 1].second, g->r.absmin[0],
                g->r.absmin[1], g->r.absmin[2], g->r.absmax[0], g->r.absmax[1], g->r.absmax[2], cmd);
 }
 
@@ -3693,13 +3693,13 @@ void MachineButtons(int localClientNum)
                 gripPress = true;
         }
         // the button glows while a hand is near it
-        const bool near = nearest < 30.0f;
-        if (near && !mc.glow && s_glowFx)
+        const bool isNear = nearest < 30.0f;
+        if (isNear && !mc.glow && s_glowFx)
         {
             const float axis[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
             mc.glow = FX_PlayOrientedEffect(localClientNum, s_glowFx, cg->time, mc.button, axis);
         }
-        else if (!near && mc.glow)
+        else if (!isNear && mc.glow)
         {
             FX_ThroughWithEffect(localClientNum, mc.glow, true);
             mc.glow = 0;
