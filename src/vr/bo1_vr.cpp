@@ -714,7 +714,8 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
                 so.shadowY = su * k;
                 so.bright = 1.0f;
                 so.reticle = scope.reticle;
-                s_pendingScopeOn[e] = true;
+                // (an eye well off the scope's axis sees only dark glass: the model's own lens left as it is)
+                s_pendingScopeOn[e] = so.shadowX * so.shadowX + so.shadowY * so.shadowY < 1.0f;
                 if (ScopeDebug())
                 {
                     static int s_n;
