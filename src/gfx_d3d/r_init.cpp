@@ -1088,6 +1088,13 @@ void __cdecl R_StoreWindowSettings(const GfxWindowParms *wndParms)
                 __debugbreak();
             break;
     }
+#if defined(BO1Z_HAS_OPENXR)
+    // VR: the game's flat screen (menus, loading screens) is shown on a 16:9 panel in the headset, from a square back
+    // buffer: its 2D laid out for 16:9 (anamorphic: squeezed into the square, stretched back out on the panel); the
+    // eyes take their own fields of view from the headset
+    if ( bo1xr::Enabled() )
+        vidConfig.aspectRatioWindow = 1.7777778f;
+#endif
     if ( !com_wideScreen
         && !Assert_MyHandler("C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_init.cpp", 537, 0, "%s", "com_wideScreen") )
     {

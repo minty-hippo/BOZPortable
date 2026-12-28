@@ -50,6 +50,11 @@ vrrange_wanted( name )
 	{
 		return true;
 	}
+	// (Der Riese's and Kino's guns: zombie_kar98k, zombie_thompson, kar98k_scoped_zombie ...)
+	if ( ( name.size > 7 && GetSubStr( name, 0, 7 ) == "zombie_" ) || ( name.size > 7 && GetSubStr( name, name.size - 7 ) == "_zombie" ) )
+	{
+		return true;
+	}
 	special = StrTok( "zombie_cymbal_monkey zombie_black_hole_bomb zombie_nesting_dolls zombie_quantum_bomb zombie_tesla_gun "
 		+ "zombie_thundergun zombie_ray_gun zombie_m1911 zombie_colt", " " );
 	for ( i = 0; i < special.size; i++ )
