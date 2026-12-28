@@ -7162,6 +7162,51 @@ void BuildVrUi(int localClientNum)
                     }
         }
     }
+    // the texts fade in as they appear and out as they go (not flashed on and off): each followed by what it says
+    // (the n-th of the same words, for two alike), gone ones drawn where they were last as they fade
+    {
+        struct Fade
+        {
+            VrUiText last;
+            float alpha = 0.0f;
+            bool seen = false;
+        };
+        static std::map<std::string, Fade> s_fade;
+        static unsigned s_fadeAt;
+        const unsigned now = Sys_Milliseconds();
+        const float dt = s_fadeAt ? std::min(0.1f, (now - s_fadeAt) / 1000.0f) : 0.0f;
+        s_fadeAt = now;
+        for (auto &kv : s_fade)
+            kv.second.seen = false;
+        std::map<std::string, int> nth;
+        for (const VrUiText &t : s_uiTextsBuild)
+        {
+            std::string key = t.text;
+            key += '#';
+            key += std::to_string(nth[t.text]++);
+            Fade &f = s_fade[key];
+            f.last = t;
+            f.seen = true;
+            f.alpha = std::min(1.0f, f.alpha + dt / 0.18f);
+        }
+        s_uiTextsBuild.clear();
+        for (auto it = s_fade.begin(); it != s_fade.end();)
+        {
+            Fade &f = it->second;
+            if (!f.seen)
+                f.alpha -= dt / 0.25f;
+            if (f.alpha <= 0.0f)
+            {
+                it = s_fade.erase(it);
+                continue;
+            }
+            VrUiText t = f.last;
+            const float a = f.alpha * f.alpha * (3.0f - 2.0f * f.alpha); // (eased)
+            t.color[3] *= a;
+            s_uiTextsBuild.push_back(t);
+            ++it;
+        }
+    }
     std::lock_guard<std::mutex> lk(s_uiMx);
     s_uiTexts.swap(s_uiTextsBuild);
     s_uiLines.swap(s_uiLinesBuild);

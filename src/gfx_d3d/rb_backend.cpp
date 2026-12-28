@@ -6690,7 +6690,10 @@ Font_s *g_vrUiFont; // VR: the headset HUD's text (rb_debug.cpp RB_DrawVrUi): a 
 void __cdecl RB_RegisterBackendAssets()
 {
     backEnd.debugFont = R_RegisterFont("fonts/smalldevfont", 1);
-    g_vrUiFont = R_RegisterFont("fonts/bigFont", 1);
+    // the game's own HUD font (its hints, its ammo counter's words); the big font where that isn't loaded
+    g_vrUiFont = R_RegisterFont("fonts/normalFont", 1);
+    if (!g_vrUiFont || g_vrUiFont->pixelHeight <= 0)
+        g_vrUiFont = R_RegisterFont("fonts/bigFont", 1);
 }
 
 //void __cdecl RB_SaveScreen_BlendBlurred(const GfxBlendSaveScreenBlurredParam *p, const GfxViewInfo *viewInfo)
