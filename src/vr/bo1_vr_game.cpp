@@ -614,6 +614,38 @@ void ShiftProfileToGrip(GunProfile &p)
 
 bool MagOpening(const XModel *xm, float out[3]); // (below: where a gun's magazine goes into it)
 bool ChamberRest(const XModel *xm, float out[3]);  // (below: a break-action's chambers, shut)
+// a gun whose kind and reload disagree: its working parts from how it reloads. A pump-action launcher (the China Lake)
+// is pumped by its forend like a pump shotgun; a shotgun that loads itself (the SPAS: a pump shotgun's kind for its
+// shell-at-a-time loading) has a charging handle, not a pump, so the hand at its forend only holds it
+void FitProfileToReload(GunType type, ReloadType rt, GunProfile &p)
+{
+    if (rt == ReloadType::TubePump && !p.pumpIsForegrip)
+    {
+        const GunProfile &pump = GetGunProfile(GunType::PumpShotgun);
+        memcpy(p.slide, p.foregrip, sizeof(p.slide));
+        p.slideTravel = pump.slideTravel;
+        p.hasSlide = true;
+        p.tubeFed = true;
+        p.pumpIsForegrip = true;
+        if (p.port[0] == 0.0f && p.port[1] == 0.0f && p.port[2] == 0.0f)
+            memcpy(p.port, pump.port, sizeof(p.port));
+    }
+    else if (rt == ReloadType::TubeAuto && p.pumpIsForegrip)
+    {
+        const GunProfile &autoSg = GetGunProfile(GunType::AutoShotgun);
+        // (its own charging handle where the model has one away from the forend; else the auto shotgun's)
+        float d2 = 0.0f;
+        for (int k = 0; k < 3; ++k)
+            d2 += (p.slide[k] - p.foregrip[k]) * (p.slide[k] - p.foregrip[k]);
+        if (d2 < 0.08f * 0.08f)
+            memcpy(p.slide, autoSg.slide, sizeof(p.slide));
+        p.slideTravel = autoSg.slideTravel;
+        p.pumpIsForegrip = false;
+        p.tubeFed = true;
+    }
+    (void)type;
+}
+
 bool MeasureGun(unsigned w, GunType type, GunProfile &out)
 {
     static std::map<unsigned, std::pair<bool, GunProfile>> s_cache;
@@ -778,6 +810,7 @@ void ReadGame(int localClientNum)
         Classify(w, s_in.gunType[s], s_in.reload[s]);
         s_in.power[s] = WeaponPower(w, s_in.gunType[s]);
         MeasureGun(w, s_in.gunType[s], s_in.profile[s]);
+        FitProfileToReload(s_in.gunType[s], s_in.reload[s], s_in.profile[s]);
         s_in.hasProfile[s] = true; // (measured, or its kind's)
         if (w == ps->weapon)
             ShiftProfileToGrip(s_in.profile[s]);
@@ -3270,6 +3303,17 @@ void FreeHandGun(int localClientNum, int h)
 // the parts a weapon hides (the attachments it doesn't have): its hide tags, found by name in the object's models
 // a break-action's shells drawn only for the live rounds in it (an emptied gun shows empty chambers): the bottom
 // barrel's for the first, the top's for the second; bits of the model's own bones from 'base'
+// a revolver's rounds in the cylinder: their own part beside the speedloader's (they go with it: out when it's out)
+int MagRoundsBone(const XModel *xm, int mb)
+{
+    if (!xm || mb < 0 || strcmp(BoneName(xm, mb), "tag_speedloader"))
+        return -1;
+    for (int b = 0; b < xm->numBones && b < 160; ++b)
+        if (!strcmp(BoneName(xm, b), "tag_bullets"))
+            return b;
+    return -1;
+}
+
 void ShellBits(const XModel *xm, int base, int loaded, unsigned bits[5])
 {
     static const char *const kShells[] = { "j_shell_bottom", "j_shell_top" };
@@ -4157,13 +4201,13 @@ void AddHandGuns(int localClientNum)
             if (shells >= 0)
                 ShellBits(xm, 0, shells, bits);
             g.shells = shells;
-            const int mb = MagazineBone(xm);
+            const int mb = MagazineBone(xm), mb2 = MagRoundsBone(xm, mb);
             if (!v.magIn && mb >= 0)
                 for (int b = 0; b < xm->numBones && b < 160; ++b)
                 {
                     bool under = false;
                     for (int a = b; a >= 0 && !under; a = a < xm->numRootBones ? -1 : a - xm->parentList[a - xm->numRootBones])
-                        under = a == mb;
+                        under = a == mb || a == mb2;
                     if (under)
                         bits[b >> 5] |= 0x80000000u >> (b & 31);
                 }
@@ -7455,7 +7499,7 @@ bool BodyFrame(int localClientNum, float dt)
                     const XModel *gm = (const XModel *)vm->models[mi];
                     if (!gm)
                         break;
-                    const int mb = mi > 0 ? MagazineBone(gm) : -1;
+                    const int mb = mi > 0 ? MagazineBone(gm) : -1, mb2 = MagRoundsBone(gm, mb);
                     if (mb >= 0)
                     {
                         const bool out = s_out.gunHandForActive == 1 && !s_out.hands[1].magIn;
@@ -7463,7 +7507,7 @@ bool BodyFrame(int localClientNum, float dt)
                         {
                             bool under = false;
                             for (int a = b; a >= 0 && !under; a = a < gm->numRootBones ? -1 : a - gm->parentList[a - gm->numRootBones])
-                                under = a == mb;
+                                under = a == mb || a == mb2;
                             if (!under)
                                 continue;
                             const unsigned bit = 0x80000000u >> ((base + b) & 31);

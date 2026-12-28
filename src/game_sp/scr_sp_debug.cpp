@@ -161,6 +161,29 @@ bool Scr_SP_ReportRuntimeError(scriptInstance_t inst, const char *codePos, const
     return true;
 }
 
+// (the crash handler: the script functions each VM was in, outermost last; the innermost frame's own position is a
+// local of VM_Execute, so its caller chain is what's known)
+void Scr_SP_CrashStack(void (*out)(const char *))
+{
+    static const char *const kName[2] = { "server", "client" };
+    char line[512];
+    for (int i = 0; i < 2; ++i)
+    {
+        const scriptInstance_t inst = (scriptInstance_t)i;
+        const int n = gScrVmPub[inst].function_count;
+        if (n <= 0 || n > 64)
+            continue;
+        snprintf(line, sizeof(line), "[crash] %s script stack (%d frames):\n", kName[i], n);
+        out(line);
+        for (int f = n - 1; f >= 0; --f)
+        {
+            const char *pos = gScrVmPub[inst].function_frame_start[f].fs.pos;
+            snprintf(line, sizeof(line), "  %s\n", Scr_SP_DescribeCodePos(inst, f ? pos - 1 : pos));
+            out(line);
+        }
+    }
+}
+
 void Scr_SP_TraceThread(scriptInstance_t inst, unsigned int localId, const char *codePos,
     const char *reason, unsigned int value)
 {

@@ -553,7 +553,9 @@ void Body::SyncGuns(const BodyInput &in, World &world, BodyOutput &out)
             if (s != in.activeSlot)
                 continue;
             int hand = -1;
-            if (left)
+            if (in.dual[s])
+                hand = left ? 0 : 1; // (a pair: the right gun in the right hand, the left in the left)
+            else if (left)
                 hand = m_hand[0].item < 0 ? 0 : m_hand[1].item < 0 ? 1 : -1;
             else
             {
@@ -581,6 +583,26 @@ void Body::SyncGuns(const BodyInput &in, World &world, BodyOutput &out)
             items[ng].zone = -1;
             m_hand[hand].item = ng;
         }
+    // a dual-wield pair the game has just switched to (Pack-a-Punched, a mystery box, a weapon swap) while it was
+    // holstered: drawn, its right gun to an empty right hand, its left to an empty left hand
+    if (in.activeSlot != m_lastDualDraw)
+    {
+        const int s = in.activeSlot;
+        if (s >= 0 && s < 3 && in.dual[s])
+            for (int left = 0; left < 2; ++left)
+            {
+                const int g = GunForSlot(s, left != 0);
+                const int hand = left ? 0 : 1;
+                if (g >= 0 && items[g].where == 2 && m_hand[hand].item < 0)
+                {
+                    items[g].where = 1;
+                    items[g].hand = hand;
+                    items[g].zone = -1;
+                    m_hand[hand].item = g;
+                }
+            }
+        m_lastDualDraw = in.activeSlot;
+    }
     // a gun whose rounds ran out: nothing chambered (the slide locks back); rounds counted by the game: pending done
     for (int s = 0; s < 3 && s < in.weaponCount; ++s)
         for (int left = 0; left < 2; ++left)
@@ -854,6 +876,9 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 Haptic(out, h, 0.3f);
             }
             else if (op && op->hasSlide && !op->pumpIsForegrip &&
+                     // (nearer the foregrip than the handle, it's the foregrip the hand is going for)
+                     !(Dist(hi.grip.pos, oForegrip) < cfg.foregripReach &&
+                       Dist(hi.grip.pos, oForegrip) < Dist(hi.grip.pos, oBolt)) &&
                      (Dist(hi.grip.pos, oBolt) < cfg.partReach ||
                       // (a top slide also from behind it: reached for at its rear, to pinch)
                       (fabsf(op->slide[0]) < 0.02f && [&]() {
@@ -1853,7 +1878,9 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
             // the latch let go: they drop a little way on their own
             it.open = true;
             it.closing = false;
-            it.casesOut = false;
+            // (its cases out once per load: opened again before it's reloaded, nothing more falls)
+            if (it.magIn)
+                it.casesOut = false;
             it.openFor = 0.0f;
             it.hingeVel = rt == ReloadType::BreakAction ? 1.5f : 2.5f;
             const float k[3] = { 0.5f, 0.0f, 0.0f };
@@ -1922,6 +1949,14 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
             if (!it.closing && it.openFor > 0.3f && (pitchUp > 6.0f || jerkUp > 35.0f))
                 it.closing = true;
         }
+        // a revolver's cylinder pushed out by the thumb as the latch lets go: driven all the way out for a moment
+        // (on its short crane gravity and the hand's tremble would otherwise decide whether it got there)
+        if (rt == ReloadType::Revolver)
+        {
+            it.openFor += dt;
+            if (!it.closing && it.openFor < 0.18f)
+                acc = std::max(acc, 0.0f) + 90.0f;
+        }
         if (hs.onBarrel < 0 && m_hand[1 - h].onBarrel != m_hand[h].item)
         {
             if (it.closing)
@@ -1937,7 +1972,11 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
             // fall from the breech / the cylinder
             it.casesOut = true;
             const int self = (int)(&it - items.data()); // (new items may move the list: it again after)
-            const int n = std::max(0, std::min(rt == ReloadType::BreakAction ? 2 : 6, in.clipSize[slot]));
+            // only the spent ones fall as cases (the live rounds go back to the pouch); none fired, none
+            const int cap = std::max(0, std::min(rt == ReloadType::BreakAction ? 2 : 6, in.clipSize[slot]));
+            const int n = std::max(0, std::min(cap, cap - rounds));
+            if (n == 0 && rt == ReloadType::Revolver && rounds > 0)
+                return; // (a loaded cylinder tipped up: its rounds stay in)
             const GunProfile &gp = ProfileFor(in, slot);
             for (int c = 0; c < n; ++c)
             {

@@ -370,6 +370,7 @@ private:
     int m_lastSlotClip[3] = { -1, -1, -1 }, m_lastDualClip[3] = { -1, -1, -1 };
     int m_lastSlotId[3] = { 0, 0, 0 };
     float m_selectCooldown = 0.0f;
+    int m_lastDualDraw = -2; // the slot in use when a dual-wield pair was last brought to the hands
     int m_shotClip[3] = { -1, -1, -1 }, m_shotDual[3] = { -1, -1, -1 }, m_shotSlotId[3] = { 0, 0, 0 };
     void Shots(const BodyInput &in, BodyOutput &out);
     int GunForSlot(int slot, bool dwLeft) const;

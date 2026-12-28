@@ -53,6 +53,8 @@ bool BO1_TryFaultable(void (*fn)())
     return true;
 }
 
+void Scr_SP_CrashStack(void (*out)(const char *)); // game_sp/scr_sp_debug.cpp
+
 namespace
 {
 int s_fd = -1;
@@ -124,6 +126,8 @@ void OnCrash(int sig, siginfo_t *si, void *uctx)
     const int n = backtrace(frames, 64);
     for (int i = 0; i < n; ++i)
         Frame(i, frames[i]);
+    // the scripts running (a crash in the script VM: which script)
+    Scr_SP_CrashStack(Out);
     Out("[crash] (this report is also in bo1_crash.log)\n");
     if (s_fd >= 0)
         close(s_fd);

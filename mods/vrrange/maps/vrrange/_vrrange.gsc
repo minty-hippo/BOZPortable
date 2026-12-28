@@ -275,7 +275,7 @@ vrrange_rack_weapon( w, slot )
 	trig SetCursorHint( "HINT_NOICON" );
 	trig SetHintString( "Press ^3[{+activate}]^7 to take this weapon" );
 	trig.weapon = w.name;
-	trig.model = model;
+	trig.rack_model = model; // (not .model: a read-only entity field)
 	trig thread vrrange_rack_think();
 }
 
