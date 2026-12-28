@@ -97,7 +97,7 @@ struct MapInfo
 // so every wall, box and wonder weapon of every map is on its racks, free; god mode and one zombie that stays put
 const char *const kRangeArgs[] = { "+set", "fs_mods", "mapkit vrrange", "+set", "bo1_mod_mapkit", "vr_range", "+set",
                                    "bo1_mod_zones",
-                                   "zombie_theater zombie_cosmodrome zombie_coast zombie_temple zombie_moon zombie_cod5_factory",
+                                   "zombie_cosmodrome zombie_coast zombie_temple zombie_moon zombie_cod5_factory",
                                    nullptr };
 MapInfo g_maps[] = {
     { "Kino der Toten", "zombie_theater", false },     { "\"Five\"", "zombie_pentagon", false },

@@ -16,13 +16,14 @@ By hand, the same as the launcher does:
 
 ```
 +set fs_mods "mapkit vrrange" +set bo1_mod_mapkit vr_range
-+set bo1_mod_zones "zombie_theater zombie_cosmodrome zombie_coast zombie_temple zombie_moon zombie_cod5_factory"
++set bo1_mod_zones "zombie_cosmodrome zombie_coast zombie_temple zombie_moon zombie_cod5_factory"
 +map zombie_pentagon
 ```
 
 The room is a mapkit layout (`layouts/vr_range.json`) on Five's assets with its world off. `bo1_mod_zones` stacks the
 other maps' zones on it so their weapons are loaded; a map you don't have is skipped. Der Riese brings the classic
-maps' World at War guns and the Wunderwaffe.
+maps' World at War guns and the Wunderwaffe; Kino isn't stacked (the zone table holds five maps at most on top of
+Five), but its guns are Five's and its Thundergun is Ascension's.
 
 ## Limits
 

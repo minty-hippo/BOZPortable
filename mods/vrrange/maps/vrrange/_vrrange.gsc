@@ -5,8 +5,8 @@
 // VR TEST RANGE MOD - NOT part of the original game. A plain room (mapkit layout vr_range, on Five's assets) with every
 // zombies weapon of every loaded map on racks along the walls, free; god mode; points; and one zombie that stands
 // where it spawns and comes back a moment after it dies. The launcher's "Weapon Test Range" starts it with every map's
-// zone stacked on Five (bo1_mod_zones), so the racks hold Kino's, Ascension's, Call of the Dead's, Shangri-La's,
-// Moon's and Der Riese's weapons (the classic maps' guns are Der Riese's) besides Five's own.
+// zone stacked on Five (bo1_mod_zones), so the racks hold Ascension's, Call of the Dead's, Shangri-La's, Moon's and
+// Der Riese's weapons (the classic maps' guns are Der Riese's) besides Five's own (Kino's are Five's and Ascension's).
 //
 // Weapons from another map work as guns here; their map's own scripts (a wonder weapon's special effect on zombies,
 // a special grenade's behaviour) are not running on Five, so those weapons fire but some don't do their trick.
