@@ -8945,6 +8945,15 @@ void ArmFadeVerts(const void *surface, void *vertsV, unsigned count, const float
                 f = 1.0f - w * (1.0f - f);
             }
         }
+        // anything of the arms right at the eye (a gun raised to the face to aim: the forearm behind the hand swings
+        // back past the cheek, into the view): faded out there, from 7 inches in to gone by 3 (these vertices are
+        // the eye's own: the view's origin at it)
+        {
+            const float *p = v[i].xyz;
+            const float de = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+            if (de < 7.0f)
+                f *= std::max(0.0f, (de - 3.0f) / 4.0f);
+        }
         v[i].color.array[3] = (unsigned char)(f * 255.0f + 0.5f);
     }
     {
