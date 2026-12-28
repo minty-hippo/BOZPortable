@@ -1767,10 +1767,22 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
     {
         const int o = 1 - h;
         HandView &gv = out.hands[h], &ov = out.hands[o];
-        if (gv.item < 0 || gv.kind != ItemKind::Gun || ov.item >= 0 || ov.onSlide || m_hand[o].hold > 0.05f ||
-            !in.hand[o].tracked)
+        // (a hand bringing a magazine or a round to it too: kept outside it, but where it goes in, at the magazine well
+        // or the loading port)
+        const bool loading = ov.item >= 0 && (ov.kind == ItemKind::Magazine || ov.kind == ItemKind::Shell);
+        if (gv.item < 0 || gv.kind != ItemKind::Gun || (ov.item >= 0 && !loading) || ov.onSlide ||
+            m_hand[o].hold > 0.05f || !in.hand[o].tracked)
             continue;
         const GunProfile &gp = ProfileFor(in, gv.data >= 0 && gv.data < 3 ? gv.data : 0);
+        if (loading)
+        {
+            const ReloadType grt = in.reload[gv.data >= 0 && gv.data < 3 ? gv.data : 0];
+            float to[3];
+            GunPoint(gv.pose, h == 0, TopLoaded(grt) ? gp.slide : gp.magwell, to);
+            if (Dist(ov.pose.pos, to) < cfg.partReach + 0.05f || grt == ReloadType::BreakAction ||
+                grt == ReloadType::Revolver)
+                continue; // (going in; an open breech or cylinder is loaded from right against it)
+        }
         // the gun as a capsule: from behind its grip to its muzzle (its foregrip's reach and more), 4 cm thick
         const float len = std::max(0.18f, -gp.foregrip[2] + 0.20f);
         float fwd[3], up[3], a[3], b[3];
