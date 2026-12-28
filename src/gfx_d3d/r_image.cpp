@@ -919,6 +919,15 @@ void __cdecl Load_Texture(GfxTexture *remoteLoadDef, GfxImage *image)
                         image->texture.basemap = white->texture.basemap;
                         image->texture.basemap->AddRef();
                     }
+                    else if ( image->mapType == MAPTYPE_CUBE && !image->texture.basemap )
+                    {
+                        // a cube map (a sky, a reflection probe) missing too: a small black one in its place (a map
+                        // stacked on another with bo1_mod_zones brings its sky along without drawing it)
+                        Com_PrintWarning(8, "Missing cube image '%s' (not in any .iwd): using a placeholder\n", +(image->name));
+                        Image_CreateCubeTexture_PC(image, 4, 1, D3DFMT_A8R8G8B8);
+                        if ( !image->texture.cubemap )
+                            Com_Error(ERR_DROP, "Couldn't load image '%s'\n", +(image->name));
+                    }
                     else
                         Com_Error(ERR_DROP, "Couldn't load image '%s'\n", +(image->name));
                 }
