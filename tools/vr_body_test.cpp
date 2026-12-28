@@ -143,6 +143,35 @@ struct Rig
 int main()
 {
     {
+        // a rifle held two-handed, the left gripping its forend: the right hand lets go (to work its bolt) and the rifle
+        // stays, held by its forend in the left; the right takes its grip back
+        Rig r;
+        r.in.gunType[0] = GunType::Rifle;
+        r.in.reload[0] = ReloadType::StripperBolt;
+        r.Step(5);
+        r.in.hand[1].squeeze = 1.0f;
+        r.Step(5);
+        float fg[3];
+        r.GunPart(1, GetGunProfile(GunType::Rifle).foregrip, fg);
+        r.HandAt(0, fg);
+        r.Squeeze(0, true);
+        r.Step(60);
+        printf("forend: right holds %d, left holds %d, hold %.2f firm %d\n", r.body.HeldItem(1), r.body.HeldItem(0),
+               r.out.hands[0].hold, (int)r.out.hands[0].firmHold);
+        const int gun = r.body.HeldItem(1);
+        r.Squeeze(1, false);
+        r.Step(5);
+        printf("forend: after the grip let go: left holds %d (the gun %d), foreHeld %d\n", r.body.HeldItem(0), gun,
+               (int)r.out.hands[0].foreHeld);
+        CHECK(gun >= 0 && r.body.HeldItem(0) == gun && r.out.hands[0].foreHeld);
+        // its grip where it was: taken back by the right hand
+        memcpy(r.in.hand[1].grip.pos, r.out.hands[0].pose.pos, sizeof(float) * 3);
+        r.Step();
+        r.Squeeze(1, true);
+        r.Step(3);
+        CHECK(r.body.HeldItem(1) == gun && r.body.HeldItem(0) < 0);
+    }
+    {
         // the gun starts in the right hand, fires with a round chambered, clicks when empty
         Rig r;
         CHECK(r.body.HeldItem(1) >= 0 && r.body.items[r.body.HeldItem(1)].kind == ItemKind::Gun);

@@ -6297,8 +6297,8 @@ void BuildDrawList()
                     float mins[3], maxs[3];
                     XModelGetBounds(s_draw[i].model, mins, maxs);
                     const float ext = std::max(maxs[0] - mins[0], std::max(maxs[1] - mins[1], maxs[2] - mins[2]));
-                    if (ext > 5.0f)
-                        s_draw[i].scale = 5.0f / ext;
+                    if (ext > 3.5f)
+                        s_draw[i].scale = 3.5f / ext;
                 }
             };
             // a box magazine (a cell, a speedloader): the gun's own, as it's carried (vr_hipMagModel 0: the old prop)
@@ -6332,8 +6332,23 @@ void BuildDrawList()
             // the knife in its sheath on the vest: handle up, blade down, flat against the chest (as held its point
             // is ahead (-z) and its flat to the side (x): the point turned down, the flat out to the front)
             const float kx[3] = { 0.0f, 0.0f, -1.0f }, ky[3] = { -1.0f, 0.0f, 0.0f }, kz[3] = { 0.0f, 1.0f, 0.0f };
-            float sheath[4], q[4];
-            QuatFromAxes(kx, ky, kz, sheath);
+            float sheath0[4], sheath[4], q[4];
+            QuatFromAxes(kx, ky, kz, sheath0);
+            {
+                // (the knife's model lay across the body that way, its blade to the left: turned a quarter about the
+                // body's forward, the blade down along the body, vr_knifeSheathRoll degrees)
+                static const dvar_s *s_sheathRoll;
+                if (!s_sheathRoll)
+                    s_sheathRoll = _Dvar_RegisterFloat("vr_knifeSheathRoll", 90.0f, -180.0f, 180.0f, 0,
+                                                       "VR: the knife's sheath turned about the body's forward, degrees");
+                const float hr = s_sheathRoll->current.value * 3.14159265f / 360.0f;
+                const float rz[4] = { 0.0f, 0.0f, sinf(hr), cosf(hr) };
+                const float *a = rz, *b = sheath0;
+                sheath[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+                sheath[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+                sheath[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+                sheath[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+            }
             {
                 const float *a = zp.rot, *b = sheath; // (the body's turn, then the sheath's)
                 q[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
