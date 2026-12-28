@@ -189,7 +189,7 @@ struct BodyConfig
     float reach = 0.12f;         // a hand this close to a thing grabs it
     float partReach = 0.09f;     // ... to a magwell, a slide, a pin
     float foregripReach = 0.20f;
-    float pointConeDeg = 12.0f;  // telekinesis: how far off the hand's pointing a thing can be
+    float pointConeDeg = 18.0f;  // telekinesis: how far off the hand's pointing a thing can be
     float pointRange = 6.0f;
     float pullTime = 0.35f;
     float drinkTime = 0.6f;

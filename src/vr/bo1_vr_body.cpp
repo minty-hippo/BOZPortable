@@ -854,7 +854,8 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         }
         const int oldHover = hs.hover;
         hs.hover = -1;
-        if (hs.item < 0 && !hs.squeezing && at < 0)
+        // (at a hip too: a hand reaching down for something on the floor passes the hips' pouches)
+        if (hs.item < 0 && !hs.squeezing && (at < 0 || at == ZoneHipLeft || at == ZoneHipRight))
         {
             // the cone the palm must point within: the thing's own size as seen from the palm, never under the
             // configured one (a gun a hand's width away fills much of the view; one across the room, a few degrees).
@@ -1039,8 +1040,10 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                 }
                 if (nearest >= 0)
                     Grab(h, nearest, world, out);
-                // 4. a holster: the weapon kept there, a grenade, a magazine (or shell)
-                else if (at >= 0)
+                // 4. a holster: the weapon kept there, a grenade, a magazine (or shell); at a hip, a thing the palm
+                // is on (lit up) is pulled instead (5)
+                else if (at >= 0 && !((at == ZoneHipLeft || at == ZoneHipRight) && oldHover >= 0 &&
+                                      items[oldHover].where == 3))
                 {
                     int holstered = -1;
                     for (int i = 0; i < (int)items.size(); ++i)
