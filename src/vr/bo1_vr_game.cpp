@@ -808,8 +808,9 @@ bool MeasureGun(unsigned w, GunType type, GunProfile &out)
             {
                 float knob[3];
                 const float *t = base[sb].trans;
-                // (a bolt-action's bolt: taken by its handle's knob)
-                if (type == GunType::BoltSniper && !strcmp(sn, "j_bolt") && BoltHandle(m, sb, knob))
+                // (a bolt: taken by its handle's knob, out at its side: a bolt-action's, a Dragunov's charging handle)
+                if (!strcmp(sn, "j_bolt") && BoltHandle(m, sb, knob) &&
+                    (type == GunType::BoltSniper || knob[1] < t[1] - 0.6f))
                 {
                     Com_Printf(8, "[vr] %s's bolt handle at %.1f %.1f %.1f (the bolt %.1f %.1f %.1f)\n",
                                (const char *)m->name, knob[0], knob[1], knob[2], t[0], t[1], t[2]);

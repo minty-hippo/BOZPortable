@@ -256,8 +256,9 @@ void Body::Shots(const BodyInput &in, BodyOutput &out)
             if (r.cycles)
                 hs.cycleT = 0.0f;
             Haptic(out, h, std::fmin(1.0f, 0.4f + 0.45f * scale + 0.15f * (power - 1.0f)));
-            if (os.hold > 0.01f && os.item < 0)
-                Haptic(out, 1 - h, 0.25f + 0.35f * scale * os.hold);
+            // (the other hand feels it only holding the gun: gripping its foregrip or pump, or settled on it)
+            if (os.item < 0 && (os.firm || os.hold > 0.9f || os.onSlide == hs.item))
+                Haptic(out, 1 - h, 0.25f + 0.35f * scale * std::fmax(os.hold, 0.5f));
             BodyEvent e = { BodyEventType::Shot, h, s, { 0, 0, 0 }, left != 0 };
             out.events.push_back(e);
         }
