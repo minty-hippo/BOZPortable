@@ -1517,6 +1517,18 @@ const std::vector<Script> &Scripts()
             { 5, 0, Src::Lift, 60, 1, 0, false },                 // up and out (10 m/s, a real throw)
             { 2, 0, Src::Lift, 60, 0, 0, false },                 // let go moving: thrown
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "cook", {                                               // (testing) a grenade taken, its pin out, the lever let go (A),
+                                                                  // held cooking, then thrown
+            { 12, 0, Src::Zone, Body::ZoneChest, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 10, 0, Src::Rest, 2, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 1, false },
+            { 30, 0, Src::Stay, 0, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false, true },
+            { 150, 0, Src::Stay, 0, 1, 0, false },
+            { 5, 0, Src::Lift, 60, 1, 0, false },
+            { 2, 0, Src::Lift, 60, 0, 0, false },
+            { 10, 0, Src::Rest, 0, 0, 0, false } } },
         { "drop", {
             { 16, 1, Src::Rest, 0, 1, 0, false },                 // (looking down)
             { 4, 1, Src::Lift, 10, 1, 0, false },                 // tossed forward
