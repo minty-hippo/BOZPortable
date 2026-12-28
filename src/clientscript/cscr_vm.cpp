@@ -4745,8 +4745,22 @@ scriptmethodthreadcallpointer:
                     (long long)(nowPos - (const char *)gScrVarPub[inst].programBuffer), s_prevOp[inst],
                     s_prevPos[inst] ? Scr_SP_DescribeCodePos(inst, s_prevPos[inst]) : "?");
             }
-            s_prevPos[inst] = nowPos;
-            s_prevOp[inst] = (unsigned __int8)*nowPos;
+            // a position outside the program is never script code: running its bytes as opcodes corrupts the
+            // variables (a thread resumed from a broken saved stack: a zombie's melee wait as the Wunderwaffe killed
+            // it crashed in RemoveVariableValue). The function ends there instead, as at its end; a broken frame under
+            // it ends the same way
+            if ((uintptr_t)(nowPos - (const char *)gScrVarPub[inst].programBuffer) >= (uintptr_t)gScrCompilePub[inst].programLen)
+            {
+                static const char s_endOp[2] = { (char)OP_End, (char)OP_End };
+                localFs.pos = s_endOp;
+                s_prevPos[inst] = nullptr;
+                s_prevOp[inst] = OP_End;
+            }
+            else
+            {
+                s_prevPos[inst] = nowPos;
+                s_prevOp[inst] = (unsigned __int8)*nowPos;
+            }
         }
         gOpcode[inst] = (unsigned __int8)*localFs.pos++;
 interrupt_return:
