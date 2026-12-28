@@ -249,6 +249,8 @@ extern "C" void Lin_GetWindowClientSize(int* outW, int* outH) {
     if (outH) *outH = (h > 0) ? h : 720;
 }
 
+const char *g_linCommandLine = "";
+
 int main(int argc, char** argv) {
     signal(SIGINT,  Lin_SignalHandler);
     signal(SIGTERM, Lin_SignalHandler);
@@ -466,6 +468,20 @@ bo1_start_game:
         // slot check) stopped the game with SIGTRAP; Windows logs it and carries on.
         extern void __cdecl Sys_SetupTLCallbacks(int hunkMemSize);
         Sys_SetupTLCallbacks(0x900000);
+    }
+    {
+        // GetCommandLineA (compat.h): the arguments as one line, for what reads them before the dvars exist
+        static std::string s_commandLine;
+        s_commandLine = argc > 0 && argv[0] ? argv[0] : "BOZportable";
+        for (int i = 1; i < argc; ++i)
+        {
+            const bool quote = strchr(argv[i], ' ') != nullptr;
+            s_commandLine += quote ? " \"" : " ";
+            s_commandLine += argv[i];
+            if (quote)
+                s_commandLine += '"';
+        }
+        g_linCommandLine = s_commandLine.c_str();
     }
     PMem_Init();
     track_init();

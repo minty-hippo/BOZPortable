@@ -478,7 +478,10 @@ inline uint32_t GetEnvironmentVariableA(const char* name, char* buf, uint32_t si
     return len;
 }
 inline void* GetProcAddress(void* mod, const char* name) { (void)mod; (void)name; return nullptr; }
-inline const char* GetCommandLineA() { return ""; }
+// the process's arguments joined as Windows has them (lin_main.cpp sets it before the engine starts; what reads it
+// before the dvars exist: memory and asset pools for bo1_mod_zones, bo1_dlcassets ...)
+extern const char *g_linCommandLine;
+inline const char* GetCommandLineA() { return g_linCommandLine ? g_linCommandLine : ""; }
 inline void ExitProcess(uint32_t code) { exit(static_cast<int>(code)); }
 inline uint32_t GetLastError() { return static_cast<uint32_t>(errno); }
 inline int DeleteFileA(const char* name) { return name ? (unlink(name) == 0 ? 1 : 0) : 0; }
