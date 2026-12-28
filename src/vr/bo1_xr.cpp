@@ -284,7 +284,7 @@ struct Xr
     // the flat picture (loading screens, menus) on a screen in front of the player while there are no eyes
     XrSwapchain quad = XR_NULL_HANDLE;
     std::vector<VkImage> quadImages;
-    uint32_t quadW = 1024, quadH = 1024;
+    uint32_t quadW = 1920, quadH = 1080; // (16:9: the game's menus and loading screens as made, not squared)
     bool quadAcquired = false;
     std::atomic<int64_t> lastLocateTime{ 0 };
 };
