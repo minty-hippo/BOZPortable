@@ -3937,7 +3937,8 @@ void __cdecl PM_Weapon_OffHandPrepare(pmove_t *pm)
     {
         WeaponDef = BG_GetWeaponDef(ps->offHandIndex);
         ps->weaponstate = WEAPON_OFFHAND_PREPARE;
-        ps->weaponTime = WeaponDef->iHoldFireTime;
+        // (VR: the hand already wound up: no hold-back before it can go)
+        ps->weaponTime = bo1vr::HandThrows(ps->clientNum) ? 1 : WeaponDef->iHoldFireTime;
         ps->weaponDelay = 0;
         ps->weapFlags |= 2u;
         ps->weapFlags &= ~0x20000u;
@@ -4032,7 +4033,8 @@ LABEL_27:
             Cbuf_AddText(pm->localClientNum, "-smoke\n");
         ps->weaponstate = WEAPON_OFFHAND_HOLD;
         ps->weaponTime = weapDef->iFireTime;
-        ps->weaponDelay = weapDef->iFireDelay;
+        // (VR: thrown the moment the hand lets go, not after the game's arm swing)
+        ps->weaponDelay = bo1vr::HandThrows(ps->clientNum) ? 1 : weapDef->iFireDelay;
         ps->weapFlags |= 2u;
         PM_StartWeaponAnim(ps, 2, 0);
         BG_AnimScriptEvent(pm, ANIM_ET_FIREWEAPON, 0, 1);

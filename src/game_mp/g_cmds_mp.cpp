@@ -1376,12 +1376,14 @@ void __cdecl ClientCommand(int clientNum)
         if ( !I_stricmp(cmd, "bo1_vrthrow") )
         {
             // VR: the velocity (inches/s, world) the player's next grenade throw gets, from the hand (game/g_weapon.cpp)
-            char b[3][32] = {};
-            for ( int i = 0; i < 3; ++i )
+            // (and, when given, where the hand let go of it: world inches)
+            char b[6][32] = {};
+            for ( int i = 0; i < 6; ++i )
                 SV_Cmd_ArgvBuffer(1 + i, b[i], sizeof(b[i]));
-            extern void G_VrSetThrow(int clientNum, const float *vel);
+            extern void G_VrSetThrow(int clientNum, const float *vel, const float *pos);
             const float v[3] = { (float)atof(b[0]), (float)atof(b[1]), (float)atof(b[2]) };
-            G_VrSetThrow(ent->s.number, v);
+            const float pos[3] = { (float)atof(b[3]), (float)atof(b[4]), (float)atof(b[5]) };
+            G_VrSetThrow(ent->s.number, v, b[5][0] ? pos : nullptr);
             return;
         }
         if ( !I_stricmp(cmd, "bo1_vrplant") )

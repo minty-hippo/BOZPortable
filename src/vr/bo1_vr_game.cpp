@@ -429,6 +429,8 @@ void WorldAxesToRot(const float (*axis)[3], float q[4])
 int s_slotWeapon[3];
 int s_slotLeftWeapon[3]; // a dual-wield weapon's left gun's weapon
 int s_tacticalWeapon;    // the tactical the player has (a monkey bomb ...), 0: none
+int s_lethalWeapon; // the lethal grenade carried (frag or stick)
+bool s_lethalStick;
 int s_mineWeapon;        // the mine the player has (a claymore ...), 0: none
 int s_meleeWeapon;       // the melee weapon the player has (the knife, the Bowie knife, the sickle), 0: none
 int s_minePrev;          // the weapon in use before a mine went down, back to it after
@@ -961,7 +963,29 @@ void ReadGame(int localClientNum)
         s_in.clip[rh.data] = BG_GetAmmoInClip(ps, (unsigned)s_specialWeapon);
     // the gun in use's rounds (not the weapon the game holds this moment: a grenade being thrown has none)
     s_in.clipAmmo = s_in.clip[s_in.activeSlot >= 0 && s_in.activeSlot < 3 ? s_in.activeSlot : 0];
-    s_in.grenades = ps->offHandIndex > 0 ? BG_WeaponAmmo(ps, ps->offHandIndex) : 0;
+    // the lethal grenade the player carries (the stick grenade on the WaW maps, the frag elsewhere): its own model,
+    // its own count
+    {
+        int lethal = 0;
+        for (int i = 0; i < 15 && !lethal; ++i)
+        {
+            const unsigned w = ps->heldWeapons[i].weapon;
+            const WeaponDef *d = w ? BG_GetWeaponDef(w) : nullptr;
+            if (d && d->inventoryType == WEAPINVENTORY_OFFHAND && d->offhandClass == OFFHAND_CLASS_FRAG_GRENADE)
+                lethal = (int)w;
+        }
+        if (lethal != s_lethalWeapon)
+        {
+            const WeaponVariantDef *lv = lethal ? BG_GetWeaponVariantDef((unsigned)lethal) : nullptr;
+            const char *ln = lv && lv->szInternalName ? (const char *)lv->szInternalName : "";
+            s_lethalStick = strstr(ln, "stielhand") || strstr(ln, "stick");
+            Com_Printf(8, "[vr] lethal grenade: %s%s\n", lethal ? ln : "none", s_lethalStick ? " (a stick grenade)" : "");
+            s_lethalWeapon = lethal;
+        }
+        s_in.stickGrenade = s_lethalStick;
+        s_in.grenades = lethal ? BG_WeaponAmmo(ps, (unsigned)lethal)
+                               : ps->offHandIndex > 0 ? BG_WeaponAmmo(ps, ps->offHandIndex) : 0;
+    }
     // the tactical: an offhand that isn't a frag (the monkey bomb, Gersh device, QED, Matryoshka dolls)
     s_tacticalWeapon = 0;
     s_in.tacticals = 0;
@@ -1108,6 +1132,13 @@ const XModel *GrenadeModel()
 {
     static const XModel *s_m;
     static bool s_tried;
+    // the lethal the player carries: its own model
+    if (s_lethalWeapon > 0)
+    {
+        const WeaponDef *ld = BG_GetWeaponDef((unsigned)s_lethalWeapon);
+        if (ld && ld->worldModel && ld->worldModel[0])
+            return (const XModel *)ld->worldModel[0];
+    }
     if (!s_tried)
     {
         s_tried = true;
@@ -3306,8 +3337,17 @@ void Apply(int localClientNum)
             float v[3];
             DirToWorld(e.vel, v);
             const float k = ThrowScaleDvar()->current.value;
-            char cmd[96];
-            snprintf(cmd, sizeof(cmd), "bo1_vrthrow %.0f %.0f %.0f", v[0] * k, v[1] * k, v[2] * k);
+            // (and where the hand let it go)
+            float rp[3] = {};
+            const bool haveRp = e.hand >= 0 && e.hand < 2 && s_in.hand[e.hand].tracked;
+            if (haveRp)
+                ToWorld(s_in.hand[e.hand].grip.pos, rp);
+            char cmd[160];
+            if (haveRp)
+                snprintf(cmd, sizeof(cmd), "bo1_vrthrow %.0f %.0f %.0f %.1f %.1f %.1f", v[0] * k, v[1] * k, v[2] * k, rp[0],
+                         rp[1], rp[2]);
+            else
+                snprintf(cmd, sizeof(cmd), "bo1_vrthrow %.0f %.0f %.0f", v[0] * k, v[1] * k, v[2] * k);
             CL_AddReliableCommand(localClientNum, cmd);
             // a lethal is the game's frag throw, a tactical (monkey bomb, Gersh device, QED, dolls) its tactical one
             const bool tactical = e.slot >= 0 && e.slot < (int)s_body.items.size() && s_body.items[e.slot].data == 1;
@@ -6856,6 +6896,11 @@ bool ManualReloads(int clientNum)
 {
     // (but for Speed Cola's reload, while it runs)
     return clientNum == 0 && StereoMode() == 2 && HandsActive() && !s_autoReload;
+}
+
+bool HandThrows(int clientNum)
+{
+    return clientNum == 0 && StereoMode() == 2 && HandsActive();
 }
 
 float HingeRollSign()

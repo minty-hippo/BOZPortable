@@ -59,6 +59,9 @@ bool IsArmSurface(const void *surface);
 bool ArmTaper(const void *boneMat, int bone, const float viewOffset[3], float point[3], float axis[3], float *scale);
 // the guns reloaded by hand only (the headset with hands, the local player): the game starts no reload of its own
 bool ManualReloads(int clientNum);
+// a grenade thrown by hand (the local headset player): the game's wind-up before the throw skipped (it leaves the hand
+// when the hand lets go)
+bool HandThrows(int clientNum);
 int PerkDrinkState(const ::playerState_s *ps); // (the game's perk drink: 0 none, 1 held for the bottle in hand, 2 hurried)
 
 // the eyes this frame: the headset's, or the preview's (vr_previewIpd millimetres apart, a headset-like field of view)

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <portable/bo1_diag.h>
 #include "g_weapon.h"
 #include <vr/bo1_vr.h>
@@ -612,11 +613,20 @@ bool __cdecl Melee_Trace(
 // VR: a throw's velocity from the player's hand (the client's bo1_vrthrow), used by the grenade thrown within 2 s
 static float s_vrThrow[64][3];
 static int s_vrThrowTime[64];
+static float s_vrThrowPos[64][3];
+static bool s_vrThrowHasPos[64];
 
-void G_VrSetThrow(int clientNum, const float *vel)
+void G_VrSetThrow(int clientNum, const float *vel, const float *pos)
 {
     if ( clientNum < 0 || clientNum >= 64 )
         return;
+    s_vrThrowHasPos[clientNum] = pos != nullptr;
+    if ( pos )
+    {
+        s_vrThrowPos[clientNum][0] = pos[0];
+        s_vrThrowPos[clientNum][1] = pos[1];
+        s_vrThrowPos[clientNum][2] = pos[2];
+    }
     // no faster than the game's own strongest throws, in any direction
     float v[3] = { vel[0], vel[1], vel[2] };
     const float len = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
@@ -947,6 +957,26 @@ gentity_s *__cdecl Weapon_Throw_Grenade(gentity_s *ent, int grenType, unsigned _
         vTossVel[0] = s_vrThrow[ent->s.number][0];
         vTossVel[1] = s_vrThrow[ent->s.number][1];
         vTossVel[2] = s_vrThrow[ent->s.number][2];
+        if ( s_vrThrowHasPos[ent->s.number] && ent->client )
+        {
+            // from where the hand let it go, and as far along its flight as it has come since (the game's own throw
+            // starts a moment after the hand's: it appears on the hand's path, not out of the face)
+            const float dt = std::min(0.6f, (float)(level.time - s_vrThrowTime[ent->s.number]) / 1000.0f);
+            const float *p0 = s_vrThrowPos[ent->s.number];
+            float start[3];
+            for ( int k = 0; k < 3; ++k )
+                start[k] = p0[k] + vTossVel[k] * dt;
+            start[2] -= 0.5f * 800.0f * dt * dt;
+            vTossVel[2] -= 800.0f * dt;
+            // (not through a wall: from the eye to the release point, then along the flight)
+            const float eye[3] = { ent->client->ps.origin[0], ent->client->ps.origin[1],
+                                   ent->client->ps.origin[2] + ent->client->ps.viewHeightCurrent };
+            trace_t wt;
+            G_LocationalTrace(&wt, eye, start, ent->s.number, 0x810011, nullptr, nullptr);
+            for ( int k = 0; k < 3; ++k )
+                wp->muzzleTrace[k] = eye[k] + (start[k] - eye[k]) * std::max(0.0f, wt.fraction - 0.05f);
+            Com_Printf(0, "bo1_vrthrow: from the hand, %.0f ms along its flight\n", dt * 1000.0f);
+        }
         s_vrThrowTime[ent->s.number] = 0;
     }
     else if ( ent->client && ent->s.number >= 0 && ent->s.number < 64 && s_vrPlantTime[ent->s.number] &&

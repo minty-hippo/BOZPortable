@@ -13,6 +13,7 @@ const float kForward[3] = { 0.0f, 0.0f, -1.0f };
 const float kBack[3] = { 0.0f, 0.0f, 1.0f };
 const float kUp[3] = { 0.0f, 1.0f, 0.0f };
 const float kPin[3] = { 0.0f, 0.07f, 0.0f }; // a grenade's pin, from the hand holding it
+const float kCord[3] = { 0.0f, -0.07f, 0.03f }; // a stick grenade's cord: out of the bottom of its handle
 const float kZero[3] = { 0.0f, 0.0f, 0.0f };
 
 float Len(const float v[3])
@@ -1000,11 +1001,12 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                      items[m_hand[o].item].data != 2 && !items[m_hand[o].item].pinPulled)
             {
                 float pin[3];
-                PoseTransform(oGripV, kPin, pin);
+                PoseTransform(oGripV, in.stickGrenade ? kCord : kPin, pin);
                 if (Dist(hi.grip.pos, pin) < std::max(cfg.partReach, 0.12f)) // (the ring: a generous reach)
                 {
                     hs.onPin = true;
                     memcpy(hs.pinStart, hi.grip.pos, sizeof(hs.pinStart));
+                    hs.pinSep0 = Dist(hi.grip.pos, oi.grip.pos);
                 }
             }
             if (hs.onSlide == -1 && !hs.onPin)
@@ -1278,10 +1280,11 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             const int gi = m_hand[o].item;
             if (gi < 0 || items[gi].kind != ItemKind::Grenade)
                 hs.onPin = false;
-            else if (Dist(hi.grip.pos, hs.pinStart) <= 0.05f)
+            else if (Dist(hi.grip.pos, in.hand[o].grip.pos) - hs.pinSep0 <= 0.05f)
             {
-                // the pin drawn out: felt in both hands, harder as it comes (it lets go at 5 cm)
-                const float f = Dist(hi.grip.pos, hs.pinStart) / 0.05f;
+                // the pin drawn out (the hands apart: however both move): felt in both, harder as it comes (it lets go
+                // 5 cm out)
+                const float f = std::max(0.0f, Dist(hi.grip.pos, in.hand[o].grip.pos) - hs.pinSep0) / 0.05f;
                 Haptic(out, h, 0.1f + 0.35f * f);
                 Haptic(out, o, 0.05f + 0.2f * f);
             }

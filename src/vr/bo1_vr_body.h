@@ -104,6 +104,7 @@ struct BodyInput
     int slotId[3] = { 0, 0, 0 };
     bool slotEmpty[3] = { false, false, false };
     int grenades = 2; // the game's frag grenades left (the chest pouch is empty without)
+    bool stickGrenade = false; // the lethal is a stick grenade (its cord pulled from the bottom of its handle)
     int tacticals = 0;
     int mines = 0; // the placeable mines carried
     // each slot's gun's parts where its own model has them (its muzzle, its ejection port: the foregrip under the
@@ -367,6 +368,7 @@ private:
         float boltLift = 0.0f, liftUp0 = 0.0f;
         float liftRot0[4] = { 0, 0, 0, 1 };
         float pullBuzz = 0.0f; // (the pull's felt ramp)
+        float pinSep0 = 0.0f;  // (a pin taken: how far apart the hands were)
         float lag[4] = { 0, 0, 0, 1 }; // a heavy gun held one-handed: where it's turned, lagging the wrist
         bool lagSet = false;
         float velHist[6][3] = {}; // (the hand's last few frames' speeds: a throw is as fast as the swing was)
