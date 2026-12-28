@@ -355,6 +355,12 @@ int BackendEye()
     return s_backendEye;
 }
 
+static const dvar_s *s_scopeDebug;
+int ScopeDebug()
+{
+    return s_scopeDebug ? s_scopeDebug->current.integer : 0;
+}
+
 bool ScopeForEye(const void *frameData, int eye, ScopeOnEye &out)
 {
     if (eye < 0 || eye > 1)
@@ -607,6 +613,10 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
 #endif
     // a scope at the eye: its own zoomed view first (a small square in the scene target's corner), drawn on its lens
     // in each eye (rb_backend.cpp)
+    if (!s_scopeDebug)
+        s_scopeDebug = _Dvar_RegisterInt("vr_scopeDebug", 0, 0, 2, 0,
+                                         "VR (testing): the scope's picture plain on the lens (1), and in the eye's "
+                                         "corner as well (2)");
     ScopeInfo scope;
     const int scopeRes = ScopeResDvar()->current.integer;
     bool scopeOn = scopeRes >= 64 && ScopeView(scope) && scopeRes <= (int)fd->width && scopeRes <= (int)fd->height;

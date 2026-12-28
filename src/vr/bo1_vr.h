@@ -82,6 +82,7 @@ struct ScopeOnEye
     bool reticle;
 };
 bool ScopeForEye(const void *frameData, int eye, ScopeOnEye &out);
+int ScopeDebug(); // (testing: vr_scopeDebug)
 int PerkDrinkState(const ::playerState_s *ps); // (the game's perk drink: 0 none, 1 held for the bottle in hand, 2 hurried)
 
 // the eyes this frame: the headset's, or the preview's (vr_previewIpd millimetres apart, a headset-like field of view)

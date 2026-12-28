@@ -1575,13 +1575,17 @@ struct ScopeGeom
     float lens[3] = {};
     float radius = 0.0f, length = 0.0f;
 };
-const ScopeGeom &MeasureScope(const XModel *xm)
+const ScopeGeom &MeasureScope(const XModel *xm, const unsigned *hidden = nullptr)
 {
-    static std::map<const XModel *, ScopeGeom> s_cache;
-    auto it = s_cache.find(xm);
+    // (the parts the weapon hides left out: another scope's, an attachment it doesn't have)
+    static std::map<std::pair<const XModel *, unsigned>, ScopeGeom> s_cache;
+    unsigned key = 0;
+    for (int i = 0; hidden && i < 5; ++i)
+        key = key * 31u + hidden[i];
+    auto it = s_cache.find({ xm, key });
     if (it != s_cache.end())
         return it->second;
-    ScopeGeom &g = s_cache[xm];
+    ScopeGeom &g = s_cache[{ xm, key }];
     // the bore's height: its flash tag's
     float bore = 0.0f;
     if (const DObjAnimMat *base = XModelGetBasePose(xm))
@@ -1595,11 +1599,20 @@ const ScopeGeom &MeasureScope(const XModel *xm)
     {
         const XSurface &sf = surfs[si];
         const GfxPackedVertex *vx = sf.verts0;
-        if (!vx)
+        const XRigidVertList *vl = sf.vertList;
+        if (!vx || !vl)
             continue;
-        for (int k = 0; k < sf.vertCount; ++k)
-            if (vx[k].xyz[2] > bore + 1.0f && fabsf(vx[k].xyz[1]) < 2.0f)
-                pts.push_back({ vx[k].xyz[0], vx[k].xyz[1], vx[k].xyz[2] });
+        for (int li = 0; li < sf.vertListCount; ++li)
+        {
+            const int b = vl[li].boneOffset >> 6;
+            bool off = false;
+            for (int a = b; hidden && a >= 0 && a < xm->numBones && a < 160 && !off;
+                 a = a < xm->numRootBones ? -1 : a - xm->parentList[a - xm->numRootBones])
+                off = (hidden[a >> 5] & (0x80000000u >> (a & 31))) != 0;
+            for (int k = 0; k < vl[li].vertCount; ++k, ++vx)
+                if (!off && vx->xyz[2] > bore + 1.0f && fabsf(vx->xyz[1]) < 2.0f)
+                    pts.push_back({ vx->xyz[0], vx->xyz[1], vx->xyz[2] });
+        }
     }
     if (pts.size() < 30)
         return g;
@@ -7026,7 +7039,7 @@ bool ScopeView(ScopeInfo &out)
             xm = d->gunXModel ? (const XModel *)d->gunXModel[0] : nullptr;
         if (!xm)
             continue;
-        const ScopeGeom &sg = MeasureScope(xm);
+        const ScopeGeom &sg = MeasureScope(xm, g.drawn && g.weapon == w ? g.hideBase : nullptr);
         if (!sg.ok)
             continue;
         const float ly = h == 0 && v.dwLeft ? -sg.lens[1] : sg.lens[1];

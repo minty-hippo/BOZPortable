@@ -6119,8 +6119,15 @@ static void RB_VrScopeOnEye(const GfxBackEndData *data, int eye)
         RB_EndTessSurface();
     D3DSURFACE_DESC d = {};
     scene->GetDesc(&d);
-    const float p[8] = { so.u * d.Width, so.v * d.Height, so.ru * d.Width, so.rv * d.Height, so.bright, so.shadowX,
-                         so.shadowY, so.reticle ? 1.0f : 0.0f };
+    // (testing, vr_scopeDebug: 1 the picture plain on the lens, 2 the scope's view in the eye's corner as well)
+    const int dbg = bo1vr::ScopeDebug();
+    if ( dbg == 2 )
+    {
+        const RECT c = { 0, 0, 384, 384 };
+        dx.device->StretchRect(s_vrScopeSurf, nullptr, scene, &c, D3DTEXF_LINEAR);
+    }
+    const float p[8] = { so.u * d.Width, so.v * d.Height, so.ru * d.Width, so.rv * d.Height, dbg ? 1.0f : so.bright,
+                         dbg ? 0.0f : so.shadowX, dbg ? 0.0f : so.shadowY, so.reticle ? 1.0f : 0.0f };
     extern bool BO1Vk_ScopeOnLens(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, const float p[8]);
     BO1Vk_ScopeOnLens(s_vrScopeSurf, scene, p);
 #else
@@ -6250,7 +6257,16 @@ void __cdecl RB_Draw3D()
 #endif
                     bo1vr::SetBackendEye(-1);
                     if ( eye == 2 )
+                    {
+                        static int s_logged;
+                        if ( s_logged++ < 2 )
+                            Com_Printf(8, "[vr] scope view's viewports: scene %d %d %d %d, display %d %d %d %d\n",
+                                       viewInfoa->sceneViewport.x, viewInfoa->sceneViewport.y,
+                                       viewInfoa->sceneViewport.width, viewInfoa->sceneViewport.height,
+                                       viewInfoa->displayViewport.x, viewInfoa->displayViewport.y,
+                                       viewInfoa->displayViewport.width, viewInfoa->displayViewport.height);
                         RB_VrCopyScopeOut(viewInfoa->sceneViewport.width);
+                    }
                     if ( eye >= 0 && eye < 2 )
                         RB_VrScopeOnEye(data, eye);
                     if ( eye >= 0 && eye < 2 && RB_VrCopyEyeOut(eye) )
