@@ -1,0 +1,32 @@
+{
+  // vr_range: the weapon test range (mods/vrrange). One plain room on Five's assets ("empty": its world is off); the
+  // racks of weapons on the walls, the dummy zombie and god mode are the script's (maps/vrrange/_vrrange.gsc).
+  // Room inner space x -1700..-300, y 1900..3100, floor z 16, ceiling z 256. The player starts at the -x end facing
+  // +x; the zombie stands 400 units in front; perks, Pack-a-Punch and the box are on the far (+x) wall.
+  "name": "vr_range",
+  "base": "zombie_pentagon",
+  "empty": true,
+  "edits": [
+    {
+      "kind": "room", "name": "range",
+      "mins": [-1700, 1900, 16], "maxs": [-300, 3100, 256],
+      "wall": 8, "nodeSpacing": 64,
+      "floorMaterial": "mc/jun_art_concrete_base02_dark",
+      "wallMaterial": "mc/pent_art_wall_wood10",
+      "ceilingMaterial": "mc/mat_zombie_ceiling_tile01",
+      "texScale": 128
+    },
+    { "kind": "spawn", "origin": [-1550, 2500, 16], "yaw": 0, "zone": "range_zone" },
+    { "kind": "zone", "name": "range_zone", "mins": [-1700, 1900, 16], "maxs": [-300, 3100, 256] },
+    // the dummy zombie's spawner (the script spawns one at a time from it and keeps it where it stands)
+    { "kind": "spawner", "origin": [-1150, 2500, 16], "yaw": 180, "zone": "range_zone" },
+    { "kind": "light", "name": "range_light", "room": "range", "color": [1.0, 0.98, 0.94], "intensity": 1.15 },
+    // the far wall: Juggernog, Speed Cola, Pack-a-Punch, Double Tap, Quick Revive, and the box in the corner
+    { "kind": "perk", "perk": "specialty_armorvest", "origin": [-304, 2140, 16], "snap": "wall" },
+    { "kind": "perk", "perk": "specialty_fastreload", "origin": [-304, 2320, 16], "snap": "wall" },
+    { "kind": "pap", "name": "pap", "origin": [-304, 2500, 16], "snap": "wall" },
+    { "kind": "perk", "perk": "specialty_rof", "origin": [-304, 2680, 16], "snap": "wall" },
+    { "kind": "perk", "perk": "specialty_quickrevive", "origin": [-304, 2860, 16], "snap": "wall" },
+    { "kind": "mysterybox", "name": "box", "origin": [-420, 3040, 16], "yaw": 270 }
+  ]
+}

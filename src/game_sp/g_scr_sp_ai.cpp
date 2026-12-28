@@ -27,6 +27,10 @@
 #include <database/db_registry.h>
 #include <bgame/bg_weapons_def.h>
 #include <cstring>
+#include <universal/com_memory.h>
+#include <algorithm>
+#include <string>
+#include <vector>
 
 // zombies: team flags for the AI array queries (SP 0x007f0840).
 static int GScr_SP_TeamFlags(const char *team, const char *function)
@@ -504,6 +508,30 @@ static void G_f_bo1_assetexists()
                SCRIPTINSTANCE_SERVER);
 }
 
+// bo1_zmweaponlist(): the names of every weapon in the loaded zones (the level's and any bo1_mod_zones / DLC asset
+// zones), sorted; precached or not (the VR test range, mods/vrrange, lays them all out)
+static void G_BO1CollectWeapon(XAssetHeader header, void *data)
+{
+    const WeaponVariantDef *vd = header.weapon;
+    if ( vd && vd->szInternalName && *(const char *)vd->szInternalName )
+        static_cast<std::vector<std::string> *>(data)->emplace_back((const char *)vd->szInternalName);
+}
+
+static void G_f_bo1_zmweaponlist()
+{
+    std::vector<std::string> names;
+    DB_EnumXAssets(ASSET_TYPE_WEAPON, G_BO1CollectWeapon, &names, false);
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    Com_Printf(15, "bo1_zmweaponlist: %d weapons in the loaded zones\n", (int)names.size());
+    Scr_MakeArray(SCRIPTINSTANCE_SERVER);
+    for ( const std::string &n : names )
+    {
+        Scr_AddString(n.c_str(), SCRIPTINSTANCE_SERVER);
+        Scr_AddArray(SCRIPTINSTANCE_SERVER);
+    }
+}
+
 // bo1_firstasset(type, "a b c"): the first of the names that exists (else the last)
 static void G_f_bo1_firstasset()
 {
@@ -655,6 +683,7 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_playerslot", G_f_bo1_playerslot, 0 }, // the 8-player character rewrites (cscr_parser.cpp)
     { "bo1_assetexists", G_f_bo1_assetexists, 0 }, // the appended power-up script (cscr_parser.cpp)
     { "bo1_firstasset", G_f_bo1_firstasset, 0 }, // the rewritten perk purchase check (cscr_parser.cpp)
+    { "bo1_zmweaponlist", G_f_bo1_zmweaponlist, 0 }, // the VR test range (mods/vrrange)
     { "bo1_yt_prompt", G_f_bo1_yt_prompt, 0 },
     { "bo1_yt_broadcast", G_f_bo1_yt_broadcast, 0 },
     { "bo1_yt_queued_all", G_f_bo1_yt_queued_all, 0 },

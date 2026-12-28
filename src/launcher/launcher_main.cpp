@@ -91,7 +91,14 @@ struct MapInfo
     const char *label;
     const char *ff;
     bool installed;
+    const char *const *extra = nullptr; // more command-line arguments (a mod on the map), nullptr-terminated
 };
+// the weapon test range (mods/vrrange): an empty room on Five's assets (mapkit) with every map's zone stacked on it,
+// so every wall, box and wonder weapon of every map is on its racks, free; god mode and one zombie that stays put
+const char *const kRangeArgs[] = { "+set", "fs_mods", "mapkit vrrange", "+set", "bo1_mod_mapkit", "vr_range", "+set",
+                                   "bo1_mod_zones",
+                                   "zombie_theater zombie_cosmodrome zombie_coast zombie_temple zombie_moon zombie_cod5_factory",
+                                   nullptr };
 MapInfo g_maps[] = {
     { "Kino der Toten", "zombie_theater", false },     { "\"Five\"", "zombie_pentagon", false },
     { "Dead Ops Arcade", "zombietron", false },        { "Ascension", "zombie_cosmodrome", false },
@@ -99,8 +106,14 @@ MapInfo g_maps[] = {
     { "Moon", "zombie_moon", false },                  { "Nacht der Untoten", "zombie_cod5_prototype", false },
     { "Verruckt", "zombie_cod5_asylum", false },       { "Shi No Numa", "zombie_cod5_sumpf", false },
     { "Der Riese", "zombie_cod5_factory", false },
+    { "Weapon Test Range", "zombie_pentagon", false, kRangeArgs },
 };
 constexpr int kMapCount = (int)(sizeof(g_maps) / sizeof(g_maps[0]));
+// how a map entry is remembered (_lastmap): the zone's name, or the test range's own (it is on Five's)
+const char *MapKey(const MapInfo &m)
+{
+    return m.extra ? "vr_range" : m.ff;
+}
 
 void ScanMaps(const std::string &gameDir)
 {
@@ -1223,7 +1236,7 @@ void PrecompileBegin(int onlyMap = -1)
     g_pc = Precompile();
     for (int i = 0; i < kMapCount; ++i)
     {
-        if (g_maps[i].installed && (onlyMap < 0 || onlyMap == i))
+        if (g_maps[i].installed && !g_maps[i].extra && (onlyMap < 0 || onlyMap == i)) // (the range is Five's)
             g_pc.maps.push_back(i);
     }
     g_pc.markWhenDone = onlyMap < 0;
@@ -1546,6 +1559,8 @@ void StartMatch()
                                       "+set", "bo1_teamhealth", TeamHealthOn() ? "1" : "0" };
     AddPowerupArgs(args);
     AddLocalPlayerArgs(args, players);
+    for (const char *const *e = m.extra; e && *e; ++e)
+        args.push_back(*e);
     args.insert(args.end(), { "+map", m.ff });
     if (StartGame(args))
         SetStatus(std::string("Starting ") + m.label + "...");
@@ -2032,7 +2047,7 @@ void DrawPlay()
             g_list.sel = g_mapIdx;
             g_list.onPick = [](int i) {
                 g_mapIdx = i;
-                g_store.SetGlobal("_lastmap", g_maps[i].ff);
+                g_store.SetGlobal("_lastmap", MapKey(g_maps[i]));
                 g_store.Save();
             };
         }
@@ -2044,7 +2059,7 @@ void DrawPlay()
                 if (g_maps[g_mapIdx].installed)
                     break;
             }
-            g_store.SetGlobal("_lastmap", g_maps[g_mapIdx].ff);
+            g_store.SetGlobal("_lastmap", MapKey(g_maps[g_mapIdx]));
             g_store.Save();
         }
         ++r;
@@ -2317,6 +2332,8 @@ void DrawLobby()
                 g_list.items.push_back(std::string(mm.label) + (mm.installed ? "" : "  (not installed)"));
             g_list.sel = g_mapIdx;
             g_list.onPick = [](int i) {
+                if (g_maps[i].extra)
+                    return; // (the test range is solo only)
                 g_mapIdx = i;
                 net::SetMap(g_maps[i].ff);
             };
@@ -2326,7 +2343,7 @@ void DrawLobby()
             for (int t = 0; t < kMapCount; ++t)
             {
                 g_mapIdx = (g_mapIdx + (g_act.right ? 1 : -1) + kMapCount) % kMapCount;
-                if (g_maps[g_mapIdx].installed)
+                if (g_maps[g_mapIdx].installed && !g_maps[g_mapIdx].extra)
                     break;
             }
             net::SetMap(g_maps[g_mapIdx].ff);
@@ -5460,7 +5477,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     {
         const std::string last = g_store.GetGlobal("_lastmap", "zombie_theater");
         for (int i = 0; i < kMapCount; ++i)
-            if (last == g_maps[i].ff)
+            if (last == MapKey(g_maps[i]))
                 g_mapIdx = i;
     }
     Log("startup: opening controllers");

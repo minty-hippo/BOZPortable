@@ -3073,6 +3073,14 @@ void __cdecl Com_LoadLevelFastFiles(char *mapName)
             modZoneNames[m][n] = 0;
             if ( !n )
                 break;
+            if ( !DB_FileExists(modZoneNames[m], FFD_DEFAULT) || !I_stricmp(modZoneNames[m], mapName) )
+            {
+                // (a map this install doesn't have, or the level itself: the rest still load)
+                Com_Printf(16, "mod: extra zone '%s' skipped (%s)\n", modZoneNames[m],
+                           I_stricmp(modZoneNames[m], mapName) ? "not installed" : "the level itself");
+                --m;
+                continue;
+            }
             Com_Printf(16, "mod: extra zone '%s' after '%s'\n", modZoneNames[m], mapName);
             zoneInfo[zoneCount].name = modZoneNames[m];
             zoneInfo[zoneCount].allocFlags = 0x4000;
