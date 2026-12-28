@@ -64,20 +64,20 @@ void PoseTransform(const Pose &p, const float local[3], float out[3])
 
 // the holsters, in the body's frame (metres from the head: x right, y up, z back)
 const float kZones[Body::ZoneCount][3] = {
-    { 0.12f, -0.28f, -0.03f },  // the right of the chest, on the vest: grenades
+    { 0.13f, -0.38f, -0.07f },  // the right of the chest, on the vest: grenades (the lower chest, out front)
     // the hips' pouches: on the front of the hips, high enough to reach sitting down (a chair's arms and the thighs
     // are where they'd be lower and further out)
     { -0.18f, -0.55f, -0.05f }, // left hip: magazines / shells
     { 0.18f, -0.55f, -0.05f },  // right hip: magazines / shells, and the third weapon
     { -0.17f, -0.10f, 0.14f },  // over the left shoulder: the second weapon
     { 0.17f, -0.10f, 0.14f },   // over the right shoulder: the first weapon
-    { -0.12f, -0.28f, -0.03f }, // the left of the chest: the tactical
+    { -0.13f, -0.38f, -0.07f }, // the left of the chest: the tactical
     { 0.0f, -0.64f, -0.07f },   // the front of the belt: mines
     { 0.0f, -0.44f, -0.04f },   // the middle of the vest, low, handle up: the knife
 };
 // how near a hand must be to each (the chest's small pouches close together, the shoulders' and hips' larger), as a
 // share of BodyConfig::zoneRadius
-const float kZoneReach[Body::ZoneCount] = { 0.5f, 1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.6f, 0.5f };
+const float kZoneReach[Body::ZoneCount] = { 0.7f, 1.0f, 1.0f, 1.0f, 1.0f, 0.7f, 0.6f, 0.55f };
 
 // about how far a thing reaches from its middle: a hand that near is on it
 float ItemRadius(ItemKind k)
@@ -475,15 +475,16 @@ void Body::Release(int hand, const BodyInput &in, World &world, BodyOutput &out,
         if (to < 0 && zp)
         {
             const Zone gz[4] = { (Zone)it.home, ZoneShoulderRight, ZoneShoulderLeft, ZoneHipRight };
-            float bd = cfg.zoneRadius * 1.3f;
+            float bd = cfg.zoneRadius * 1.6f;
             for (Zone z : gz)
             {
                 if (z < 0 || z >= ZoneCount)
                     continue;
+                // (taken only by a gun in it now: one whose holster it was but is in a hand gets another when let go)
                 bool taken = false;
                 for (int i = 0; i < (int)items.size(); ++i)
-                    if (i != item && items[i].kind == ItemKind::Gun && items[i].where != 0 && !items[i].dwLeft &&
-                        items[i].home == z)
+                    if (i != item && items[i].kind == ItemKind::Gun && items[i].where == 2 && !items[i].dwLeft &&
+                        items[i].zone == z)
                         taken = true;
                 const float d = Dist(hi.grip.pos, zp[z]);
                 if (!taken && d < bd)

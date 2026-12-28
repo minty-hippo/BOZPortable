@@ -1359,6 +1359,7 @@ struct DrawItem
 {
     const XModel *model;
     float pos[3], quat[4];
+    float scale = 1.0f;
 };
 std::vector<DrawItem> s_draw;
 unsigned short s_drawLighting[64];
@@ -6266,6 +6267,21 @@ void BuildDrawList()
             if (hide & bit)
                 return;
             s_body.ZonePoint(s_in.head, z, zp.pos);
+            const size_t first = s_draw.size();
+            // (on the vest: no bigger than a pouch, about five inches: a monkey bomb's or a Gersh device's model is
+            // a hand-held prop's size and stood in front of the eyes)
+            auto pouchSize = [&]() {
+                if (kind != ItemKind::Grenade)
+                    return;
+                for (size_t i = first; i < s_draw.size(); ++i)
+                {
+                    float mins[3], maxs[3];
+                    XModelGetBounds(s_draw[i].model, mins, maxs);
+                    const float ext = std::max(maxs[0] - mins[0], std::max(maxs[1] - mins[1], maxs[2] - mins[2]));
+                    if (ext > 5.0f)
+                        s_draw[i].scale = 5.0f / ext;
+                }
+            };
             // a box magazine (a cell, a speedloader): the gun's own, as it's carried (vr_hipMagModel 0: the old prop)
             static const dvar_s *s_hipMagModel;
             if (!s_hipMagModel)
@@ -6275,6 +6291,7 @@ void BuildDrawList()
                 DrawHipMag(z == Body::ZoneHipLeft ? 0 : 1, data, zp))
                 return;
             addItem(kind, data, zp);
+            pouchSize();
         };
         for (int h = 0; h < 2; ++h)
         {
@@ -6460,22 +6477,59 @@ void VrStrikes(int localClientNum)
         float axis[3][3], hand[3], p[3];
         RotToWorldAxes(v.pose.rot, axis);
         ToWorld(v.pose.pos, hand);
+        float dirB[3];
         for (int k = 0; k < 3; ++k)
-            p[k] = hand[k] + (kind == 0 ? axis[2][k] * cosf(KnifeBladeLean()) + axis[0][k] * sinf(KnifeBladeLean())
-                                        : axis[0][k]) *
-                                 reach / 0.0254f;
+            dirB[k] = kind == 0 ? axis[2][k] * cosf(KnifeBladeLean()) + axis[0][k] * sinf(KnifeBladeLean()) : axis[0][k];
+        for (int k = 0; k < 3; ++k)
+            p[k] = hand[k] + dirB[k] * reach / 0.0254f;
+        // a knife's whole blade cuts: its base, middle and tip each traced along where they went (and, stabbed in, the
+        // blade itself from the hand out); a fist or a gun at its striking point
+        static float s_prevS[2][3][3];
+        const int ns = kind == 0 ? 3 : 1;
+        float pts[3][3];
+        for (int i = 0; i < ns; ++i)
+        {
+            const float f = kind == 0 ? (i == 0 ? 0.45f : i == 1 ? 1.0f : 1.6f) : 1.0f;
+            for (int k = 0; k < 3; ++k)
+                pts[i][k] = hand[k] + dirB[k] * reach * f / 0.0254f;
+        }
         if (s_have[h] && dt > 0.0f && Vec3Distance(p, s_prev[h]) * 0.0254f / dt > speed && now - s_lastHit[h] > 250)
         {
-            // (from a little behind where it was: a strike that began inside a zombie still meets it)
-            float from[3], d[3];
-            for (int k = 0; k < 3; ++k)
-                d[k] = p[k] - s_prev[h][k];
-            Vec3Normalize(d);
-            for (int k = 0; k < 3; ++k)
-                from[k] = s_prev[h][k] - d[k] * 2.0f;
             trace_t tr;
-            CG_LocationalTrace(&tr, from, p, cg->clientNum, 0x280E091, false, nullptr);
-            const int hit = tr.fraction < 1.0f ? Trace_GetEntityHitId(&tr) : 1023;
+            float from[3], d[3], to[3];
+            int hit = 1023;
+            for (int i = 0; i <= ns && hit >= 1022; ++i)
+            {
+                if (i < ns)
+                {
+                    // (from a little behind where it was: a strike that began inside a zombie still meets it)
+                    for (int k = 0; k < 3; ++k)
+                        d[k] = pts[i][k] - s_prevS[h][i][k];
+                    Vec3Normalize(d);
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        from[k] = s_prevS[h][i][k] - d[k] * 2.0f;
+                        to[k] = pts[i][k];
+                    }
+                }
+                else if (kind == 0)
+                {
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        from[k] = hand[k];
+                        to[k] = pts[ns - 1][k];
+                        d[k] = dirB[k];
+                    }
+                }
+                else
+                    break;
+                CG_LocationalTrace(&tr, from, to, cg->clientNum, 0x280E091, false, nullptr);
+                hit = tr.fraction < 1.0f ? Trace_GetEntityHitId(&tr) : 1023;
+            }
+            float mid[3];
+            Vec3Copy(p, mid);
+            if (hit < 1022)
+                Vec3Copy(to, p); // (the strike's line: the one that met it)
             if (hit < 1022 && hit != cg->clientNum)
             {
                 s_lastHit[h] = now;
@@ -6503,8 +6557,11 @@ void VrStrikes(int localClientNum)
                 Com_Printf(8, "[vr] hand %d %s struck entity %d (part %d)\n", h,
                            kind == 0 ? "knife" : kind == 1 ? "fist" : "gun", hit, (int)tr.partGroup);
             }
+            Vec3Copy(mid, p);
         }
         Vec3Copy(p, s_prev[h]);
+        for (int i = 0; i < ns; ++i)
+            Vec3Copy(pts[i], s_prevS[h][i]);
         s_have[h] = true;
     }
 }
@@ -8773,7 +8830,7 @@ void AddPropDrawSurfs()
         const DrawItem &d = s_draw[i];
         Vec3Copy(d.pos, pl.base.origin);
         memcpy(pl.base.quat, d.quat, sizeof(pl.base.quat));
-        pl.scale = 1.0f;
+        pl.scale = d.scale;
         R_FilterXModelIntoScene(d.model, &pl, 0, &s_drawLighting[i], 0.0f);
     }
 }
