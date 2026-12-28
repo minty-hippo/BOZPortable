@@ -1628,6 +1628,26 @@ const ScopeGeom &MeasureScope(const XModel *xm, const unsigned *hidden = nullptr
         return g;
     std::sort(xs.begin(), xs.end());
     const float rear = xs[xs.size() * 3 / 100], front = xs[xs.size() * 97 / 100];
+    if (GunLogDvarOn())
+    {
+        // (testing, vr_gunLog: the tube's verts by inch, back to front: how many, how high, how wide)
+        for (float x0 = std::floor(xs.front()); x0 <= xs.back(); x0 += 1.0f)
+        {
+            int c = 0;
+            float lo = 1e9f, hi = -1e9f, wl = 1e9f, wh = -1e9f;
+            for (const auto &q : pts)
+                if (q[2] > top - 2.5f && q[0] >= x0 && q[0] < x0 + 1.0f)
+                {
+                    ++c;
+                    lo = std::min(lo, q[2]);
+                    hi = std::max(hi, q[2]);
+                    wl = std::min(wl, q[1]);
+                    wh = std::max(wh, q[1]);
+                }
+            if (c)
+                Com_Printf(8, "[vr] scope slice %.0f: %d verts, z %.2f..%.2f, y %.2f..%.2f\n", x0, c, lo, hi, wl, wh);
+        }
+    }
     float zl = 1e9f, zh = -1e9f, yl = 1e9f, yh = -1e9f;
     for (const auto &q : pts)
         if (q[2] > top - 2.5f && q[0] < rear + 1.0f)

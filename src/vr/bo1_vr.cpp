@@ -708,8 +708,8 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
                 // left / up (the shadow comes from the side the eye has moved to)
                 const float sl = (d[0] * scope.axis[1][0] + d[1] * scope.axis[1][1] + d[2] * scope.axis[1][2]) / dist;
                 const float su = (d[0] * scope.axis[2][0] + d[1] * scope.axis[2][1] + d[2] * scope.axis[2][2]) / dist;
-                // (about 4 degrees off: the shadow halfway in; the scope's left is the picture's -x, its up -y)
-                const float k = 1.0f / 0.14f;
+                // (about 7 degrees off: the shadow halfway in; the scope's left is the picture's -x, its up -y)
+                const float k = 1.0f / 0.25f;
                 so.shadowX = -sl * k;
                 so.shadowY = su * k;
                 so.bright = 1.0f;
