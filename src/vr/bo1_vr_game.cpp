@@ -1913,7 +1913,7 @@ const std::vector<Script> &Scripts()
             { 20, 0, Src::Rest, 0, 0, 0, false } } },
         { "scope", {                                              // the gun hand's gun aimed down its scope
             { 20, 1, Src::Rest, 5, 1, 0, false },
-            { 200, 1, Src::Stay, 0, 1, 0, false } } },
+            { 900, 1, Src::Stay, 0, 1, 0, false } } },
         { "rightfire", {
             { 20, 1, Src::Stay, 0, 1, 1, false },
             { 3, 1, Src::Stay, 0, 1, 0, false } } },
