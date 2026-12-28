@@ -10,7 +10,7 @@
     {
       "kind": "room", "name": "range",
       "mins": [-1700, 1900, 16], "maxs": [-300, 3100, 256],
-      "wall": 8, "nodeSpacing": 64,
+      "wall": 8, "nodeSpacing": 128,
       "floorMaterial": "mc/jun_art_concrete_base02_dark",
       "wallMaterial": "mc/pent_art_wall_wood10",
       "ceilingMaterial": "mc/mat_zombie_ceiling_tile01",
