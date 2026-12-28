@@ -7525,7 +7525,32 @@ bool BodyFrame(int localClientNum, float dt)
                     const int mb = mi > 0 ? MagazineBone(gm) : -1, mb2 = MagRoundsBone(gm, mb);
                     if (mb >= 0)
                     {
-                        const bool out = s_out.gunHandForActive == 1 && !s_out.hands[1].magIn;
+                        bool out = s_out.gunHandForActive == 1 && !s_out.hands[1].magIn;
+                        // a magazine the game's animation has taken well away from the gun (the Wunderwaffe's cell,
+                        // dropped below it as its view model is held in the hand): hidden until it's back in place
+                        {
+                            const DObjAnimMat *bp = XModelGetBasePose(gm);
+                            float cp[3], cr[3][3], gp0[3], gr[3][3];
+                            const char *gunRoot = gm->numBones > 0 ? BoneName(gm, 0) : nullptr;
+                            if (bp && gunRoot && ViewModelBoneInTag(BoneName(gm, mb), cp, cr) &&
+                                ViewModelBoneInTag(gunRoot, gp0, gr))
+                            {
+                                float d2 = 0.0f;
+                                for (int k = 0; k < 3; ++k)
+                                {
+                                    const float rest = bp[mb].trans[k] - bp[0].trans[k], now = cp[k] - gp0[k];
+                                    d2 += (now - rest) * (now - rest);
+                                }
+                                static int s_strayLog;
+                                if (d2 > 8.0f * 8.0f)
+                                {
+                                    if (s_strayLog++ < 5)
+                                        Com_Printf(8, "[vr] %s's %s %.0f in off the gun: hidden\n", (const char *)gm->name,
+                                                   BoneName(gm, mb), sqrtf(d2));
+                                    out = true;
+                                }
+                            }
+                        }
                         for (int b = 0; b < gm->numBones && base + b < 160; ++b)
                         {
                             bool under = false;
