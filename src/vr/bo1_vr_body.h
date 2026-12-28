@@ -237,9 +237,12 @@ struct HandView
     bool cooking = false; // a grenade: its lever gone, its fuse burning in the hand
     bool dwLeft = false, open = false, chambered = true, magIn = true, slideLocked = false;
     float slideBack = 0.0f; // 0..1, for drawing the slide back (worked by hand)
+    float boltLift = 0.0f;  // a bolt-action's handle turned up (0..1)
     float cycle = 0.0f;     // 0..1, the slide / bolt cycling itself as a round goes off
     float hold = 0.0f;      // an empty hand: how far it has eased onto the other hand's gun (0..1); a gun: its support
     bool firmHold = false;  // ... gripped (squeezing), not resting
+    bool foreHeld = false;  // a gun held by its forend: pose is its grip (the gun), handPose the hand on the forend
+    Pose handPose;
     int hover = -1;      // a thing in the world it points at (highlighted)
     bool onSlide = false; // an empty hand drawn on the other hand's gun's slide or bolt, working it
     float drink = 0.0f; // (a bottle held at the mouth: how long, s)
@@ -311,6 +314,11 @@ public:
         bool magIn = true, chambered = true;
         bool slideLocked = false; // the slide held back (the last round fired with a magazine in)
         bool dwLeft = false; // a dual-wield weapon's left gun
+        // held by its forend in the hand that steadied it (the grip hand let go: working a bolt): where its grip is
+        // from that hand (its frame), and its right-handedness kept
+        bool foreHeld = false;
+        bool foreMirror = false;
+        float foreOff[3] = {}, foreRot[4] = { 0, 0, 0, 1 };
         bool open = false;   // a break-action / revolver unlatched (its barrels or cylinder free on the hinge)
         float hinge = 0.0f, hingeVel = 0.0f; // its barrels' / cylinder's angle on the hinge (rad), and speed
         bool casesOut = false; // its spent cases thrown out this opening
@@ -327,6 +335,8 @@ public:
     int HeldItem(int hand) const { return m_hand[hand].item; }
 
 private:
+    // the pose a held gun's grip has (its holding hand's grip, or for one held by its forend, where its grip is)
+    Pose GunGrip(const BodyInput &in, int item) const;
     void SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType rt, World &world, BodyOutput &out);
     struct HandState
     {
@@ -346,6 +356,10 @@ private:
         float prevVel[3] = {}, prevRoll = 0.0f; // (the hand's motion last frame: its acceleration, its roll's)
         Pose prevGrip = { { 0, 0, 0 }, { 0, 0, 0, 1 } };
         bool slideStopHit = false;
+        // a bolt-action's bolt handle: lifted (turned up) before it slides back (0..1); where the hand took it
+        float boltLift = 0.0f, liftUp0 = 0.0f;
+        float liftRot0[4] = { 0, 0, 0, 1 };
+        float pullBuzz = 0.0f; // (the pull's felt ramp)
         float lag[4] = { 0, 0, 0, 1 }; // a heavy gun held one-handed: where it's turned, lagging the wrist
         bool lagSet = false;
         float velHist[6][3] = {}; // (the hand's last few frames' speeds: a throw is as fast as the swing was)

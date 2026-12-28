@@ -1981,6 +1981,20 @@ void XrInput(int localClientNum)
             QuatMulLocal(c.grip[h].rot, qx, t1);
             QuatMulLocal(t1, qy, t2);
             QuatMulLocal(t2, qz, hi.grip.rot);
+            // a hand holding a gun: its muzzle a little lower than the fist points (vr_gunPitch, degrees; the kick's
+            // sense: negative is down), the gun, its aim and its parts together
+            static const dvar_s *s_gunPitch;
+            if (!s_gunPitch)
+                s_gunPitch = _Dvar_RegisterFloat("vr_gunPitch", -5.0f, -30.0f, 30.0f, 1u,
+                                                 "VR: a held gun's aim against the hand's, degrees (negative lowers it)");
+            if (s_have && s_out.hands[h].item >= 0 && s_out.hands[h].kind == ItemKind::Gun && s_gunPitch->current.value != 0.0f)
+            {
+                const float a = s_gunPitch->current.value * k;
+                const float qp[4] = { sinf(a), 0.0f, 0.0f, cosf(a) };
+                float t3[4];
+                QuatMulLocal(hi.grip.rot, qp, t3);
+                memcpy(hi.grip.rot, t3, sizeof(t3));
+            }
             memcpy(hi.vel, c.vel[h], sizeof(hi.vel));
         }
         hi.trigger = c.trigger[h];
@@ -2418,7 +2432,7 @@ bool HandlingSoundsOn()
 {
     static const dvar_s *d;
     if (!d)
-        d = _Dvar_RegisterFloat("vr_handlingSounds", 1.0f, 0.0f, 3.0f, 0,
+        d = _Dvar_RegisterFloat("vr_handlingSounds", 0.0f, 0.0f, 3.0f, 0,
                                 "VR: the volume of a held gun's parts rattling and settling as it is moved (0 off)");
     return d->current.value > 0.0f;
 }
@@ -2712,7 +2726,7 @@ void QueueCaseFall(int localClientNum, int weapon, const float portWorld[3], con
         c.pos[k] = portWorld[k] + outDir[k] * 22.0f;
     c.pos[2] = floorZ + 1.0f;
     c.id = id;
-    c.vol = 0.7f * HandlingVolume(); // (the game's case sound has its own bounces in it)
+    c.vol = 0.7f; // (the game's case sound has its own bounces in it)
     s_caseFalls.push_back(c);
 }
 
@@ -5328,7 +5342,10 @@ void AddArmsIk(int localClientNum)
     int done = 0;
     for (int h = 0; h < 2; ++h)
     {
-        const HandView &v = s_out.hands[h];
+        HandView vfh = s_out.hands[h];
+        if (vfh.foreHeld)
+            vfh.pose = vfh.handPose; // (a gun held by its forend: the arm goes to the hand on the forend)
+        const HandView &v = vfh;
         const HandInput &hi = s_in.hand[h];
         if (!hi.tracked)
             continue;
@@ -5798,7 +5815,10 @@ void AddArms(int localClientNum)
         const float pw[3] = { pw0[0] + shift[0], pw0[1] + shift[1], pw0[2] + shift[2] };
         float am_[3] = { pe[0] - pw[0], pe[1] - pw[1], pe[2] - pw[2] };
         float bm_[3] = { pk[0] - pw[0], pk[1] - pw[1], pk[2] - pw[2] };
-        const HandView &v = s_out.hands[h];
+        HandView vfh = s_out.hands[h];
+        if (vfh.foreHeld)
+            vfh.pose = vfh.handPose; // (a gun held by its forend: the arm goes to the hand on the forend)
+        const HandView &v = vfh;
         float ah[3][3], ph[3];
         RotToWorldAxes(v.pose.rot, ah);
         ToWorld(v.pose.pos, ph);
@@ -7706,11 +7726,28 @@ void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bo
             break;
         }
     }
+    // a bolt-action's bolt: its handle turned up (rolled about the bolt) before it comes back
+    const bool boltAction = slot >= 0 && slot < 3 && s_in.reload[slot] == ReloadType::StripperBolt;
+    const float lift = boltAction ? std::max(v.boltLift, v.open ? 1.0f : 0.0f) : 0.0f;
     if (GunSlide(obj, v, slot, cycle, &bone, &travel))
     {
         const float trans[3] = { travel, 0.0f, 0.0f };
-        const float angles[3] = { 0.0f, 0.0f, 0.0f };
+        const float angles[3] = { 0.0f, 0.0f, -60.0f * lift };
         DObjSetLocalTag(obj, partBits, (unsigned)bone, trans, angles);
+    }
+    else if (lift > 0.0f)
+    {
+        static const char *const kBolt[] = { "j_bolt", "j_slide", "tag_slide", "j_charging_handle" };
+        for (const char *bn : kBolt)
+        {
+            const int b = FindBoneAll(obj, bn);
+            if (b < 0)
+                continue;
+            const float zero[3] = { 0.0f, 0.0f, 0.0f };
+            const float angles[3] = { 0.0f, 0.0f, -60.0f * lift };
+            DObjSetLocalTag(obj, partBits, (unsigned)b, zero, angles);
+            break;
+        }
     }
     float hingeAngles[3];
     if (GunHinge(obj, v, slot, &bone, hingeAngles))
