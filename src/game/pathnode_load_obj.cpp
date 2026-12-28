@@ -977,7 +977,10 @@ pathnode_tree_t *__cdecl Path_BuildNodeBsp_r(unsigned __int16 *nodes, int numNod
             result = Path_AllocPathnodeTree();
             result->axis = axis;
             result->dist = dist;
-            result->u = *(pathnode_tree_info_t *)child;
+            // 64-bit: each child through Ptr32 (the retail block copy read two native pointers as two 32-bit ones;
+            // mapkit's empty-base node tree crashed in Path_NodesInCylinder_r)
+            result->u.child[0] = child[0];
+            result->u.child[1] = child[1];
         }
         else
         {
