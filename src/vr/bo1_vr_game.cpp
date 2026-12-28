@@ -1658,6 +1658,20 @@ const std::vector<Script> &Scripts()
             { 12, 0, Src::GunPart, 1, 1, 0, false },
             { 3, 0, Src::Stay, 0, 0, 0, false },
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "forebolt", {                                           // (testing) the left hand grips the forend, the right lets go of
+                                                                  // the grip (the gun stays in the left), works the bolt, takes
+                                                                  // the grip back
+            { 20, 0, Src::GunPart, 2, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 40, 0, Src::Stay, 0, 1, 0, false },
+            { 3, 1, Src::Stay, 0, 0, 0, false },
+            { 30, 0, Src::Stay, 0, 1, 0, false },
+            { 12, 1, Src::GunPart, 1, 0, 0, false },
+            { 3, 1, Src::Stay, 0, 1, 0, false },
+            { 8, 1, Src::Offset, 10, 1, 0, false },
+            { 8, 1, Src::GunPart, 1, 1, 0, false },
+            { 3, 1, Src::Stay, 0, 0, 0, false },
+            { 40, 0, Src::Stay, 0, 1, 0, false } } },
         { "support", {                                            // the off hand onto the gun's foregrip: resting (soft), shots, gripped (firm), shots
             { 20, 0, Src::GunPart, 2, 0, 0, false },
             { 150, 0, Src::Stay, 0, 0, 0, false },
@@ -2200,8 +2214,13 @@ void Simulate()
         break;
     case Src::Zone: s_body.ZonePoint(in.head, (Body::Zone)st.arg, target); break;
     case Src::GunPart:
-        GunPoint(in.hand[o].grip, o == 0, st.arg == 0 ? gp.magwell : st.arg == 1 ? gp.slide : gp.foregrip, target);
+    {
+        // (the gun as drawn: one held by its forend has its grip away from that hand)
+        const bool fore = s_out.hands[o].foreHeld;
+        GunPoint(fore ? s_out.hands[o].pose : in.hand[o].grip, fore ? false : o == 0,
+                 st.arg == 0 ? gp.magwell : st.arg == 1 ? gp.slide : gp.foregrip, target);
         break;
+    }
     case Src::Offset:
     {
         float back[3];
