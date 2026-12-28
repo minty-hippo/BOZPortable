@@ -7068,6 +7068,15 @@ bool ScopeView(ScopeInfo &out)
         memcpy(out.axis, ax, sizeof(ax));
         out.radius = sg.radius;
         out.front = sg.length;
+        if (ScopeDebug() == 3)
+            memcpy(out.lens, org, sizeof(org)); // (testing: the disc on the gun's origin)
+        if (GunLogDvarOn())
+        {
+            static int s_n;
+            if (s_n++ % 120 == 0)
+                Com_Printf(8, "[vr] scope lens at %.1f %.1f %.1f (gun %.1f %.1f %.1f, view %.1f %.1f %.1f)\n", out.lens[0],
+                           out.lens[1], out.lens[2], org[0], org[1], org[2], s_viewOrg[0], s_viewOrg[1], s_viewOrg[2]);
+        }
         out.tanHalf = tanf(vd->fAdsZoomFov1 * 0.5f * 0.017453293f);
         out.reticle = true;
         return true;

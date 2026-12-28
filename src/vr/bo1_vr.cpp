@@ -614,7 +614,7 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
     // a scope at the eye: its own zoomed view first (a small square in the scene target's corner), drawn on its lens
     // in each eye (rb_backend.cpp)
     if (!s_scopeDebug)
-        s_scopeDebug = _Dvar_RegisterInt("vr_scopeDebug", 0, 0, 2, 0,
+        s_scopeDebug = _Dvar_RegisterInt("vr_scopeDebug", 0, 0, 3, 0,
                                          "VR (testing): the scope's picture plain on the lens (1), and in the eye's "
                                          "corner as well (2)");
     ScopeInfo scope;
@@ -715,6 +715,13 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
                 so.bright = 1.0f;
                 so.reticle = scope.reticle;
                 s_pendingScopeOn[e] = true;
+                if (ScopeDebug())
+                {
+                    static int s_n;
+                    if (s_n++ % 120 < 2)
+                        Com_Printf(0, "[vr] scope on eye %d: eye at %.1f %.1f %.1f, lens %.1f ahead %.1f left %.1f up: u %.3f v %.3f\n",
+                                   e, r.vieworg[0], r.vieworg[1], r.vieworg[2], fwd, left, up, so.u, so.v);
+                }
             }
         }
         s_secondEye = e == 1;
