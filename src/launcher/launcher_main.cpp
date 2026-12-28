@@ -249,6 +249,7 @@ SDL_JoystickID g_joined[4];   // slot 0 is player 1 (any input); 1..3 pads that 
 int g_slotProfile[4] = { -1, -1, -1, -1 };
 
 // game process
+static void ShrinkLauncherForGame(); // (gamescope: see BringLauncherToFront)
 #if defined(_WIN32)
 HANDLE g_child;
 #else
@@ -878,6 +879,7 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     g_child = pid;
 #endif
     g_childRunning = true;
+    ShrinkLauncherForGame(); // (gamescope: the game's window takes the focus as it comes up)
     g_childStarted = SDL_GetTicks();
     // the launcher stays up (showing that the match is starting) until the game's loading screen is on screen:
     // no gap with the desktop in between (ChildHandoffTick)
@@ -968,8 +970,40 @@ void KillGame()
 #ifdef __APPLE__
 extern "C" void BO1Mac_ActivateSelf();
 #endif
+// SteamOS's gamescope (the Frame, the Deck in game mode): a hidden window that had the keyboard's focus leaves gamescope
+// focused on nothing, and the next key it routes (the headset's volume buttons) aborts it, taking the session down; and
+// while the launcher's window is up it keeps the focus over the game's. There, the launcher's window is shrunk to a
+// pixel while the game runs (gamescope passes over 1x1 windows for focus), not hidden, and given its size back after
+static bool UnderGamescope()
+{
+#if defined(__linux__) && !defined(__ANDROID__)
+    const char *g = getenv("GAMESCOPE_WAYLAND_DISPLAY");
+    const char *d = getenv("XDG_CURRENT_DESKTOP");
+    return (g && *g) || (d && strstr(d, "gamescope"));
+#else
+    return false;
+#endif
+}
+static int s_shrunkW, s_shrunkH;
+static void ShrinkLauncherForGame()
+{
+    if (!UnderGamescope() || s_shrunkW)
+        return;
+    SDL_GetWindowSize(g_window, &s_shrunkW, &s_shrunkH);
+    SDL_SetWindowSize(g_window, 1, 1);
+    Log("gamescope: the launcher's window shrunk while the game runs (focus to the game's)");
+}
+static void UnshrinkLauncher()
+{
+    if (!s_shrunkW)
+        return;
+    SDL_SetWindowSize(g_window, s_shrunkW, s_shrunkH);
+    s_shrunkW = s_shrunkH = 0;
+}
+
 void BringLauncherToFront()
 {
+    UnshrinkLauncher();
 #ifdef __APPLE__
     BO1Mac_ActivateSelf(); // macOS 14+: the game handed activation over as it left (mac_activation.mm)
 #endif
@@ -1007,7 +1041,10 @@ void ChildHandoffTick()
         {
             Log("handoff: the game is on screen after %.1f s (%s)", (double)(SDL_GetTicks() - g_childStarted) / 1000.0,
                 state.empty() ? "timeout" : state.c_str());
-            SDL_HideWindow(g_window);
+            if (UnderGamescope())
+                ShrinkLauncherForGame();
+            else
+                SDL_HideWindow(g_window);
             g_childPhase = ChildPhase::Playing;
         }
     }
