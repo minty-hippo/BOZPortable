@@ -43,7 +43,9 @@ void __cdecl PMem_Init()
                 while ( *p && *p != ' ' && *p != '\t' && *p != '"' )
                     ++p;
             }
-            size += zoneWords > 2 ? (unsigned int)zoneWords * 0x8000000u : 0x10000000u;
+            // (L-range: Kino + Ascension + Call of the Dead + Shangri-La + Moon + Der Riese on Five, the weapon test
+            // range, ran out at 128 MB each: 192 MB each from three zones on; the pages are only backed as they're used)
+            size += zoneWords > 2 ? (unsigned int)zoneWords * 0xC000000u : 0x10000000u;
         }
         // BOZportable: the DLC asset zones (zombie_moon + zombie_pentagon, ~220 MB inflated) on every zombie level
         extern bool DB_DlcAssetsEnabled();
