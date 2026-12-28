@@ -1469,6 +1469,26 @@ const std::vector<Script> &Scripts()
             { 12, 0, Src::GunPart, 0, 1, 0, false },
             { 3, 0, Src::Stay, 0, 0, 0, false },
             { 10, 0, Src::Rest, 0, 0, 0, false } } },
+        { "leftreload", {                                         // (testing: left-handed) the long gun over the right shoulder
+                                                                  // taken by the left hand, its magazine out (Y), the right
+                                                                  // hand reloads and racks it, the left fires
+            { 14, 0, Src::Zone, Body::ZoneShoulderRight, 0, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 14, 0, Src::Rest, 2, 1, 0, false },                 // held up in front of the eyes
+            { 20, 0, Src::Stay, 0, 1, 1, false },                 // a few shots
+            { 3, 0, Src::Stay, 0, 1, 0, false },
+            { 3, 0, Src::Stay, 0, 1, 0, true },                   // Y: the magazine drops
+            { 12, 1, Src::Zone, Body::ZoneHipLeft, 0, 0, false }, // the right hand to the hip
+            { 3, 1, Src::Stay, 0, 1, 0, false },                  // a magazine
+            { 12, 1, Src::GunPart, 0, 1, 0, false },              // into the magwell
+            { 3, 1, Src::Stay, 0, 0, 0, false },
+            { 8, 1, Src::GunPart, 1, 0, 0, false },               // to the charging handle
+            { 3, 1, Src::Stay, 0, 1, 0, false },
+            { 6, 1, Src::Offset, 9, 1, 0, false },
+            { 3, 1, Src::Stay, 0, 0, 0, false },                  // let go: racked
+            { 10, 1, Src::Rest, 0, 0, 0, false },
+            { 30, 0, Src::Stay, 0, 1, 1, false },                 // fired left-handed again
+            { 3, 0, Src::Stay, 0, 1, 0, false } } },
         { "holsterleft", {                                        // the left hand's gun back over the left shoulder
             { 12, 0, Src::Zone, Body::ZoneShoulderLeft, 1, 0, false },
             { 3, 0, Src::Stay, 0, 0, 0, false },
@@ -2438,6 +2458,8 @@ const std::vector<int> &DangleBones(const DObj *obj)
             const bool ring = (has("_ring") || has("ring_")) && !has("spring") && !has("firing") && !has("string") &&
                               !has("j_ring") && !has("ringpalm") && !has("_le_") && !has("_ri_") &&
                               strcmp(l + std::max(0, (int)strlen(l) - 3), "_le") && strcmp(l + std::max(0, (int)strlen(l) - 3), "_ri");
+            if (has("flamer"))
+                continue; // (an attachment point, nothing hangs there)
             if (has("sling") || has("strap") || has("swivel") || has("lanyard") || has("tassel") || has("dangle") ||
                 has("chain") || has("charm") || has("_tag_dog") || has("dogtag") || has("_pin_ring") || ring)
             {
@@ -2536,6 +2558,14 @@ unsigned CaseSound(int weapon, bool *engineDoesIt)
         const FxElemDef *el = fx->elemDefs;
         for (int i = 0; el && i < n && i < 32; ++i)
         {
+            // (the case's own spawn sound: the engine plays it as the effect starts)
+            if (const char *own = el[i].spawnSound.spawnSound)
+                if (*own)
+                {
+                    engine = true;
+                    impactSounds += " ";
+                    impactSounds += own;
+                }
             const FxEffectDef *imp = el[i].effectOnImpact.handle;
             if (!imp)
                 continue;
@@ -2554,6 +2584,20 @@ unsigned CaseSound(int weapon, bool *engineDoesIt)
     unsigned id = 0;
     if (!engine)
     {
+        // the game's own case sounds (sound/aliases: wpn_shell_eject, its rifle and large calibres, and a default)
+        GunType gt;
+        ReloadType grt;
+        Classify((unsigned)weapon, gt, grt);
+        const char *own = gt == GunType::Pistol || gt == GunType::Smg || gt == GunType::Revolver ? "wpn_shell_eject"
+                          : gt == GunType::Rifle || gt == GunType::BoltSniper                    ? "wpn_shell_eject_rifle"
+                          : gt == GunType::Mg                                                    ? "wpn_shell_eject_large"
+                                                                                                 : "wpn_shell_default";
+        for (const char *nm : { own, "wpn_shell_eject", "wpn_shell_default" })
+        {
+            const unsigned hh = (unsigned)SND_HashName(nm);
+            if (!id && hh && SND_FindAliasFromId(hh))
+                id = hh;
+        }
         // (shotgun shells: plastic and brass, a duller knock; else brass)
         const bool shell = wd->weapClass == WEAPCLASS_SPREAD;
         static const char *const kBrass[] = { "fly_shell_casing", "fly_brass", "fly_shell_brass", "fly_casing",
@@ -2635,12 +2679,7 @@ void QueueCaseFall(int localClientNum, int weapon, const float portWorld[3], con
         c.pos[k] = portWorld[k] + outDir[k] * 22.0f;
     c.pos[2] = floorZ + 1.0f;
     c.id = id;
-    c.vol = 0.22f * HandlingVolume();
-    s_caseFalls.push_back(c);
-    // a second, quieter bounce
-    c.at += 110 + rand() % 90;
-    c.vol *= 0.5f;
-    c.pos[0] += 6.0f;
+    c.vol = 0.7f * HandlingVolume(); // (the game's case sound has its own bounces in it)
     s_caseFalls.push_back(c);
 }
 
