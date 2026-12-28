@@ -2472,6 +2472,7 @@ void Later(int frames, const char *cmd)
 
 int s_burpAt; // (the burp after a perk drunk, when)
 bool s_cookHeld; // (a cooked grenade: the game's +frag held since its lever went)
+int s_cookStart;  // (when its lever went: the game's time)
 // Speed Cola's reload (B held): the game's own reload let run (ManualReloads off for it), from its start until the weapon is
 // out of its reload states; the left hand eased onto the game's animated one meanwhile (s_autoBlend, 0..1)
 bool s_autoReload, s_autoReloadSeen;
@@ -3291,6 +3292,7 @@ void Apply(int localClientNum)
             // flat game's held throw does), let go when the hand throws it
             Cbuf_AddText(localClientNum, "+frag\n");
             s_cookHeld = true;
+            s_cookStart = cg->time;
             break;
         case BodyEventType::Melee:
             // (a fast swing: what it strikes is found where the hand, the blade or the gun goes: VrStrikes)
@@ -3552,6 +3554,27 @@ bool s_vmMagHidden; // (the game's gun's magazine hidden by us: it's out)
 // fingertips, pointing ahead
 void HeldInHand(ItemKind kind, int slot, Pose &p)
 {
+    if (kind == ItemKind::Grenade)
+    {
+        // a grenade sits in the palm with most of it above the fist, its top (the pin) up where the other hand takes it,
+        // not sunk into the fingers: its own middle (its bounds', not its model's origin) put there
+        const XModel *m = ModelFor(kind, slot);
+        if (!m)
+            return;
+        float mins[3], maxs[3];
+        XModelGetBounds(m, mins, maxs);
+        // (the model's x, y, z are the hand's ahead (-z), left (-x), up (+y): its middle in the hand's frame, metres)
+        const float c[3] = { -0.5f * (mins[1] + maxs[1]) * 0.0254f, 0.5f * (mins[2] + maxs[2]) * 0.0254f,
+                             -0.5f * (mins[0] + maxs[0]) * 0.0254f };
+        const float want[3] = { 0.0f, 0.03f, -0.015f };
+        float local[3], w[3];
+        for (int k = 0; k < 3; ++k)
+            local[k] = want[k] - c[k];
+        RotateByQuat(p.rot, local, w);
+        for (int k = 0; k < 3; ++k)
+            p.pos[k] += w[k];
+        return;
+    }
     if (kind != ItemKind::Magazine && kind != ItemKind::Shell)
         return;
     const ReloadType rt = slot >= 0 && slot < 3 ? s_in.reload[slot] : ReloadType::Magazine;
@@ -7256,6 +7279,46 @@ void BuildVrUi(int localClientNum)
                     }
                     UiLine(p0, p1, col);
                 }
+        }
+        // a lethal grenade with its pin out: a ring round it, its fuse's time left (whole until the lever goes; then it
+        // runs down, green to red, as the fuse burns)
+        for (int h = 0; h < 2; ++h)
+        {
+            const HandView &gv = s_out.hands[h];
+            if (gv.item < 0 || gv.kind != ItemKind::Grenade || gv.data != 0 || !gv.pinPulled)
+                continue;
+            int fuse = 0;
+            for (int i = 0; i < 15 && !fuse; ++i)
+            {
+                const unsigned gw = cg->predictedPlayerState.heldWeapons[i].weapon;
+                const WeaponDef *gd = gw ? BG_GetWeaponDef(gw) : nullptr;
+                if (gd && gd->inventoryType == WEAPINVENTORY_OFFHAND && gd->offhandClass == OFFHAND_CLASS_FRAG_GRENADE)
+                    fuse = gd->fuseTime;
+            }
+            if (fuse <= 0)
+                fuse = 4000;
+            const float left = gv.cooking && s_cookHeld
+                                   ? std::max(0.0f, 1.0f - (float)(cg->time - s_cookStart) / (float)fuse)
+                                   : 1.0f;
+            Pose gp = gv.pose;
+            HeldInHand(ItemKind::Grenade, 0, gp);
+            float c[3];
+            ToWorld(gp.pos, c);
+            // facing the eyes: across and up as the view's
+            const float col[4] = { std::min(1.0f, 2.0f * (1.0f - left)), std::min(1.0f, 2.0f * left), 0.1f, 0.9f };
+            const float rad = 2.6f; // (inches: just round the grenade)
+            const int segs = 24, lit = (int)(segs * left + 0.999f);
+            for (int seg = 0; seg < lit; ++seg)
+            {
+                const float a0 = 6.2831853f * seg / segs, a1 = 6.2831853f * (seg + 1) / segs;
+                float p0[3], p1[3];
+                for (int k = 0; k < 3; ++k)
+                {
+                    p0[k] = c[k] + (right[k] * sinf(a0) + up[k] * cosf(a0)) * rad;
+                    p1[k] = c[k] + (right[k] * sinf(a1) + up[k] * cosf(a1)) * rad;
+                }
+                UiLine(p0, p1, col);
+            }
         }
         // the left wrist
         float pos[3], wr[3], wu[3];

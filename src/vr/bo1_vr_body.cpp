@@ -64,16 +64,16 @@ void PoseTransform(const Pose &p, const float local[3], float out[3])
 
 // the holsters, in the body's frame (metres from the head: x right, y up, z back)
 const float kZones[Body::ZoneCount][3] = {
-    { 0.13f, -0.38f, -0.07f },  // the right of the chest, on the vest: grenades (the lower chest, out front)
+    { 0.13f, -0.46f, -0.08f },  // the right of the chest, on the vest: grenades (the lower chest, out front)
     // the hips' pouches: on the front of the hips, high enough to reach sitting down (a chair's arms and the thighs
     // are where they'd be lower and further out)
     { -0.18f, -0.55f, -0.05f }, // left hip: magazines / shells
     { 0.18f, -0.55f, -0.05f },  // right hip: magazines / shells, and the third weapon
     { -0.17f, -0.10f, 0.14f },  // over the left shoulder: the second weapon
     { 0.17f, -0.10f, 0.14f },   // over the right shoulder: the first weapon
-    { -0.13f, -0.38f, -0.07f }, // the left of the chest: the tactical
+    { -0.13f, -0.46f, -0.08f }, // the left of the chest: the tactical
     { 0.0f, -0.64f, -0.07f },   // the front of the belt: mines
-    { 0.0f, -0.44f, -0.04f },   // the middle of the vest, low, handle up: the knife
+    { -0.26f, -0.56f, 0.06f },  // the left hip, behind the magazines' pouch, handle up: the knife
 };
 // how near a hand must be to each (the chest's small pouches close together, the shoulders' and hips' larger), as a
 // share of BodyConfig::zoneRadius
@@ -1001,7 +1001,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             {
                 float pin[3];
                 PoseTransform(oGripV, kPin, pin);
-                if (Dist(hi.grip.pos, pin) < cfg.partReach)
+                if (Dist(hi.grip.pos, pin) < std::max(cfg.partReach, 0.12f)) // (the ring: a generous reach)
                 {
                     hs.onPin = true;
                     memcpy(hs.pinStart, hi.grip.pos, sizeof(hs.pinStart));
@@ -1278,7 +1278,14 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             const int gi = m_hand[o].item;
             if (gi < 0 || items[gi].kind != ItemKind::Grenade)
                 hs.onPin = false;
-            else if (Dist(hi.grip.pos, hs.pinStart) > 0.08f)
+            else if (Dist(hi.grip.pos, hs.pinStart) <= 0.05f)
+            {
+                // the pin drawn out: felt in both hands, harder as it comes (it lets go at 5 cm)
+                const float f = Dist(hi.grip.pos, hs.pinStart) / 0.05f;
+                Haptic(out, h, 0.1f + 0.35f * f);
+                Haptic(out, o, 0.05f + 0.2f * f);
+            }
+            else
             {
                 items[gi].pinPulled = true;
                 hs.onPin = false;
