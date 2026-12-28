@@ -36,6 +36,7 @@
 #include <qcommon/cmd.h>
 #include <qcommon/common.h>
 #include <sound/snd_bank.h>
+#include <sound/snd_utils.h>
 #include <universal/com_math.h>
 #include <universal/dvar.h>
 #include <win32/win_common.h>
