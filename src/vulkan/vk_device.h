@@ -128,6 +128,9 @@ class Device final : public IDirect3DDevice9
     HRESULT STDMETHODCALLTYPE GetFrontBufferData(UINT iSwapChain, IDirect3DSurface9* pDestSurface) override;
     // Snapdragon GSR 1: src upscaled over all of dst (the scene upscale; vk_draw.cpp)
     bool UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edgeSharpness);
+    // VR: a scope's view (src, whole) drawn as its lens's disc over dst (p: centre x y, radius x y in pixels; brightness,
+    // the eye box's shadow offset x y, reticle on; vk_draw.cpp)
+    bool ScopeOnLens(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, const float p[8]);
     // Snapdragon GSR 2 (temporal): the scene's colour and depth (INTZ) upscaled over all of dst (vk_draw.cpp)
     bool UpscaleSgsr2(IDirect3DSurface9 *color, IDirect3DBaseTexture9 *depth, IDirect3DSurface9 *dst,
                       const ::BO1VkSgsr2Params &p);
@@ -312,6 +315,7 @@ class Device final : public IDirect3DDevice9
     bool DrawDepthResolve(Image &src, Image &dst); // sample 0 of a multisampled depth buffer, by drawing it (vk_draw.cpp)
     // Snapdragon Game Super Resolution 1 (spatial): src (whole) upscaled over all of dst, edges sharpened (vk_draw.cpp)
     bool DrawSgsr(Image &src, Image &dst, float edgeSharpness);
+    bool DrawScope(Image &src, Image &dst, const float p[8]);
 
     bool DrawCopy(Image &src, uint32_t srcLevel, const RECT &s, Image &dst, uint32_t dstLevel, uint32_t dstLayer,
                   const RECT &d, bool linear, bool srcSrgb = false);

@@ -9,6 +9,7 @@
 #include <shaderc/shaderc.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <thread>
 #include <cstring>
@@ -2349,6 +2350,191 @@ bool Device::UpscaleSgsr(IDirect3DSurface9 *srcS, IDirect3DSurface9 *dstS, float
     if (!src || !dst || !src->m_img || !dst->m_img || src->m_level || dst->m_level || src->m_layer || dst->m_layer)
         return false;
     return DrawSgsr(*src->m_img, *dst->m_img, edgeSharpness);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// VR: a scope's picture on its lens. The scope's own view of the world (drawn small, zoomed: bo1_vr.cpp RenderStereo) is
+// drawn over an eye's finished picture as a disc where that eye sees the lens: its rim darkened, the eye box's shadow
+// closing in as the eye leaves the scope's axis, a reticle across it
+namespace
+{
+struct ScopePipes
+{
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkShaderModule fs = VK_NULL_HANDLE;
+    std::unordered_map<uint64_t, VkPipeline> pipes;
+    bool failed = false;
+};
+ScopePipes g_scope;
+
+const char *kScopeFs = R"(#version 450
+layout(set = 0, binding = 0) uniform sampler2D src;
+// a: brightness, the eye box's shadow offset (x, y: of the disc's radius), the reticle (0 / 1); b: the disc's radius, px
+layout(push_constant) uniform P { layout(offset = 16) vec4 a; vec4 b; } pc;
+layout(location = 0) in vec2 v_uv;
+layout(location = 0) out vec4 o;
+void main()
+{
+    vec2 c = v_uv * 2.0 - 1.0;
+    float d = length(c);
+    if (d > 1.0)
+        discard;
+    vec3 col = textureLod(src, v_uv, 0.0).rgb;
+    // the eye box: off the scope's axis, its shadow closes over the picture from the side the eye has gone
+    float s = length(c + pc.a.yz);
+    col *= (1.0 - smoothstep(0.62, 0.98, s)) * pc.a.x;
+    // the lens's rim
+    col *= 1.0 - 0.7 * smoothstep(0.86, 1.0, d);
+    if (pc.a.w > 0.5)
+    {
+        // a duplex reticle: a fine cross at the centre, thick posts outside
+        float px = 1.0 / max(pc.b.x, 1.0);
+        float ax = abs(c.x), ay = abs(c.y);
+        float wx = ax > 0.5 ? 3.5 * px : 0.9 * px;
+        float wy = ay > 0.5 ? 3.5 * px : 0.9 * px;
+        float on = max(1.0 - smoothstep(wy, wy + px, ax), 1.0 - smoothstep(wx, wx + px, ay));
+        col = mix(col, vec3(0.0), on);
+    }
+    o = vec4(col, 1.0);
+}
+)";
+
+VkPipeline ScopePipe(VkFormat fmt)
+{
+    auto it = g_scope.pipes.find((uint64_t)fmt);
+    if (it != g_scope.pipes.end())
+        return it->second;
+    VkPipelineShaderStageCreateInfo st[2] = {};
+    st[0] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, g_copy.vs, "main" };
+    st[1] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_scope.fs, "main" };
+    VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+    vp.viewportCount = vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs = { VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+    VkPipelineColorBlendAttachmentState ba = {};
+    ba.colorWriteMask = 0xF;
+    VkPipelineColorBlendStateCreateInfo bs = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+    bs.attachmentCount = 1;
+    bs.pAttachments = &ba;
+    const VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    dy.dynamicStateCount = 2;
+    dy.pDynamicStates = dyn;
+    VkPipelineRenderingCreateInfo rci = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
+    rci.colorAttachmentCount = 1;
+    rci.pColorAttachmentFormats = &fmt;
+    VkGraphicsPipelineCreateInfo gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    gi.pNext = &rci;
+    gi.stageCount = 2;
+    gi.pStages = st;
+    gi.pVertexInputState = &vi;
+    gi.pInputAssemblyState = &ia;
+    gi.pViewportState = &vp;
+    gi.pRasterizationState = &rs;
+    gi.pMultisampleState = &ms;
+    gi.pDepthStencilState = &ds;
+    gi.pColorBlendState = &bs;
+    gi.pDynamicState = &dy;
+    gi.layout = g_scope.layout;
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(g_vk.dev, g_vk.pipelineCache, 1, &gi, nullptr, &p) != VK_SUCCESS)
+        p = VK_NULL_HANDLE;
+    g_scope.pipes[(uint64_t)fmt] = p;
+    return p;
+}
+} // namespace
+
+bool Device::DrawScope(Image &src, Image &dst, const float p[8])
+{
+    if (g_scope.failed || src.depth || dst.depth || src.samples != 1 || dst.samples != 1 || !CopySetup())
+        return false;
+    if (!g_scope.fs)
+    {
+        std::string err;
+        g_scope.fs = CompileModule(kScopeFs, true, "bo1vk_scope.frag", &err);
+        VkPushConstantRange pr = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48 };
+        VkPipelineLayoutCreateInfo pl = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &g_copy.setLayout;
+        pl.pushConstantRangeCount = 1;
+        pl.pPushConstantRanges = &pr;
+        if (!g_scope.fs || vkCreatePipelineLayout(g_vk.dev, &pl, nullptr, &g_scope.layout) != VK_SUCCESS)
+        {
+            Log("scope: the lens pass could not be made (%s)", err.c_str());
+            g_scope.failed = true;
+            return false;
+        }
+    }
+    const float cx = p[0], cy = p[1], rx = p[2], ry = p[3];
+    if (rx < 2.0f || ry < 2.0f)
+        return false;
+    // (the disc's square, clipped to the picture)
+    const int x0 = std::max(0, (int)floorf(cx - rx)), y0 = std::max(0, (int)floorf(cy - ry));
+    const int x1 = std::min((int)dst.w, (int)ceilf(cx + rx)), y1 = std::min((int)dst.h, (int)ceilf(cy + ry));
+    if (x1 <= x0 || y1 <= y0)
+        return false;
+    const VkFormat fmt = dst.AttachFormat(false);
+    const VkPipeline pipe = ScopePipe(fmt);
+    if (!pipe)
+    {
+        g_scope.failed = true;
+        return false;
+    }
+    EndPass();
+    VkCommandBuffer cb = MainCmd();
+    VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    ca.imageView = dst.AttachView(0, 0, false);
+    ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; // (the eye's picture around the disc kept)
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+    ri.renderArea = { { x0, y0 }, { (uint32_t)(x1 - x0), (uint32_t)(y1 - y0) } };
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(cb, &ri);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    VkViewport vp = { cx - rx, cy - ry, 2.0f * rx, 2.0f * ry, 0.0f, 1.0f };
+    VkRect2D sc = ri.renderArea;
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &sc);
+    const float pcv[12] = { 0.0f, 0.0f, 1.0f, 1.0f, p[4], p[5], p[6], p[7], std::min(rx, ry), 0.0f, 0.0f, 0.0f };
+    vkCmdPushConstants(cb, g_scope.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pcv);
+    VkDescriptorImageInfo ii = { g_copy.linear, src.SampleView(false), VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    w.dstBinding = 0;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w.pImageInfo = &ii;
+    BindOneOff(cb, g_scope.layout, g_copy.setLayout, &w, 1);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vkCmdEndRendering(cb);
+    Barrier();
+    m_boundPipe = VK_NULL_HANDLE;
+    ForgetBufferBinds();
+    m_dynValid = false;
+    m_uboBound = m_texPushed = false;
+    m_dirtyVsF = m_dirtyPsF = m_dirtyVsIB = m_dirtyPsIB = m_dirtyDriver = true;
+    m_dirtyTex = 0xFFFFFu;
+    MarkUsed(&src);
+    MarkUsed(&dst);
+    return true;
+}
+
+bool Device::ScopeOnLens(IDirect3DSurface9 *srcS, IDirect3DSurface9 *dstS, const float p[8])
+{
+    DEVLOCK;
+    Surface *src = static_cast<Surface *>(srcS), *dst = static_cast<Surface *>(dstS);
+    if (!src || !dst || !src->m_img || !dst->m_img || src->m_level || dst->m_level || src->m_layer || dst->m_layer)
+        return false;
+    return DrawScope(*src->m_img, *dst->m_img, p);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

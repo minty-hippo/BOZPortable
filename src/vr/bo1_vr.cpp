@@ -67,6 +67,16 @@ const dvar_s *ShareShadowsDvar()
     return s_shareShadows;
 }
 
+const dvar_s *ScopeResDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterInt("vr_scope", 512, 0, 1024, 0,
+                              "VR: a scope's picture on its lens, its own zoomed view of the world this many pixels "
+                              "across (0: none, the lens as the model has it)");
+    return d;
+}
+
 const dvar_s *FovInnerDvar()
 {
     static const dvar_s *d;
@@ -111,7 +121,12 @@ struct FrameEyes
 {
     const void *data;
     signed char eye[8];
+    ScopeOnEye scope[2];
+    bool scopeOn[2];
 };
+// (the scope's place in each eye, for the eye's view about to be made)
+ScopeOnEye s_pendingScope[2];
+bool s_pendingScopeOn[2];
 FrameEyes s_frames[4];
 } // namespace
 
@@ -318,8 +333,16 @@ void NoteView(const void *frameData, int viewIndex)
         memset(f->eye, -1, sizeof(f->eye));
     }
     if (viewIndex == 0)
+    {
         memset(f->eye, -1, sizeof(f->eye)); // a new frame in this data
+        f->scopeOn[0] = f->scopeOn[1] = false;
+    }
     f->eye[viewIndex] = (signed char)s_currentEye;
+    if (s_currentEye == 0 || s_currentEye == 1)
+    {
+        f->scope[s_currentEye] = s_pendingScope[s_currentEye];
+        f->scopeOn[s_currentEye] = s_pendingScopeOn[s_currentEye];
+    }
 }
 
 static int s_backendEye = -1;
@@ -330,6 +353,21 @@ void SetBackendEye(int eye)
 int BackendEye()
 {
     return s_backendEye;
+}
+
+bool ScopeForEye(const void *frameData, int eye, ScopeOnEye &out)
+{
+    if (eye < 0 || eye > 1)
+        return false;
+    for (const FrameEyes &e : s_frames)
+        if (e.data == frameData)
+        {
+            if (!e.scopeOn[eye])
+                return false;
+            out = e.scope[eye];
+            return true;
+        }
+    return false;
 }
 
 int EyeOfView(const void *frameData, int viewIndex)
@@ -567,6 +605,45 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
         fd = &h;
     }
 #endif
+    // a scope at the eye: its own zoomed view first (a small square in the scene target's corner), drawn on its lens
+    // in each eye (rb_backend.cpp)
+    ScopeInfo scope;
+    const int scopeRes = ScopeResDvar()->current.integer;
+    bool scopeOn = scopeRes >= 64 && ScopeView(scope) && scopeRes <= (int)fd->width && scopeRes <= (int)fd->height;
+    if (scopeOn)
+    {
+        // (only near the eye, the lens toward it: aiming down it)
+        const float d[3] = { scope.lens[0] - fd->vieworg[0], scope.lens[1] - fd->vieworg[1], scope.lens[2] - fd->vieworg[2] };
+        const float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        const float along = d[0] * scope.axis[0][0] + d[1] * scope.axis[0][1] + d[2] * scope.axis[0][2];
+        scopeOn = dist < 14.0f && along > 0.3f;
+    }
+    if (scopeOn)
+    {
+        static refdef_s s_scopeRefdef;
+        memcpy(&s_scopeRefdef, fd, sizeof(refdef_s));
+        refdef_s &r = s_scopeRefdef;
+        r.x = r.y = 0;
+        r.width = r.height = (unsigned)scopeRes;
+        for (int i = 0; i < 3; ++i)
+        {
+            r.vieworg[i] = scope.lens[i] + scope.axis[0][i] * scope.front;
+            for (int a = 0; a < 3; ++a)
+                r.viewaxis[a][i] = scope.axis[a][i];
+        }
+        r.tanHalfFovX = r.tanHalfFovY = scope.tanHalf;
+        r.fov_x = 2.0f * atanf(scope.tanHalf) * 57.29578f;
+        r.dof = {};
+        r.blurRadius = 0.0f;
+        g_projection = { true, -scope.tanHalf, scope.tanHalf, scope.tanHalf, -scope.tanHalf };
+        s_currentEye = 2;
+        renderScene(&r, 0);
+        s_currentEye = -1;
+        g_projection.active = false;
+        static unsigned s_logged;
+        if (s_logged++ % 900 == 0)
+            Com_Printf(0, "[vr] scope view: %d px, %.1f deg, lens radius %.2f in\n", scopeRes, r.fov_x, scope.radius);
+    }
     for (int e = 0; e < 2; ++e)
     {
         memcpy(&s_eyeRefdef, fd, sizeof(refdef_s));
@@ -599,6 +676,37 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
         r.tanHalfFovX = (f.tanRight - f.tanLeft) * 0.5f;
         r.tanHalfFovY = (f.tanUp - f.tanDown) * 0.5f;
         g_projection = { true, f.tanLeft, f.tanRight, f.tanUp, f.tanDown };
+        // where this eye sees the scope's lens
+        s_pendingScopeOn[e] = false;
+        if (scopeOn)
+        {
+            const float d[3] = { scope.lens[0] - r.vieworg[0], scope.lens[1] - r.vieworg[1], scope.lens[2] - r.vieworg[2] };
+            const float fwd = d[0] * r.viewaxis[0][0] + d[1] * r.viewaxis[0][1] + d[2] * r.viewaxis[0][2];
+            const float left = d[0] * r.viewaxis[1][0] + d[1] * r.viewaxis[1][1] + d[2] * r.viewaxis[1][2];
+            const float up = d[0] * r.viewaxis[2][0] + d[1] * r.viewaxis[2][1] + d[2] * r.viewaxis[2][2];
+            if (fwd > 0.5f)
+            {
+                ScopeOnEye &so = s_pendingScope[e];
+                const float tx = -left / fwd, ty = up / fwd;
+                so.u = (tx - f.tanLeft) / (f.tanRight - f.tanLeft);
+                so.v = (f.tanUp - ty) / (f.tanUp - f.tanDown);
+                const float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                const float rt = scope.radius / dist;
+                so.ru = rt / (f.tanRight - f.tanLeft);
+                so.rv = rt / (f.tanUp - f.tanDown);
+                // the eye off the scope's axis: its direction to the lens against the scope's, in the scope's own
+                // left / up (the shadow comes from the side the eye has moved to)
+                const float sl = (d[0] * scope.axis[1][0] + d[1] * scope.axis[1][1] + d[2] * scope.axis[1][2]) / dist;
+                const float su = (d[0] * scope.axis[2][0] + d[1] * scope.axis[2][1] + d[2] * scope.axis[2][2]) / dist;
+                // (about 4 degrees off: the shadow halfway in; the scope's left is the picture's -x, its up -y)
+                const float k = 1.0f / 0.14f;
+                so.shadowX = -sl * k;
+                so.shadowY = su * k;
+                so.bright = 1.0f;
+                so.reticle = scope.reticle;
+                s_pendingScopeOn[e] = true;
+            }
+        }
         s_secondEye = e == 1;
         s_currentEye = e;
         const auto sceneT0 = std::chrono::steady_clock::now();

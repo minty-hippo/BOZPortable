@@ -62,6 +62,26 @@ bool ManualReloads(int clientNum);
 // a grenade thrown by hand (the local headset player): the game's wind-up before the throw skipped (it leaves the hand
 // when the hand lets go)
 bool HandThrows(int clientNum);
+// a scope in front of the eye (the gun in hand has one): its lens's centre (world), the scope's axes (forward, left, up),
+// the lens's radius and how far ahead its front is (inches), its view's half-angle's tangent
+struct ScopeInfo
+{
+    float lens[3];
+    float axis[3][3];
+    float radius;
+    float front;
+    float tanHalf;
+    bool reticle;
+};
+bool ScopeView(ScopeInfo &out);
+// where an eye sees the lens (0..1 of its picture), its radius (of the width, of the height), the picture's brightness and
+// the eye box's shadow offset (of the radius)
+struct ScopeOnEye
+{
+    float u, v, ru, rv, bright, shadowX, shadowY;
+    bool reticle;
+};
+bool ScopeForEye(const void *frameData, int eye, ScopeOnEye &out);
 int PerkDrinkState(const ::playerState_s *ps); // (the game's perk drink: 0 none, 1 held for the bottle in hand, 2 hurried)
 
 // the eyes this frame: the headset's, or the preview's (vr_previewIpd millimetres apart, a headset-like field of view)

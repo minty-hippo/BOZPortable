@@ -6076,6 +6076,59 @@ static bool RB_VrCopyEyeOut(int eye)
     return SUCCEEDED(dx.device->StretchRect(scene, nullptr, s_vrEyeSurf[eye], nullptr, D3DTEXF_LINEAR));
 }
 
+// VR: the scope's view (drawn small in the scene target's corner), copied out for the eyes' lenses
+static IDirect3DSurface9 *s_vrScopeSurf;
+static unsigned s_vrScopeSize;
+
+static bool RB_VrCopyScopeOut(unsigned size)
+{
+    IDirect3DSurface9 *scene = RB_VrViewOutput();
+    if ( !scene || !dx.device || size < 16 )
+        return false;
+    if ( tess.indexCount )
+        RB_EndTessSurface();
+    D3DSURFACE_DESC d = {};
+    scene->GetDesc(&d);
+    if ( size > d.Width || size > d.Height )
+        return false;
+    if ( s_vrScopeSurf && s_vrScopeSize != size )
+    {
+        s_vrScopeSurf->Release();
+        s_vrScopeSurf = nullptr;
+    }
+    if ( !s_vrScopeSurf
+         && FAILED(dx.device->CreateRenderTarget(size, size, d.Format, D3DMULTISAMPLE_NONE, 0, FALSE, bo1_pp(&s_vrScopeSurf),
+                                                 nullptr)) )
+        return false;
+    s_vrScopeSize = size;
+    const RECT r = { 0, 0, (LONG)size, (LONG)size };
+    return SUCCEEDED(dx.device->StretchRect(scene, &r, s_vrScopeSurf, nullptr, D3DTEXF_LINEAR));
+}
+
+// the scope's view on the lens where this eye sees it (before the eye is copied out)
+static void RB_VrScopeOnEye(const GfxBackEndData *data, int eye)
+{
+#ifdef BO1Z_HAS_NATIVE_VK
+    bo1vr::ScopeOnEye so;
+    if ( !s_vrScopeSurf || !bo1vr::ScopeForEye(data, eye, so) )
+        return;
+    IDirect3DSurface9 *scene = RB_VrViewOutput();
+    if ( !scene )
+        return;
+    if ( tess.indexCount )
+        RB_EndTessSurface();
+    D3DSURFACE_DESC d = {};
+    scene->GetDesc(&d);
+    const float p[8] = { so.u * d.Width, so.v * d.Height, so.ru * d.Width, so.rv * d.Height, so.bright, so.shadowX,
+                         so.shadowY, so.reticle ? 1.0f : 0.0f };
+    extern bool BO1Vk_ScopeOnLens(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, const float p[8]);
+    BO1Vk_ScopeOnLens(s_vrScopeSurf, scene, p);
+#else
+    (void)data;
+    (void)eye;
+#endif
+}
+
 // vr_preview: the two eyes side by side in the scene target (then upscaled / shown as the game's view would be)
 static void RB_VrComposePreview()
 {
@@ -6177,13 +6230,14 @@ void __cdecl RB_Draw3D()
                     }
                     RB_ResetStatTracking(v);
                     const int eye = bo1vr::EyeOfView(data, v);
-                    bo1vr::SetBackendEye(eye);
+                    // (the scope's view, eye 2: none of an eye's own handling)
+                    bo1vr::SetBackendEye(eye < 2 ? eye : -1);
 #ifdef BO1Z_HAS_NATIVE_VK
                     // foveated rendering on this view's scene passes (native Vulkan; nothing elsewhere)
                     extern void BO1Vk_SetFoveation(int slot, float cx, float cy, float inner, float outer, unsigned viewW,
                                                    unsigned viewH);
                     float fcx, fcy, finner, fouter;
-                    const bool fov = (eye >= 0 || data->viewInfoCount == 1) // not splitscreen's views
+                    const bool fov = eye != 2 && (eye >= 0 || data->viewInfoCount == 1) // not splitscreen's views
                                      && bo1vr::FoveationFor(eye, fcx, fcy, finner, fouter);
                     if ( fov )
                         BO1Vk_SetFoveation(eye < 0 ? 0 : 1 + eye, fcx, fcy, finner, fouter, vidConfig.sceneWidth,
@@ -6195,6 +6249,10 @@ void __cdecl RB_Draw3D()
                         BO1Vk_SetFoveation(-1, 0, 0, 0, 0, 0, 0);
 #endif
                     bo1vr::SetBackendEye(-1);
+                    if ( eye == 2 )
+                        RB_VrCopyScopeOut(viewInfoa->sceneViewport.width);
+                    if ( eye >= 0 && eye < 2 )
+                        RB_VrScopeOnEye(data, eye);
                     if ( eye >= 0 && eye < 2 && RB_VrCopyEyeOut(eye) )
                         eyesCopied |= 1 << eye;
                 }

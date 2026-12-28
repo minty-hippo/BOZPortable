@@ -3487,6 +3487,7 @@ struct HandGun
     unsigned hideBase[5] = {}; // (the weapon's own hidden parts)
     bool magHidden = false;
     int shells = -1; // (the live rounds its shells are drawn for)
+    float axis[3][3] = {}; // (its axes in the world: forward, left, up)
 };
 HandGun s_handGun[2];
 // (the hands' things' client object handles are also their scene entity numbers: the renderer finds a skinned
@@ -4442,6 +4443,7 @@ void AddHandGuns(int localClientNum)
         ToWorld(v.pose.pos, g.pose.origin);
         RotToWorldAxes(v.pose.rot, axis);
         AxisToAngles(axis, g.pose.angles);
+        memcpy(g.axis, axis, sizeof(axis));
         if (const GameHold *gh = v.foreHeld ? nullptr : GameHoldFor(v.dwLeft ? s_slotLeftWeapon[slot] : w))
         {
             const float *o = GunOffsetDvar()->current.vector;
@@ -6896,6 +6898,120 @@ bool ManualReloads(int clientNum)
 {
     // (but for Speed Cola's reload, while it runs)
     return clientNum == 0 && StereoMode() == 2 && HandsActive() && !s_autoReload;
+}
+
+// a scope on a gun's model: its eyepiece (the rear of the tube above the bore), how big, how long; inches, the model at
+// rest. None: a gun without a tube above its bore
+struct ScopeGeom
+{
+    bool ok = false;
+    float lens[3] = {};
+    float radius = 0.0f, length = 0.0f;
+};
+const ScopeGeom &MeasureScope(const XModel *xm)
+{
+    static std::map<const XModel *, ScopeGeom> s_cache;
+    auto it = s_cache.find(xm);
+    if (it != s_cache.end())
+        return it->second;
+    ScopeGeom &g = s_cache[xm];
+    // the bore's height: its flash tag's
+    float bore = 0.0f;
+    if (const DObjAnimMat *base = XModelGetBasePose(xm))
+        for (int b = 0; b < xm->numBones && b < 160; ++b)
+            if (!strcmp(BoneName(xm, b), "tag_flash"))
+                bore = base[b].trans[2];
+    XSurface *surfs = nullptr;
+    const int n = XModelGetSurfaces(xm, &surfs, 0);
+    std::vector<std::array<float, 3>> pts;
+    for (int si = 0; surfs && si < n; ++si)
+    {
+        const XSurface &sf = surfs[si];
+        const GfxPackedVertex *vx = sf.verts0;
+        if (!vx)
+            continue;
+        for (int k = 0; k < sf.vertCount; ++k)
+            if (vx[k].xyz[2] > bore + 1.0f && fabsf(vx[k].xyz[1]) < 2.0f)
+                pts.push_back({ vx[k].xyz[0], vx[k].xyz[1], vx[k].xyz[2] });
+    }
+    if (pts.size() < 30)
+        return g;
+    float top = -1e9f;
+    for (const auto &q : pts)
+        top = std::max(top, q[2]);
+    // the tube: within two and a half inches of the top
+    std::vector<float> xs;
+    for (const auto &q : pts)
+        if (q[2] > top - 2.5f)
+            xs.push_back(q[0]);
+    if (xs.size() < 20)
+        return g;
+    std::sort(xs.begin(), xs.end());
+    const float rear = xs[xs.size() * 3 / 100], front = xs[xs.size() * 97 / 100];
+    float zl = 1e9f, zh = -1e9f, yl = 1e9f, yh = -1e9f;
+    for (const auto &q : pts)
+        if (q[2] > top - 2.5f && q[0] < rear + 1.0f)
+        {
+            zl = std::min(zl, q[2]);
+            zh = std::max(zh, q[2]);
+            yl = std::min(yl, q[1]);
+            yh = std::max(yh, q[1]);
+        }
+    if (zh < zl || front - rear < 3.0f)
+        return g;
+    g.lens[0] = rear;
+    g.lens[1] = (yl + yh) * 0.5f;
+    g.lens[2] = (zl + zh) * 0.5f;
+    g.radius = std::clamp((zh - zl) * 0.5f * 0.85f, 0.35f, 1.2f);
+    g.length = front - rear;
+    g.ok = true;
+    Com_Printf(8, "[vr] %s's scope: eyepiece %.1f %.1f %.1f, radius %.2f, %.1f long\n", (const char *)xm->name, g.lens[0],
+               g.lens[1], g.lens[2], g.radius, g.length);
+    return g;
+}
+
+bool ScopeView(ScopeInfo &out)
+{
+    if (!s_have)
+        return false;
+    for (int h = 1; h >= 0; --h)
+    {
+        const HandView &v = s_out.hands[h];
+        if (v.item < 0 || v.kind != ItemKind::Gun || v.data < 0 || v.data >= 3)
+            continue;
+        const int w = v.dwLeft ? s_slotLeftWeapon[v.data] : s_slotWeapon[v.data];
+        const WeaponVariantDef *vd = w > 0 ? BG_GetWeaponVariantDef((unsigned)w) : nullptr;
+        const WeaponDef *d = w > 0 ? BG_GetWeaponDef((unsigned)w) : nullptr;
+        if (!vd || !d || !vd->overlayMaterial || vd->fAdsZoomFov1 <= 0.5f || vd->fAdsZoomFov1 > 40.0f)
+            continue;
+        // the gun's model and where it is: the hand's own model, or the game's (the right hand's gun in use)
+        float org[3], ax[3][3];
+        const XModel *xm = nullptr;
+        const HandGun &g = s_handGun[h];
+        if (g.drawn && g.weapon == w && g.obj)
+        {
+            memcpy(org, g.pose.origin, sizeof(org));
+            memcpy(ax, g.axis, sizeof(ax));
+            xm = d->gunXModel ? (const XModel *)d->gunXModel[g.model < 16 ? g.model : 0] : nullptr;
+        }
+        else if (h == 1 && s_gameModelHand == 1 && GameGunTag(org, ax, true))
+            xm = d->gunXModel ? (const XModel *)d->gunXModel[0] : nullptr;
+        if (!xm)
+            continue;
+        const ScopeGeom &sg = MeasureScope(xm);
+        if (!sg.ok)
+            continue;
+        const float ly = h == 0 && v.dwLeft ? -sg.lens[1] : sg.lens[1];
+        for (int i = 0; i < 3; ++i)
+            out.lens[i] = org[i] + ax[0][i] * sg.lens[0] + ax[1][i] * ly + ax[2][i] * sg.lens[2];
+        memcpy(out.axis, ax, sizeof(ax));
+        out.radius = sg.radius;
+        out.front = sg.length;
+        out.tanHalf = tanf(vd->fAdsZoomFov1 * 0.5f * 0.017453293f);
+        out.reticle = true;
+        return true;
+    }
+    return false;
 }
 
 bool HandThrows(int clientNum)

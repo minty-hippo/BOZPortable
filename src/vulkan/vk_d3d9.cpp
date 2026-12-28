@@ -298,6 +298,12 @@ bool BO1Vk_UpscaleSgsr(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, float edg
     return s_active && bo1vk::g_device && bo1vk::g_device->UpscaleSgsr(src, dst, edgeSharpness);
 }
 
+// VR: a scope's view drawn on its lens's disc over an eye's picture (rb_backend.cpp); false: not done
+bool BO1Vk_ScopeOnLens(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, const float p[8])
+{
+    return s_active && bo1vk::g_device && bo1vk::g_device->ScopeOnLens(src, dst, p);
+}
+
 // Snapdragon GSR 2 (temporal): the scene's colour and depth over all of dst (RB_UpscaleScene); false: not done
 bool BO1Vk_UpscaleSgsr2(IDirect3DSurface9 *color, IDirect3DBaseTexture9 *depth, IDirect3DSurface9 *dst,
                         const BO1VkSgsr2Params &p)
