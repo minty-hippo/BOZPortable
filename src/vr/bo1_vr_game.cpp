@@ -162,6 +162,10 @@ Body s_body;
 BodyInput s_in;
 BodyOutput s_out;
 bool s_have;
+// the hand the game's own animated gun is drawn in (the right, with the gun in use): -1 when it isn't, the gun in use
+// then drawn as its model alone (in the left hand; or a bolt-action in the right, worked by hand: the game's own would
+// cycle its bolt by itself after every shot)
+int s_gameModelHand = -1;
 int s_lc; // the local client the hands are for
 // the gun in use relative to the head: its forward / left / up, each as (forward, left, up) of the head
 float s_aimRel[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
@@ -581,7 +585,7 @@ const dvar_s *GripFromGameDvar();
 // slide, magwell, port), measured from its origin, moved with it, so reaching for them finds them where they're drawn
 void ShiftProfileToGrip(GunProfile &p)
 {
-    if (!GripFromGameDvar()->current.enabled || s_out.gunHandForActive != 1)
+    if (!GripFromGameDvar()->current.enabled || s_gameModelHand != 1)
         return;
     float wp[3], kp[3], r[3][3];
     if (!ViewModelBoneInTag("j_wrist_ri", wp, r) || !ViewModelBoneInTag("j_mid_ri_1", kp, r))
@@ -646,6 +650,54 @@ void FitProfileToReload(GunType type, ReloadType rt, GunProfile &p)
     (void)type;
 }
 
+// a bolt-action's bolt handle: where the hand takes it, the knob out on the bolt's right (its vertices furthest right:
+// the model's -y), not the bolt's own bone on its centre line; inches, the model at rest
+bool BoltHandle(const XModel *xm, int bolt, float out[3])
+{
+    XSurface *surfs = nullptr;
+    const int n = XModelGetSurfaces(xm, &surfs, 0);
+    std::vector<std::array<float, 3>> pts;
+    for (int si = 0; surfs && si < n; ++si)
+    {
+        const XSurface &sf = surfs[si];
+        const GfxPackedVertex *vx = sf.verts0;
+        const XRigidVertList *vl = sf.vertList;
+        if (!vx || !vl)
+            continue;
+        for (int li = 0; li < sf.vertListCount; ++li)
+        {
+            const int b = vl[li].boneOffset >> 6;
+            bool under = false;
+            for (int a = b; a >= 0 && a < xm->numBones && !under;
+                 a = a < xm->numRootBones ? -1 : a - xm->parentList[a - xm->numRootBones])
+                under = a == bolt;
+            for (int k = 0; k < vl[li].vertCount; ++k, ++vx)
+                if (under)
+                    pts.push_back({ vx->xyz[0], vx->xyz[1], vx->xyz[2] });
+        }
+    }
+    if (pts.size() < 8)
+        return false;
+    float lo = 1e9f;
+    for (const auto &q : pts)
+        lo = std::min(lo, q[1]);
+    // (the knob: the furthest-right inch of it, averaged)
+    float sum[3] = {};
+    int c = 0;
+    for (const auto &q : pts)
+        if (q[1] < lo + 0.6f)
+        {
+            for (int k = 0; k < 3; ++k)
+                sum[k] += q[k];
+            ++c;
+        }
+    if (!c)
+        return false;
+    for (int k = 0; k < 3; ++k)
+        out[k] = sum[k] / c;
+    return true;
+}
+
 bool MeasureGun(unsigned w, GunType type, GunProfile &out)
 {
     static std::map<unsigned, std::pair<bool, GunProfile>> s_cache;
@@ -673,7 +725,15 @@ bool MeasureGun(unsigned w, GunType type, GunProfile &out)
                     sb = b;
             if (sb >= 0 && base)
             {
+                float knob[3];
                 const float *t = base[sb].trans;
+                // (a bolt-action's bolt: taken by its handle's knob)
+                if (type == GunType::BoltSniper && !strcmp(sn, "j_bolt") && BoltHandle(m, sb, knob))
+                {
+                    Com_Printf(8, "[vr] %s's bolt handle at %.1f %.1f %.1f (the bolt %.1f %.1f %.1f)\n",
+                               (const char *)m->name, knob[0], knob[1], knob[2], t[0], t[1], t[2]);
+                    t = knob;
+                }
                 out.slide[0] = -t[1] * 0.0254f;
                 out.slide[1] = t[2] * 0.0254f;
                 out.slide[2] = -t[0] * 0.0254f;
@@ -2935,7 +2995,7 @@ void Apply(int localClientNum)
         const int gunHand = e.type == BodyEventType::RoundEjected ? 1 - e.hand : e.hand;
         // (a round going off: every gun but the game's own in the right hand, whose animated model ejects its cases)
         const bool shotHere = e.type == BodyEventType::Shot &&
-                              !(e.hand == 1 && s_out.gunHandForActive == 1 && e.slot == s_in.activeSlot && !e.dwLeft);
+                              !(e.hand == 1 && s_gameModelHand == 1 && e.slot == s_in.activeSlot && !e.dwLeft);
         if (wd && (e.type == BodyEventType::RoundEjected || shotHere) &&
             s_out.hands[gunHand].item >= 0 && s_out.hands[gunHand].kind == ItemKind::Gun)
         {
@@ -3210,7 +3270,7 @@ void Apply(int localClientNum)
             // the gun in use in the right hand: the game's own reload, animated on the game's gun (the left hand
             // follows the game's left hand: s_autoBlend); any other gun: loaded at once
             const playerState_s *ps = &cg->predictedPlayerState;
-            if (weapon > 0 && weapon == (int)ps->weapon && s_out.gunHandForActive == 1)
+            if (weapon > 0 && weapon == (int)ps->weapon && s_gameModelHand == 1)
             {
                 s_autoReload = true;
                 s_autoReloadSeen = false;
@@ -3766,7 +3826,7 @@ bool ChamberRest(const XModel *xm, float out[3])
 // into them (along the barrels), as the barrels are swung now
 bool ChamberMouths(float mouth[2][3], float into[3])
 {
-    if (s_out.gunHandForActive != 1)
+    if (s_gameModelHand != 1)
         return false;
     const HandView &g = s_out.hands[1];
     if (g.item < 0 || g.kind != ItemKind::Gun || !g.open || g.data < 0 || g.data >= 3 ||
@@ -4171,7 +4231,7 @@ void AddHandGuns(int localClientNum)
         const HandView &v = s_out.hands[h];
         int w = 0, slot = 0;
         if (s_have && v.item >= 0 && v.kind == ItemKind::Gun && v.data >= 0 && v.data < 3 &&
-            !(h == 1 && h == s_out.gunHandForActive))
+            !(h == 1 && h == s_gameModelHand))
         {
             slot = v.data;
             w = v.dwLeft ? s_slotLeftWeapon[slot] : s_slotWeapon[slot];
@@ -4611,6 +4671,16 @@ const dvar_s *WristLimitDvar()
     return d;
 }
 
+// the gun's and the wrist's read-outs shown all the time (not only when looked at)
+const dvar_s *HudPersistentDvar()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_hudPersistent", false, 1u,
+                               "VR: the guns' rounds and the wrist's panel always shown (not only when looked at)");
+    return d;
+}
+
 const dvar_s *AmmoPoseDvar()
 {
     static const dvar_s *d;
@@ -4907,7 +4977,7 @@ bool ViewModelBoneInTag(const char *name, float relPos[3], float relRows[3][3])
 // game's own right palm (halfway from its wrist to its middle knuckle) is in the controller's grip
 bool GameGunTag(float tagPos[3], float tagAxes[3][3], bool palmToGrip)
 {
-    if (!s_have || s_out.gunHandForActive != 1)
+    if (!s_have || s_gameModelHand != 1)
         return false;
     const Pose &w = s_out.hands[1].pose;
     float hand[3];
@@ -5473,7 +5543,7 @@ void AddArmsIk(int localClientNum)
         nm("j_wrist_%s", nW, sizeof(nW));
         nm("j_mid_%s_1", nK, sizeof(nK));
         nm("j_thumb_%s_1", nT, sizeof(nT));
-        if (GripFromGameDvar()->current.enabled && gripW > 0.0f && (h == 1 || s_out.gunHandForActive == 1))
+        if (GripFromGameDvar()->current.enabled && gripW > 0.0f && (h == 1 || s_gameModelHand == 1))
         {
             float tagPos[3], tagAx[3][3];
             float wp[3], wr[3][3], kp[3], kr[3][3], tp[3], tr[3][3];
@@ -5729,7 +5799,7 @@ void AddArms(int localClientNum)
         ArmObj &a = s_arm[h];
         // (the right hand holding the game's gun: its arm is the game's own, but in the headset, where those are hidden)
         const bool want = model && s_have && s_in.hand[h].tracked && (ArmShowDvar()->current.integer & (1 << h)) &&
-                          !(h == 1 && s_out.gunHandForActive == 1 && StereoMode() != 2);
+                          !(h == 1 && s_gameModelHand == 1 && StereoMode() != 2);
         if (!want)
         {
             FreeArm(localClientNum, h);
@@ -5924,7 +5994,7 @@ void AddArms(int localClientNum)
                 a.pose.origin[k] = P[k] - (palm[0] * am[0][k] + palm[1] * am[1][k] + palm[2] * am[2][k]);
         }
         AxisToAngles(am, a.pose.angles);
-        if (h == 1 && s_out.gunHandForActive == 1 && StereoMode() == 2 && !(a.thumb && a.knuckle))
+        if (h == 1 && s_gameModelHand == 1 && StereoMode() == 2 && !(a.thumb && a.knuckle))
         {
             // the game's gun in this hand: the arm where the game's own arms would be (the gun sits on their
             // tag_weapon), so the hand closes on its grip
@@ -6158,7 +6228,7 @@ void BuildDrawList()
         const HandView &v = s_out.hands[h];
         // the gun in use in the right hand is the game's own animated model (with the arms); any other gun held, the
         // left-handed one in use too, is its high-detail model alone (the game's model is right-handed)
-        if (v.item >= 0 && !(h == 1 && h == s_out.gunHandForActive))
+        if (v.item >= 0 && !(h == 1 && h == s_gameModelHand))
         {
             Pose p = v.pose;
             if (v.kind == ItemKind::Gun)
@@ -7568,6 +7638,12 @@ bool BodyFrame(int localClientNum, float dt)
                 bo1xr::Haptic(h, s_out.haptic[h], 0.04f + 0.06f * s_out.haptic[h]);
 #endif
     s_have = true; // (this frame's hands, for everything below: the highlight and the hands' guns check it)
+    {
+        const int gh = s_out.gunHandForActive;
+        const int as = s_in.activeSlot >= 0 && s_in.activeSlot < 3 ? s_in.activeSlot : 0;
+        const bool byHand = s_in.reload[as] == ReloadType::StripperBolt || s_in.reload[as] == ReloadType::MagazineBolt;
+        s_gameModelHand = gh == 1 && !byHand && !s_out.hands[1].foreHeld ? 1 : -1;
+    }
     Apply(localClientNum);
     OffFireFrame(localClientNum);
     HoverHighlight(localClientNum);
@@ -7599,7 +7675,7 @@ bool BodyFrame(int localClientNum, float dt)
         s_aimPointValid = false;
         s_muzzleValid = false;
         float tagPos[3], tagAx[3][3];
-        if (s_out.gunHandForActive == 1 && GameGunTag(tagPos, tagAx, true))
+        if (s_gameModelHand == 1 && GameGunTag(tagPos, tagAx, true))
         {
             float fp[3], fr[3][3], from[3], end[3], dir[3];
             Vec3Copy(tagPos, from);
@@ -7681,7 +7757,7 @@ bool BodyFrame(int localClientNum, float dt)
                     const int mb = mi > 0 ? MagazineBone(gm) : -1, mb2 = MagRoundsBone(gm, mb);
                     if (mb >= 0)
                     {
-                        bool out = s_out.gunHandForActive == 1 && !s_out.hands[1].magIn;
+                        bool out = s_gameModelHand == 1 && !s_out.hands[1].magIn;
                         // a magazine the game's animation has taken well away from the gun (the Wunderwaffe's cell,
                         // dropped below it as its view model is held in the hand): hidden until it's back in place
                         {
@@ -8228,7 +8304,7 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
     }
     if (pose == &cg->viewModelPose || (obj == s_viewModelObj && obj->numModels > 1))
     {
-        if (s_out.gunHandForActive == 1)
+        if (s_gameModelHand == 1)
         {
             const HandView &v = s_out.hands[1];
             SetGunBones(obj, partBits, v, v.data >= 0 && v.data < 3 ? v.data : 0, false, s_in.hand[1].trigger, 1);
@@ -8444,7 +8520,7 @@ void HudLabels(int localClientNum, std::vector<HudLabel> &out)
         if (w <= 0)
             continue;
         bool shown = true;
-        if (AmmoPoseDvar()->current.enabled)
+        if (AmmoPoseDvar()->current.enabled && !HudPersistentDvar()->current.enabled)
         {
             // shown only when the gun is brought up and turned on its side to look at (rolled outward: a right hand's
             // gun to the right, a left hand's to the left), as a gun is inspected
@@ -8457,8 +8533,8 @@ void HudLabels(int localClientNum, std::vector<HudLabel> &out)
             if (sl < 0.2f)
                 continue;
             const float roll = (up[0] * side[0] + up[2] * side[2]) / sl * (h == 1 ? 1.0f : -1.0f);
-            const bool raised = v.pose.pos[1] > s_in.head.pos[1] - 0.45f;
-            if (roll < 0.55f || !raised)
+            const bool raised = v.pose.pos[1] > s_in.head.pos[1] - 0.60f;
+            if (roll < 0.30f || !raised)
                 shown = false;
         }
         HudLabel l = {};
@@ -8544,7 +8620,8 @@ bool ForearmPanel(int localClientNum, float pos[3], float right[3], float up[3])
     PoseTransform(g, kWatch, w);
     float toEye[3] = { s_in.head.pos[0] - w[0], s_in.head.pos[1] - w[1], s_in.head.pos[2] - w[2] };
     const float dist = sqrtf(toEye[0] * toEye[0] + toEye[1] * toEye[1] + toEye[2] * toEye[2]);
-    if (dist < 0.12f || dist > 0.50f || w[1] < s_in.head.pos[1] - 0.33f)
+    const bool always = HudPersistentDvar()->current.enabled;
+    if (!always && (dist < 0.10f || dist > 0.65f || w[1] < s_in.head.pos[1] - 0.45f))
         return false;
     // not a gun in that hand, nor that hand steadying the other's
     if ((s_out.hands[0].item >= 0 && s_out.hands[0].kind == ItemKind::Gun) || s_out.hands[1].twoHanded)
@@ -8556,7 +8633,7 @@ bool ForearmPanel(int localClientNum, float pos[3], float right[3], float up[3])
     RotateByQuat(s_in.head.rot, kFwd, fwd);
     const float facing = (top[0] * toEye[0] + top[1] * toEye[1] + top[2] * toEye[2]) / dist;
     // turned to the eyes, and across the view rather than pointing ahead (a hand reaching out isn't a look at it)
-    if (facing < 0.55f || fabsf(back[0] * fwd[0] + back[1] * fwd[1] + back[2] * fwd[2]) > 0.75f)
+    if (!always && (facing < 0.35f || fabsf(back[0] * fwd[0] + back[1] * fwd[1] + back[2] * fwd[2]) > 0.85f))
         return false;
     // the panel's axes: across the forearm and along it, in the world
     float along[3], ax[3], wa[3], wx[3];
@@ -8733,7 +8810,7 @@ bool WeaponPlacement(const float viewOrigin[3], const float (*viewAxis)[3], floa
     *hide = false;
     if (!s_have)
         return false;
-    if (s_out.gunHandForActive != 1)
+    if (s_gameModelHand != 1)
     {
         *hide = true; // in no hand (holstered, dropped), or in the left (drawn as its model alone: BuildDrawList)
         return false;

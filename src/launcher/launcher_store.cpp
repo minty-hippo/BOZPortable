@@ -336,6 +336,8 @@ const std::vector<Setting> &Settings()
         toggle("vr_aimFromEye", "Aim Along the Barrel", "VR", G, "1",
                "Shots land where the barrel points (aimed from the eye at what the barrel points at).");
         toggle("vr_crosshair", "Crosshairs", "VR", G, "0", "A crosshair where each gun points.");
+        toggle("vr_hudPersistent", "Always Show Ammo and Wrist", "VR", G, "0",
+               "The guns' rounds and the wrist's points and health always shown, not only when you look at them.");
         combo("vr_foveation", "Foveated Rendering", "VR", G, { "0", "1", "2" }, { "Off", "Fixed (lens centre)", "Eye-tracked" },
               "2", nullptr, "Draws less detail away from where you look, for a faster frame. Eye-tracked follows your eyes; "
               "without eye tracking it falls back to the lens centre.");
