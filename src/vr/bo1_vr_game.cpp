@@ -521,9 +521,11 @@ float WeaponPower(unsigned weapon, GunType type)
     float p = 1.0f;
     if (d)
     {
-        // each kind's typical hip kick (degrees, the middle of its range)
-        static const float kRef[(int)GunType::Count] = { 1.2f, 0.8f, 0.9f, 0.9f, 2.5f, 1.8f, 2.5f, 2.0f, 1.2f, 2.2f, 3.0f };
-        const float kick = 0.5f * (d->fHipViewKickPitchMin + d->fHipViewKickPitchMax);
+        // each kind's typical hip kick (the top of its range, as the game's weapon files give it: an M1911 45, an
+        // AK-47 60, a SPAS 100, an L96 100, a China Lake 150)
+        static const float kRef[(int)GunType::Count] = { 45.0f, 62.0f, 60.0f, 60.0f, 100.0f, 100.0f,
+                                                         100.0f, 150.0f, 45.0f, 80.0f, 95.0f };
+        const float kick = d->fHipViewKickPitchMax;
         const float ref = kRef[(int)type < (int)GunType::Count ? (int)type : 0];
         if (kick > 0.01f)
             p = sqrtf(kick / ref);
@@ -2432,7 +2434,10 @@ const std::vector<int> &DangleBones(const DObj *obj)
             l[i] = 0;
             auto has = [&](const char *k) { return strstr(l, k) != nullptr; };
             // (a ring: not a spring, a firing pin or a crossbow's string)
-            const bool ring = (has("_ring") || has("ring_")) && !has("spring") && !has("firing") && !has("string");
+            // (a ring: not a spring, a firing pin, a crossbow's string or the arms' ring fingers, j_ring_le_0 ...)
+            const bool ring = (has("_ring") || has("ring_")) && !has("spring") && !has("firing") && !has("string") &&
+                              !has("j_ring") && !has("ringpalm") && !has("_le_") && !has("_ri_") &&
+                              strcmp(l + std::max(0, (int)strlen(l) - 3), "_le") && strcmp(l + std::max(0, (int)strlen(l) - 3), "_ri");
             if (has("sling") || has("strap") || has("swivel") || has("lanyard") || has("tassel") || has("dangle") ||
                 has("chain") || has("charm") || has("_tag_dog") || has("dogtag") || has("_pin_ring") || ring)
             {
@@ -2568,20 +2573,47 @@ unsigned CaseSound(int weapon, bool *engineDoesIt)
                     id = h;
             }
         }
+        // (once: every likely brass / shell alias name the loaded zones have, logged, to find the game's own)
+        static bool s_probed;
+        if (!s_probed)
+        {
+            s_probed = true;
+            static const char *const kPre[] = { "fly_", "wpn_", "prj_", "" };
+            static const char *const kMid[] = { "shell", "shells", "brass", "casing", "casings", "shell_casing",
+                                                "shell_casings", "bullet_casing", "bullet_shell", "shell_drop",
+                                                "shell_bounce", "shell_impact", "brass_impact", "casing_impact",
+                                                "shellcasing", "brass_drop", "brass_bounce", "shell_eject", "eject",
+                                                "shotgun_shell", "shell_shotgun", "brass_ground", "shell_land" };
+            static const char *const kSuf[] = { "", "_plr", "_npc", "_concrete", "_metal", "_wood", "_dirt", "_default",
+                                                "_mtl", "_cnc", "_shotgun", "_pistol", "_rifle", "_small", "_large", "_lp" };
+            std::string hits;
+            char nm[96];
+            for (const char *a : kPre)
+                for (const char *b : kMid)
+                    for (const char *c : kSuf)
+                    {
+                        snprintf(nm, sizeof(nm), "%s%s%s", a, b, c);
+                        const unsigned hh = (unsigned)SND_HashName(nm);
+                        if (hh && SND_FindAliasFromId(hh))
+                        {
+                            hits += " ";
+                            hits += nm;
+                        }
+                    }
+            Com_Printf(8, "[vr] case sound aliases found:%s\n", hits.empty() ? " none" : hits.c_str());
+        }
         // none by name: the quietest metal the guns have (a revolver's or a break-action's cases out), any weapon
+        // (a revolver's or break-action's whole cylinder of cases is too much for one case: those guns only)
         if (!id)
-            for (auto &g : s_gunSounds)
-                if (g.second.cases)
-                {
-                    id = g.second.cases;
-                    break;
-                }
+        {
+            auto own = s_gunSounds.find(weapon);
+            if (own != s_gunSounds.end() && own->second.cases && !own->second.magIn)
+                id = own->second.cases;
+        }
     }
     Com_Printf(8, "[vr] case sound of %s: %s%s\n", vd && vd->szInternalName ? (const char *)vd->szInternalName : "?",
                engine ? "the effect's own on impact:" : id ? "ours" : "none", impactSounds.c_str());
-    // (a borrowed sound isn't cached: a better one may turn up as more guns are seen)
-    if (engine || (id && !s_gunSounds.empty()))
-        s_cache[wd] = { id, engine };
+    s_cache[wd] = { id, engine };
     *engineDoesIt = engine;
     return id;
 }
