@@ -1699,6 +1699,11 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         return gi >= 0 && items[gi].foreHeld ? items[gi].foreMirror : hh == 0;
     };
 
+    // what the holsters hold
+    out.holstered.clear();
+    for (const Item &it : items)
+        if (it.kind == ItemKind::Gun && it.where == 2 && it.zone >= 0)
+            out.holstered.push_back({ it.data, it.zone, it.dwLeft });
     // what the hands show
     out.gunHandForActive = -1;
     for (int h = 0; h < 2; ++h)

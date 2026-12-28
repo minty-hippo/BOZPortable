@@ -169,6 +169,7 @@ int s_gameModelHand = -1;
 int s_lc; // the local client the hands are for
 // the gun in use relative to the head: its forward / left / up, each as (forward, left, up) of the head
 float s_aimRel[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+bool s_deadshotOn; // (Deadeye Daiquiri: the hip-fire crosshairs and a mild aim assist)
 // where the game's gun's barrel points at (the first thing along it, in the world): the shot is aimed from the
 // player's eye (where the game fires from) at this, so it lands where the barrel points, not a gun's length off
 float s_aimPoint[3];
@@ -583,16 +584,71 @@ const dvar_s *GripFromGameDvar();
 
 // the game's gun is placed with its own grip in the controller (GameGunTag), not its origin: its parts (foregrip,
 // slide, magwell, port), measured from its origin, moved with it, so reaching for them finds them where they're drawn
-void ShiftProfileToGrip(GunProfile &p)
+// how the flat game holds each gun (its own animated arms at rest, the gun ready): the right palm on its grip and the
+// left palm on its forend, from tag_weapon (inches, its axes); measured once a gun, whenever the game's view model has it
+// up and idle (drawn or not), and used for every gun drawn in a hand after: the gun put in the hand as the game holds it,
+// the other hand's hold where the game's left hand is
+struct GameHold
 {
-    if (!GripFromGameDvar()->current.enabled || s_gameModelHand != 1)
+    float palm[3], lpalm[3];
+    bool left = false;
+    int samples = 0;
+};
+std::map<int, GameHold> s_gameHolds;
+void MeasureGameHold()
+{
+    cg_s *cg = CG_GetLocalClientGlobals(s_lc);
+    const playerState_s *ps = &cg->predictedPlayerState;
+    const int w = (int)ps->weapon;
+    if (w <= 0 || ps->weaponstate != WEAPON_READY)
+        return;
+    GameHold &gh = s_gameHolds[w];
+    if (gh.samples >= 30)
         return;
     float wp[3], kp[3], r[3][3];
     if (!ViewModelBoneInTag("j_wrist_ri", wp, r) || !ViewModelBoneInTag("j_mid_ri_1", kp, r))
         return;
-    const float palm[3] = { (wp[0] + kp[0]) * 0.5f, (wp[1] + kp[1]) * 0.5f, (wp[2] + kp[2]) * 0.5f };
+    float palm[3];
+    for (int k = 0; k < 3; ++k)
+        palm[k] = (wp[k] + kp[k]) * 0.5f;
     if (palm[0] * palm[0] + palm[1] * palm[1] + palm[2] * palm[2] > 20.0f * 20.0f)
         return;
+    // (averaged over its first frames up: the idle sways a little)
+    const float n = (float)gh.samples;
+    for (int k = 0; k < 3; ++k)
+        gh.palm[k] = (gh.palm[k] * n + palm[k]) / (n + 1.0f);
+    float lw[3], lk[3];
+    if (ViewModelBoneInTag("j_wrist_le", lw, r) && ViewModelBoneInTag("j_mid_le_1", lk, r))
+    {
+        float lp[3];
+        for (int k = 0; k < 3; ++k)
+            lp[k] = (lw[k] + lk[k]) * 0.5f;
+        if (lp[0] * lp[0] + lp[1] * lp[1] + lp[2] * lp[2] < 40.0f * 40.0f)
+        {
+            for (int k = 0; k < 3; ++k)
+                gh.lpalm[k] = gh.left ? (gh.lpalm[k] * n + lp[k]) / (n + 1.0f) : lp[k];
+            gh.left = true;
+        }
+    }
+    if (++gh.samples == 30)
+        Com_Printf(8, "[vr] weapon %d held as the game holds it: right palm %.1f %.1f %.1f, left palm %s%.1f %.1f %.1f "
+                      "(from tag_weapon)\n", w, gh.palm[0], gh.palm[1], gh.palm[2], gh.left ? "" : "(none) ",
+                   gh.lpalm[0], gh.lpalm[1], gh.lpalm[2]);
+}
+const GameHold *GameHoldFor(int w)
+{
+    auto f = s_gameHolds.find(w);
+    return f != s_gameHolds.end() && f->second.samples >= 30 && GripFromGameDvar()->current.enabled ? &f->second : nullptr;
+}
+
+void ShiftProfileToGrip(GunProfile &p, int weapon)
+{
+    const GameHold *gh = GameHoldFor(weapon);
+    if (!gh)
+        return;
+    const float palm[3] = { gh->palm[0], gh->palm[1], gh->palm[2] };
+    float r[3][3];
+    (void)r;
     const float d[3] = { palm[1] * 0.0254f, -palm[2] * 0.0254f, palm[0] * 0.0254f }; // (minus the palm, in the body's)
     for (int k = 0; k < 3; ++k)
     {
@@ -602,11 +658,9 @@ void ShiftProfileToGrip(GunProfile &p)
         p.port[k] += d[k];
     }
     // the foregrip where the game's own left hand holds this gun (the hold eases the hand there: AddArmsIk)
-    float lw[3], lk[3];
-    if (ViewModelBoneInTag("j_wrist_le", lw, r) && ViewModelBoneInTag("j_mid_le_1", lk, r))
+    if (gh->left)
     {
-        const float lp[3] = { (lw[0] + lk[0]) * 0.5f - palm[0], (lw[1] + lk[1]) * 0.5f - palm[1],
-                              (lw[2] + lk[2]) * 0.5f - palm[2] };
+        const float lp[3] = { gh->lpalm[0] - palm[0], gh->lpalm[1] - palm[1], gh->lpalm[2] - palm[2] };
         if (lp[0] * lp[0] + lp[1] * lp[1] + lp[2] * lp[2] < 30.0f * 30.0f)
         {
             p.foregrip[0] = -lp[1] * 0.0254f;
@@ -872,8 +926,7 @@ void ReadGame(int localClientNum)
         MeasureGun(w, s_in.gunType[s], s_in.profile[s]);
         FitProfileToReload(s_in.gunType[s], s_in.reload[s], s_in.profile[s]);
         s_in.hasProfile[s] = true; // (measured, or its kind's)
-        if (w == ps->weapon)
-            ShiftProfileToGrip(s_in.profile[s]);
+        ShiftProfileToGrip(s_in.profile[s], w); // (every gun: as the game holds it, once measured)
         const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
         s_in.clip[s] = BG_GetAmmoInClip(ps, w);
         s_in.hasAlt[s] = v && v->altWeaponIndex > 0;
@@ -4343,11 +4396,20 @@ void AddHandGuns(int localClientNum)
             DObjSetHidePartBits(obj, bits);
             g.magHidden = !v.magIn;
         }
-        // where the hand holds it
+        // where the hand holds it: its grip in the palm as the game holds it (measured from the game's own arms: its
+        // tag_weapon that far from the palm; a left hand's mirrored across), else its origin at the grip
         float axis[3][3];
         ToWorld(v.pose.pos, g.pose.origin);
         RotToWorldAxes(v.pose.rot, axis);
         AxisToAngles(axis, g.pose.angles);
+        if (const GameHold *gh = v.foreHeld ? nullptr : GameHoldFor(v.dwLeft ? s_slotLeftWeapon[slot] : w))
+        {
+            const float *o = GunOffsetDvar()->current.vector;
+            const float palm[3] = { gh->palm[0], h == 0 ? -gh->palm[1] : gh->palm[1], gh->palm[2] };
+            const float oo[3] = { o[0], h == 0 ? -o[1] : o[1], o[2] };
+            for (int i = 0; i < 3; ++i)
+                g.pose.origin[i] += (oo[0] - palm[0]) * axis[0][i] + (oo[1] - palm[1]) * axis[1][i] + (oo[2] - palm[2]) * axis[2][i];
+        }
         DObjLock(obj);
         DObjClearSkel(obj);
         DObjUnlock(obj);
@@ -5012,7 +5074,7 @@ bool ViewModelBoneInTag(const char *name, float relPos[3], float relRows[3][3])
 // game's own right palm (halfway from its wrist to its middle knuckle) is in the controller's grip
 bool GameGunTag(float tagPos[3], float tagAxes[3][3], bool palmToGrip)
 {
-    if (!s_have || s_gameModelHand != 1)
+    if (!s_have || s_out.gunHandForActive != 1)
         return false;
     const Pose &w = s_out.hands[1].pose;
     float hand[3];
@@ -5021,13 +5083,10 @@ bool GameGunTag(float tagPos[3], float tagAxes[3][3], bool palmToGrip)
     const float *g = GunOffsetDvar()->current.vector;
     for (int i = 0; i < 3; ++i)
         tagPos[i] = hand[i] + tagAxes[0][i] * g[0] + tagAxes[1][i] * g[1] + tagAxes[2][i] * g[2];
-    float wp[3], kp[3], r[3][3];
-    if (palmToGrip && GripFromGameDvar()->current.enabled && ViewModelBoneInTag("j_wrist_ri", wp, r) &&
-        ViewModelBoneInTag("j_mid_ri_1", kp, r))
+    const GameHold *gh = palmToGrip ? GameHoldFor((int)CG_GetLocalClientGlobals(s_lc)->predictedPlayerState.weapon) : nullptr;
+    if (gh)
     {
-        float palm[3];
-        for (int j = 0; j < 3; ++j)
-            palm[j] = (wp[j] + kp[j]) * 0.5f;
+        const float *palm = gh->palm;
         if (palm[0] * palm[0] + palm[1] * palm[1] + palm[2] * palm[2] < 20.0f * 20.0f)
             for (int i = 0; i < 3; ++i)
                 tagPos[i] -= palm[0] * tagAxes[0][i] + palm[1] * tagAxes[1][i] + palm[2] * tagAxes[2][i];
@@ -6425,6 +6484,43 @@ void BuildDrawList()
                 at(h == 1 ? Body::ZoneHipLeft : Body::ZoneHipRight,
                    ReloadUsesShells(s_in.reload[v.data]) ? ItemKind::Shell : ItemKind::Magazine, v.data);
         }
+        // the hips' holstered pistols: muzzle down, the grip back and a little up, on the outside of the hip
+        for (const HolsterView &hv : s_out.holstered)
+        {
+            if ((hv.zone != Body::ZoneHipRight && hv.zone != Body::ZoneHipLeft) || hv.slot < 0 || hv.slot > 2 || (hide & 1))
+                continue;
+            const int hw = hv.dwLeft ? s_slotLeftWeapon[hv.slot] : s_slotWeapon[hv.slot];
+            const WeaponDef *hd = hw > 0 ? BG_GetWeaponDef((unsigned)hw) : nullptr;
+            const XModel *hm = hd && hd->worldModel && hd->worldModel[0] ? (const XModel *)hd->worldModel[0] : nullptr;
+            if (!hm || s_draw.size() >= 64)
+                continue;
+            const bool rightHip = hv.zone == Body::ZoneHipRight;
+            // (the hand's frame for the model: its x the body's right, its y (the slide's top) ahead and a little up,
+            // its z up and a little back: the barrel (-z) down and a little forward, the grip back)
+            const float tilt = 0.26f;
+            const float X[3] = { 1.0f, 0.0f, 0.0f };
+            const float Y[3] = { 0.0f, sinf(tilt), -cosf(tilt) };
+            const float Z[3] = { 0.0f, cosf(tilt), sinf(tilt) };
+            float hq[4], q[4];
+            QuatFromAxes(X, Y, Z, hq);
+            {
+                const float *a = zp.rot, *b = hq;
+                q[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+                q[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+                q[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+                q[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+            }
+            Pose hp;
+            s_body.ZonePoint(s_in.head, (Body::Zone)hv.zone, hp.pos);
+            // (out from the hip's side, a little lower than the pouch)
+            const float side[3] = { rightHip ? 0.05f : -0.05f, -0.04f, 0.02f };
+            float sw[3];
+            RotateByQuat(zp.rot, side, sw);
+            for (int k = 0; k < 3; ++k)
+                hp.pos[k] += sw[k];
+            memcpy(hp.rot, q, sizeof(q));
+            add(hm, hp);
+        }
         if (s_in.grenades > 0)
             at(Body::ZoneChest, ItemKind::Grenade, 0);
         if (s_in.tacticals > 0)
@@ -7107,7 +7203,7 @@ void BuildVrUi(int localClientNum)
         // the crosshairs, at what each gun points at
         static std::vector<AimPoint> aims;
         AimPoints(localClientNum, aims);
-        if (!CrosshairDvar()->current.enabled)
+        if (!CrosshairDvar()->current.enabled && !s_deadshotOn) // (Deadeye Daiquiri: the crosshairs from the hip)
             aims.clear();
         for (const AimPoint &a : aims)
         {
@@ -7722,6 +7818,7 @@ bool BodyFrame(int localClientNum, float dt)
     Apply(localClientNum);
     OffFireFrame(localClientNum);
     HoverHighlight(localClientNum);
+    MeasureGameHold();
     AddHandGuns(localClientNum);
     AddDroppedGuns(localClientNum);
     AddDroppedMags(localClientNum);
@@ -7732,14 +7829,72 @@ bool BodyFrame(int localClientNum, float dt)
     HipMagsEndFrame();
     // the gun in use relative to the head (shots go where it points: cl_input_mp.cpp, cg_view_mp.cpp)
     s_aimValid = false;
+    bool assisted = false;
+    float assistAt[3] = {};
     if (s_out.gunHandForActive >= 0)
     {
         const Pose &g = s_out.hands[s_out.gunHandForActive].pose;
         static const float kBasis[3][3] = { { 0, 0, -1 }, { -1, 0, 0 }, { 0, 1, 0 } };
+        // Deadeye Daiquiri: from the hip (the gun away from the face), a mild pull toward a zombie the gun is nearly on
+        // (within 6 degrees, its chest and head): the aim turned half way to it
+        float assistQ[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        {
+            static unsigned s_deadshot = ~0u;
+            if (s_deadshot == ~0u)
+                s_deadshot = BG_GetPerkIndexForName("specialty_deadshot");
+            cg_s *cgD = CG_GetLocalClientGlobals(localClientNum);
+            s_deadshotOn = s_deadshot < 52 && BG_HasPerk(cgD->predictedPlayerState.perks, s_deadshot);
+            const float hd[3] = { g.pos[0] - s_in.head.pos[0], g.pos[1] - s_in.head.pos[1], g.pos[2] - s_in.head.pos[2] };
+            if (s_deadshotOn && hd[0] * hd[0] + hd[1] * hd[1] + hd[2] * hd[2] > 0.25f * 0.25f)
+            {
+                float f[3];
+                const float kF[3] = { 0.0f, 0.0f, -1.0f };
+                RotateByQuat(g.rot, kF, f);
+                float bestAng = 6.0f * 3.14159265f / 180.0f, bestD[3] = {};
+                for (int i = 0; i < 1022 && i < cg_entArrayCount; ++i)
+                {
+                    const centity_s *c = CG_GetEntity(localClientNum, (unsigned)i);
+                    if (!c || !c->nextValid || c->nextState.eType != ET_ACTOR)
+                        continue;
+                    const float tw[3] = { c->pose.origin[0], c->pose.origin[1], c->pose.origin[2] + 50.0f };
+                    float t[3], d[3];
+                    ToTracking(tw, t);
+                    for (int k = 0; k < 3; ++k)
+                        d[k] = t[k] - g.pos[k];
+                    const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                    if (l < 0.5f || l > 25.0f)
+                        continue;
+                    for (float &x : d)
+                        x /= l;
+                    const float ang = acosf(std::max(-1.0f, std::min(1.0f, f[0] * d[0] + f[1] * d[1] + f[2] * d[2])));
+                    if (ang < bestAng)
+                    {
+                        bestAng = ang;
+                        memcpy(bestD, d, sizeof(bestD));
+                        memcpy(assistAt, tw, sizeof(assistAt));
+                    }
+                }
+                if (bestAng < 6.0f * 3.14159265f / 180.0f && bestAng > 1e-4f)
+                {
+                    float ax[3] = { f[1] * bestD[2] - f[2] * bestD[1], f[2] * bestD[0] - f[0] * bestD[2],
+                                    f[0] * bestD[1] - f[1] * bestD[0] };
+                    const float al = sqrtf(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+                    if (al > 1e-6f)
+                    {
+                        const float half = 0.5f * bestAng * 0.5f; // (half way: mild)
+                        for (int k = 0; k < 3; ++k)
+                            assistQ[k] = ax[k] / al * sinf(half);
+                        assistQ[3] = cosf(half);
+                        assisted = true;
+                    }
+                }
+            }
+        }
         for (int a = 0; a < 3; ++a)
         {
-            float v[3], r[3];
-            RotateByQuat(g.rot, kBasis[a], v);
+            float v0[3], v[3], r[3];
+            RotateByQuat(g.rot, kBasis[a], v0);
+            RotateByQuat(assistQ, v0, v);
             InvRot(s_in.head.rot, v, r);
             s_aimRel[a][0] = -r[2];
             s_aimRel[a][1] = -r[0];
@@ -7776,6 +7931,10 @@ bool BodyFrame(int localClientNum, float dt)
                 s_aimPoint[k] = from[k] + dir[k] * dist;
             s_aimPointValid = true;
         }
+        // (the barrel's own aim point, assisted: half way to the zombie)
+        if (assisted && s_aimPointValid)
+            for (int k = 0; k < 3; ++k)
+                s_aimPoint[k] += (assistAt[k] - s_aimPoint[k]) * 0.5f;
     }
     UseByReach(localClientNum);
     VrStrikes(localClientNum);

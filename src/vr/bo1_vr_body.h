@@ -260,8 +260,15 @@ struct PulledItem
     Pose pose;
 };
 
+struct HolsterView
+{
+    int slot;    // the gun's weapon slot
+    int zone;    // Body::Zone
+    bool dwLeft; // a dual-wield weapon's left gun
+};
 struct BodyOutput
 {
+    std::vector<HolsterView> holstered; // the guns in holsters (drawn there)
     std::vector<BodyEvent> events;
     float haptic[2] = {};
     HandView hands[2];

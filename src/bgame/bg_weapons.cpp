@@ -1588,6 +1588,14 @@ int __cdecl PM_Weapon_CheckForRechamber(playerState_s *ps, int delayedAction)
             {
                 PM_Weapon_FinishRechamber(ps);
             }
+            else if ( !ps->weaponstate && bo1vr::ManualReloads(ps->clientNum) )
+            {
+                // VR: the bolt is worked by hand (the hands' own rules hold the next shot until it is): no rechamber
+                // of the game's own (its animation, its bolt sound, its wait), only a moment's
+                ps->weaponstate = WEAPON_RECHAMBERING;
+                ps->weaponTime = 150;
+                ps->weaponDelay = 1;
+            }
             else if ( !ps->weaponstate )
             {
                 if ( ps->fWeaponPosFrac <= 0.75 )
