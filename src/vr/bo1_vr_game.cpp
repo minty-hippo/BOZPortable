@@ -2467,8 +2467,8 @@ void Simulate()
             }
             else if (st.arg == 5)
             {
-                // aimed down a scope: its eyepiece 8 cm in front of the eyes
-                target[0] = 0.0f;
+                // aimed down a scope: its eyepiece 8 cm in front of the right eye
+                target[0] = 0.032f;
                 target[1] = 1.7f;
                 target[2] = -0.08f;
                 const int sw = s_slotWeapon[std::clamp(s_out.hands[h].data, 0, 2)];
