@@ -3981,6 +3981,107 @@ void AddHeldMags(int localClientNum)
     }
 }
 
+// a magazine carried at a hip: the gun's own magazine part (its model with every other part hidden) at the gun's true
+// size, standing upright as it rides in a pouch, its rounds facing ahead (the one the hand takes is this one)
+constexpr unsigned kHipMagHandle[2] = { 1521, 1520 };
+struct HipMagObj
+{
+    int weapon = 0, magBone = -1;
+    cpose_t pose;
+    bool used = false;
+};
+HipMagObj s_hipMag[2];
+
+bool DrawHipMag(int side, int slot, const Pose &zp)
+{
+    if (side < 0 || side > 1 || slot < 0 || slot > 2)
+        return false;
+    const int localClientNum = s_lc;
+    const int w = s_slotWeapon[slot];
+    const WeaponDef *d = w > 0 ? BG_GetWeaponDef((unsigned)w) : nullptr;
+    const XModel *xm = d && d->gunXModel ? (const XModel *)d->gunXModel[0] : nullptr;
+    const int mb = xm ? MagazineBone(xm) : -1;
+    if (mb < 0)
+        return false;
+    HipMagObj &hm = s_hipMag[side];
+    DObj *obj = Com_GetClientDObj(kHipMagHandle[side], localClientNum);
+    if (hm.weapon != w || !obj)
+    {
+        if (obj)
+            Com_SafeClientDObjFree(kHipMagHandle[side], localClientNum);
+        DObjModel_s m = {};
+        m.model = (XModel *)xm;
+        obj = Com_ClientDObjCreate(&m, 1, nullptr, kHipMagHandle[side], localClientNum);
+        if (!obj)
+        {
+            hm.weapon = 0;
+            return false;
+        }
+        hm.weapon = w;
+        hm.magBone = mb;
+        memset(&hm.pose, 0, sizeof(hm.pose));
+        hm.pose.eType = 21;
+        hm.pose.localClientNum = (unsigned char)localClientNum;
+        int mb2 = -1;
+        if (!strcmp(BoneName(xm, mb), "tag_speedloader"))
+            for (int b = 0; b < xm->numBones && b < 160; ++b)
+                if (!strcmp(BoneName(xm, b), "tag_bullets"))
+                    mb2 = b;
+        unsigned bits[5] = {};
+        for (int b = 0; b < xm->numBones && b < 160; ++b)
+        {
+            bool under = false;
+            for (int a = b; a >= 0 && !under; a = a < xm->numRootBones ? -1 : a - xm->parentList[a - xm->numRootBones])
+                under = a == mb || a == mb2;
+            if (!under)
+                bits[b >> 5] |= 0x80000000u >> (b & 31);
+        }
+        DObjSetHidePartBits(obj, bits);
+        Com_Printf(8, "[vr] hip %d magazine: %s's (bone %s)\n", side, (const char *)xm->name, BoneName(xm, mb));
+    }
+    // the gun's axes the body's (upright, ahead): its magazine stands as it hangs under the gun, base down
+    float axis[3][3], hip[3];
+    RotToWorldAxes(zp.rot, axis);
+    ToWorld(zp.pos, hip);
+    const MagShape &ms = MeasureMag(xm, mb);
+    const DObjAnimMat *base = XModelGetBasePose(xm);
+    // (its middle at the hip: half in the pouch; without a measured shape, its top an inch and a half above)
+    float anchor[3];
+    for (int k = 0; k < 3; ++k)
+        anchor[k] = ms.ok ? 0.5f * (ms.base[k] + ms.top[k]) : base[mb].trans[k] - (k == 2 ? 1.5f : 0.0f);
+    for (int k = 0; k < 3; ++k)
+        hm.pose.origin[k] = hip[k] - (anchor[0] * axis[0][k] + anchor[1] * axis[1][k] + anchor[2] * axis[2][k]);
+    AxisToAngles(axis, hm.pose.angles);
+    DObjLock(obj);
+    DObjClearSkel(obj);
+    DObjUnlock(obj);
+    {
+        int all[5] = { -1, -1, -1, -1, -1 };
+        DObjAnimMat *mats = CG_DObjCalcPose(&hm.pose, obj, all);
+        const float none[3] = { 0.0f, 0.0f, 0.0f };
+        WriteRestSkeleton(xm, hm.pose, mats, -1, none);
+    }
+    R_AddDObjToScene(obj, &hm.pose, kHipMagHandle[side], 0x400004u, hip, 0.0f, 0.0f, 0.0f, 0.0f, -1, -1, nullptr, nullptr,
+                     0.0f, 1.0f);
+    hm.used = true;
+    return true;
+}
+
+// (after the draw list: a hip's magazine not drawn this frame let go)
+void HipMagsEndFrame()
+{
+    for (int side = 0; side < 2; ++side)
+    {
+        if (!s_hipMag[side].used && s_hipMag[side].weapon)
+        {
+            if (Com_GetClientDObj(kHipMagHandle[side], s_lc))
+                Com_SafeClientDObjFree(kHipMagHandle[side], s_lc);
+            s_hipMag[side].weapon = 0;
+        }
+        s_hipMag[side].used = false;
+    }
+}
+
 void AddHandGuns(int localClientNum)
 {
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
@@ -6101,6 +6202,14 @@ void BuildDrawList()
             if (hide & bit)
                 return;
             s_body.ZonePoint(s_in.head, z, zp.pos);
+            // a box magazine (a cell, a speedloader): the gun's own, as it's carried (vr_hipMagModel 0: the old prop)
+            static const dvar_s *s_hipMagModel;
+            if (!s_hipMagModel)
+                s_hipMagModel = _Dvar_RegisterBool("vr_hipMagModel", 1, 1u,
+                                                   "VR: the hips' magazines drawn as the gun's own magazine part, true size");
+            if (kind == ItemKind::Magazine && s_hipMagModel->current.enabled &&
+                DrawHipMag(z == Body::ZoneHipLeft ? 0 : 1, data, zp))
+                return;
             addItem(kind, data, zp);
         };
         for (int h = 0; h < 2; ++h)
@@ -7269,6 +7378,7 @@ bool BodyFrame(int localClientNum, float dt)
     AddArms(localClientNum);
     MachineButtons(localClientNum);
     BuildDrawList();
+    HipMagsEndFrame();
     // the gun in use relative to the head (shots go where it points: cl_input_mp.cpp, cg_view_mp.cpp)
     s_aimValid = false;
     if (s_out.gunHandForActive >= 0)
