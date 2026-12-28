@@ -1567,6 +1567,76 @@ struct Script
     std::vector<Step> steps;
 };
 
+// a scope on a gun's model: its eyepiece (the rear of the tube above the bore), how big, how long; inches, the model at
+// rest. None: a gun without a tube above its bore
+struct ScopeGeom
+{
+    bool ok = false;
+    float lens[3] = {};
+    float radius = 0.0f, length = 0.0f;
+};
+const ScopeGeom &MeasureScope(const XModel *xm)
+{
+    static std::map<const XModel *, ScopeGeom> s_cache;
+    auto it = s_cache.find(xm);
+    if (it != s_cache.end())
+        return it->second;
+    ScopeGeom &g = s_cache[xm];
+    // the bore's height: its flash tag's
+    float bore = 0.0f;
+    if (const DObjAnimMat *base = XModelGetBasePose(xm))
+        for (int b = 0; b < xm->numBones && b < 160; ++b)
+            if (!strcmp(BoneName(xm, b), "tag_flash"))
+                bore = base[b].trans[2];
+    XSurface *surfs = nullptr;
+    const int n = XModelGetSurfaces(xm, &surfs, 0);
+    std::vector<std::array<float, 3>> pts;
+    for (int si = 0; surfs && si < n; ++si)
+    {
+        const XSurface &sf = surfs[si];
+        const GfxPackedVertex *vx = sf.verts0;
+        if (!vx)
+            continue;
+        for (int k = 0; k < sf.vertCount; ++k)
+            if (vx[k].xyz[2] > bore + 1.0f && fabsf(vx[k].xyz[1]) < 2.0f)
+                pts.push_back({ vx[k].xyz[0], vx[k].xyz[1], vx[k].xyz[2] });
+    }
+    if (pts.size() < 30)
+        return g;
+    float top = -1e9f;
+    for (const auto &q : pts)
+        top = std::max(top, q[2]);
+    // the tube: within two and a half inches of the top
+    std::vector<float> xs;
+    for (const auto &q : pts)
+        if (q[2] > top - 2.5f)
+            xs.push_back(q[0]);
+    if (xs.size() < 20)
+        return g;
+    std::sort(xs.begin(), xs.end());
+    const float rear = xs[xs.size() * 3 / 100], front = xs[xs.size() * 97 / 100];
+    float zl = 1e9f, zh = -1e9f, yl = 1e9f, yh = -1e9f;
+    for (const auto &q : pts)
+        if (q[2] > top - 2.5f && q[0] < rear + 1.0f)
+        {
+            zl = std::min(zl, q[2]);
+            zh = std::max(zh, q[2]);
+            yl = std::min(yl, q[1]);
+            yh = std::max(yh, q[1]);
+        }
+    if (zh < zl || front - rear < 3.0f)
+        return g;
+    g.lens[0] = rear;
+    g.lens[1] = (yl + yh) * 0.5f;
+    g.lens[2] = (zl + zh) * 0.5f;
+    g.radius = std::clamp((zh - zl) * 0.5f * 0.85f, 0.35f, 1.2f);
+    g.length = front - rear;
+    g.ok = true;
+    Com_Printf(8, "[vr] %s's scope: eyepiece %.1f %.1f %.1f, radius %.2f, %.1f long\n", (const char *)xm->name, g.lens[0],
+               g.lens[1], g.lens[2], g.radius, g.length);
+    return g;
+}
+
 const std::vector<Script> &Scripts()
 {
     static const std::vector<Script> s = {
@@ -1841,6 +1911,9 @@ const std::vector<Script> &Scripts()
             { 6, 2, Src::Stay, 0, 1, 1, false }, { 14, 2, Src::Stay, 0, 1, 0, false },
             { 3, 0, Src::Stay, 0, 0, 0, false },
             { 20, 0, Src::Rest, 0, 0, 0, false } } },
+        { "scope", {                                              // the gun hand's gun aimed down its scope
+            { 20, 1, Src::Rest, 5, 1, 0, false },
+            { 200, 1, Src::Stay, 0, 1, 0, false } } },
         { "rightfire", {
             { 20, 1, Src::Stay, 0, 1, 1, false },
             { 3, 1, Src::Stay, 0, 1, 0, false } } },
@@ -2358,6 +2431,31 @@ void Simulate()
                 target[0] = -0.05f;
                 target[1] = 1.66f; // (high: the preview's view doesn't look down at it)
                 target[2] = -0.34f;
+            }
+            else if (st.arg == 5)
+            {
+                // aimed down a scope: its eyepiece 8 cm in front of the eyes
+                target[0] = 0.0f;
+                target[1] = 1.7f;
+                target[2] = -0.08f;
+                const int sw = s_slotWeapon[std::clamp(s_out.hands[h].data, 0, 2)];
+                const WeaponDef *sd = sw > 0 ? BG_GetWeaponDef((unsigned)sw) : nullptr;
+                const XModel *sx = sd && sd->gunXModel ? (const XModel *)sd->gunXModel[0] : nullptr;
+                if (sx && MeasureScope(sx).ok)
+                {
+                    const ScopeGeom &sg = MeasureScope(sx);
+                    float m[3] = { sg.lens[0], sg.lens[1], sg.lens[2] };
+                    const float *go = GunOffsetDvar()->current.vector;
+                    for (int k = 0; k < 3; ++k)
+                        m[k] += go[k];
+                    if (const GameHold *gh = GameHoldFor(sw))
+                        for (int k = 0; k < 3; ++k)
+                            m[k] -= gh->palm[k];
+                    // (the model's forward, left, up: the hand's -z, -x, +y)
+                    target[0] -= -m[1] * 0.0254f;
+                    target[1] -= m[2] * 0.0254f;
+                    target[2] -= -m[0] * 0.0254f;
+                }
             }
             else if (st.arg == 3)
             {
@@ -6898,76 +6996,6 @@ bool ManualReloads(int clientNum)
 {
     // (but for Speed Cola's reload, while it runs)
     return clientNum == 0 && StereoMode() == 2 && HandsActive() && !s_autoReload;
-}
-
-// a scope on a gun's model: its eyepiece (the rear of the tube above the bore), how big, how long; inches, the model at
-// rest. None: a gun without a tube above its bore
-struct ScopeGeom
-{
-    bool ok = false;
-    float lens[3] = {};
-    float radius = 0.0f, length = 0.0f;
-};
-const ScopeGeom &MeasureScope(const XModel *xm)
-{
-    static std::map<const XModel *, ScopeGeom> s_cache;
-    auto it = s_cache.find(xm);
-    if (it != s_cache.end())
-        return it->second;
-    ScopeGeom &g = s_cache[xm];
-    // the bore's height: its flash tag's
-    float bore = 0.0f;
-    if (const DObjAnimMat *base = XModelGetBasePose(xm))
-        for (int b = 0; b < xm->numBones && b < 160; ++b)
-            if (!strcmp(BoneName(xm, b), "tag_flash"))
-                bore = base[b].trans[2];
-    XSurface *surfs = nullptr;
-    const int n = XModelGetSurfaces(xm, &surfs, 0);
-    std::vector<std::array<float, 3>> pts;
-    for (int si = 0; surfs && si < n; ++si)
-    {
-        const XSurface &sf = surfs[si];
-        const GfxPackedVertex *vx = sf.verts0;
-        if (!vx)
-            continue;
-        for (int k = 0; k < sf.vertCount; ++k)
-            if (vx[k].xyz[2] > bore + 1.0f && fabsf(vx[k].xyz[1]) < 2.0f)
-                pts.push_back({ vx[k].xyz[0], vx[k].xyz[1], vx[k].xyz[2] });
-    }
-    if (pts.size() < 30)
-        return g;
-    float top = -1e9f;
-    for (const auto &q : pts)
-        top = std::max(top, q[2]);
-    // the tube: within two and a half inches of the top
-    std::vector<float> xs;
-    for (const auto &q : pts)
-        if (q[2] > top - 2.5f)
-            xs.push_back(q[0]);
-    if (xs.size() < 20)
-        return g;
-    std::sort(xs.begin(), xs.end());
-    const float rear = xs[xs.size() * 3 / 100], front = xs[xs.size() * 97 / 100];
-    float zl = 1e9f, zh = -1e9f, yl = 1e9f, yh = -1e9f;
-    for (const auto &q : pts)
-        if (q[2] > top - 2.5f && q[0] < rear + 1.0f)
-        {
-            zl = std::min(zl, q[2]);
-            zh = std::max(zh, q[2]);
-            yl = std::min(yl, q[1]);
-            yh = std::max(yh, q[1]);
-        }
-    if (zh < zl || front - rear < 3.0f)
-        return g;
-    g.lens[0] = rear;
-    g.lens[1] = (yl + yh) * 0.5f;
-    g.lens[2] = (zl + zh) * 0.5f;
-    g.radius = std::clamp((zh - zl) * 0.5f * 0.85f, 0.35f, 1.2f);
-    g.length = front - rear;
-    g.ok = true;
-    Com_Printf(8, "[vr] %s's scope: eyepiece %.1f %.1f %.1f, radius %.2f, %.1f long\n", (const char *)xm->name, g.lens[0],
-               g.lens[1], g.lens[2], g.radius, g.length);
-    return g;
 }
 
 bool ScopeView(ScopeInfo &out)
