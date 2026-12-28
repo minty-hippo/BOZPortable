@@ -1659,10 +1659,10 @@ const ScopeGeom &MeasureScope(const XModel *xm, const unsigned *hidden = nullptr
         }
     if (zh < zl || front - rear < 3.0f)
         return g;
-    g.lens[0] = rear;
+    g.lens[0] = rear + 0.4f; // (the glass sits a little inside the eyecup)
     g.lens[1] = (yl + yh) * 0.5f;
     g.lens[2] = (zl + zh) * 0.5f;
-    g.radius = std::clamp((zh - zl) * 0.5f * 0.85f, 0.35f, 1.2f);
+    g.radius = std::clamp((zh - zl) * 0.5f * 0.75f, 0.3f, 1.1f);
     g.length = front - rear;
     g.ok = true;
     Com_Printf(8, "[vr] %s's scope: eyepiece %.1f %.1f %.1f, radius %.2f, %.1f long\n", (const char *)xm->name, g.lens[0],

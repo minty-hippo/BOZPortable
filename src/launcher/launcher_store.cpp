@@ -338,6 +338,9 @@ const std::vector<Setting> &Settings()
         toggle("vr_crosshair", "Crosshairs", "VR", G, "0", "A crosshair where each gun points.");
         toggle("vr_hudPersistent", "Always Show Ammo and Wrist", "VR", G, "0",
                "The guns' rounds and the wrist's points and health always shown, not only when you look at them.");
+        combo("vr_scope", "Scope Picture", "VR", G, { "0", "384", "512", "768" }, { "Off", "Low", "Medium", "High" }, "512",
+              nullptr, "A scope shows its own zoomed view on its lens when you aim down it. It draws the world once more "
+              "while you do, so a higher setting costs more GPU time.");
         combo("vr_foveation", "Foveated Rendering", "VR", G, { "0", "1", "2" }, { "Off", "Fixed (lens centre)", "Eye-tracked" },
               "2", nullptr, "Draws less detail away from where you look, for a faster frame. Eye-tracked follows your eyes; "
               "without eye tracking it falls back to the lens centre.");
