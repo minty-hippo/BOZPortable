@@ -7491,6 +7491,29 @@ bool BodyFrame(int localClientNum, float dt)
                 if (SideBone(n, true) || SideBone(n, false))
                     want[b >> 5] |= 0x80000000u >> (b & 31);
             }
+            // (testing, vr_gunLog: once a gun model, where each of its parts is as the game animates it, from tag_weapon)
+            if (GunLogDvarOn())
+            {
+                static std::set<const void *> s_dumped;
+                for (int mi = 1; mi < vm->numModels; ++mi)
+                {
+                    const XModel *gm = (const XModel *)vm->models[mi];
+                    if (!gm || s_dumped.count(gm))
+                        continue;
+                    s_dumped.insert(gm);
+                    std::string line;
+                    for (int b = 0; b < gm->numBones && b < 160; ++b)
+                    {
+                        float rp[3], rr[3][3];
+                        if (!ViewModelBoneInTag(BoneName(gm, b), rp, rr))
+                            continue;
+                        char t[96];
+                        snprintf(t, sizeof(t), " %s(%.1f %.1f %.1f)", BoneName(gm, b), rp[0], rp[1], rp[2]);
+                        line += t;
+                    }
+                    Com_Printf(8, "[vr] %s's parts from tag_weapon:%s\n", (const char *)gm->name, line.c_str());
+                }
+            }
             // the gun's magazine gone while it's out (in a hand, on the floor): its bone and those under it
             {
                 int base = 0;

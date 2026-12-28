@@ -1969,6 +1969,7 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
             if (!it.closing && it.openFor < 0.18f)
                 acc = std::max(acc, 0.0f) + 90.0f;
         }
+        const float prevHinge = it.hinge;
         if (hs.onBarrel < 0 && m_hand[1 - h].onBarrel != m_hand[h].item)
         {
             if (it.closing)
@@ -2031,7 +2032,8 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
         {
             // fully open: the stop (its thunk as hard as it hit); the spent cases thrown out the first time
             // (a real swing onto the stop: not the barrels settling against it, nor another within a moment)
-            if (it.hingeVel > 2.0f && hs.stopQuiet <= 0.0f)
+            // (arriving at it: not resting against it, pressed there by gravity)
+            if (it.hingeVel > 2.0f && hs.stopQuiet <= 0.0f && prevHinge < maxA - 0.03f)
             {
                 const float k[3] = { std::min(1.0f, it.hingeVel / 6.0f), 0.0f, 0.0f };
                 Push(out, BodyEventType::HingeStop, h, slot, k);
@@ -2044,8 +2046,9 @@ void Body::SwingHinge(const BodyInput &in, int h, Item &it, int slot, ReloadType
                 return;
             }
             it.hinge = maxA;
-            // (a small bounce dies: it rests against the stop)
-            it.hingeVel = it.hingeVel > 1.0f ? -0.15f * it.hingeVel : std::min(it.hingeVel, 0.0f);
+            // a hard arrival bounces a little; anything pressing it there afterwards just holds it against the stop
+            it.hingeVel = prevHinge < maxA - 0.03f && it.hingeVel > 4.0f ? -0.12f * it.hingeVel
+                                                                         : std::min(it.hingeVel, 0.0f);
         }
         else if (it.hinge <= 0.0f)
         {
