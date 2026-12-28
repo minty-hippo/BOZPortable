@@ -245,15 +245,16 @@ void Body::Shots(const BodyInput &in, BodyOutput &out)
                 continue; // (not this hand's shot)
             const HandState &os = m_hand[1 - h];
             const GunRecoil &r = GetGunRecoil(in.gunType[s]);
-            const float scale = os.hold > 0.01f && os.item < 0
-                                    ? (os.firm ? cfg.recoilFirm : cfg.recoilFree + (cfg.recoilSoft - cfg.recoilFree) * os.hold)
-                                    : cfg.recoilFree;
+            const float power = std::fmax(0.5f, std::fmin(2.0f, in.power[s]));
+            const float scale = power * (os.hold > 0.01f && os.item < 0
+                                             ? (os.firm ? cfg.recoilFirm : cfg.recoilFree + (cfg.recoilSoft - cfg.recoilFree) * os.hold)
+                                             : cfg.recoilFree);
             // (an impulse that peaks near the gun's own climb and travel)
             hs.climbVel += r.climbDeg * kPi / 180.0f * scale * kRecoilOmega * 2.2f * (float)fired;
             hs.backVel += r.back * scale * kRecoilOmega * 2.2f * (float)fired;
             if (r.cycles)
                 hs.cycleT = 0.0f;
-            Haptic(out, h, 0.45f + 0.45f * scale);
+            Haptic(out, h, std::fmin(1.0f, 0.4f + 0.45f * scale + 0.15f * (power - 1.0f)));
             if (os.hold > 0.01f && os.item < 0)
                 Haptic(out, 1 - h, 0.25f + 0.35f * scale * os.hold);
             BodyEvent e = { BodyEventType::Shot, h, s, { 0, 0, 0 }, left != 0 };

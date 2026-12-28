@@ -111,6 +111,7 @@ int s_drinkHeldAt;
 struct GunSounds
 {
     unsigned back = 0, home = 0, open = 0, close = 0, shellIn = 0, magOut = 0, magIn = 0, cases = 0;
+    unsigned lift = 0, rattle = 0; // (handling: the gun taken up / its parts shaken: its own foley, where it has it)
 };
 std::map<int, GunSounds> s_gunSounds;
 int LoadedRounds(int weapon); // (the live rounds in a weapon: below)
@@ -139,6 +140,10 @@ void NoteGunSound(GunSounds &gs, const char *alias)
         to = &gs.magIn;
     else if (has("_empty") || has("shells_out") || has("eject"))
         to = &gs.cases;
+    else if (has("rattle") || has("_futz") || has("_shake") || has("_jostle"))
+        to = &gs.rattle;
+    else if (has("lift") || has("raise") || has("grab") || has("_cloth") || has("_twist") || has("_handle"))
+        to = &gs.lift;
     if (to && !*to)
         *to = id;
 }
@@ -502,6 +507,37 @@ void Classify(unsigned weapon, GunType &type, ReloadType &reload)
         reload = ReloadType::TubeAuto; // a round at a time (a few rifles)
 }
 
+// how hard a weapon hits back, relative to its kind (1: its kind's own kick): from the game's own view kick, which the
+// designers tuned per gun, so a Python kicks harder than an M1911 and a Pack-a-Punched gun a little harder still
+float WeaponPower(unsigned weapon, GunType type)
+{
+    static std::map<unsigned, float> s_power;
+    auto f = s_power.find(weapon);
+    if (f != s_power.end())
+        return f->second;
+    const WeaponDef *d = BG_GetWeaponDef(weapon);
+    const WeaponVariantDef *v = BG_GetWeaponVariantDef(weapon);
+    float p = 1.0f;
+    if (d)
+    {
+        // each kind's typical hip kick (degrees, the middle of its range)
+        static const float kRef[(int)GunType::Count] = { 1.2f, 0.8f, 0.9f, 0.9f, 2.5f, 1.8f, 2.5f, 2.0f, 1.2f, 2.2f, 3.0f };
+        const float kick = 0.5f * (d->fHipViewKickPitchMin + d->fHipViewKickPitchMax);
+        const float ref = kRef[(int)type < (int)GunType::Count ? (int)type : 0];
+        if (kick > 0.01f)
+            p = sqrtf(kick / ref);
+        // (a slow, heavy round: a bit more; a fast spray: a bit less)
+        if (d->iFireTime > 0)
+            p *= std::max(0.85f, std::min(1.15f, powf((float)d->iFireTime / 120.0f, 0.1f)));
+        const char *n = v && v->szInternalName ? (const char *)v->szInternalName : "";
+        if (strstr(n, "_upgraded"))
+            p *= 1.1f;
+        p = std::max(0.7f, std::min(1.6f, p));
+    }
+    s_power[weapon] = p;
+    return p;
+}
+
 // (testing: every weapon the map has, as the game defines it and as the hands treat it)
 void DumpWeapons()
 {
@@ -737,6 +773,7 @@ void ReadGame(int localClientNum)
         count = s + 1;
         const WeaponDef *d = BG_GetWeaponDef(w);
         Classify(w, s_in.gunType[s], s_in.reload[s]);
+        s_in.power[s] = WeaponPower(w, s_in.gunType[s]);
         MeasureGun(w, s_in.gunType[s], s_in.profile[s]);
         s_in.hasProfile[s] = true; // (measured, or its kind's)
         if (w == ps->weapon)
@@ -2308,6 +2345,407 @@ void AutoReloadFrame(cg_s *cg)
     const float dt = std::max(0.004f, std::min(0.05f, s_in.dt));
     s_autoBlend += ((s_autoReload ? 1.0f : 0.0f) - s_autoBlend) * std::min(1.0f, dt * 8.0f);
 }
+// ---- handling: a held gun's motion, once a frame (its parts' sounds as it's moved and settles; its dangling parts) ----
+struct GunMotion
+{
+    bool have = false;
+    int weapon = 0, slot = -1;
+    float pos[3] = {}, vel[3] = {}, acc[3] = {}; // world, metres (the player's own movement in it too: walking swings)
+    float q[4] = { 0, 0, 0, 1 };
+    float speed = 0.0f, accMag = 0.0f, angSpeed = 0.0f, peakSpeed = 0.0f;
+    float gLocal[3] = { 0.0f, 0.0f, -1.0f }; // the gravity a hanging part feels (less the gun's acceleration), gun axes
+    int nextRattle = 0, nextSettle = 0;
+};
+GunMotion s_gunMotion[2];
+
+bool HandlingSoundsOn()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterFloat("vr_handlingSounds", 1.0f, 0.0f, 3.0f, 0,
+                                "VR: the volume of a held gun's parts rattling and settling as it is moved (0 off)");
+    return d->current.value > 0.0f;
+}
+float HandlingVolume()
+{
+    HandlingSoundsOn();
+    static const dvar_s *d;
+    if (!d)
+        d = Dvar_FindVar("vr_handlingSounds");
+    return d ? d->current.value : 1.0f;
+}
+
+// a gun's handling sound (its own parts' foley where its animations have it, else its working parts, quietly)
+unsigned HandlingAlias(int weapon, int slot, bool settle)
+{
+    auto f = s_gunSounds.find(weapon);
+    if (f != s_gunSounds.end())
+    {
+        const GunSounds &g = f->second;
+        const ReloadType rt = slot >= 0 && slot < 3 ? s_in.reload[slot] : ReloadType::Magazine;
+        const bool mag = rt == ReloadType::Magazine || rt == ReloadType::MagazineBolt;
+        const unsigned order[2][5] = {
+            // shaken: the loose parts first (a magazine in its well, a bolt, a cylinder)
+            { g.rattle, mag ? g.magIn : g.close, g.home, g.close, g.lift },
+            // settling: the gun's own pick-up foley, else a part coming to rest
+            { g.lift, g.rattle, mag ? g.magIn : g.close, g.home, g.close },
+        };
+        for (unsigned id : order[settle ? 1 : 0])
+            if (id)
+                return id;
+    }
+    // a gun the game hasn't shown yet: its raise sound (cloth and metal)
+    const WeaponDef *wd = weapon > 0 ? BG_GetWeaponDef(weapon) : nullptr;
+    const char *an = wd ? (const char *)wd->raiseSound : nullptr;
+    return an && *an ? (unsigned)SND_FindAliasId((char *)an) : 0u;
+}
+
+// a gun's dangling parts' bones (slings, rings, chains, ...), by model, found once
+const std::vector<int> &DangleBones(const DObj *obj)
+{
+    static std::map<const void *, std::vector<int>> s_found;
+    static const std::vector<int> s_none;
+    if (!obj || !obj->models)
+        return s_none;
+    const void *key = obj->numModels > 1 ? (const void *)obj->models[1] : (const void *)obj->models[0];
+    auto f = s_found.find(key);
+    if (f != s_found.end())
+        return f->second;
+    std::vector<int> &out = s_found[key];
+    std::string names;
+    int base = 0;
+    for (int m = 0; m < obj->numModels; ++m)
+    {
+        const XModel *xm = (const XModel *)obj->models[m];
+        if (!xm)
+            continue;
+        for (int b = 0; b < xm->numBones; ++b)
+        {
+            const char *n = BoneName(xm, b);
+            if (!n || !*n)
+                continue;
+            char l[64];
+            int i = 0;
+            for (; n[i] && i < 63; ++i)
+                l[i] = (char)tolower((unsigned char)n[i]);
+            l[i] = 0;
+            auto has = [&](const char *k) { return strstr(l, k) != nullptr; };
+            // (a ring: not a spring, a firing pin or a crossbow's string)
+            const bool ring = (has("_ring") || has("ring_")) && !has("spring") && !has("firing") && !has("string");
+            if (has("sling") || has("strap") || has("swivel") || has("lanyard") || has("tassel") || has("dangle") ||
+                has("chain") || has("charm") || has("_tag_dog") || has("dogtag") || has("_pin_ring") || ring)
+            {
+                out.push_back(base + b);
+                names += " ";
+                names += n;
+            }
+        }
+        base += xm->numBones;
+    }
+    Com_Printf(8, "[vr] dangling parts of %s:%s\n",
+               key ? (const char *)((const XModel *)key)->name : "?", names.empty() ? " none" : names.c_str());
+    return out;
+}
+
+// a dangling part's swing: a damped pendulum on two axes, hanging along the gravity the gun feels (by hand and bone)
+struct Dangle
+{
+    float ang[2] = {}, vel[2] = {}; // pitch (about the gun's left), roll (about its barrel), radians
+    int frame = -1;
+};
+std::map<std::pair<int, int>, Dangle> s_dangle;
+int s_dangleFrame;
+
+void DangleParts(const DObj *obj, int *partBits, int hand)
+{
+    if (hand < 0 || hand > 1 || !s_gunMotion[hand].have)
+        return;
+    const std::vector<int> &bones = DangleBones(obj);
+    if (bones.empty())
+        return;
+    const GunMotion &m = s_gunMotion[hand];
+    // where it hangs: the gun's own "down" leaned toward the felt gravity (a part at rest in the model hangs straight down
+    // the gun upright)
+    const float gx = m.gLocal[0], gy = m.gLocal[1], gz = std::min(-0.05f, m.gLocal[2]);
+    const float target[2] = { -atan2f(gx, -gz), atan2f(gy, -gz) };
+    const float lim = 1.2f; // (about 70 degrees: past it, it rides on the gun)
+    const float dt = std::max(0.004f, std::min(0.05f, s_in.dt));
+    const float w = 2.0f * 3.14159265f * 1.3f, zeta = 0.12f; // a short sling's swing, lightly damped
+    for (int b : bones)
+    {
+        Dangle &d = s_dangle[{ hand, b }];
+        if (d.frame != s_dangleFrame)
+        {
+            d.frame = s_dangleFrame;
+            for (int st = 0; st < 2; ++st)
+                for (int k = 0; k < 2; ++k)
+                {
+                    const float t = std::max(-lim, std::min(lim, target[k]));
+                    d.vel[k] += (w * w * (t - d.ang[k]) - 2.0f * zeta * w * d.vel[k]) * dt * 0.5f;
+                    d.ang[k] += d.vel[k] * dt * 0.5f;
+                    if (d.ang[k] > lim || d.ang[k] < -lim)
+                    {
+                        d.ang[k] = std::max(-lim, std::min(lim, d.ang[k]));
+                        d.vel[k] *= -0.3f; // (knocks against the gun)
+                    }
+                }
+        }
+        const float zero[3] = { 0.0f, 0.0f, 0.0f };
+        const float ang[3] = { d.ang[0] * 57.2958f, 0.0f, d.ang[1] * 57.2958f };
+        DObjSetLocalTag(obj, partBits, (unsigned)b, zero, ang);
+    }
+}
+
+// ---- spent cases landing: a faint tink where they fall (the engine's own case effects make no sound of their own) ----
+struct CaseFall
+{
+    int at;
+    float pos[3];
+    unsigned id;
+    float vol;
+};
+std::vector<CaseFall> s_caseFalls;
+
+// a case's landing sound for a weapon: the eject effect's own impact sound if it has one (then the engine plays it),
+// else a brass / shell alias the loaded zones have (0: none, silent)
+unsigned CaseSound(int weapon, bool *engineDoesIt)
+{
+    *engineDoesIt = false;
+    const WeaponDef *wd = weapon > 0 ? BG_GetWeaponDef(weapon) : nullptr;
+    const WeaponVariantDef *vd = weapon > 0 ? BG_GetWeaponVariantDef(weapon) : nullptr;
+    if (!wd)
+        return 0;
+    static std::map<const WeaponDef *, std::pair<unsigned, bool>> s_cache;
+    auto f = s_cache.find(wd);
+    if (f != s_cache.end())
+    {
+        *engineDoesIt = f->second.second;
+        return f->second.first;
+    }
+    bool engine = false;
+    std::string impactSounds;
+    if (const FxEffectDef *fx = wd->viewShellEjectEffect)
+    {
+        const int n = fx->elemDefCountLooping + fx->elemDefCountOneShot + fx->elemDefCountEmission;
+        const FxElemDef *el = fx->elemDefs;
+        for (int i = 0; el && i < n && i < 32; ++i)
+        {
+            const FxEffectDef *imp = el[i].effectOnImpact.handle;
+            if (!imp)
+                continue;
+            const int m = imp->elemDefCountLooping + imp->elemDefCountOneShot + imp->elemDefCountEmission;
+            const FxElemDef *ie = imp->elemDefs;
+            for (int j = 0; ie && j < m && j < 32; ++j)
+                if (const char *snd = ie[j].spawnSound.spawnSound)
+                    if (*snd)
+                    {
+                        engine = true;
+                        impactSounds += " ";
+                        impactSounds += snd;
+                    }
+        }
+    }
+    unsigned id = 0;
+    if (!engine)
+    {
+        // (shotgun shells: plastic and brass, a duller knock; else brass)
+        const bool shell = wd->weapClass == WEAPCLASS_SPREAD;
+        static const char *const kBrass[] = { "fly_shell_casing", "fly_brass", "fly_shell_brass", "fly_casing",
+                                              "wpn_shell_casing", "wpn_brass", "bullet_casing", "fly_shell_drop",
+                                              "fly_shells_drop", "fly_brass_concrete", "fly_shell_casing_concrete",
+                                              "prj_brass", "brass_bounce", "fly_shell_bounce", "fly_bullet_casing" };
+        static const char *const kShell[] = { "fly_shotgun_shell", "fly_shell_shotgun", "fly_shotgun_shell_drop",
+                                              "wpn_shotgun_shell", "fly_shell_plastic" };
+        for (int pass = 0; pass < 2 && !id; ++pass)
+        {
+            const char *const *list = pass == 0 && shell ? kShell : kBrass;
+            const int cnt = pass == 0 && shell ? (int)(sizeof(kShell) / sizeof(*kShell)) : (int)(sizeof(kBrass) / sizeof(*kBrass));
+            for (int i = 0; i < cnt && !id; ++i)
+            {
+                const unsigned h = (unsigned)SND_HashName(list[i]);
+                if (h && SND_FindAliasFromId(h))
+                    id = h;
+            }
+        }
+        // none by name: the quietest metal the guns have (a revolver's or a break-action's cases out), any weapon
+        if (!id)
+            for (auto &g : s_gunSounds)
+                if (g.second.cases)
+                {
+                    id = g.second.cases;
+                    break;
+                }
+    }
+    Com_Printf(8, "[vr] case sound of %s: %s%s\n", vd && vd->szInternalName ? (const char *)vd->szInternalName : "?",
+               engine ? "the effect's own on impact:" : id ? "ours" : "none", impactSounds.c_str());
+    // (a borrowed sound isn't cached: a better one may turn up as more guns are seen)
+    if (engine || (id && !s_gunSounds.empty()))
+        s_cache[wd] = { id, engine };
+    *engineDoesIt = engine;
+    return id;
+}
+
+void QueueCaseFall(int localClientNum, int weapon, const float portWorld[3], const float outDir[3], int now)
+{
+    bool engine;
+    const unsigned id = CaseSound(weapon, &engine);
+    if (!id || engine || s_caseFalls.size() > 24)
+        return;
+    const cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
+    // it lands about where the player stands' floor is, a little out from the port; falling from the port's height
+    const float floorZ = cg->predictedPlayerState.origin[2];
+    const float h = std::max(0.1f, (portWorld[2] - floorZ) / kIn);
+    const float t = sqrtf(2.0f * (h + 0.15f) / 9.81f) + 0.12f; // (tossed up first)
+    CaseFall c;
+    c.at = now + (int)(t * 1000.0f);
+    for (int k = 0; k < 2; ++k)
+        c.pos[k] = portWorld[k] + outDir[k] * 22.0f;
+    c.pos[2] = floorZ + 1.0f;
+    c.id = id;
+    c.vol = 0.22f * HandlingVolume();
+    s_caseFalls.push_back(c);
+    // a second, quieter bounce
+    c.at += 110 + rand() % 90;
+    c.vol *= 0.5f;
+    c.pos[0] += 6.0f;
+    s_caseFalls.push_back(c);
+}
+
+void CaseFallsFrame(int localClientNum, int now)
+{
+    for (size_t i = 0; i < s_caseFalls.size();)
+        if (now >= s_caseFalls[i].at)
+        {
+            if (s_caseFalls[i].vol > 0.01f)
+                CG_PlaySound(localClientNum, ENTITYNUM_NONE, s_caseFalls[i].pos, 0, false, s_caseFalls[i].vol, s_caseFalls[i].id);
+            s_caseFalls[i] = s_caseFalls.back();
+            s_caseFalls.pop_back();
+        }
+        else
+            ++i;
+}
+
+// (testing, env BO1_VR_WEAPONSTATS: every loaded weapon's damage, pellets, kick and rate, once)
+void WeaponStatsDump()
+{
+    static bool s_done;
+    if (s_done || !getenv("BO1_VR_WEAPONSTATS"))
+        return;
+    s_done = true;
+    const unsigned n = BG_GetNumWeapons();
+    for (unsigned w = 1; w < n; ++w)
+    {
+        const WeaponDef *d = BG_GetWeaponDef(w);
+        const WeaponVariantDef *v = BG_GetWeaponVariantDef(w);
+        if (!d || !v)
+            continue;
+        GunType t;
+        ReloadType r;
+        Classify(w, t, r);
+        Com_Printf(8, "[vr] wstat %s type %d dmg %d pellets %d hipkick %.2f-%.2f adskick %.2f-%.2f firetime %d power %.2f\n",
+                   v->szInternalName ? (const char *)v->szInternalName : "?", (int)t, d->damage, d->shotCount,
+                   d->fHipViewKickPitchMin, d->fHipViewKickPitchMax, d->fAdsViewKickPitchMin, d->fAdsViewKickPitchMax,
+                   d->iFireTime, WeaponPower(w, t));
+        bool engine;
+        CaseSound((int)w, &engine);
+    }
+}
+
+void GunMotionFrame(int localClientNum, cg_s *cg)
+{
+    WeaponStatsDump();
+    ++s_dangleFrame;
+    const float dt = std::max(0.004f, std::min(0.05f, s_in.dt));
+    const bool sounds = HandlingSoundsOn() && StereoMode() != 0;
+    for (int h = 0; h < 2; ++h)
+    {
+        GunMotion &m = s_gunMotion[h];
+        const HandView &v = s_out.hands[h];
+        if (v.item < 0 || v.kind != ItemKind::Gun || v.data < 0 || v.data > 2)
+        {
+            m.have = false;
+            continue;
+        }
+        const int weapon = v.dwLeft ? s_slotLeftWeapon[v.data] : s_slotWeapon[v.data];
+        float wp[3], ax[3][3];
+        ToWorld(v.pose.pos, wp);
+        RotToWorldAxes(v.pose.rot, ax);
+        for (float &c : wp)
+            c /= kIn;
+        const bool fresh = !m.have || m.weapon != weapon;
+        float jump2 = 0.0f;
+        for (int k = 0; k < 3; ++k)
+            jump2 += (wp[k] - m.pos[k]) * (wp[k] - m.pos[k]);
+        if (fresh || jump2 > 1.0f)
+        {
+            // (just taken up, or the player moved a long way at once: no swing from it)
+            m = GunMotion();
+            m.have = true;
+            m.weapon = weapon;
+            m.slot = v.data;
+            memcpy(m.pos, wp, sizeof(wp));
+            memcpy(m.q, v.pose.rot, sizeof(m.q));
+            m.nextRattle = m.nextSettle = cg->time + 400;
+            continue;
+        }
+        float nv[3], acc2 = 0.0f, sp2 = 0.0f;
+        for (int k = 0; k < 3; ++k)
+        {
+            nv[k] = (wp[k] - m.pos[k]) / dt;
+            const float a = (nv[k] - m.vel[k]) / dt;
+            m.acc[k] += (std::max(-80.0f, std::min(80.0f, a)) - m.acc[k]) * 0.5f;
+            m.vel[k] = nv[k];
+            m.pos[k] = wp[k];
+            acc2 += m.acc[k] * m.acc[k];
+            sp2 += nv[k] * nv[k];
+        }
+        float dq = fabsf(m.q[0] * v.pose.rot[0] + m.q[1] * v.pose.rot[1] + m.q[2] * v.pose.rot[2] + m.q[3] * v.pose.rot[3]);
+        dq = std::min(1.0f, dq);
+        const float ang = 2.0f * acosf(dq) / dt;
+        m.angSpeed += (ang - m.angSpeed) * 0.5f;
+        memcpy(m.q, v.pose.rot, sizeof(m.q));
+        m.accMag = sqrtf(acc2);
+        m.speed = sqrtf(sp2);
+        m.slot = v.data;
+        const float g[3] = { -m.acc[0], -m.acc[1], -9.81f - m.acc[2] };
+        float gl[3], l = 0.0f;
+        for (int i = 0; i < 3; ++i)
+        {
+            gl[i] = g[0] * ax[i][0] + g[1] * ax[i][1] + g[2] * ax[i][2];
+            l += gl[i] * gl[i];
+        }
+        l = sqrtf(l);
+        for (int i = 0; i < 3; ++i)
+            m.gLocal[i] = l > 1e-3f ? gl[i] / l : (i == 2 ? -1.0f : 0.0f);
+        if (!sounds || weapon <= 0)
+            continue;
+        float at[3];
+        ToWorld(v.pose.pos, at);
+        // shaken hard (a jerk of the arm, a snap turn of the wrist): its loose parts knock
+        const float jolt = std::max(m.accMag / 30.0f, m.angSpeed / 10.0f);
+        if (jolt > 1.0f && cg->time >= m.nextRattle)
+        {
+            if (const unsigned id = HandlingAlias(weapon, m.slot, false))
+            {
+                const float vol = std::min(0.4f, 0.1f + (jolt - 1.0f) * 0.2f) * HandlingVolume();
+                CG_PlaySound(localClientNum, ENTITYNUM_NONE, at, 0, false, vol, id);
+            }
+            m.nextRattle = cg->time + 280 + rand() % 140;
+        }
+        // brought to rest after a sweep: it settles in the hands
+        m.peakSpeed = std::max(m.peakSpeed * (1.0f - dt * 0.8f), m.speed);
+        if (m.speed < 0.15f && m.peakSpeed > 1.4f && cg->time >= m.nextSettle)
+        {
+            if (const unsigned id = HandlingAlias(weapon, m.slot, true))
+                CG_PlaySound(localClientNum, ENTITYNUM_NONE, at, 0, false,
+                             std::min(0.3f, 0.08f + (m.peakSpeed - 1.4f) * 0.08f) * HandlingVolume(), id);
+            m.peakSpeed = 0.0f;
+            m.nextSettle = cg->time + 700;
+        }
+    }
+    CaseFallsFrame(localClientNum, cg->time);
+}
+
 void Apply(int localClientNum)
 {
     for (size_t i = 0; i < s_delayed.size();)
@@ -2320,6 +2758,7 @@ void Apply(int localClientNum)
             ++i;
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     AutoReloadFrame(cg);
+    GunMotionFrame(localClientNum, cg);
     if (GunLogDvarOn())
     {
         // (testing: a held bottle's top against the mouth, and how far it's tipped, as the body judges the drink)
@@ -2376,7 +2815,11 @@ void Apply(int localClientNum)
                 ej[1][i] = axis[0][i];
             }
             if (wd->viewShellEjectEffect)
+            {
                 FX_PlayOrientedEffect(localClientNum, wd->viewShellEjectEffect, cg->time, wp, ej);
+                const int ew = e.dwLeft ? s_slotLeftWeapon[e.slot] : s_slotWeapon[e.slot];
+                QueueCaseFall(localClientNum, ew > 0 ? ew : s_slotWeapon[e.slot], wp, ej[0], cg->time);
+            }
             if (shotHere && wd->viewFlashEffect)
             {
                 float muzzle[3], local[3] = { 0.0f, gp.port[1], gp.foregrip[2] - 0.15f };
@@ -2384,6 +2827,20 @@ void Apply(int localClientNum)
                 ToWorld(muzzle, wp);
                 FX_PlayOrientedEffect(localClientNum, wd->viewFlashEffect, cg->time, wp, axis);
             }
+        }
+        if (e.type == BodyEventType::Shot && !shotHere && wd && wd->viewShellEjectEffect && e.hand >= 0 && e.hand < 2 &&
+            s_out.hands[e.hand].item >= 0 && s_out.hands[e.hand].kind == ItemKind::Gun)
+        {
+            // the game's own animated gun threw its case: it lands too
+            const Pose &g = s_out.hands[e.hand].pose;
+            const GunProfile &gp = ProfileFor(s_in, e.slot);
+            float port[3], axis[3][3], wp[3], out[3];
+            GunPoint(g, e.hand == 0, gp.port, port);
+            ToWorld(port, wp);
+            RotToWorldAxes(g.rot, axis);
+            for (int i = 0; i < 3; ++i)
+                out[i] = axis[1][i] * (e.hand == 0 ? 1.0f : -1.0f);
+            QueueCaseFall(localClientNum, s_slotWeapon[e.slot], wp, out, cg->time);
         }
         if (e.type == BodyEventType::Shot)
         {
@@ -2701,7 +3158,8 @@ void HoverHighlight(int localClientNum)
 // the gun in use (the weapon's hidden parts hidden, its camo and options, its slide / bolt / pump moving), not a bare
 // model. Client object handles past the networked entity numbers' range (1536 the view model, 1537.. mod entities).
 } // namespace
-void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle = true, float trigger = 0.0f);
+void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle = true, float trigger = 0.0f,
+                 int hand = -1);
 bool GunSlide(const DObj *obj, const HandView &v, int slot, bool cycle, int *boneOut, float *travel);
 int FindBoneAll(const DObj *obj, const char *name);
 bool GunHinge(const DObj *obj, const HandView &v, int slot, int *boneOut, float angles[3]);
@@ -6953,8 +7411,10 @@ bool GunHinge(const DObj *obj, const HandView &v, int slot, int *boneOut, float 
     return true;
 }
 
-void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle, float trigger)
+void SetGunBones(const DObj *obj, int *partBits, const HandView &v, int slot, bool cycle, float trigger, int hand)
 {
+    // its slings, rings and chains swing as it moves
+    DangleParts(obj, partBits, hand);
     int bone;
     float travel;
     // the trigger as far back as the finger has it (a partial pull moves it; the shot breaks at the end of its travel)
@@ -7078,9 +7538,22 @@ void HideViewModelArm(DObj *obj, unsigned *partBits)
                         NoteGunSound(gs, nn + 6);
                 }
             }
-            Com_Printf(8, "[vr] gun sounds of weapon %d: back %d home %d open %d close %d shell %d mag out %d in %d cases %d\n",
+            Com_Printf(8, "[vr] gun sounds of weapon %d: back %d home %d open %d close %d shell %d mag out %d in %d cases %d "
+                          "lift %d rattle %d\n",
                        w, gs.back ? 1 : 0, gs.home ? 1 : 0, gs.open ? 1 : 0, gs.close ? 1 : 0, gs.shellIn ? 1 : 0,
-                       gs.magOut ? 1 : 0, gs.magIn ? 1 : 0, gs.cases ? 1 : 0);
+                       gs.magOut ? 1 : 0, gs.magIn ? 1 : 0, gs.cases ? 1 : 0, gs.lift ? 1 : 0, gs.rattle ? 1 : 0);
+            // (testing, vr_gunLog: every sound note of its animations, to see what its foley is called)
+            if (GunLogDvarOn())
+                for (unsigned i = 0; i < an->size && i < 256; ++i)
+                {
+                    const XAnimParts *pt = an->entries[i].numAnims ? nullptr : (const XAnimParts *)an->entries[i].parts;
+                    for (int n = 0; pt && pt->notify && n < pt->notifyCount; ++n)
+                    {
+                        const char *nn = SL_ConvertToString(pt->notify[n].name, SCRIPTINSTANCE_SERVER);
+                        if (nn && !I_strnicmp(nn, "sndnt#", 6))
+                            Com_Printf(8, "[vr] gun sound note %d: %s\n", w, nn + 6);
+                    }
+                }
         }
     }
     // (testing, vr_gunLog: the view model's animations' notes (their sounds), once per gun model)
@@ -7311,7 +7784,7 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
         if (s_out.gunHandForActive == 1)
         {
             const HandView &v = s_out.hands[1];
-            SetGunBones(obj, partBits, v, v.data >= 0 && v.data < 3 ? v.data : 0, false, s_in.hand[1].trigger);
+            SetGunBones(obj, partBits, v, v.data >= 0 && v.data < 3 ? v.data : 0, false, s_in.hand[1].trigger, 1);
             const int clav = FindBone(obj, "j_clavicle_le");
             if (clav >= 0)
                 SwingAway(obj, partBits, clav);
@@ -7350,7 +7823,7 @@ bool DoControllers(const cpose_t *pose, const DObj *obj, int *partBits)
         };
         if (pose == &s_handGun[h].pose || (s_handGun[h].weapon && (obj == s_handGun[h].obj || samePose(s_handGun[h].pose))))
         {
-            SetGunBones(obj, partBits, s_handGun[h].view, s_handGun[h].slot, true, s_in.hand[h].trigger);
+            SetGunBones(obj, partBits, s_handGun[h].view, s_handGun[h].slot, true, s_in.hand[h].trigger, h);
             return true;
         }
         if (pose == &s_arm[h].pose || armOf == h || (s_arm[h].ok && (obj == s_arm[h].obj || samePose(s_arm[h].pose))))

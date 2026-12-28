@@ -90,6 +90,7 @@ struct BodyInput
     // the game's side: its weapons (by slot), the one in use, its rounds
     int weaponCount = 1;
     GunType gunType[3] = { GunType::Pistol, GunType::Pistol, GunType::Pistol };
+    float power[3] = { 1.0f, 1.0f, 1.0f }; // each slot's gun's kick against its kind's (the game's own view kick)
     int activeSlot = 0;
     int clipAmmo = 8;
     // each slot's: how it reloads, its rounds (and capacity), and a dual-wield weapon's left gun's rounds
