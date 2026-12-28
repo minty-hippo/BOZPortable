@@ -299,6 +299,24 @@ void HandguardPoint(const Pose &grip, bool leftHand, const GunProfile &gp, const
     (void)leftHand;
 }
 
+// a gun held in both hands: turned so that the handguard where the other hand holds it ('guard', the gun's frame) is on
+// the line from the gun hand to the other hand, the gun hand's roll kept
+void TwoHandRot(const Pose &g, const Pose &f, const float guard[3], float rot[4])
+{
+    float z[3] = { g.pos[0] - f.pos[0], g.pos[1] - f.pos[1], g.pos[2] - f.pos[2] };
+    Normalize(z);
+    float up[3], x[3], y[3], r0[4];
+    RotateByQuat(g.rot, kUp, up);
+    Cross(up, z, x);
+    Normalize(x);
+    Cross(z, x, y);
+    QuatFromAxes(x, y, z, r0);
+    // (the handguard above or below the grip: the barrel tipped that much the other way from the hands' line)
+    const float a = -(-guard[2] > 0.05f ? atan2f(guard[1], -guard[2]) : 0.0f);
+    const float qx[4] = { sinf(a * 0.5f), 0.0f, 0.0f, cosf(a * 0.5f) };
+    QMul(r0, qx, rot);
+}
+
 void Body::ZonePoint(const Pose &head, Zone z, float out[3]) const
 {
     // from the neck, not the eyes: the head pitching or rolling (looking down at the vest) moves the eyes forward and
@@ -929,6 +947,15 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
         }
         else if (hs.squeezing && !was && hs.item < 0)
         {
+            // (a long gun's foregrip: taken anywhere along its handguard)
+            float fgDist = op ? Dist(hi.grip.pos, oForegrip) : 1e9f;
+            if (op && -op->foregrip[2] > 0.10f)
+            {
+                float gl[3], gw[3];
+                HandguardPoint(oGripV, oMir, *op, hi.grip.pos, gl);
+                GunPoint(oGripV, oMir, gl, gw);
+                fgDist = std::fmin(fgDist, Dist(hi.grip.pos, gw) + 0.03f);
+            }
             // 1. a part of the gun in the other hand: an unlatched break-action's barrels or revolver's cylinder,
             // its slide (or bolt, charging handle), its foregrip (or pump)
             const ReloadType ort = og >= 0 ? in.reload[items[og].data >= 0 && items[og].data < 3 ? items[og].data : 0]
@@ -944,8 +971,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             }
             else if (op && op->hasSlide && !op->pumpIsForegrip &&
                      // (nearer the foregrip than the handle, it's the foregrip the hand is going for)
-                     !(Dist(hi.grip.pos, oForegrip) < cfg.foregripReach &&
-                       Dist(hi.grip.pos, oForegrip) < Dist(hi.grip.pos, oBolt)) &&
+                     !(fgDist < cfg.foregripReach && fgDist < Dist(hi.grip.pos, oBolt)) &&
                      (Dist(hi.grip.pos, oBolt) < cfg.partReach ||
                       // (a top slide also from behind it: reached for at its rear, to pinch)
                       (fabsf(op->slide[0]) < 0.02f && [&]() {
@@ -989,7 +1015,7 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
                     hs.slideStart -= op->slideTravel;
                 }
             }
-            else if (op && Dist(hi.grip.pos, oForegrip) < cfg.foregripReach)
+            else if (op && fgDist < cfg.foregripReach)
             {
                 hs.onSlide = op->pumpIsForegrip ? og : -2; // -2: steadying only
                 hs.slideBack = 0.0f;
@@ -1176,36 +1202,12 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             const bool boltAction =
                 in.reload[items[hs.onSlide].data >= 0 && items[hs.onSlide].data < 3 ? items[hs.onSlide].data : 0] ==
                 ReloadType::StripperBolt;
-            if (boltAction && hs.boltLift < 1.0f)
+            if (boltAction)
             {
-                // its handle turned up first: the wrist rolled about the barrel (either way, as the hand holds it), or
-                // the handle lifted; a hard pull back lifts it too (never stuck shut)
-                float U[3], B[3];
-                RotateByQuat(oGripV.rot, kUp, U);
-                RotateByQuat(oGripV.rot, kBack, B);
-                const float up = Dot(hi.grip.pos, U) - hs.liftUp0;
-                const float r0i[4] = { -hs.liftRot0[0], -hs.liftRot0[1], -hs.liftRot0[2], hs.liftRot0[3] };
-                float rel[4];
-                QMul(hi.grip.rot, r0i, rel);
-                // (the turn's part about the barrel: its axis's share along it)
-                const float sn = sqrtf(rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]);
-                const float ang = 2.0f * atan2f(sn, fabsf(rel[3]));
-                const float along = sn > 1e-5f ? fabsf(rel[0] * B[0] + rel[1] * B[1] + rel[2] * B[2]) / sn : 0.0f;
-                const float before = hs.boltLift;
-                hs.boltLift = std::fmax(hs.boltLift, std::fmin(1.0f, std::fmax(up / 0.025f, ang * along / (40.0f * kPi / 180.0f))));
-                if (travel > 0.035f)
-                    hs.boltLift = 1.0f;
-                if (hs.boltLift > before + 0.02f)
-                    Haptic(out, h, 0.08f + 0.12f * hs.boltLift);
-                if (hs.boltLift >= 1.0f && before < 1.0f)
-                {
-                    Haptic(out, h, 0.35f); // (up: free to come back)
-                    hs.slideStart = AlongBack(oGripV, hi.grip.pos);
-                }
+                // a simple pull back: the handle rises as the pull begins (drawn), and falls as it comes home
+                hs.boltLift = std::fmin(1.0f, std::fmax(0.0f, travel / 0.015f));
             }
-            hs.slideBack = op->slideTravel > 0.0f && (!boltAction || hs.boltLift >= 1.0f)
-                               ? std::fmin(1.0f, std::fmax(0.0f, travel / op->slideTravel))
-                               : 0.0f;
+            hs.slideBack = op->slideTravel > 0.0f ? std::fmin(1.0f, std::fmax(0.0f, travel / op->slideTravel)) : 0.0f;
             // the pull felt: a mild buzz growing from the start of the pull to its end
             if (hs.slideBack > 0.02f)
             {
@@ -1769,37 +1771,26 @@ void Body::Update(const BodyInput &in, World &world, BodyOutput &out)
             // it without turning it)
             if ((os.onSlide == -2 || gp.pumpIsForegrip) && -gp.foregrip[2] > 0.10f)
             {
-                // two-handed: pointed from the gun hand to the other
-                const Pose &g = in.hand[h].grip, &f = in.hand[o].grip;
-                float z[3] = { g.pos[0] - f.pos[0], g.pos[1] - f.pos[1], g.pos[2] - f.pos[2] };
-                Normalize(z);
-                float up[3], x[3], y[3];
-                RotateByQuat(g.rot, kUp, up);
-                Cross(up, z, x);
-                Normalize(x);
-                Cross(z, x, y);
-                QuatFromAxes(x, y, z, v.pose.rot);
+                // two-handed: pointed from the gun hand to the other (the handguard where that hand holds it, not
+                // the barrel, on that line: TwoHandRot)
+                TwoHandRot(in.hand[h].grip, in.hand[o].grip, os.guardAt, v.pose.rot);
                 v.twoHanded = true;
             }
         }
         if (!v.twoHanded && os.hold > 0.0f && os.item < 0 && in.hand[o].tracked &&
             -ProfileFor(in, it.data).foregrip[2] > 0.10f)
         {
-            // a soft hold: the gun half turned towards the line from its grip to the other hand
+            // a soft hold: the gun turned towards the line from its grip to the other hand, fully once the hand has
+            // settled on it
             const Pose &g = in.hand[h].grip, &f = in.hand[o].grip;
-            float z[3] = { g.pos[0] - f.pos[0], g.pos[1] - f.pos[1], g.pos[2] - f.pos[2] };
+            const float z[3] = { g.pos[0] - f.pos[0], g.pos[1] - f.pos[1], g.pos[2] - f.pos[2] };
             if (Len(z) > 0.05f)
             {
-                Normalize(z);
-                float up[3], x[3], y[3], two[4];
-                RotateByQuat(g.rot, kUp, up);
-                Cross(up, z, x);
-                Normalize(x);
-                Cross(z, x, y);
-                QuatFromAxes(x, y, z, two);
-                float blended[4];
-                QNlerp(g.rot, two, 0.5f * os.hold, blended);
+                float two[4], blended[4];
+                TwoHandRot(g, f, os.guardAt, two);
+                QNlerp(g.rot, two, os.hold, blended);
                 memcpy(v.pose.rot, blended, sizeof(blended));
+                v.twoHanded = os.hold > 0.9f;
             }
         }
         // its weight: held in one hand, a heavy gun's muzzle lags the wrist's quick turns (an MG most, a pistol

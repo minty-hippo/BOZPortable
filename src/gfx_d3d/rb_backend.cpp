@@ -6126,9 +6126,9 @@ static void RB_VrScopeOnEye(const GfxBackEndData *data, int eye)
         const RECT c = { 0, 0, 384, 384 };
         dx.device->StretchRect(s_vrScopeSurf, nullptr, scene, &c, D3DTEXF_LINEAR);
     }
-    const float p[8] = { so.u * d.Width, so.v * d.Height, so.ru * d.Width, so.rv * d.Height, dbg ? 1.0f : so.bright,
-                         dbg ? 0.0f : so.shadowX, dbg ? 0.0f : so.shadowY, so.reticle ? 1.0f : 0.0f };
-    extern bool BO1Vk_ScopeOnLens(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, const float p[8]);
+    const float p[10] = { so.u * d.Width, so.v * d.Height, so.ru * d.Width, so.rv * d.Height, dbg ? 1.0f : so.bright,
+                          dbg ? 0.0f : so.shadowX, dbg ? 0.0f : so.shadowY, so.reticle ? 1.0f : 0.0f, so.rotC, so.rotS };
+    extern bool BO1Vk_ScopeOnLens(IDirect3DSurface9 *src, IDirect3DSurface9 *dst, const float p[10]);
     BO1Vk_ScopeOnLens(s_vrScopeSurf, scene, p);
 #else
     (void)data;

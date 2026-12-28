@@ -79,6 +79,7 @@ bool ScopeView(ScopeInfo &out);
 struct ScopeOnEye
 {
     float u, v, ru, rv, bright, shadowX, shadowY;
+    float rotC, rotS; // (the scope's picture turned: the gun's roll against the eye)
     bool reticle;
 };
 bool ScopeForEye(const void *frameData, int eye, ScopeOnEye &out);

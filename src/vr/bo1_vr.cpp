@@ -713,6 +713,15 @@ bool RenderStereo(refdef_s *fd, int frameTime, void (*renderScene)(refdef_s *, i
                 so.shadowX = -sl * k;
                 so.shadowY = su * k;
                 so.bright = 1.0f;
+                // the gun's roll against the eye: the scope's up seen in the eye's picture (right, up)
+                {
+                    const float *gu = scope.axis[2];
+                    const float ux = -(gu[0] * r.viewaxis[1][0] + gu[1] * r.viewaxis[1][1] + gu[2] * r.viewaxis[1][2]);
+                    const float uy = gu[0] * r.viewaxis[2][0] + gu[1] * r.viewaxis[2][1] + gu[2] * r.viewaxis[2][2];
+                    const float ul = sqrtf(ux * ux + uy * uy);
+                    so.rotC = ul > 1e-3f ? uy / ul : 1.0f;
+                    so.rotS = ul > 1e-3f ? ux / ul : 0.0f;
+                }
                 so.reticle = scope.reticle;
                 // (an eye well off the scope's axis sees only dark glass: the model's own lens left as it is)
                 s_pendingScopeOn[e] = so.shadowX * so.shadowX + so.shadowY * so.shadowY < 1.0f;

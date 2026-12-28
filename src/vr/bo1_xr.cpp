@@ -88,6 +88,7 @@ const char *const kWanted[] = {
     XR_META_FOVEATION_EYE_TRACKED_EXTENSION_NAME,
     XR_META_VULKAN_SWAPCHAIN_CREATE_INFO_EXTENSION_NAME,
     XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME,     // 72 / 90 / 120 / 144 Hz
+    "XR_VALVE_frame_controller_interaction",       // the Steam Frame controllers' own profile (their bumpers)
 };
 } // namespace
 
@@ -273,6 +274,8 @@ struct Xr
     XrPath hand[2] = {};
     XrSpace gripSpace[2] = {};
     bool refreshExt = false;
+    bool frameExt = false; // XR_VALVE_frame_controller_interaction
+    XrAction bumper = XR_NULL_HANDLE;
     // the eyes (XR_EXT_eye_gaze_interaction): their gaze, as a pose
     bool gazeExt = false;
     // the hands' joints (XR_EXT_hand_tracking)
@@ -360,6 +363,11 @@ bool Init(const char *gameDir)
     {
         enable.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME); // (each finger posed as it's held)
         s_xr.handExt = true;
+    }
+    if (has("XR_VALVE_frame_controller_interaction"))
+    {
+        enable.push_back("XR_VALVE_frame_controller_interaction"); // (the Frame controllers' own bindings: bumpers)
+        s_xr.frameExt = true;
     }
     if (has(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME))
     {
@@ -526,6 +534,7 @@ void MakeActions()
     makeAction("button_a", "A / X", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.a);
     makeAction("button_b", "B / Y", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.b);
     makeAction("menu", "Menu", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.menu);
+    makeAction("bumper", "Bumper", XR_ACTION_TYPE_BOOLEAN_INPUT, s_xr.bumper);
     makeAction("haptic", "Vibration", XR_ACTION_TYPE_VIBRATION_OUTPUT, s_xr.haptic);
     auto suggest = Fn<PFN_xrSuggestInteractionProfileBindings>(s_xr.inst, "xrSuggestInteractionProfileBindings");
     struct B
@@ -544,8 +553,43 @@ void MakeActions()
         const XrResult r = suggest(s_xr.inst, &sb);
         Com_Printf(8, "[xr] bindings for %s: %s (%d)\n", prof, XR_SUCCEEDED(r) ? "taken" : "refused", (int)r);
     };
-    // the Steam Frame's own, and the Touch and Index controllers' (both hands alike but the face buttons and menu)
-    for (const char *prof : { "/interaction_profiles/valve/frame_controller", "/interaction_profiles/oculus/touch_controller" })
+    // the Steam Frame's own (with its extension: its bumpers too), and the Touch and Index controllers' (both hands
+    // alike but the face buttons and menu)
+    if (s_xr.frameExt)
+        profile("/interaction_profiles/valve/frame_controller",
+                { { &s_xr.gripPose, "/user/hand/left/input/grip/pose" },
+                  { &s_xr.gripPose, "/user/hand/right/input/grip/pose" },
+                  { &s_xr.trigger, "/user/hand/left/input/trigger/value" },
+                  { &s_xr.trigger, "/user/hand/right/input/trigger/value" },
+                  { &s_xr.squeeze, "/user/hand/left/input/squeeze/value" },
+                  { &s_xr.squeeze, "/user/hand/right/input/squeeze/value" },
+                  { &s_xr.stick, "/user/hand/left/input/thumbstick" },
+                  { &s_xr.stick, "/user/hand/right/input/thumbstick" },
+                  { &s_xr.stickClick, "/user/hand/left/input/thumbstick/click" },
+                  { &s_xr.stickClick, "/user/hand/right/input/thumbstick/click" },
+                  { &s_xr.thumbTouch, "/user/hand/left/input/thumbstick/touch" },
+                  { &s_xr.thumbTouch, "/user/hand/right/input/thumbstick/touch" },
+                  // (the left has a d-pad where the right has its face buttons: its bottom as X, its top as Y; the
+                  // right's three top buttons all as B, as the runtime maps Touch's)
+                  { &s_xr.thumbTouch, "/user/hand/left/input/dpad_down/touch" },
+                  { &s_xr.thumbTouch, "/user/hand/left/input/dpad_up/touch" },
+                  { &s_xr.thumbTouch, "/user/hand/right/input/a/touch" },
+                  { &s_xr.thumbTouch, "/user/hand/right/input/b/touch" },
+                  { &s_xr.a, "/user/hand/left/input/dpad_down/click" },
+                  { &s_xr.a, "/user/hand/right/input/a/click" },
+                  { &s_xr.b, "/user/hand/left/input/dpad_up/click" },
+                  { &s_xr.b, "/user/hand/left/input/dpad_left/click" },
+                  { &s_xr.b, "/user/hand/left/input/dpad_right/click" },
+                  { &s_xr.b, "/user/hand/right/input/b/click" },
+                  { &s_xr.b, "/user/hand/right/input/x/click" },
+                  { &s_xr.b, "/user/hand/right/input/y/click" },
+                  { &s_xr.bumper, "/user/hand/left/input/bumper/click" },
+                  { &s_xr.bumper, "/user/hand/right/input/bumper/click" },
+                  { &s_xr.menu, "/user/hand/left/input/view/click" },
+                  { &s_xr.menu, "/user/hand/right/input/menu/click" },
+                  { &s_xr.haptic, "/user/hand/left/output/haptic" },
+                  { &s_xr.haptic, "/user/hand/right/output/haptic" } });
+    for (const char *prof : { "/interaction_profiles/oculus/touch_controller" })
         profile(prof, { { &s_xr.gripPose, "/user/hand/left/input/grip/pose" },
                         { &s_xr.gripPose, "/user/hand/right/input/grip/pose" },
                         { &s_xr.trigger, "/user/hand/left/input/trigger/value" },
@@ -993,6 +1037,7 @@ bool ReadControllers(Controllers &out)
         out.thumbTouch[h] = boolOf(s_xr.thumbTouch);
         out.a[h] = boolOf(s_xr.a);
         out.b[h] = boolOf(s_xr.b);
+        out.bumper[h] = s_xr.bumper && boolOf(s_xr.bumper);
         out.menu = out.menu || boolOf(s_xr.menu);
         XrSpaceVelocity vel = { XR_TYPE_SPACE_VELOCITY };
         XrSpaceLocation sl = { XR_TYPE_SPACE_LOCATION };

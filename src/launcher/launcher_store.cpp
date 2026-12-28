@@ -336,6 +336,12 @@ const std::vector<Setting> &Settings()
         toggle("vr_aimFromEye", "Aim Along the Barrel", "VR", G, "1",
                "Shots land where the barrel points (aimed from the eye at what the barrel points at).");
         toggle("vr_crosshair", "Crosshairs", "VR", G, "0", "A crosshair where each gun points.");
+        toggle("vr_classicControls", "Classic Reloads and Throws", "VR", G, "0",
+               "A reloads the gun in your hand with the game's own animation (and guns reload themselves when empty); "
+               "the right bumper throws a grenade and the left a tactical, as in the flat game. Reloading and throwing "
+               "by hand still work.");
+        toggle("vr_partHints", "Part Hints", "VR", G, "1",
+               "A small circle marks a gun's slide, bolt, pump or magazine well when your other hand comes near it.");
         toggle("vr_hudPersistent", "Always Show Ammo and Wrist", "VR", G, "0",
                "The guns' rounds and the wrist's points and health always shown, not only when you look at them.");
         combo("vr_scope", "Scope Picture", "VR", G, { "0", "384", "512", "768" }, { "Off", "Low", "Medium", "High" }, "512",

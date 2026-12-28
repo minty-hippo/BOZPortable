@@ -156,6 +156,31 @@ bool GunLogDvarOn()
         d = _Dvar_RegisterBool("vr_gunLog", false, 0, "VR testing: the guns' placement, parts and aim logged now and then");
     return d->current.enabled;
 }
+// the game's own reloads and grenade throws, as the flat game has them (A reloads the gun in hand, the bumpers throw)
+bool ClassicControlsOn()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_classicControls", false, 1u,
+                               "VR: the game's own reloads (A, and on empty) and grenade throws (the right bumper: "
+                               "lethal, the left: tactical), with its animations, as well as by hand");
+    return d->current.enabled;
+}
+bool s_classicReload; // (A pressed with a gun in the right hand: its reload, next Apply)
+bool PartHintsOn()
+{
+    static const dvar_s *d;
+    if (!d)
+        d = _Dvar_RegisterBool("vr_partHints", true, 1u,
+                               "VR: a small circle marks a gun's slide, bolt or pump and its magazine well as the other "
+                               "hand comes near");
+    return d->current.enabled;
+}
+float Dist3(const float a[3], const float b[3])
+{
+    const float d[3] = { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+    return sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+}
 const float kIn = 39.3701f; // inches per metre
 
 Body s_body;
@@ -1077,11 +1102,22 @@ const XModel *FindModel(const char *name)
     return DB_FindXAssetHeader(ASSET_TYPE_XMODEL, (char *)name, false, -1).model;
 }
 
-// the knife in its hammer grip: how far its blade leans ahead of the fist's top (radians), and where along it a strike
-// is felt (metres from the fist: the blade's middle)
+// the knife in a reverse grip (as the game's own arms hold it): its blade out of the bottom of the fist (the little
+// finger's side), along the line a pistol's grip takes through the hand (raked back a little), its edge forward. Where
+// along it a strike is felt: metres from the fist (the blade's middle)
 float KnifeBladeLean()
 {
-    return 35.0f * 3.14159265f / 180.0f;
+    return 15.0f * 3.14159265f / 180.0f;
+}
+// the blade's direction and its edge's, from the hand's axes (forward, left, up)
+void KnifeBlade(const float axis[3][3], float blade[3], float edge[3])
+{
+    const float c = cosf(KnifeBladeLean()), sn = sinf(KnifeBladeLean());
+    for (int k = 0; k < 3; ++k)
+    {
+        blade[k] = -axis[2][k] * c - axis[0][k] * sn;
+        edge[k] = axis[0][k] * c - axis[2][k] * sn;
+    }
 }
 const float kKnifeStrikeAt = 0.2f;
 
@@ -2287,6 +2323,19 @@ void XrInput(int localClientNum)
             Cbuf_AddText(localClientNum, up);
         was = now;
     };
+    if (ClassicControlsOn())
+    {
+        // A on the gun hand: the game's reload; the bumpers: its throws
+        static bool s_ca, s_bump[2];
+        const bool gunR = s_out.hands[1].item >= 0 && s_out.hands[1].kind == ItemKind::Gun;
+        if (gunR && c.a[1] && !s_ca)
+            s_classicReload = true;
+        if (gunR)
+            s_in.hand[1].buttonA = false;
+        s_ca = c.a[1];
+        edge(c.bumper[1], s_bump[1], "+frag\n", "-frag\n");
+        edge(c.bumper[0], s_bump[0], "+smoke\n", "-smoke\n");
+    }
     static bool s_jump, s_crouch, s_use, s_sprint, s_menu;
     edge(c.stick[1][1] > 0.7f, s_jump, "+gostand\n", "-gostand\n");
     edge(c.stick[1][1] < -0.7f, s_crouch, "togglecrouch\n", nullptr);
@@ -3173,6 +3222,33 @@ void GunMotionFrame(int localClientNum, cg_s *cg)
     CaseFallsFrame(localClientNum, cg->time);
 }
 
+// the gun in use in the right hand: the game's own reload, animated on the game's gun (the left hand follows the game's
+// left hand: s_autoBlend); any other gun: loaded at once
+void GameReload(int localClientNum, cg_s *cg, int weapon)
+{
+    const playerState_s *ps = &cg->predictedPlayerState;
+    if (weapon > 0 && weapon == (int)ps->weapon && s_gameModelHand == 1)
+    {
+        s_autoReload = true;
+        s_autoReloadSeen = false;
+        s_autoReloadAt = cg->time;
+        Cbuf_AddText(localClientNum, "+reload\n");
+        Later(6, "-reload\n");
+    }
+    else if (weapon > 0 && weapon == (int)ps->weapon && ClassicControlsOn())
+    {
+        // (the game's reload, its time and sounds, on a gun drawn as our own model)
+        Cbuf_AddText(localClientNum, "+reload\n");
+        Later(6, "-reload\n");
+    }
+    else if (weapon > 0)
+    {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "bo1_vrreload %d -1", weapon);
+        CL_AddReliableCommand(localClientNum, cmd);
+    }
+}
+
 void Apply(int localClientNum)
 {
     for (size_t i = 0; i < s_delayed.size();)
@@ -3185,6 +3261,13 @@ void Apply(int localClientNum)
             ++i;
     cg_s *cg = CG_GetLocalClientGlobals(localClientNum);
     AutoReloadFrame(cg);
+    if (s_classicReload)
+    {
+        s_classicReload = false;
+        const HandView &rh = s_out.hands[1];
+        if (rh.item >= 0 && rh.kind == ItemKind::Gun && rh.data >= 0 && rh.data < 3)
+            GameReload(localClientNum, cg, rh.dwLeft ? s_slotLeftWeapon[rh.data] : s_slotWeapon[rh.data]);
+    }
     GunMotionFrame(localClientNum, cg);
     if (GunLogDvarOn())
     {
@@ -3503,26 +3586,8 @@ void Apply(int localClientNum)
             break;
         }
         case BodyEventType::AutoReload:
-        {
-            // the gun in use in the right hand: the game's own reload, animated on the game's gun (the left hand
-            // follows the game's left hand: s_autoBlend); any other gun: loaded at once
-            const playerState_s *ps = &cg->predictedPlayerState;
-            if (weapon > 0 && weapon == (int)ps->weapon && s_gameModelHand == 1)
-            {
-                s_autoReload = true;
-                s_autoReloadSeen = false;
-                s_autoReloadAt = cg->time;
-                Cbuf_AddText(localClientNum, "+reload\n");
-                Later(6, "-reload\n");
-            }
-            else if (weapon > 0)
-            {
-                char cmd[64];
-                snprintf(cmd, sizeof(cmd), "bo1_vrreload %d -1", weapon);
-                CL_AddReliableCommand(localClientNum, cmd);
-            }
+            GameReload(localClientNum, cg, weapon);
             break;
-        }
         case BodyEventType::GrenadeCook:
             // the lever gone: the game's grenade throw begun and held (its cooking: the fuse counts from now, as the
             // flat game's held throw does), let go when the hand throws it
@@ -6431,15 +6496,9 @@ void BuildDrawList()
         const KnifeShape &ks = f->second;
         float axis[3][3];
         RotToWorldAxes(p.rot, axis); // forward, left, up
-        // a hammer grip: the handle through the fist as a pistol's grip goes, the blade out of its top (the thumb's
-        // side) leaning ahead (KnifeBladeLean), its edge leading
-        const float c = cosf(KnifeBladeLean()), sn = sinf(KnifeBladeLean());
+        // a reverse grip: the handle through the fist as a pistol's grip goes, the blade out of its bottom (KnifeBlade)
         float blade[3], edge[3];
-        for (int k = 0; k < 3; ++k)
-        {
-            blade[k] = axis[2][k] * c + axis[0][k] * sn;
-            edge[k] = axis[0][k] * c - axis[2][k] * sn;
-        }
+        KnifeBlade(axis, blade, edge);
         float dir[3][3];
         for (int k = 0; k < 3; ++k)
         {
@@ -6886,8 +6945,14 @@ void VrStrikes(int localClientNum)
         RotToWorldAxes(v.pose.rot, axis);
         ToWorld(v.pose.pos, hand);
         float dirB[3];
-        for (int k = 0; k < 3; ++k)
-            dirB[k] = kind == 0 ? axis[2][k] * cosf(KnifeBladeLean()) + axis[0][k] * sinf(KnifeBladeLean()) : axis[0][k];
+        if (kind == 0)
+        {
+            float edgeK[3];
+            KnifeBlade(axis, dirB, edgeK);
+        }
+        else
+            for (int k = 0; k < 3; ++k)
+                dirB[k] = axis[0][k];
         for (int k = 0; k < 3; ++k)
             p[k] = hand[k] + dirB[k] * reach / 0.0254f;
         // a knife's whole blade cuts: its base, middle and tip each traced along where they went (and, stabbed in, the
@@ -6933,6 +6998,51 @@ void VrStrikes(int localClientNum)
                     break;
                 CG_LocationalTrace(&tr, from, to, cg->clientNum, 0x280E091, false, nullptr);
                 hit = tr.fraction < 1.0f ? Trace_GetEntityHitId(&tr) : 1023;
+            }
+            if (hit >= 1022 && kind == 0)
+            {
+                // a knife's swing that met nothing: a zombie a little further on (reaching through a window, over a
+                // barrier) is struck, the nearest within 18 inches of the blade's tip, the way the swing goes
+                const float *tip = pts[ns - 1];
+                float sw[3];
+                for (int k = 0; k < 3; ++k)
+                    sw[k] = tip[k] - s_prevS[h][ns - 1][k];
+                Vec3Normalize(sw);
+                float best = 18.0f * 18.0f, aim[3] = {};
+                for (int i = 0; i < 1022 && i < cg_entArrayCount; ++i)
+                {
+                    const centity_s *c = CG_GetEntity(localClientNum, (unsigned)i);
+                    if (!c || !c->nextValid || c->nextState.eType != ET_ACTOR)
+                        continue;
+                    // (its body: the nearest point of its upright middle to the tip)
+                    float q[3] = { c->pose.origin[0], c->pose.origin[1], std::clamp(tip[2], c->pose.origin[2] + 20.0f,
+                                                                                     c->pose.origin[2] + 62.0f) };
+                    const float dd[3] = { q[0] - tip[0], q[1] - tip[1], q[2] - tip[2] };
+                    // (toward where the blade was going, or right at it)
+                    const float d2 = dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2];
+                    if (d2 < best && dd[0] * sw[0] + dd[1] * sw[1] + dd[2] * sw[2] > -4.0f)
+                    {
+                        best = d2;
+                        Vec3Copy(q, aim);
+                    }
+                }
+                if (best < 18.0f * 18.0f)
+                {
+                    float dl[3];
+                    for (int k = 0; k < 3; ++k)
+                        dl[k] = aim[k] - tip[k];
+                    Vec3Normalize(dl);
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        from[k] = tip[k] - dl[k] * 4.0f;
+                        to[k] = aim[k] + dl[k] * 8.0f;
+                        d[k] = dl[k];
+                    }
+                    CG_LocationalTrace(&tr, from, to, cg->clientNum, 0x280E091, false, nullptr);
+                    hit = tr.fraction < 1.0f ? Trace_GetEntityHitId(&tr) : 1023;
+                    if (hit < 1022)
+                        Com_Printf(8, "[vr] knife reached entity %d (%.0f in from the tip)\n", hit, sqrtf(best));
+                }
             }
             float mid[3];
             Vec3Copy(p, mid);
@@ -7028,7 +7138,7 @@ void UseByReach(int localClientNum)
 bool ManualReloads(int clientNum)
 {
     // (but for Speed Cola's reload, while it runs)
-    return clientNum == 0 && StereoMode() == 2 && HandsActive() && !s_autoReload;
+    return clientNum == 0 && StereoMode() == 2 && HandsActive() && !s_autoReload && !ClassicControlsOn();
 }
 
 bool ScopeView(ScopeInfo &out)
@@ -7086,7 +7196,7 @@ bool ScopeView(ScopeInfo &out)
 
 bool HandThrows(int clientNum)
 {
-    return clientNum == 0 && StereoMode() == 2 && HandsActive();
+    return clientNum == 0 && StereoMode() == 2 && HandsActive() && !ClassicControlsOn();
 }
 
 float HingeRollSign()
@@ -7659,6 +7769,63 @@ void BuildVrUi(int localClientNum)
                 UiLine(p0, p1, col);
             }
         }
+        // part hints (vr_partHints): a small circle on the gun's slide, bolt or pump and its magazine well, named, as
+        // the other (empty) hand comes near the gun
+        if (PartHintsOn())
+            for (int h = 0; h < 2; ++h)
+            {
+                const HandView &gv = s_out.hands[h];
+                const HandView &ov = s_out.hands[1 - h];
+                if (gv.item < 0 || gv.kind != ItemKind::Gun || gv.foreHeld || gv.data < 0 || gv.data >= 3 ||
+                    ov.item >= 0 || !s_in.hand[1 - h].tracked || !s_in.hasProfile[gv.data])
+                    continue;
+                const GunProfile &gp = s_in.profile[gv.data];
+                const ReloadType rt = s_in.reload[gv.data];
+                struct Part
+                {
+                    const float *at;
+                    const char *name;
+                };
+                Part parts[2];
+                int np = 0;
+                if (gp.hasSlide)
+                    parts[np++] = { gp.slide, gp.pumpIsForegrip ? "pump"
+                                              : rt == ReloadType::StripperBolt || rt == ReloadType::MagazineBolt ? "bolt"
+                                              : s_in.gunType[gv.data] == GunType::Pistol ? "slide"
+                                                                                          : "handle" };
+                if (rt == ReloadType::Magazine || rt == ReloadType::MagazineBolt)
+                    parts[np++] = { gp.magwell, "magazine" };
+                else if (rt == ReloadType::StripperBolt)
+                    parts[np++] = { gp.port, "clip" };
+                for (int i = 0; i < np; ++i)
+                {
+                    float at[3], c[3];
+                    GunPoint(gv.pose, h == 0, parts[i].at, at);
+                    // (seen only as the hand comes within 30 cm, fuller as it nears)
+                    const float d = Dist3(s_in.hand[1 - h].grip.pos, at);
+                    if (d > 0.30f)
+                        continue;
+                    const float alpha = std::min(1.0f, (0.30f - d) / 0.12f) * 0.85f;
+                    ToWorld(at, c);
+                    const float col[4] = { 0.55f, 0.9f, 1.0f, alpha };
+                    const float rad = 0.9f;
+                    for (int seg = 0; seg < 16; ++seg)
+                    {
+                        const float a0 = 6.2831853f * seg / 16, a1 = 6.2831853f * (seg + 1) / 16;
+                        float p0[3], p1[3];
+                        for (int k = 0; k < 3; ++k)
+                        {
+                            p0[k] = c[k] + (right[k] * sinf(a0) + up[k] * cosf(a0)) * rad;
+                            p1[k] = c[k] + (right[k] * sinf(a1) + up[k] * cosf(a1)) * rad;
+                        }
+                        UiLine(p0, p1, col);
+                    }
+                    float tp[3];
+                    for (int k = 0; k < 3; ++k)
+                        tp[k] = c[k] + up[k] * (rad + 0.7f);
+                    UiText(tp, right, up, 0.02f, col, parts[i].name, true);
+                }
+            }
         // the left wrist
         float pos[3], wr[3], wu[3];
         if (ForearmPanel(localClientNum, pos, wr, wu))

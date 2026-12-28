@@ -55,6 +55,7 @@ struct Controllers
     float trigger[2], squeeze[2];
     float stick[2][2];       // x right, y up
     bool stickClick[2], a[2], b[2]; // a: A / X, b: B / Y
+    bool bumper[2];          // the Steam Frame controllers' bumpers (R1 / L1)
     bool thumbTouch[2];      // the thumb resting on the stick or a face button
     bool menu;
     // each finger's curl as the runtime tracks it (XR_EXT_hand_tracking: a hand seen, or estimated from the

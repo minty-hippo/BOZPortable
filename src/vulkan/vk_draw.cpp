@@ -2369,17 +2369,20 @@ ScopePipes g_scope;
 
 const char *kScopeFs = R"(#version 450
 layout(set = 0, binding = 0) uniform sampler2D src;
-// a: brightness, the eye box's shadow offset (x, y: of the disc's radius), the reticle (0 / 1); b: the disc's radius, px
+// a: brightness, the eye box's shadow offset (x, y: of the disc's radius), the reticle (0 / 1); b: the disc's radius
+// (px), its turn's cosine and sine
 layout(push_constant) uniform P { layout(offset = 16) vec4 a; vec4 b; } pc;
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o;
 void main()
 {
-    vec2 c = v_uv * 2.0 - 1.0;
-    float d = length(c);
+    vec2 sc = v_uv * 2.0 - 1.0;
+    float d = length(sc);
     if (d > 1.0)
         discard;
-    vec3 col = textureLod(src, v_uv, 0.0).rgb;
+    // (the scope's own picture turned as the gun is rolled against the eye: b.yz its cosine and sine)
+    vec2 c = vec2(pc.b.y * sc.x + pc.b.z * sc.y, -pc.b.z * sc.x + pc.b.y * sc.y);
+    vec3 col = textureLod(src, c * 0.5 + 0.5, 0.0).rgb;
     // the eye box: off the scope's axis, its shadow closes over the picture from the side the eye has gone
     float s = length(c + pc.a.yz);
     col *= (1.0 - smoothstep(0.62, 0.98, s)) * pc.a.x;
@@ -2451,7 +2454,7 @@ VkPipeline ScopePipe(VkFormat fmt)
 }
 } // namespace
 
-bool Device::DrawScope(Image &src, Image &dst, const float p[8])
+bool Device::DrawScope(Image &src, Image &dst, const float p[10])
 {
     if (g_scope.failed || src.depth || dst.depth || src.samples != 1 || dst.samples != 1 || !CopySetup())
         return false;
@@ -2505,7 +2508,7 @@ bool Device::DrawScope(Image &src, Image &dst, const float p[8])
     VkRect2D sc = ri.renderArea;
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &sc);
-    const float pcv[12] = { 0.0f, 0.0f, 1.0f, 1.0f, p[4], p[5], p[6], p[7], std::min(rx, ry), 0.0f, 0.0f, 0.0f };
+    const float pcv[12] = { 0.0f, 0.0f, 1.0f, 1.0f, p[4], p[5], p[6], p[7], std::min(rx, ry), p[8], p[9], 0.0f };
     vkCmdPushConstants(cb, g_scope.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pcv);
     VkDescriptorImageInfo ii = { g_copy.linear, src.SampleView(false), VK_IMAGE_LAYOUT_GENERAL };
     VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
@@ -2528,7 +2531,7 @@ bool Device::DrawScope(Image &src, Image &dst, const float p[8])
     return true;
 }
 
-bool Device::ScopeOnLens(IDirect3DSurface9 *srcS, IDirect3DSurface9 *dstS, const float p[8])
+bool Device::ScopeOnLens(IDirect3DSurface9 *srcS, IDirect3DSurface9 *dstS, const float p[10])
 {
     DEVLOCK;
     Surface *src = static_cast<Surface *>(srcS), *dst = static_cast<Surface *>(dstS);
