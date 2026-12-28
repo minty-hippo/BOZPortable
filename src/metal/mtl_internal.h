@@ -89,12 +89,17 @@ template <class Iface> class Unknown : public Iface
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
-    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refs; }
+    // a new reference needs no ordering; a dropped one a release, and an acquire before the delete (the device binds
+    // and unbinds these on every draw)
+    ULONG STDMETHODCALLTYPE AddRef() override { return m_refs.fetch_add(1, std::memory_order_relaxed) + 1; }
     ULONG STDMETHODCALLTYPE Release() override
     {
-        const ULONG r = --m_refs;
+        const ULONG r = m_refs.fetch_sub(1, std::memory_order_release) - 1;
         if (r == 0)
+        {
+            std::atomic_thread_fence(std::memory_order_acquire);
             delete this;
+        }
         return r;
     }
 

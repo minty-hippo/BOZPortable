@@ -77,6 +77,18 @@ static void ProcessBarrier()
 {
     Membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED);
 }
+#elif defined(_WIN32)
+// Windows' process-wide barrier: every processor running a thread of the game flushes its writes and runs a full
+// barrier (FlushProcessWriteBuffers: what .NET's garbage collector uses for the same handshake)
+static bool BiasSupported()
+{
+    static const bool ok = !getenv("BO1_VK_NOBIAS");
+    return ok;
+}
+static void ProcessBarrier()
+{
+    FlushProcessWriteBuffers();
+}
 #else
 static bool BiasSupported() { return false; }
 static void ProcessBarrier() {}
