@@ -1659,7 +1659,9 @@ void Scr_GetWeaponModel()
             }
         }
         WeaponDef = BG_GetWeaponDef(iWeaponIndex);
-        Name = (char *)XModelGetName(WeaponDef->worldModel[weaponModel]);
+        // a weapon with no world model (a loaded-but-unused zone's weapon, e.g. the VR range's stacked maps) gave a null
+        // model to XModelGetName; return "" like an unknown weapon
+        Name = WeaponDef->worldModel[weaponModel] ? (char *)XModelGetName(WeaponDef->worldModel[weaponModel]) : (char *)"";
         Scr_AddString(Name, SCRIPTINSTANCE_SERVER);
     }
     else
