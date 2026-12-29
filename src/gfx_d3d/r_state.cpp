@@ -2937,7 +2937,7 @@ void R_SetRenderTargetSize(GfxCmdBufSourceState *source, GfxRenderTargetId newTa
         g_renderTargetIsOverridden = newTargetId != actualTargetId;
         newTargetId = actualTargetId;
     }
-    if (newTargetId >= 0x2Cu
+    if (newTargetId >= R_RENDERTARGET_COUNT
         && !Assert_MyHandler(
             "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_state.cpp",
             2834,
@@ -2990,7 +2990,7 @@ GfxViewportBehavior __cdecl R_ViewportBehaviorForRenderTarget(GfxRenderTargetId 
     {
         __debugbreak();
     }
-    if ( renderTargetId >= 0x2Cu
+    if ( renderTargetId >= R_RENDERTARGET_COUNT
         && !Assert_MyHandler(
                     "C:\\projects_pc\\cod\\codsrc\\src\\gfx_d3d\\r_state.cpp",
                     2751,

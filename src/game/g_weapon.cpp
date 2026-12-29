@@ -620,6 +620,22 @@ void G_VrSetThrow(int clientNum, const float *vel, const float *pos)
 {
     if ( clientNum < 0 || clientNum >= 64 )
         return;
+    // (a release point only near the thrower's eye: within reach; anything else is ignored, the throw then from the
+    // eye as the game has it)
+    if ( pos )
+    {
+        const gentity_s *te = &g_entities[clientNum];
+        if ( !te->client )
+            pos = nullptr;
+        else
+        {
+            const float ex = te->client->ps.origin[0], ey = te->client->ps.origin[1],
+                        ez = te->client->ps.origin[2] + te->client->ps.viewHeightCurrent;
+            const float dx = pos[0] - ex, dy = pos[1] - ey, dz = pos[2] - ez;
+            if ( !(dx * dx + dy * dy + dz * dz < 48.0f * 48.0f) )
+                pos = nullptr;
+        }
+    }
     s_vrThrowHasPos[clientNum] = pos != nullptr;
     if ( pos )
     {

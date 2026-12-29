@@ -23,7 +23,9 @@ struct Presence
     int players = 0;
     int maxPlayers = 4;
     int round = 0;           // the match's round, when known (the game reports it: launcher/round.txt)
-    std::string offline;     // a game without a lobby: "Solo", "Splitscreen (2 players)"
+    std::string offline;     // a game without a lobby: "Solo", "Splitscreen"
+    int localPlayers = 1;    // players on this machine (splitscreen: shown as the party's size)
+    bool vr = false;         // the game is played in VR
 };
 
 void Init(const std::string &appId, const std::string &exePath); // empty appId: off

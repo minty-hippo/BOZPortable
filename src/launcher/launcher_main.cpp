@@ -258,6 +258,8 @@ pid_t g_child;
 bool g_childRunning;
 std::string g_childMap;   // the map a game the launcher started is on ("+map <name>"), for the Discord status
 int g_childLocal = 1;     // local players in it (bo1_splitplayers)
+bool g_childVr = false;   // it was started for the headset
+bool g_childRange = false; // it is the weapon test range (mods/vrrange)
 // handoff with the game (launcher/handoff.txt, written by the game): the launcher stays up while the game starts and
 // hides once the game's loading screen is drawn; it comes back as soon as the game hides its window at the end
 enum class ChildPhase { Starting, Playing, Leaving };
@@ -806,12 +808,16 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     }
     g_childMap.clear();
     g_childLocal = 1;
+    g_childVr = g_store.Get("_vr") == "1";
+    g_childRange = false;
     for (size_t i = 0; i + 1 < args.size(); ++i)
     {
         if (args[i] == "+map" || args[i] == "+devmap")
             g_childMap = args[i + 1];
         else if (args[i] == "bo1_splitplayers" && i >= 1 && args[i - 1] == "+set")
             g_childLocal = std::max(1, atoi(args[i + 1].c_str()));
+        else if (args[i] == "fs_mods" && args[i + 1].find("vrrange") != std::string::npos)
+            g_childRange = true;
     }
 #ifdef __ANDROID__
     // Android: one process, no child. The launcher's window closes and the same process starts the game with these
@@ -2897,6 +2903,30 @@ std::string DiscordAppId()
     return g_store.GetGlobal("_discordappid", BO1_DISCORD_APP_ID);
 }
 
+// updates are looked for on their own: soon after the launcher opens, then every half hour (not while a game runs or
+// the updater is busy, nor in a self-test); "_autocheck" 0 turns it off. The menu's UPDATES gets a dot and the bottom
+// bar a line while the channel has a newer build
+void UpdateCheckTick()
+{
+    static Uint64 s_next = 8000;
+    if (g_selfTest || g_store.GetGlobal("_autocheck", "1") != "1")
+        return;
+    const Uint64 now = SDL_GetTicks();
+    if (now < s_next || g_childRunning || update::Busy())
+        return;
+    s_next = now + 30ull * 60 * 1000;
+    update::Check();
+}
+
+// a newer build on the current channel (the last check's answer is for this channel)
+bool UpdateAvailableNow(update::Status *out = nullptr)
+{
+    const update::Status st = update::Get();
+    if (out)
+        *out = st;
+    return st.state == update::State::UpdateAvailable && st.branch == update::Channel();
+}
+
 // Discord presence follows the lobby; an invite accepted in Discord joins its lobby (leaving the one we are in)
 void DiscordTick()
 {
@@ -2936,8 +2966,12 @@ void DiscordTick()
         // a solo or splitscreen game
         p.inGame = true;
         p.mapLabel = MapLabel(g_childMap);
-        p.offline = g_childLocal > 1 ? "Splitscreen (" + std::to_string(g_childLocal) + " players)" : std::string("Solo");
+        p.offline = g_childLocal > 1 ? std::string("Splitscreen") : std::string("Solo");
+        p.localPlayers = g_childLocal;
+        if (g_childRange)
+            p.mapLabel = "Weapon Test Range";
     }
+    p.vr = g_childRunning && g_childVr;
     p.isHost = v.isHost;
     if (p.inLobby)
         p.mapLabel = MapLabel(v.map);
@@ -3106,6 +3140,16 @@ void DrawUpdates()
             g_store.Save();
             update::SetChannel(next);
             update::Check();
+        }
+    }
+    {
+        const bool autoCheck = g_store.GetGlobal("_autocheck", "1") == "1";
+        if (Row(r++, "Check Automatically", autoCheck ? "On" : "Off", true,
+                "Look for a newer build when the launcher opens and every half hour; UPDATES shows a dot when there "
+                "is one."))
+        {
+            g_store.SetGlobal("_autocheck", autoCheck ? "0" : "1");
+            g_store.Save();
         }
     }
     if (ButtonRow(r++, busy ? "Working..." : "Check for Updates", !busy))
@@ -4130,6 +4174,14 @@ void DrawFrame()
         const float fs = ImGui::GetStyle().FontSizeBase * (kCompact ? 1.75f : 1.35f) * g_scale;
         bg->AddText(g_fontHead, fs, ImVec2(p.x + (kCompact ? 14.0f : 18.0f) * g_scale, p.y + (rh - fs) * 0.5f),
                     ImGui::GetColorU32(sel ? kGold : kText), kScreenNames[i]);
+        if ((Screen)i == Screen::Updates && UpdateAvailableNow())
+        {
+            // a newer build on this channel: a dot after the name
+            const float tw = g_fontHead->CalcTextSizeA(fs, FLT_MAX, 0.0f, kScreenNames[i]).x;
+            const float r = 5.0f * g_scale;
+            bg->AddCircleFilled(ImVec2(p.x + (kCompact ? 14.0f : 18.0f) * g_scale + tw + r + 10.0f * g_scale, p.y + rh * 0.5f),
+                                r, ImGui::GetColorU32(kGold), 16);
+        }
     }
 
     // content pane
@@ -4172,7 +4224,25 @@ void DrawFrame()
         if (g_screen == Screen::Play)
             hint += "    [START] Join (other controllers)";
         bg->AddText(ImVec2(margin, y), ImGui::GetColorU32(kDim), hint.c_str());
-        if (SDL_GetTicks() < g_statusUntil && !g_status.empty())
+        update::Status ust;
+        const bool showStatus = SDL_GetTicks() < g_statusUntil && !g_status.empty();
+        if (!showStatus && UpdateAvailableNow(&ust))
+        {
+            // (no other news there: the update waiting on this channel)
+            const std::string t = "Update available on the " + ust.branch + " channel" +
+                                  (ust.remoteCommit.empty() ? std::string() : " (" + ust.remoteCommit + ")") +
+                                  ": see UPDATES";
+            const ImVec2 hintSz = ImGui::CalcTextSize(hint.c_str());
+            const ImVec2 sz = ImGui::CalcTextSize(t.c_str());
+            if (margin + hintSz.x + 24.0f * g_scale + sz.x <= ds.x - margin)
+            {
+                const float r = 4.0f * g_scale;
+                bg->AddCircleFilled(ImVec2(ds.x - margin - sz.x - r - 8.0f * g_scale, y + ImGui::GetFontSize() * 0.5f), r,
+                                    ImGui::GetColorU32(kGold), 12);
+                bg->AddText(ImVec2(ds.x - margin - sz.x, y), ImGui::GetColorU32(kGold), t.c_str());
+            }
+        }
+        if (showStatus)
         {
             const ImVec2 hintSz = ImGui::CalcTextSize(hint.c_str());
             const float minX = margin + hintSz.x + 24.0f * g_scale;
@@ -5610,6 +5680,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
                 s_updateDoneSeen = false;
         }
         DiscordTick();
+        UpdateCheckTick();
         {
             net::StartOrder order;
             if (!g_childRunning && !g_pc.open && net::TakeStartOrder(&order))

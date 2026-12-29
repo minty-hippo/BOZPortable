@@ -301,19 +301,36 @@ std::string ActivityJson(const Presence &p)
     }
     else
         details = "In the menus";
+    if (p.inGame && p.vr)
+        details += " (VR)";
     std::string a = "{";
     a += "\"details\":\"" + Esc(details) + "\",";
     if (!state.empty())
         a += "\"state\":\"" + Esc(state) + "\",";
     a += "\"timestamps\":{\"start\":" + std::to_string(g_startedAt) + "},";
-    a += "\"assets\":{\"large_image\":\"bo1z\",\"large_text\":\"BOZportable\"},";
+    // (the picture's caption: the map being played, else the project)
+    a += "\"assets\":{\"large_image\":\"bo1z\",\"large_text\":\"" +
+         Esc(p.inGame && !p.mapLabel.empty() ? p.mapLabel + " - BOZportable" : std::string("BOZportable")) + "\"},";
+    bool joinable = false;
     if (p.inLobby && !p.code.empty())
     {
         a += "\"party\":{\"id\":\"" + PartyId(p.code) + "\",\"size\":[" + std::to_string(p.players < 1 ? 1 : p.players) +
              "," + std::to_string(p.maxPlayers < 1 ? 4 : p.maxPlayers) + "]},";
         if (p.canInvite && p.code.size() <= 120)
+        {
             a += "\"secrets\":{\"join\":\"" + Esc(p.code) + "\"},";
+            joinable = true;
+        }
     }
+    else if (!p.inLobby && p.inGame && p.localPlayers > 1)
+    {
+        // splitscreen: the players on this machine, "(2 of 4)"
+        a += "\"party\":{\"id\":\"bo1z-local-" + std::to_string((long long)g_startedAt) + "\",\"size\":[" +
+             std::to_string(p.localPlayers) + ",4]},";
+    }
+    // a link to the project (Discord shows buttons only without a join invite)
+    if (!joinable)
+        a += "\"buttons\":[{\"label\":\"Get BOZportable\",\"url\":\"https://github.com/minty-hippo/BOZPortable\"}],";
     a += "\"instance\":false}";
     return a;
 }
@@ -554,7 +571,7 @@ void SetPresence(const Presence &p)
     const bool changed = p.inLobby != g_want.inLobby || p.inGame != g_want.inGame || p.canInvite != g_want.canInvite ||
                          p.isHost != g_want.isHost || p.mapLabel != g_want.mapLabel || p.code != g_want.code ||
                          p.players != g_want.players || p.maxPlayers != g_want.maxPlayers || p.round != g_want.round ||
-                         p.offline != g_want.offline;
+                         p.offline != g_want.offline || p.localPlayers != g_want.localPlayers || p.vr != g_want.vr;
     if (changed)
     {
         // the elapsed time counts from entering the menus, a lobby, or a match
