@@ -109,7 +109,12 @@ void __cdecl ScrPlace_SetupFloatViewport(
         if ( s_ui && s_ui->type == DVAR_TYPE_FLOAT )
             uiScale = s_ui->current.value < 0.7f ? 0.7f : (s_ui->current.value > 1.3f ? 1.3f : s_ui->current.value);
     }
-    const float realW = adjustedRealWidth * uiScale, realH = viewportHeight * uiScale;
+    // (a view narrower than 4:3, two players side by side: the layout kept its shape, fitted to the width and centred
+    // in the height, rather than squeezed sideways)
+    float layoutH = viewportHeight;
+    if ( adjustedRealWidth < (float)(1.3333334 * viewportHeight) / cls.vidConfig.aspectRatioScenePixel - 0.5f )
+        layoutH = adjustedRealWidth * 0.75f * cls.vidConfig.aspectRatioScenePixel;
+    const float realW = adjustedRealWidth * uiScale, realH = layoutH * uiScale;
     scrPlace->scaleVirtualToReal[0] = realW / 640.0;
     scrPlace->scaleVirtualToReal[1] = realH / 480.0;
     scrPlace->scaleVirtualToFull[0] = viewportWidth / 640.0;

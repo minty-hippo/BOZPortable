@@ -35,7 +35,7 @@ void __cdecl FX_DrawProfile(int clientIndex, void (__cdecl *drawFunc)(char *), f
         }
         if ( !_InterlockedDecrement(&system->shared->iteratorCount) )
             FX_RunGarbageCollectionAndPrioritySort(system);
-        qsort(entryPool, entryCount, 0x1Cu, (int (__cdecl *)(const void *, const void *))FX_CompareProfileEntries);
+        qsort(entryPool, entryCount, sizeof(entryPool[0]), (int (__cdecl *)(const void *, const void *))FX_CompareProfileEntries);
         v11 = system->shared->firstNewEffect - system->shared->firstActiveEffect;
         v3 = va(
                      "%4i of %4i effect objects in use (%.0f%%; %i free)",

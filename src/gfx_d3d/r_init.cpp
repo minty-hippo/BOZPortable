@@ -556,7 +556,9 @@ HRESULT __cdecl R_CreateDeviceInternal(HWND__ *hwnd, unsigned int behavior, _D3D
 
 bool __cdecl R_GetMonitorDimensions(int *width, int *height)
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+    // (Linux too: the display's own size from SDL; the monitor query below has no real monitor behind it there, and
+    // the auto aspect ratio came out 4:3 on a 16:9 screen)
     // Retina: the display's size in pixels (the window clamp below r_mode used points, so a 2048x1280 r_mode on a
     // 1440x900-point screen ran at 1440x900)
     if ( const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay()) )

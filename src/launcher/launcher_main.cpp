@@ -4361,6 +4361,8 @@ void ReacquirePads()
             OpenPad(ids[i]);
         SDL_free(ids);
     }
+    Log("controllers back from the game: %d open%s", (int)g_pads.size(),
+        UnderGamescope() ? " (gamescope: presses taken without the focus)" : "");
 }
 
 void ClosePad(SDL_JoystickID id)
@@ -4407,6 +4409,10 @@ bool OtherAppFullscreen()
 bool PadNeedsFocus()
 {
     if (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS)
+        return false;
+    // gamescope (SteamOS's game mode) shows one app at a time and doesn't always tell a window that comes back after a
+    // match that it has the focus: every press was dropped (the d-pad dead, only Steam's own mouse and keys working)
+    if (UnderGamescope())
         return false;
     static Uint64 s_lastRaise;
     const Uint64 now = SDL_GetTicks();
