@@ -110,8 +110,12 @@ SndEntHandle __cdecl CG_SndEntHandle(int localClientNum, int entIndex)
     team = TEAM_FREE;
     if ( cent->nextState.eType == 1 )
         team = cgameGlob->bgs.clientinfo[cent->nextState.number].team;
-    else if ( cent->nextState.eType == ET_ACTOR )
-        team = (team_t)cent->nextState.lerp.u.actor.team; // zombies (L16): SP 0x00623700 gives actors their team too
+    else if ( cent->nextState.eType == ET_ACTOR || cent->nextState.eType == ET_ACTOR_CORPSE )
+        // zombies (L16): SP 0x00623700 gives actors their team too. The corpse keeps it (BOZportable): the team is part
+        // of the handle, and a zombie becomes its own corpse when it dies, so with TEAM_FREE there the death
+        // stopsounds and position updates missed the voices it started alive - a looping sprint scream went on
+        // forever where the zombie died
+        team = (team_t)cent->nextState.lerp.u.actor.team;
     if ( entIndex == 1022 || cent->nextState.eType >= 21 )
         return SND_EntHandle(localClientNum, entIndex, cent->currentState.useCount, isInKillCam, 1, team);
     return SND_EntHandle(localClientNum, entIndex, cent->currentState.useCount, isInKillCam, 0, team);
