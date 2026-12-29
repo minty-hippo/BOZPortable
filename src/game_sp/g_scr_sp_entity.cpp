@@ -12,6 +12,7 @@
 #include <game_mp/g_utils_mp.h>
 #include <clientscript/cscr_vm.h>
 #include <clientscript/cscr_stringlist.h>
+#include <sound/snd_bo1_trace.h>
 #include <clientscript/scr_const.h>
 #include "g_sp_measure.h"
 #include <bgame/bg_misc.h>
@@ -360,6 +361,7 @@ static void G_f_weaponisgasweapon()
 static void G_m_stopsounds(scr_entref_t entref)
 {
     gentity_s *ent = GetEntity(entref);
+    SND_BO1Trace("sv", "stopsounds", 0, ent->s.number, ent->r.currentOrigin); // zombies (a1): bo1_audio, trace only
     ent->r.svFlags &= ~1u;
     G_AddEvent(ent, EV_STOPSOUNDS, 0);
 }

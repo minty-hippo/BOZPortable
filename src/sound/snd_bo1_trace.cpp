@@ -81,8 +81,9 @@ void Shape(char *buf, size_t size, const char *side, const snd_alias_list_t *lis
     if (head && (head->flags & 2))
         _snprintf(dmax, sizeof(dmax), " dmax=%d", (int)head->distReverbMax);
     dmax[sizeof(dmax) - 1] = 0;
-    _snprintf(buf, size, " lt=%d%s%s%s", side[0] == 's' ? s_svTime : s_clTime,
-        !head ? "" : (head->flags & 2) ? " 3d" : " 2d", dmax, head && !head->soundFile ? " nofile" : "");
+    _snprintf(buf, size, " lt=%d%s%s%s%s", side[0] == 's' ? s_svTime : s_clTime,
+        !head ? "" : (head->flags & 2) ? " 3d" : " 2d", head && (head->flags & 1) ? " looping" : "", dmax,
+        head && !head->soundFile ? " nofile" : "");
     buf[size - 1] = 0;
 }
 

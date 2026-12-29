@@ -593,6 +593,7 @@ void __cdecl CG_EntityEvent(int localClientNum, centity_s *cent, int event)
                         p_nextState->un3.secondBcAlias);
                     return;
                 case EV_STOPSOUNDS:
+                    SND_BO1Trace("cl", "stopsounds", 0, p_nextState->number, 0); // zombies (a1): bo1_audio, trace only
                     sndEnt.field = CG_SndEntHandle(localClientNum, p_nextState->number).field;
                     SND_StopSoundsOnEnt(sndEnt);
                     CG_SndKillAutoSimEnt(sndEnt);
