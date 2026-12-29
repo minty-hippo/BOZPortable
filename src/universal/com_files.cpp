@@ -852,7 +852,7 @@ unsigned int __cdecl FS_FOpenFileReadForThread(const char *filename, int *file, 
                                     filetemp = zfi->file;
                                     ziptemp = zfi->pfile_in_zip_read;
                                     unzSetCurrentFileInfoPosition(v14->handle, i->pos);
-                                    Com_Memcpy(zfi, v14->handle, sizeof(unz_s)); // BOZportable: was 128, the x86 size
+                                    Com_Memcpy(zfi, v14->handle, offsetof(unz_s, tmpFile)); // BOZportable: was 128, the x86 offset of tmpFile (the clone keeps its own buffer)
                                     zfi->file = filetemp;
                                     zfi->pfile_in_zip_read = ziptemp;
                                     unzOpenCurrentFile(fsh[*file].handleFiles.file.z);
