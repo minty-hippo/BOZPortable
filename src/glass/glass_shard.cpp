@@ -1323,7 +1323,7 @@ void __thiscall GlassShard::Outline::Reverse()
         v3->edge.len = len;
         tmpVerts[i].isOriginalEdge = this->verts[v1].isOriginalEdge;
     }
-    memcpy((unsigned __int8 *)this->verts, (unsigned __int8 *)tmpVerts, 24 * this->numVerts);
+    memcpy((unsigned __int8 *)this->verts, (unsigned __int8 *)tmpVerts, sizeof(*tmpVerts) * this->numVerts);
     GlassShard::Outline::Verify();
 }
 
@@ -2643,7 +2643,7 @@ LABEL_23:
     //glassExtent = GlassShard::Outline::Extent(&this->outline);
     glassExtent = this->outline.Extent();
     newShards[0] = this;
-    memset(&newShards[1], 0, 36);
+    memset(&newShards[1], 0, sizeof(newShards) - sizeof(newShards[0])); // BOZportable: was 36 (9 x86 pointers)
     numNewShards = 1;
     minShardSize = this->group->glassDef->minShardSize * clGlasses->renderer->shardShatterSizeLimitScale->current.value;
     maxShardSize = this->group->glassDef->maxShardSize;
@@ -3880,7 +3880,7 @@ bool __thiscall GlassShard::InitPhysicsObj(bool enableCollisions)
     GlassShard::GetLocalBBox(localBBoxMin, localBBoxMax);
     if ( enableCollisions )
     {
-        Com_Memset((unsigned int *)&physPreset, 0, 84);
+        Com_Memset((unsigned int *)&physPreset, 0, sizeof(physPreset));
         physPreset.mass = GlassShard::GetMass();
         physPreset.friction = 0.5f;
         AxisToQuat(this->axis, quat);

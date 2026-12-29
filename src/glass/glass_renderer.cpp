@@ -18,6 +18,81 @@
 
 cmd_function_s MemInfoCmd_VAR;
 cmd_function_s CrashGlassCmd_VAR;
+cmd_function_s GlassTestCmd_VAR;
+
+// BOZportable test hook. "glassTest" prints what the glass system holds: panes by state and the shards left in the
+// frames. "glassTest hit" also queues traces through every shattered pane just inside each edge of its outline, the
+// way a bullet into the remaining rim would, so a later "glassTest" shows whether the rim broke further.
+static void BO1_GlassTestCmd()
+{
+    if (!clGlasses || !clGlasses->renderer)
+    {
+        Com_Printf(0, "glassTest: no glass on this map\n");
+        return;
+    }
+    GlassRenderer *r = clGlasses->renderer;
+    const bool hit = Cmd_Argc() > 1 && !I_stricmp(Cmd_Argv(1), "hit");
+    int states[4] = {}, traces = 0;
+    for (unsigned int g = 0; g < clGlasses->numGlasses; ++g)
+    {
+        GlassClient &gc = clGlasses->glasses[g];
+        const unsigned int st = gc.state.val.i & 0xF;
+        ++states[st < 4 ? st : 3];
+        if (!hit || st != GlassState::SHATTERED)
+            continue;
+        const Glass *gl = gc.glass;
+        const int n = gl->numOutlineVerts;
+        if (n < 3)
+            continue;
+        float c[2] = {0, 0};
+        for (int k = 0; k < n; ++k)
+        {
+            c[0] += gl->outline[k][0] / n;
+            c[1] += gl->outline[k][1] / n;
+        }
+        for (int k = 0; k < n; ++k)
+        {
+            const float *a = gl->outline[k], *b = gl->outline[(k + 1) % n];
+            for (float t = 0.25f; t < 0.8f; t += 0.25f)
+            {
+                float u = a[0] + (b[0] - a[0]) * t, v = a[1] + (b[1] - a[1]) * t;
+                u += (c[0] - u) * 0.06f;
+                v += (c[1] - v) * 0.06f;
+                float p0[3], p1[3];
+                for (int i = 0; i < 3; ++i)
+                {
+                    const float w = gl->outlineOrigin[i] + gl->outlineAxis[0][i] * u + gl->outlineAxis[1][i] * v;
+                    p0[i] = w - gl->outlineAxis[2][i] * 16.0f;
+                    p1[i] = w + gl->outlineAxis[2][i] * 16.0f;
+                }
+                r->AddTraceAction(p0, p1);
+                ++traces;
+            }
+        }
+    }
+    int groups = 0, shards = 0, still = 0, edge = 0, moving = 0;
+    for (ShardGroup *grp : r->groupsAllocator->used)
+    {
+        ++groups;
+        for (GlassShard *sh = grp->head; sh; sh = sh->groupNext)
+        {
+            ++shards;
+            if (sh->physObjId || sh->glassPhysics)
+                ++moving;
+            else
+                ++still;
+            if (sh->isOriginalEdge)
+                ++edge;
+        }
+    }
+    Com_Printf(0, "glassTest: panes %u (pristine %d cracked %d shattered %d other %d) groups %d shards %d still %d "
+                  "edge %d moving %d removed [%d %d %d %d %d %d %d %d %d]%s\n",
+               clGlasses->numGlasses, states[0], states[1], states[2], states[3], groups, shards, still, edge, moving,
+               GlassShard::removeReasonsCount[0], GlassShard::removeReasonsCount[1], GlassShard::removeReasonsCount[2],
+               GlassShard::removeReasonsCount[3], GlassShard::removeReasonsCount[4], GlassShard::removeReasonsCount[5],
+               GlassShard::removeReasonsCount[6], GlassShard::removeReasonsCount[7], GlassShard::removeReasonsCount[8],
+               hit ? va(" (queued %d rim traces)", traces) : "");
+}
 cmd_function_s PrintHwmCmd_VAR;
 
 float MIN_SHARD_GROUP_VOLUME_SIZE = 32.0;
@@ -181,6 +256,7 @@ GlassRenderer::GlassRenderer(const Glasses *glasses)
     Cmd_AddCommandInternal("glassMemInfo", BLOPS_NULLSUB, &MemInfoCmd_VAR);
     Cmd_AddCommandInternal("crashGlass", GlassRenderer::CrashGlassCmd, &CrashGlassCmd_VAR);
     Cmd_AddCommandInternal("glassHWM", GlassRenderer::PrintHwmCmd, &PrintHwmCmd_VAR);
+    Cmd_AddCommandInternal("glassTest", BO1_GlassTestCmd, &GlassTestCmd_VAR); // BOZportable: test hook
     this->drawBBox = _Dvar_RegisterBool("drawGlassBBox", 0, 0x80u, "Draw glass bounding box");
     this->drawDebug = _Dvar_RegisterBool("drawGlassDebug", 0, 0x80u, "Draw glass client debug");
     this->cullShards = _Dvar_RegisterBool("cullGlassShards", 1, 0x80u, "Enable glass shards culling (draw all if false)");
