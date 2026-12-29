@@ -3216,6 +3216,44 @@ bool __cdecl ResolveParentClientMask(const gentity_s *entChild, gentity_s *entPa
     return changed;
 }
 
+// BOZportable test hook for long unattended runs: +set bo1_soak <ms> kills every living actor that often, as if player 0
+// had shot it, and keeps player 0 alive, so rounds keep advancing with no one at the controls. Logs a line a minute.
+static void BO1_SoakFrame(int levelTime)
+{
+    static const dvar_s *s_soak;
+    static int s_next, s_nextLog, s_kills;
+    if ( !s_soak )
+        s_soak = _Dvar_RegisterInt("bo1_soak", 0, 0, 600000, 0, "test: kill all actors every this many ms (0 off)");
+    const int every = s_soak->current.integer;
+    if ( every <= 0 )
+        return;
+    gentity_s *player = &g_entities[0];
+    if ( !player->r.inuse || !player->client )
+        return;
+    if ( player->health > 0 && player->health < 100 )
+        player->health = 100;
+    if ( levelTime < s_next )
+        return;
+    s_next = levelTime + every;
+    int killed = 0;
+    for ( int i = 0; i < G_EntEnd(); i = G_EntNext(i) )
+    {
+        gentity_s *e = &g_entities[i];
+        if ( !e->r.inuse || e->s.eType != ET_ACTOR || e->health <= 0 )
+            continue;
+        float dir[3] = {0.0f, 0.0f, -1.0f};
+        G_Damage(e, player, player, dir, e->r.currentOrigin, e->health + 1000, 0, 2 /* MOD_RIFLE_BULLET */,
+                 player->client->ps.weapon, HITLOC_TORSO_UPR, 0, 0, 0);
+        ++killed;
+    }
+    s_kills += killed;
+    if ( levelTime >= s_nextLog )
+    {
+        s_nextLog = levelTime + 60000;
+        Com_Printf(0, "bo1_soak: %d s, %d kills, player health %d\n", levelTime / 1000, s_kills, player->health);
+    }
+}
+
 void    G_RunFrame(int levelTime)
 {
     int Time; // eax
@@ -3238,6 +3276,7 @@ void    G_RunFrame(int levelTime)
     level.time = levelTime;
     level.frametime = levelTime - level.previousTime;
     SND_BO1TraceSetTime(false, levelTime); // zombies (a1): bo1_audio line clock, trace only
+    BO1_SoakFrame(levelTime);
     level_bgs.time = levelTime;
     G_BO1EntCensus(false); // mod (L43): bo1_entcensus
     // zombies: advance the BGS clock for every server frame (SP 0x0045A6E8).

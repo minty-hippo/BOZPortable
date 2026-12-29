@@ -53,7 +53,7 @@ static void BO1_GlassTestCmd()
         for (int k = 0; k < n; ++k)
         {
             const float *a = gl->outline[k], *b = gl->outline[(k + 1) % n];
-            for (float t = 0.25f; t < 0.8f; t += 0.25f)
+            for (float t = 0.5f; t < 0.6f; t += 0.25f) // one per edge: the action ring holds 200
             {
                 float u = a[0] + (b[0] - a[0]) * t, v = a[1] + (b[1] - a[1]) * t;
                 u += (c[0] - u) * 0.06f;
@@ -69,6 +69,41 @@ static void BO1_GlassTestCmd()
                 ++traces;
             }
         }
+    }
+    // "glassTest shard": one trace straight through the middle of each of the first 150 shards left in the frames
+    if (Cmd_Argc() > 1 && !I_stricmp(Cmd_Argv(1), "shard"))
+    {
+        for (ShardGroup *grp : r->groupsAllocator->used)
+            for (GlassShard *sh = grp->head; sh && traces < 150; sh = sh->groupNext)
+            {
+                if (sh->physObjId || sh->glassPhysics || sh->outline.numVerts < 3)
+                    continue;
+                float c[2] = {0, 0}, w[3], p0[3], p1[3];
+                for (unsigned int k = 0; k < sh->outline.numVerts; ++k)
+                {
+                    c[0] += sh->outline.verts[k].edge.origin[0] / sh->outline.numVerts;
+                    c[1] += sh->outline.verts[k].edge.origin[1] / sh->outline.numVerts;
+                }
+                sh->ToWorldPos(c, w, false);
+                for (int i = 0; i < 3; ++i)
+                {
+                    p0[i] = w[i] - sh->axis[2][i] * 16.0f;
+                    p1[i] = w[i] + sh->axis[2][i] * 16.0f;
+                }
+                if (traces < 3)
+                {
+                    float lp[3], ld[3], d[3] = {sh->axis[2][0], sh->axis[2][1], sh->axis[2][2]}, h[2];
+                    sh->ToLocal(p0, d, lp, ld);
+                    const bool in = sh->Intersect(p0, d, h);
+                    Com_Printf(0, "glassTest shard %d: centre %.1f %.1f local p0 %.2f %.2f %.2f dir %.2f %.2f %.2f "
+                                  "intersect %d bbox %.1f %.1f %.1f .. %.1f %.1f %.1f world %.1f %.1f %.1f\n",
+                               traces, c[0], c[1], lp[0], lp[1], lp[2], ld[0], ld[1], ld[2], in ? 1 : 0,
+                               sh->worldBBoxMin[0], sh->worldBBoxMin[1], sh->worldBBoxMin[2], sh->worldBBoxMax[0],
+                               sh->worldBBoxMax[1], sh->worldBBoxMax[2], w[0], w[1], w[2]);
+                }
+                r->AddTraceAction(p0, p1);
+                ++traces;
+            }
     }
     int groups = 0, shards = 0, still = 0, edge = 0, moving = 0;
     for (ShardGroup *grp : r->groupsAllocator->used)
@@ -91,7 +126,7 @@ static void BO1_GlassTestCmd()
                GlassShard::removeReasonsCount[0], GlassShard::removeReasonsCount[1], GlassShard::removeReasonsCount[2],
                GlassShard::removeReasonsCount[3], GlassShard::removeReasonsCount[4], GlassShard::removeReasonsCount[5],
                GlassShard::removeReasonsCount[6], GlassShard::removeReasonsCount[7], GlassShard::removeReasonsCount[8],
-               hit ? va(" (queued %d rim traces)", traces) : "");
+               traces ? va(" (queued %d traces)", traces) : "");
 }
 cmd_function_s PrintHwmCmd_VAR;
 
