@@ -1,7 +1,11 @@
 #!/bin/bash
 # Build the Linux (x86_64) portable game on this machine: Ubuntu / Debian, including Ubuntu under WSL2 on Windows.
-#   tools/linux/build_local.sh [--install-deps]
+#   tools/linux/build_local.sh [--install-deps] [--portable]
 # --install-deps installs the distribution's build packages with apt (asks for your password through sudo).
+# --portable makes a folder that runs on other distributions too (SteamOS, Arch, Fedora...): FFmpeg is built into the
+# program (built once, static, only its own codecs, as the arm64 build's) and libvpx and shaderc travel in lib/ with
+# what they need; only the C library, the C++ runtime, the Vulkan loader and the window and audio systems are the
+# system's. Release packages are made this way.
 # SDL3 and DXVK-Native are built from source once (a few minutes) and cached in ~/.cache/BOZportable; later runs only
 # rebuild the game. The game folder is build/linux-x64 (like build\win-x64 on Windows): the program, lib/ with the
 # libraries it ships with, the data files and Play.sh. Imported game files (main, zone) put there are left alone.
@@ -26,7 +30,15 @@ APT_PACKAGES=(
   libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev libdrm-dev libgbm-dev
   libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libibus-1.0-dev
 )
-if [ "${1:-}" = "--install-deps" ]; then
+INSTALL_DEPS=0
+PORTABLE=0
+for a in "$@"; do
+  case "$a" in
+    --install-deps) INSTALL_DEPS=1 ;;
+    --portable) PORTABLE=1 ;;
+  esac
+done
+if [ "$INSTALL_DEPS" = 1 ]; then
   echo "== installing build packages (apt)"
   sudo apt-get update
   sudo apt-get install -y "${APT_PACKAGES[@]}"
@@ -35,7 +47,9 @@ missing=()
 for cmd in clang clang++ cmake ninja meson pkg-config git; do
   command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
 done
-for pc in libavcodec libavformat libswscale libswresample vpx; do
+pcs=(vpx)
+[ "$PORTABLE" = 1 ] || pcs+=(libavcodec libavformat libswscale libswresample)
+for pc in "${pcs[@]}"; do
   pkg-config --exists "$pc" 2>/dev/null || missing+=("$pc (dev package)")
 done
 if [ ${#missing[@]} -gt 0 ]; then
@@ -76,8 +90,31 @@ if [ ! -f "$DXVK/lib/libdxvk_d3d9.so" ] && [ ! -f "$DXVK/lib/libdxvk_d3d9.so.0" 
   rm -rf "$T"
 fi
 
+# ---- --portable: FFmpeg, static, only its own codecs: built once
+FFMPEG_TAG=n7.1.1
+if [ "$PORTABLE" = 1 ]; then
+  FF="$CACHE/ffmpeg-$FFMPEG_TAG-linux-$ARCH"
+  if [ ! -f "$FF/lib/pkgconfig/libavcodec.pc" ]; then
+    echo "== building FFmpeg $FFMPEG_TAG, static (once)"
+    T="$(mktemp -d)"
+    git clone --depth 1 --branch "$FFMPEG_TAG" https://github.com/FFmpeg/FFmpeg.git "$T/ffmpeg" </dev/null
+    ( cd "$T/ffmpeg" && ./configure --prefix="$FF" --cc=clang --cxx=clang++ \
+        --enable-static --disable-shared --enable-pic --disable-programs --disable-doc --disable-autodetect \
+        --disable-avdevice --disable-postproc --disable-avfilter --disable-x86asm \
+      && make -j "$JOBS" && make install )
+    rm -rf "$T"
+  fi
+  export PKG_CONFIG_PATH="$FF/lib/pkgconfig:$PKG_CONFIG_PATH"
+fi
+
 echo "== building the game"
 OBJ="build/obj/linux-$ARCH"
+# (the system's FFmpeg or the static one: a build folder made with the other starts again)
+MODE=$([ "$PORTABLE" = 1 ] && echo portable || echo system)
+if [ -f "$OBJ/CMakeCache.txt" ] && [ "$(cat "$OBJ/.bo1z-ffmpeg" 2>/dev/null || echo system)" != "$MODE" ]; then
+  rm -rf "$OBJ"
+fi
+mkdir -p "$OBJ" && echo "$MODE" > "$OBJ/.bo1z-ffmpeg"
 # a build folder made in another place (this folder copied or moved) has a CMake cache for that place: start it again
 if [ -f "$OBJ/CMakeCache.txt" ] && ! grep -q "^CMAKE_HOME_DIRECTORY:INTERNAL=$SRC\$" "$OBJ/CMakeCache.txt"; then
   echo "== the build folder was made elsewhere: starting it again"
@@ -96,6 +133,31 @@ for lib in "$SDL"/lib/libSDL3.so* "$DXVK"/lib/libdxvk_d3d9.so*; do
   [ -e "$lib" ] && cp -Pf "$lib" "$RUN/lib/"
 done
 patchelf --set-rpath '$ORIGIN/lib' "$RUN/BO1Zombies" 2>/dev/null || true
+if [ "$PORTABLE" = 1 ]; then
+  # the libraries it ships with: what the program needs, and what they need, apart from the system's own (the C
+  # library, the C++ runtime, the Vulkan loader; the window and audio systems SDL loads itself)
+  SYSTEM='^(ld-linux-x86-64|libc|libm|libdl|librt|libpthread|libresolv|libutil|libstdc\+\+|libgcc_s|libatomic|libvulkan|libSDL3|libdxvk_d3d9)\.so'
+  ship() {
+    readelf -d "$1" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | while read -r so; do
+      echo "$so" | grep -Eq "$SYSTEM" && continue
+      [ -e "$RUN/lib/$so" ] && continue
+      p="$(ldconfig -p 2>/dev/null | awk -v n="$so" '$1 == n && /x86-64/ { print $NF; exit }')"
+      [ -n "$p" ] || for d in ${LIBRARY_PATH//:/ } /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu; do
+        [ -e "$d/$so" ] && { p="$d/$so"; break; }
+      done
+      if [ -n "$p" ] && [ -e "$p" ]; then
+        cp -L "$p" "$RUN/lib/$so"
+        echo "  ships $so"
+        ship "$RUN/lib/$so"
+      else
+        echo "  !! $so not found"
+      fi
+    done
+  }
+  ship "$RUN/BO1Zombies"
+  for lib in "$RUN"/lib/libSDL3.so.0 "$RUN"/lib/libdxvk_d3d9.so.0; do [ -e "$lib" ] && ship "$lib"; done
+  if readelf -d "$RUN/BO1Zombies" | grep -q "libav"; then echo "!! the program still needs a shared FFmpeg"; exit 1; fi
+fi
 [ -f localization.txt ] && cp -f localization.txt "$RUN/"
 [ -d data/main ] && cp -R data/main/. "$RUN/main/"
 [ -d mods ] && cp -R mods/. "$RUN/mods/"
