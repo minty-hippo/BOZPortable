@@ -3498,6 +3498,10 @@ void __cdecl CL_SetupViewport()
             s_registered = true;
             _Dvar_RegisterFloat("safeArea_horizontal", 0.98f, 0.5f, 1.0f, 1u, "HUD safe zone, horizontal (1 = screen edges)");
             _Dvar_RegisterFloat("safeArea_vertical", 0.98f, 0.5f, 1.0f, 1u, "HUD safe zone, vertical (1 = screen edges)");
+            _Dvar_RegisterFloat("bo1_uiScale", 1.0f, 0.7f, 1.3f, 1u,
+                                "In-game HUD size (1 = the game's own)");
+            _Dvar_RegisterBool("bo1_splitvertical", false, 1u,
+                               "Two-player splitscreen side by side (left / right) instead of top / bottom");
         }
     }
     if ( cls.rendererStarted )
@@ -3516,7 +3520,10 @@ void __cdecl CL_SetupViewport()
             // the viewport (origin 0,0) and only takes its size.
             (void)vx;
             (void)vy;
+            extern bool g_scrPlaceHud;
+            g_scrPlaceHud = true;
             ScrPlace_SetupViewport(&scrPlaceView[localClientNum], 0, 0, vw, vh);
+            g_scrPlaceHud = false;
         }
         scrPlace = R_UI3D_ScrPlaceFromTextureWindow(0);
         ScrPlace_SetupUI3DForFullscreen(scrPlace, &scrPlaceFull);

@@ -40,7 +40,7 @@ extern char **environ;
 
 namespace fs = std::filesystem;
 
-#if defined(__linux__) && defined(__aarch64__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && (defined(__aarch64__) || defined(__x86_64__))
 #define BO1L_PREBUILT 1
 #else
 #define BO1L_PREBUILT 0
@@ -657,7 +657,15 @@ bool HasGit(const std::string &dir)
 
 #if BO1L_PREBUILT
 bool Replace(const fs::path &from, const fs::path &to); // (below)
+// the package for this device and the releases that carry it: the Steam Frame's (arm64) "frame-<channel>", x86_64
+// Linux's (SteamOS, any distribution) "linux-<channel>"
+#if defined(__aarch64__)
 const char *const kFrameAsset = "BOZportable-linux-arm64.tar.gz";
+const char *const kReleasePrefix = "frame-";
+#else
+const char *const kFrameAsset = "BOZportable-linux-x64.tar.gz";
+const char *const kReleasePrefix = "linux-";
+#endif
 
 // "owner/repo" of the repository URL (https://github.com/owner/repo(.git))
 std::string RepoSlug()
@@ -721,7 +729,7 @@ std::string JsonString(const std::string &j, const std::string &key, size_t from
 bool FrameRelease(std::string &json)
 {
     json.clear();
-    const std::string url = "https://api.github.com/repos/" + RepoSlug() + "/releases/tags/frame-" + Branch();
+    const std::string url = "https://api.github.com/repos/" + RepoSlug() + "/releases/tags/" + kReleasePrefix + Branch();
     return Run("curl -fsSL --max-time 30 -H \"Accept: application/vnd.github+json\" " + Quote(url), "", &json) == 0 &&
            json.find("\"tag_name\"") != std::string::npos;
 }
@@ -740,7 +748,7 @@ void DoCheckPrebuilt()
     const std::string branch = Branch();
     {
         std::lock_guard<std::mutex> lk(g_mx);
-        g_status.sourceDir = "GitHub release frame-" + branch + " (prebuilt for this device)";
+        g_status.sourceDir = "GitHub release " + std::string(kReleasePrefix) + branch + " (prebuilt for this device)";
         g_status.haveSource = true;
         g_status.branch = branch;
     }
@@ -875,11 +883,25 @@ void DoUpdatePrebuilt()
 }
 #endif
 
+// prebuilt packages: the Steam Frame always; x86_64 Linux unless the game is in a source checkout of its own (a
+// developer's, who builds it)
+bool PrebuiltNow()
+{
+#if BO1L_PREBUILT && defined(__x86_64__)
+    return FindSource() == (fs::path(g_gameDir) / "source").string();
+#else
+    return BO1L_PREBUILT != 0;
+#endif
+}
+
 void DoCheck()
 {
 #if BO1L_PREBUILT
-    DoCheckPrebuilt();
-    return;
+    if (PrebuiltNow())
+    {
+        DoCheckPrebuilt();
+        return;
+    }
 #endif
     SetState(State::Checking, "Checking GitHub for updates...", 0.35f, "Checking GitHub...");
     std::string src = FindSource();
@@ -1009,8 +1031,11 @@ bool Replace(const fs::path &from, const fs::path &to)
 void DoUpdate()
 {
 #if BO1L_PREBUILT
-    DoUpdatePrebuilt();
-    return;
+    if (PrebuiltNow())
+    {
+        DoUpdatePrebuilt();
+        return;
+    }
 #endif
     const std::string src = FindSource();
     if (!HasGit(src))
@@ -1297,7 +1322,7 @@ void Shutdown()
 
 bool Prebuilt()
 {
-    return BO1L_PREBUILT != 0;
+    return PrebuiltNow();
 }
 
 void Check()

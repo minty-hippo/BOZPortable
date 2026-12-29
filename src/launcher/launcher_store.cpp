@@ -268,6 +268,10 @@ const std::vector<Setting> &Settings()
 #endif
         toggle("bo1_crosshair", "Crosshair", "Display", P, "1",
                "Shows the weapon crosshair in game (saved per profile).");
+        slider("bo1_uiScale", "HUD Size", "Display", P, 0.7f, 1.3f, 0.05f, "pct", "1",
+               "Makes the in-game HUD (points, ammo, perks, round) larger or smaller (saved per profile).");
+        combo("bo1_splitvertical", "Two-Player Splitscreen", "Display", G, { "0", "1" }, { "Top / Bottom", "Side by Side" },
+              "0", nullptr, "How two players on this screen share it.");
         slider("safeArea_horizontal", "HUD Safe Zone (Width)", "Display", P, 0.80f, 1.0f, 0.01f, "%.2f", "0.98",
                "Brings the in-game HUD in from the left and right screen edges (saved per profile).");
         slider("safeArea_vertical", "HUD Safe Zone (Height)", "Display", P, 0.80f, 1.0f, 0.01f, "%.2f", "0.98",

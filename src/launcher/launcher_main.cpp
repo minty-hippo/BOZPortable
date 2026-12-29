@@ -404,15 +404,46 @@ void LoadFonts()
     g_fontBody = LoadFirstFont({ f + "segoeui.ttf", f + "arial.ttf" });
     g_fontHead = LoadFirstFont({ f + "bahnschrift.ttf", f + "segoeuib.ttf", f + "arialbd.ttf" });
 #else
+    // Linux: the fonts the package brings (launcher/fonts: DejaVu, copied in by the build), then the distribution's
+    // (Debian / Ubuntu, Arch / SteamOS, Fedora), then whatever fontconfig names for "sans"
+    const std::string own = (fs::path(g_store.gameDir) / "launcher" / "fonts").string() + "/";
+    auto fcMatch = [](const char *pattern) -> std::string {
+#if defined(__linux__) && !defined(__ANDROID__)
+        std::string cmd = std::string("fc-match -f '%{file}' '") + pattern + "' 2>/dev/null";
+        if (FILE *p = popen(cmd.c_str(), "r"))
+        {
+            char buf[512] = {};
+            const size_t n = fread(buf, 1, sizeof(buf) - 1, p);
+            pclose(p);
+            std::string f(buf, n);
+            if (f.size() > 4 && (f.compare(f.size() - 4, 4, ".ttf") == 0 || f.compare(f.size() - 4, 4, ".otf") == 0))
+                return f;
+        }
+#endif
+        (void)pattern;
+        return {};
+    };
     g_fontBody = LoadFirstFont({ "/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf",
-                                 "/System/Library/Fonts/Helvetica.ttc",
+                                 "/System/Library/Fonts/Helvetica.ttc", own + "DejaVuSans.ttf",
                                  "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                                 "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+                                 "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                                 "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                                 "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+                                 "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", fcMatch("sans"),
                                  // Android (without these ImGui's small bitmap font, scaled up, filled the screen)
                                  "/system/fonts/RobotoStatic-Regular.ttf", "/system/fonts/Roboto-Regular.ttf",
                                  "/system/fonts/DroidSans.ttf" });
     g_fontHead = LoadFirstFont({ "/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf",
                                  "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                                 own + "DejaVuSansCondensed-Bold.ttf", own + "DejaVuSans-Bold.ttf",
+                                 "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf",
                                  "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                                 "/usr/share/fonts/TTF/DejaVuSansCondensed-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                                 "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+                                 "/usr/share/fonts/noto/NotoSans-Bold.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                                 "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+                                 "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", fcMatch("sans:bold"),
                                  "/system/fonts/DroidSans-Bold.ttf" });
 #endif
     if (!g_fontBody)

@@ -132,6 +132,16 @@ fi
 [ -d data/main ] && cp -R data/main/. "$RUN/main/"
 [ -d mods ] && cp -R mods/. "$RUN/mods/"
 cp -f Play.sh "$RUN/Play.sh" 2>/dev/null && chmod +x "$RUN/Play.sh" || true
+# the launcher's fonts (DejaVu: free to pass on, its licence with it), for systems without them (SteamOS)
+mkdir -p "$RUN/launcher/fonts"
+for f in DejaVuSans.ttf DejaVuSans-Bold.ttf DejaVuSansCondensed-Bold.ttf; do
+  for d in /usr/share/fonts/truetype/dejavu /usr/share/fonts/TTF /usr/share/fonts/dejavu; do
+    [ -f "$d/$f" ] && { cp -f "$d/$f" "$RUN/launcher/fonts/"; break; }
+  done
+done
+for l in /usr/share/doc/fonts-dejavu-core/copyright /usr/share/licenses/ttf-dejavu/LICENSE; do
+  [ -f "$l" ] && { cp -f "$l" "$RUN/launcher/fonts/DejaVu-LICENSE.txt"; break; }
+done
 git rev-parse HEAD > "$RUN/SOURCE_COMMIT" 2>/dev/null || date > "$RUN/SOURCE_COMMIT"
 # the package: no debug information (the build folder keeps it, for symbolizing profiles and crashes) and no build
 # machine paths (its home folder, in the bundled libraries' strings)

@@ -8,6 +8,7 @@
 ScreenPlacement scrPlaceView[MAX_LOCAL_CLIENTS];
 ScreenPlacement scrPlaceFull;
 ScreenPlacement scrPlaceFullUnsafe;
+bool g_scrPlaceHud; // (set while the players' views' placements are made: bo1_uiScale applies to them)
 
 double __cdecl ScrPlace_HiResGetScale()
 {
@@ -97,14 +98,26 @@ void __cdecl ScrPlace_SetupFloatViewport(
         scrPlace->realTweakableMax,
         scrPlace->virtualTweakableMin,
         scrPlace->virtualTweakableMax);
-    scrPlace->scaleVirtualToReal[0] = adjustedRealWidth / 640.0;
-    scrPlace->scaleVirtualToReal[1] = viewportHeight / 480.0;
+    // BOZportable: the in-game HUD's size (bo1_uiScale; the players' views only, g_scrPlaceHud): the 640x480 layout
+    // drawn larger or smaller about the view's centre; what is anchored to its edges stays there, sized the same way
+    float uiScale = 1.0f;
+    if ( g_scrPlaceHud )
+    {
+        static const dvar_s *s_ui;
+        if ( !s_ui )
+            s_ui = Dvar_FindVar("bo1_uiScale");
+        if ( s_ui && s_ui->type == DVAR_TYPE_FLOAT )
+            uiScale = s_ui->current.value < 0.7f ? 0.7f : (s_ui->current.value > 1.3f ? 1.3f : s_ui->current.value);
+    }
+    const float realW = adjustedRealWidth * uiScale, realH = viewportHeight * uiScale;
+    scrPlace->scaleVirtualToReal[0] = realW / 640.0;
+    scrPlace->scaleVirtualToReal[1] = realH / 480.0;
     scrPlace->scaleVirtualToFull[0] = viewportWidth / 640.0;
     scrPlace->scaleVirtualToFull[1] = viewportHeight / 480.0;
-    scrPlace->scaleRealToVirtual[0] = 640.0 / adjustedRealWidth;
-    scrPlace->scaleRealToVirtual[1] = 480.0 / viewportHeight;
-    scrPlace->subScreen[0] = (float)(viewportWidth - adjustedRealWidth) * 0.5;
-    scrPlace->subScreen[1] = (float)(viewportHeight - viewportHeight) * 0.5;
+    scrPlace->scaleRealToVirtual[0] = 640.0 / realW;
+    scrPlace->scaleRealToVirtual[1] = 480.0 / realH;
+    scrPlace->subScreen[0] = (float)(viewportWidth - realW) * 0.5;
+    scrPlace->subScreen[1] = (float)(viewportHeight - realH) * 0.5;
 }
 
 void __cdecl ScrPlace_CalcSafeAreaOffsets(

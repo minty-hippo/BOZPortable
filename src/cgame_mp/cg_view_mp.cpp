@@ -4146,6 +4146,17 @@ const ClientViewParams *__cdecl CG_GetLocalClientViewParams(
         activeClientCountArrayIndex = 1;
     if ( activeClientIndex < 0 || activeClientIndex >= activeClientCountArrayIndex )
         activeClientIndex = 0;
+    // two players side by side (bo1_splitvertical) instead of top / bottom
+    if ( activeClientCountArrayIndex == 2 )
+    {
+        static const dvar_s *s_vertical;
+        if ( !s_vertical )
+            s_vertical = Dvar_FindVar("bo1_splitvertical");
+        static const ClientViewParams kSideBySide[2] = { { 0.0f, 0.0f, 0.5f, 1.0f, VIEWPORT_LARGE },
+                                                         { 0.5f, 0.0f, 0.5f, 1.0f, VIEWPORT_LARGE } };
+        if ( s_vertical && s_vertical->type == DVAR_TYPE_BOOL && s_vertical->current.enabled )
+            return &kSideBySide[activeClientIndex];
+    }
     return &clientViewParamsArray[activeClientCountArrayIndex - 1][activeClientIndex];
 }
 
