@@ -264,6 +264,17 @@ bool EnsureSdl()
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH, "1");
+#if !defined(_WIN32) && !defined(__ANDROID__)
+    // started from Steam (SteamOS's game mode, a Steam shortcut): Steam drives Valve's controllers and gives the game
+    // its own virtual pad. SDL talking to them directly as well switched them back to their built-in mouse and
+    // keyboard mode when it let go (on quitting), which stayed after the game: hands off them under Steam
+    if (getenv("SteamGameId") || getenv("SteamAppId") || getenv("SteamClientLaunch"))
+    {
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "0");
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAMDECK, "0");
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM_HORI, "0");
+    }
+#endif
     s_sdlReady = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     return s_sdlReady;
 }

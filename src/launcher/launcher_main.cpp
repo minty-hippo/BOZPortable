@@ -5536,6 +5536,19 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
     Log("BOZportable launcher: game folder %s, exe %s%s", gameDir, exePath, g_selfTest ? " (self-test)" : "");
     g_sourceCommit = ReadFirstLine(fs::path(gameDir) / "SOURCE_COMMIT");
 
+#if defined(__linux__) && !defined(__ANDROID__)
+    // started from Steam: Steam drives Valve's controllers (Steam Controller, Deck, HORI) and gives us a virtual pad.
+    // SDL opening them directly too put them back in their built-in mouse and keyboard mode whenever it let go (the
+    // launcher before a match, the game on quitting), which stayed. The game started from here gets the same
+    // (the environment)
+    if (getenv("SteamGameId") || getenv("SteamAppId") || getenv("SteamClientLaunch"))
+    {
+        setenv("SDL_JOYSTICK_HIDAPI_STEAM", "0", 1);
+        setenv("SDL_JOYSTICK_HIDAPI_STEAMDECK", "0", 1);
+        setenv("SDL_JOYSTICK_HIDAPI_STEAM_HORI", "0", 1);
+        Log("steam: Valve's controllers left to Steam Input");
+    }
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS | SDL_INIT_AUDIO))
     {
         Log("SDL_Init failed: %s", SDL_GetError());
