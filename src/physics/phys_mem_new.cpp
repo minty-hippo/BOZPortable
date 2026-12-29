@@ -269,7 +269,7 @@ void __cdecl PMM_VALIDATE(char *ptr, unsigned int size, unsigned int alignment)
 phys_memory_manager::phys_memory_manager(char *memory_buffer, int memory_buffer_size)
 {
     this->m_slot_pool_map_mutex.m_count = 1;
-    memset(&this->m_slot_pool_map, 0, 0x100u);
+    memset(&this->m_slot_pool_map, 0, sizeof(this->m_slot_pool_map));
     this->m_slot_pool_map.m_mod = 1;
     this->m_slot_pool_map.m_highest_collision = 0;
     this->m_slot_pool_map.m_total_collisions = 0;
@@ -278,7 +278,7 @@ phys_memory_manager::phys_memory_manager(char *memory_buffer, int memory_buffer_
     this->m_buffer_cur = memory_buffer;
     this->m_buffer_end = &memory_buffer[memory_buffer_size];
     this->m_list_slot_pool_count = 0;
-    memset(&this->m_slot_pool_map, 0, 0x100u);
+    memset(&this->m_slot_pool_map, 0, sizeof(this->m_slot_pool_map));
     this->m_slot_pool_map.m_highest_collision = 0;
     this->m_slot_pool_map.m_total_collisions = 0;
     this->m_slot_pool_map.m_mod = 1;

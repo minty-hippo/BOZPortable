@@ -1087,7 +1087,7 @@ int __cdecl VEH_CorrectAllSolid(gentity_s *ent, trace_t *trace)
             point[1] = phys->origin[1];
             point[2] = phys->origin[2] - 1.0;
             G_TraceCapsule(trace, phys->origin, phys->mins, phys->maxs, point, ent->s.number, ent->clipmask, &context);
-            memcpy(&s_phys, trace, 0x38u);
+            memcpy(&s_phys.groundTrace, trace, sizeof(s_phys.groundTrace));
             Vec3Lerp(phys->origin, point, trace->fraction, phys->origin);
             return 1;
         }
@@ -6568,7 +6568,7 @@ void __cdecl VEH_GroundTrace(gentity_s *ent)
     point[1] = phys->origin[1];
     point[2] = phys->origin[2] - 0.25;
     G_TraceCapsule(&trace, start, phys->mins, phys->maxs, point, ent->s.number, ent->clipmask, &context);
-    memcpy(&s_phys, &trace, 0x38u);
+    memcpy(&s_phys.groundTrace, &trace, sizeof(s_phys.groundTrace));
     s_phys.hasGround = 0;
     s_phys.onGround = 0;
     if ( (!trace.allsolid || VEH_CorrectAllSolid(ent, &trace))

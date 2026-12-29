@@ -3548,7 +3548,7 @@ void __cdecl FX_FreeElem(
         Phys_ObjDestroy(1, remoteElem->item.elem.physObjId);
         Sys_LeaveCriticalSection(CRITSECT_PHYSICS);
     }
-    memset((unsigned __int8 *)remoteElem, 0, 0x2Cu);
+    memset((unsigned __int8 *)remoteElem, 0, sizeof(*remoteElem));
     FX_FreePool_Generic_FxElem_FxElemContainer_(
         &remoteEffect->effect,
         (FxElem *)remoteElem,

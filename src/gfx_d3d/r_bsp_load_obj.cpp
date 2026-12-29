@@ -5185,7 +5185,7 @@ void __cdecl R_GenerateHighmipAabbs()
     MAX_HIGHMIP_AABBS = 0x2000;
     MIN_HIGHMIP_PER_LEAF = 8;
     maxElemCount = s_world.dpvs.smodelCount + s_world.surfaceCount;
-    memset(&options, 0, 12);
+    memset(&options, 0, sizeof(options));
     options.maintainValidBounds = 1;
     options.mins = (float (*)[3])operator new[](
                                                                  4

@@ -878,8 +878,8 @@ LABEL_34:
     if ( v8 )
     {
         Com_DPrintf(10, "Connected to a pure server.\n");
-        Com_Memcpy(fs_serverIwds, src, 4 * fs_numServerIwds);
-        Com_Memcpy(fs_serverIwdNames, s0, 4 * fs_numServerIwds);
+        Com_Memcpy(fs_serverIwds, src, sizeof(*fs_serverIwds) * fs_numServerIwds);
+        Com_Memcpy(fs_serverIwdNames, s0, sizeof(*fs_serverIwdNames) * fs_numServerIwds); // BOZportable: was 4 per name pointer
         fs_fakeChkSum = 0;
     }
     return v10;

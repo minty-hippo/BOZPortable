@@ -1417,7 +1417,7 @@ void __thiscall UIViewer::AddPlayerToScene(
     bool updated; // [esp+BBh] [ebp-1h]
 
     Faction = UIViewer::GetFaction();
-    memset(&state, 0, 36);
+    memset(&state, 0, sizeof(state));
     state.playerParams = *playerParams;
     memcpy(&state.weaponParams, weapParams, sizeof(state.weaponParams));
     state.locked = locked;

@@ -1263,7 +1263,7 @@ void __cdecl XModelReadSurface_BuildCollisionTree(
     {
         __debugbreak();
     }
-    memset(&options, 0, 12);
+    memset(&options, 0, sizeof(options));
     options.mins = 0;
     options.maxs = 0;
     options.maintainValidBounds = 1;

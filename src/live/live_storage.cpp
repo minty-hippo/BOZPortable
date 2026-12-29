@@ -2393,13 +2393,13 @@ void __cdecl LiveStorage_FileShare_LoadBlockSuccessAction(dwFileShareDescriptors
             qsort(
                 fsTask->descriptors,
                 *fsTask->descriptorCount,
-                0x838u,
+                sizeof(*fsTask->descriptors),
                 (int (__cdecl *)(const void *, const void *))LiveStorage_FileShareSortComparator_MostRecent);
         else
             qsort(
                 fsTask->descriptors,
                 *fsTask->descriptorCount,
-                0x838u,
+                sizeof(*fsTask->descriptors),
                 (int (__cdecl *)(const void *, const void *))LiveStorage_FileShareSortComparator_MostPopular);
         for ( i = 0; i < *fsTask->descriptorCount; ++i )
             Live_FileShareCache_AddDescriptor(fsTask->descriptors[i].m_fileID, fsTask->location, &fsTask->descriptors[i]);
@@ -3785,7 +3785,7 @@ void __cdecl LiveStorage_FileShare_ReadRatingSuccessAction(dwFileShareGetRatingT
     qsort(
         ratingTask->outStatsInfo,
         *ratingTask->outNumRatingsReceived,
-        0xC8u,
+        sizeof(*ratingTask->outStatsInfo),
         (int (__cdecl *)(const void *, const void *))LiveStorage_FileShare_VoteRankComparator);
     if ( ratingTask->successCallback )
         ratingTask->successCallback();
