@@ -606,7 +606,9 @@ VariableUnion __cdecl ClientScr_SetColumnValue(gclient_s *pSelf, scoreboardColum
     }
     if ( columnIndex >= 0 )
         pSelf->sess.cs.score.scoreboardColumns[columnIndex] = value;
-    return (VariableUnion)value;
+    VariableUnion result; // BOZportable: no cast to the union (Apple clang refuses it)
+    result.intValue = value;
+    return result;
 }
 
 int __cdecl ClientScr_GetScoreboardColumnIndexByType(scoreboardColumnType_t columnType)

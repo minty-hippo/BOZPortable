@@ -3114,7 +3114,7 @@ void destructible_ent_aa::auto_activate(broad_phase_info *bpi_impactor)
         __debugbreak();
     }
     if (num_destructible_hits < 10)
-        destructible_hits[num_destructible_hits++] = (destructible_hit)cent->nextState.number;
+        destructible_hits[num_destructible_hits++] = destructible_hit{cent->nextState.number}; // BOZportable: no C++20 paren aggregate init (older Apple clang)
 }
 
 struct dynent_hit // sizeof=0x2

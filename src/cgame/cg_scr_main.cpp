@@ -10314,7 +10314,9 @@ VariableUnion __cdecl CG_SpawnStruct(const SpawnVar *spawnVar)
         if ( index )
             Scr_SetStructField(structId, index, SCRIPTINSTANCE_CLIENT);
     }
-    return (VariableUnion)structId;
+    VariableUnion result; // BOZportable: no cast to the union (Apple clang refuses it: several unsigned members)
+    result.pointerValue = structId;
+    return result;
 }
 
 void __cdecl CScr_GlassSmash(float *pos, float *dir)
