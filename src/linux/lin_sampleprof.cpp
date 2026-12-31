@@ -5,6 +5,8 @@
 // the threads that use the CPU (over one second), then interrupts each of them about 1000 times a second for ten
 // seconds and records where it was, and writes main/bo1_profile.txt: per thread, the busiest code by symbol (dladdr) and
 // by offset into its library (exact names: llvm-symbolizer on the unstripped library). The trigger file is removed.
+// Linux and Android only (/proc, tgkill, the Linux ucontext layout); elsewhere (macOS) it does nothing.
+#if defined(__linux__)
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -423,3 +425,6 @@ void Lin_InstallSampleProfiler(const char *gameDir)
         }
     }).detach();
 }
+#else
+void Lin_InstallSampleProfiler(const char *) {}
+#endif
