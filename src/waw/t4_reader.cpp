@@ -9,7 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <zlib.h>
+#include "waw_zlib.h"
 
 #ifndef T4_NS
 #define T4_NS t4
@@ -191,11 +191,30 @@ void Zone::Pop()
     if (b == 0)
         off[0] = o;   // the temp block is a stack: what an asset put there goes when it is done
 }
+// a struct of numbers only (no pointers, at any depth)
+static bool PlainType(uint16_t type)
+{
+    static std::unordered_map<uint16_t, bool> memo;
+    auto it = memo.find(type);
+    if (it != memo.end())
+        return it->second;
+    const T4Type &T = kT4Types[type];
+    bool plain = T.kind != 0;
+    for (uint32_t f = 0; plain && f < T.fieldCount; ++f)
+    {
+        const T4Field &fl = kT4Fields[T.firstField + f];
+        if (fl.ptr || fl.ptrArray || (kT4Types[fl.type].kind && !PlainType(fl.type)))
+            plain = false;
+    }
+    memo[type] = plain;
+    return plain;
+}
+
 Node *Zone::NewNode(uint16_t type, const uint8_t *data, Node *parent, uint64_t at)
 {
     nodes.push_back(Node{type, data, parent, (uint8_t)(at >> 32), (uint32_t)at, {}});
     Node *nn = &nodes.back();
-    atAddr.emplace(at, nn);
+    if (!skim) atAddr.emplace(at, nn);
     return nn;
 }
 
@@ -256,7 +275,7 @@ Ref Zone::LoadType2(uint16_t type, uint32_t count, Node *parent, const Rule *rul
             uint32_t v;
             memcpy(&v, buf + 4 * i, 4);
             if (v)
-                slots[at + 4 * i] = Slot{list, nullptr, i, {}};
+                if (!skim) slots[at + 4 * i] = Slot{list, nullptr, i, {}};
             cur = src && my && my->kind == WRef::List && i < my->list.size() ? &my->list[i] : nullptr;
             (*list)[i] = Pointer(type, v, parent, -1, &elem, 1);
         }
@@ -276,7 +295,7 @@ Ref Zone::LoadType2(uint16_t type, uint32_t count, Node *parent, const Rule *rul
         out.data = Read((size_t)T.size * count);
         out.count = count;
         out.type = type;
-        dataAt.emplace(dat, out);   // other data may name it
+        if (!skim) dataAt.emplace(dat, out);   // other data may name it
         return out;
     }
     if (tr && tr->custom)
@@ -337,6 +356,17 @@ Ref Zone::LoadType2(uint16_t type, uint32_t count, Node *parent, const Rule *rul
     }
     const uint64_t at = Alloc(T.size * count, align);
     const uint8_t *buf = Read((size_t)T.size * count);
+    // a long array of plain structs (vertices, triangles...), when reading only: kept as its bytes, not a node each
+    if (compact && !src && count >= 256 && PlainType(type))
+    {
+        out.kind = Ref::Data;
+        out.data = buf;
+        out.count = count;
+        out.type = type;
+        if (!skim)
+            dataAt.emplace(at, out);
+        return out;
+    }
     const bool inner = tr && tr->block == 0;   // a temp-block struct loads what it points at into the virtual block
     if (inner)
         Push(4);
@@ -456,7 +486,7 @@ void Zone::Member(uint16_t type, int fi, Node *c, uint32_t fieldOff, int idx, bo
                 r.count = f.ptrArray * mult;
                 r.type = f.type;
                 c->kids.emplace_back(key(i), r);
-                dataAt.emplace(dat, r);
+                if (!skim) dataAt.emplace(dat, r);
             }
             else if (v)
             {
@@ -477,7 +507,7 @@ void Zone::Member(uint16_t type, int fi, Node *c, uint32_t fieldOff, int idx, bo
             if (!v)
                 continue;
             if (nodeAddr != 0xFFFFFFFFu)   // this pointer's own place: later data may name it
-                slots[Key(c->block, nodeAddr + fieldOff + 4 * i)] = Slot{nullptr, c, key(i), {}};
+                if (!skim) slots[Key(c->block, nodeAddr + fieldOff + 4 * i)] = Slot{nullptr, c, key(i), {}};
             Rule tmp;
             const Rule *r2 = rule;
             if (rule && rule->countAt)
@@ -563,7 +593,7 @@ Ref Zone::Pointer(uint16_t target, uint32_t v, Node *c, int fi, const Rule *rule
         if (src)
             PopBuf();
         const uint64_t at = Alloc((uint32_t)len + 1, 1);
-        strs.emplace(at, s);
+        if (!skim) strs.emplace(at, s);
         r.kind = Ref::Str;
         r.str = s;
         return r;
@@ -587,7 +617,7 @@ Ref Zone::Pointer(uint16_t target, uint32_t v, Node *c, int fi, const Rule *rule
     {
         const uint64_t at = insStack.back();
         insStack.pop_back();
-        slots[at] = Slot{nullptr, nullptr, 0, r};
+        if (!skim) slots[at] = Slot{nullptr, nullptr, 0, r};
         if (getenv("T4_INS"))
             fprintf(stderr, "ins %s at %u (stream %zu)\n", kT4Types[target].name, (uint32_t)at, p);
     }
@@ -691,16 +721,29 @@ bool Zone::LoadData(std::vector<uint8_t> &&decompressed)
         memcpy(&hv, d + listAt + 8 * i + 4, 4);
         insert = hv == INS;   // an inserted header: the loader keeps a pointer slot that references to it name
         const size_t depth = insStack.size();
+        // an asset of a type the caller skips is walked (to find where the next starts) and then forgotten
+        skim = skipTypes.count((int)t) > 0;
+        const size_t keepNodes = nodes.size(), keepLists = lists.size();
         Ref r = LoadType((uint16_t)st, 1, nullptr, nullptr);
         insert = false;
-        assets[i].node = r.kind == Ref::Struct ? r.node : nullptr;
+        assets[i].node = r.kind == Ref::Struct && !skim ? r.node : nullptr;
+        if (skim)
+        {
+            nodes.resize(keepNodes);
+            lists.resize(keepLists);
+            r = Ref{};
+        }
         if (hv == INS && insStack.size() > depth)
         {
             const uint64_t at = insStack.back();
             insStack.pop_back();
-            slots[at] = Slot{nullptr, nullptr, 0, r};
-            assetIns[(uint32_t)at] = i;
+            if (!skim)
+            {
+                slots[at] = Slot{nullptr, nullptr, 0, r};
+                assetIns[(uint32_t)at] = i;
+            }
         }
+        skim = false;
     }
     if (!failed && p != n)
         Fail("the zone's assets end before the data does");

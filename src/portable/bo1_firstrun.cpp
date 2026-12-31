@@ -7,6 +7,7 @@
 //
 // The .iwd archives are not linked or copied whole: they are written again with only the images and sounds the
 // Zombies fastfiles use (bo1_iwdtrim.cpp), ~3 GB of the retail ~7 GB.
+#include "bo1_installs.h"
 #include "bo1_iwdtrim.h"
 #include "bo1_opus.h"
 
@@ -232,7 +233,8 @@ void AddWindowsRoots(const fs::path &driveC, std::vector<fs::path> &roots)
 }
 #endif
 
-std::vector<fs::path> CandidateInstalls()
+// the folders games install into: Steam's libraries (steamapps/common), Wine bottles on a Mac, the usual install folders
+std::vector<fs::path> InstallRoots()
 {
     std::vector<fs::path> roots;
 #ifdef _WIN32
@@ -292,6 +294,12 @@ std::vector<fs::path> CandidateInstalls()
             AddWindowsRoots(driveC, roots);
     }
 #endif
+    return roots;
+}
+
+std::vector<fs::path> CandidateInstalls()
+{
+    const std::vector<fs::path> roots = InstallRoots();
     std::vector<fs::path> found;
     std::error_code ec;
     for (const fs::path &root : roots)
@@ -882,3 +890,22 @@ void Shutdown()
         s_worker.join();
 }
 } // namespace bo1import
+
+// BOZportable: other games' installs (World at War, for the waw mod's converter): each root/<name> that passes check
+std::vector<fs::path> BO1_FindInstalls(const std::vector<std::string> &names, const std::function<bool(const fs::path &)> &check)
+{
+    std::vector<fs::path> found;
+    std::error_code ec;
+    for (const fs::path &root : InstallRoots())
+        for (const std::string &name : names)
+        {
+            const fs::path dir = root / name;
+            if (fs::is_directory(dir, ec) && check(dir)
+                && std::none_of(found.begin(), found.end(), [&](const fs::path &f) {
+                       std::error_code eq;
+                       return fs::equivalent(f, dir, eq);
+                   }))
+                found.push_back(dir.lexically_normal().make_preferred());
+        }
+    return found;
+}

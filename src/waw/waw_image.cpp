@@ -5,7 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <zlib.h>
+#include "waw_zlib.h"
 
 namespace waw
 {

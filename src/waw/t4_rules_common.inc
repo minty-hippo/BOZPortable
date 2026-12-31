@@ -56,7 +56,7 @@ Ref LoadPartTrans(Zone &z, Node *parent)
     const uint8_t *head = z.Read(4);
     uint16_t size;
     memcpy(&size, head, 2);
-    const bool small = head[2] != 0;
+    const bool shortIdx = head[2] != 0;
     if (size == 0)
     {
         z.Read(12);
@@ -72,8 +72,8 @@ Ref LoadPartTrans(Zone &z, Node *parent)
     memcpy(&fp, hdr + 24, 4);
     if (fp == 0xFFFFFFFFu || fp == 0xFFFFFFFEu)
     {
-        const uint32_t bytes = (size + 1u) * (small ? 3 : 6);
-        z.Alloc(bytes, small ? 1 : 4);
+        const uint32_t bytes = (size + 1u) * (shortIdx ? 3 : 6);
+        z.Alloc(bytes, shortIdx ? 1 : 4);
         z.Read(bytes);
     }
     return Ref{};

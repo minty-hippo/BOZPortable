@@ -51,6 +51,9 @@ void __cdecl PMem_Init()
         extern bool DB_DlcAssetsEnabled();
         if ( DB_DlcAssetsEnabled() )
             size += 0x10000000u;
+        // BOZportable: the waw mod's zone (World at War's weapons, ~20 MB inflated) loads with every zombie level the
+        // mod is on for, also when the Mods page turned it on (no bo1_mod_zones on the command line)
+        size += 0x4000000u;
         memory = (unsigned __int8 *)VirtualAlloc(0, size, 0x1000u, 4u);
         PMem_InitPhysicalMemory(&g_mem, "main", memory, size);
     }

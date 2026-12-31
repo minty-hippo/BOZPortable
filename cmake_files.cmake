@@ -2820,6 +2820,38 @@ set(VEHICLE_FILES
 	${SRC_VEHICLE}
 )
 
+# ----- src/waw ----- (World at War's weapons for the waw mod, converted from the player's install)
+set(SRC_WAW
+	"${SRC_DIR}/waw/t4_reader.cpp"
+	"${SRC_DIR}/waw/t4_reader.h"
+	"${SRC_DIR}/waw/t4_reader_body.h"
+	"${SRC_DIR}/waw/t4_rules.cpp"
+	"${SRC_DIR}/waw/t4_rules.h"
+	"${SRC_DIR}/waw/t4_rules_body.h"
+	"${SRC_DIR}/waw/t5_reader.cpp"
+	"${SRC_DIR}/waw/t5_reader.h"
+	"${SRC_DIR}/waw/t5_rules.cpp"
+	"${SRC_DIR}/waw/t5_rules.h"
+	"${SRC_DIR}/waw/waw_build.cpp"
+	"${SRC_DIR}/waw/waw_build.h"
+	"${SRC_DIR}/waw/waw_convert.cpp"
+	"${SRC_DIR}/waw/waw_convert.h"
+	"${SRC_DIR}/waw/waw_engine.cpp"
+	"${SRC_DIR}/waw/waw_engine.h"
+	"${SRC_DIR}/waw/waw_image.cpp"
+	"${SRC_DIR}/waw/waw_image.h"
+	"${SRC_DIR}/waw/waw_sound.cpp"
+	"${SRC_DIR}/waw/waw_sound.h"
+	"${SRC_DIR}/waw/waw_weapon.cpp"
+	"${SRC_DIR}/waw/waw_weapon.h"
+	"${SRC_DIR}/waw/waw_zlib.h"
+)
+source_group("waw" FILES ${SRC_WAW})
+
+set(WAW_FILES
+	${SRC_WAW}
+)
+
 # ----- src/vpx -----
 set(SRC_VPX
 	"${SRC_DIR}/vpx/vpx.cpp"
@@ -3053,6 +3085,7 @@ bo1z_add_target(${BIN_NAME}
 	${UI_MP_FILES}
 	${UNIVERSAL_FILES}
 	${VEHICLE_FILES}
+	${WAW_FILES}
 	${VPX_FILES}
 	${WIN32_FILES}
 	${XANIM_FILES}

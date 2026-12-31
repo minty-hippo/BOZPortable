@@ -99,6 +99,7 @@ void __cdecl CG_ClearSoundPlaybackTracking(); // cgame/cg_sound.cpp
 #include <game_sp/g_sp_measure.h>
 #include <cgame/cg_sp_playtrace.h>
 #include <bgame/bg_misc.h>
+#include <waw/waw_engine.h>
 
 cmd_function_s Com_Error_f_VAR;
 cmd_function_s Com_Crash_f_VAR;
@@ -3059,10 +3060,17 @@ void __cdecl Com_LoadLevelFastFiles(char *mapName)
     extern bool g_modLazyModels;
     g_modLazyModels = bo1_mod_lazymodels->current.enabled;
     DB_SetModExtraZones("");
+    // BOZportable: the waw mod's zone (World at War's weapons, converted here from the player's install the first time)
+    // loads with every zombie level the mod is on for, listed or not
+    static char modZoneList[512];
+    I_strncpyz(modZoneList, bo1_mod_zones->current.string, sizeof(modZoneList));
+    if ( !spFrontEnd && !Com_IsMenuLevel(mapName) && FS_ModsActive() && zombiemode->current.enabled && !zombietron->current.enabled
+        && WAW_LevelZone() && !I_stristr(modZoneList, "waw_weapons") )
+        I_strncat(modZoneList, sizeof(modZoneList), *modZoneList ? " waw_weapons" : "waw_weapons");
     if ( !spFrontEnd && !Com_IsMenuLevel(mapName) && FS_ModsActive() // mod: fs_game or fs_mods
-        && *bo1_mod_zones->current.string )
+        && *modZoneList )
     {
-        const char *p = bo1_mod_zones->current.string;
+        const char *p = modZoneList;
         for ( int m = 0; m < BO1_MOD_ZONES_MAX && *p; ++m )
         {
             while ( *p == ' ' )
@@ -3086,7 +3094,7 @@ void __cdecl Com_LoadLevelFastFiles(char *mapName)
             zoneInfo[zoneCount].allocFlags = 0x4000;
             zoneInfo[zoneCount++].freeFlags = 0;
         }
-        DB_SetModExtraZones(bo1_mod_zones->current.string);
+        DB_SetModExtraZones(modZoneList);
     }
     // BOZportable: the DLC asset zones on every zombie level (not the front end, Dead Ops or the zone's own map):
     // Moon has the four DLC perks' icons, bottles and machines; Five has its teleporter portals (the number streams)

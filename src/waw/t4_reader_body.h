@@ -8,6 +8,7 @@
 // how many, is in t4_rules.cpp.
 #include <cstdint>
 #include <deque>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -115,6 +116,10 @@ public:
     uint32_t peak[7] = {};          // the most each block held: the zone's block sizes
     std::string error;
 
+    // asset types (the zone's own numbering) to walk past and forget (a map's world, when only its weapons matter)
+    std::set<int> skipTypes;
+    bool compact = false;   // long arrays of plain structs as Data (their bytes), not a node each: for reading only
+    size_t NodeCount() const { return nodes.size(); }
     std::vector<std::string> scriptStrings;
     std::vector<Asset> assets;
     std::vector<size_t> assetPos;   // where each asset starts in the data (for diagnostics)
@@ -143,6 +148,7 @@ private:
     std::vector<uint8_t> stack;
     std::vector<uint32_t> saved;
     bool insert = false;
+    bool skim = false;   // walking an asset of a skipped type: record nothing of it
     std::vector<uint64_t> insStack;
     std::deque<Node> nodes;
     std::deque<std::vector<Ref>> lists;

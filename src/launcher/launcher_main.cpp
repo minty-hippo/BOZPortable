@@ -22,6 +22,8 @@
 #include <portable/bo1_import.h>
 #include <portable/bo1_opus.h>
 #include <portable/bo1_bottom.h>
+#include <portable/bo1_installs.h>
+#include <waw/waw_build.h>
 #include <mutex>
 
 #include <SDL3/SDL.h>
@@ -1600,34 +1602,53 @@ void AddPowerupArgs(std::vector<std::string> &args)
 
 // World at War's weapons (mods/waw, converted from the player's own World at War install into the game folder): in
 // every map's Mystery Box and Pack-a-Punch, and optionally World at War's wall weapons back on its maps. Solo and
-// local matches only: a lobby's guests would need the same converted weapons.
+// local matches only: a lobby's guests would need the same converted weapons. The game converts them when the first
+// match with them on loads (src/waw/waw_engine.cpp), from World at War's install in Steam's libraries.
 bool WawInstalled()
 {
     std::error_code ec;
     return fs::exists(fs::path(g_store.gameDir) / "mods" / "waw" / "zone" / "waw_weapons.ff", ec);
 }
+bool WawFound()
+{
+    static int s_found = -1;   // looked for once a run
+    if (s_found < 0)
+        s_found = !BO1_FindInstalls({"Call of Duty World at War", "Call of Duty - World at War", "Call of Duty: World at War", "CoDWaW"},
+                                    [](const fs::path &p) { return waw::IsWawInstall(p.string()); })
+                       .empty();
+    return s_found == 1;
+}
+bool WawAvailable()
+{
+    std::error_code ec;
+    return fs::is_directory(fs::path(g_store.gameDir) / "mods" / "waw", ec) && (WawInstalled() || WawFound());
+}
 void WawRows(int &r)
 {
-    if (!WawInstalled())
+    if (!WawAvailable())
     {
-        Row(r, "World at War Weapons", "Not converted", false,
-            "World at War's zombie weapons, converted from your own copy of Call of Duty: World at War. They have not "
-            "been converted in this game folder.");
+        Row(r, "World at War Weapons", "Not found", false,
+            "World at War's zombie weapons, converted from your own copy of Call of Duty: World at War. Install World at "
+            "War with Steam to use them.");
         ++r;
         return;
     }
+    const char *convertNote = WawInstalled() ? "" : " They are converted from your World at War install when your first "
+                                                    "match with them loads (about half a minute).";
     ToggleRow(r, "World at War Weapons", "_waw_box", true,
-              "Adds World at War's zombie weapons (PTRS-41, Panzerschreck, flamethrower, .30 cal, MG42, PPSh-41 and more) "
-              "to the Mystery Box on every map. Pack-a-Punch gives their World at War upgrades.",
+              (std::string("Adds World at War's zombie weapons (PTRS-41, Panzerschreck, flamethrower, .30 cal, MG42, PPSh-41 "
+                           "and more) to the Mystery Box on every map. Pack-a-Punch gives their World at War upgrades.") +
+               convertNote).c_str(),
               "1");
     ToggleRow(r, "World at War Wall Weapons", "_waw_walls", true,
-              "Puts back the wall weapons Black Ops changed on World at War's maps: the Springfield on Verrueckt, and "
-              "World at War's MP40 on Verrueckt, Shi No Numa and Der Riese.");
+              (std::string("Puts back the wall weapons Black Ops changed on World at War's maps: the Springfield on Verrueckt, "
+                           "and World at War's MP40 on Verrueckt, Shi No Numa and Der Riese.") +
+               convertNote).c_str());
 }
 void AddWawArgs(std::vector<std::string> &args)
 {
     const bool box = GlobalOn("_waw_box", "1"), walls = GlobalOn("_waw_walls");
-    if (!WawInstalled() || (!box && !walls))
+    if (!WawAvailable() || (!box && !walls))
         return;
     args.insert(args.end(), { "+set", "fs_mods", "waw", "+set", "bo1_mod_zones", "waw_weapons", "+set", "waw_box",
                               box ? "1" : "0", "+set", "waw_walls", walls ? "1" : "0" });
