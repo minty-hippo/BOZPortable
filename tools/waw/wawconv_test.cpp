@@ -2,6 +2,7 @@
 // conversion of the same assets in a Black Ops zone (OpenAssetTools' build of the weapons, for one):
 //   wawconv_test <oat zone.ff> <world at war zone.ff>... [-t type] [-w out.ff]
 #include "../../src/waw/waw_convert.h"
+#include "../../src/waw/waw_image.h"
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -240,6 +241,7 @@ int main(int argc, char **argv)
         return 2;
     int only = waw::T5_XANIM;
     const char *writeTo = nullptr;
+    const char *iwdFolder = nullptr, *refImages = nullptr;   // -iwi <World at War main> <reference images folder>
     t5::Zone ref;
     if (!ref.Load(argv[1]))
     {
@@ -266,6 +268,12 @@ int main(int argc, char **argv)
         {
             g_focus = argv[++a];
             g_maxShown = 80;
+            continue;
+        }
+        if (!strcmp(argv[a], "-iwi") && a + 2 < argc)
+        {
+            iwdFolder = argv[++a];
+            refImages = argv[++a];
             continue;
         }
         if (!strcmp(argv[a], "-w") && a + 1 < argc)
@@ -384,6 +392,46 @@ int main(int argc, char **argv)
     for (const auto &f : g_diffFields)
         printf(" %s", f.c_str());
     printf("\n");
+    if (iwdFolder)
+    {
+        // the images the converted materials stream: World at War's files, converted, against the reference's
+        waw::IwdSet iwd;
+        iwd.AddFolder(iwdFolder);
+        int same = 0, differ = 0, noSource = 0, noRef = 0;
+        for (const waw::ImageFile &im : conv.images)
+        {
+            std::vector<uint8_t> t4, t5;
+            if (!iwd.Read("images/" + im.name + ".iwi", t4))
+            {
+                if (noSource++ < 5)
+                    printf("  no World at War file for image %s\n", im.name.c_str());
+                continue;
+            }
+            if (!waw::IwiT4ToT5(t4, t5))
+            {
+                ++differ;
+                printf("  image %s: not converted (format %d)\n", im.name.c_str(), t4.size() > 4 ? t4[4] : -1);
+                continue;
+            }
+            std::ifstream in(std::string(refImages) + "/" + im.name + ".iwi", std::ios::binary);
+            if (!in)
+            {
+                ++noRef;
+                continue;
+            }
+            std::vector<uint8_t> ref((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (ref == t5)
+                ++same;
+            else
+            {
+                ++differ;
+                if (differ < 6)
+                    printf("  image %s differs (%zu vs %zu bytes)\n", im.name.c_str(), t5.size(), ref.size());
+            }
+        }
+        printf("images: %zu in %zu archived files; %d the same, %d differ, %d without a source, %d without a reference\n",
+               conv.images.size(), iwd.size(), same, differ, noSource, noRef);
+    }
     for (size_t i = 0; i < conv.notes.size() && i < 10; ++i)
         printf("note: %s\n", conv.notes[i].c_str());
     if (writeTo)
