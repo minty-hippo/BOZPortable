@@ -63,7 +63,7 @@ LoadedSound *LoadWav(const char *path)
     const int len = FS_ReadFile(path, &buf);
     if (len <= 0 || !buf)
     {
-        Com_PrintWarning(9, "mod sounds: missing %s\n", path);
+        Com_PrintWarning(0, "mod sounds: missing %s\n", path);
         return nullptr;
     }
     const unsigned char *b = (const unsigned char *)buf;
@@ -118,7 +118,7 @@ LoadedSound *LoadWav(const char *path)
             a.channel_flags = (snd_asset_channel)(channels == 2 ? SND_ASSET_CHANNEL_L | SND_ASSET_CHANNEL_R : SND_ASSET_CHANNEL_C);
         }
         else
-            Com_PrintWarning(9, "mod sounds: %s isn't MS-ADPCM or 16-bit PCM (format %u)\n", path, fmtTag);
+            Com_PrintWarning(0, "mod sounds: %s isn't MS-ADPCM or 16-bit PCM (format %u)\n", path, fmtTag);
     }
     FS_FreeFile(buf);
     return out;
@@ -197,7 +197,11 @@ SndBank *BuildModBank()
             FS_FreeFileList(files);
     }
     if (aliases.empty() || aliases.size() >= 0xFFFF)
+    {
+        if (aliases.size())
+            Com_PrintWarning(0, "mod sounds: %u aliases is too many for one bank\n", (unsigned int)aliases.size());
         return nullptr;
+    }
 
     SndBank *bank = (SndBank *)ModAlloc(sizeof(SndBank));
     bank->name = "mods";
@@ -208,7 +212,7 @@ SndBank *BuildModBank()
         snd_alias_list_t *tmpl = SND_FindAlias(m.templateName.c_str());
         if (!tmpl || !tmpl->head)
         {
-            Com_PrintWarning(9, "mod sounds: %s: no template alias %s\n", m.name.c_str(), m.templateName.c_str());
+            Com_PrintWarning(0, "mod sounds: %s: no template alias %s\n", m.name.c_str(), m.templateName.c_str());
             continue;
         }
         std::vector<snd_alias_t> variants;
@@ -282,7 +286,7 @@ SndBank *BuildModBank()
         index[at].next = (unsigned short)free;
     }
     bank->aliasIndex = index;
-    Com_Printf(9, "mod sounds: %u aliases (%u sounds) from the mods\n", made, sounds);
+    Com_Printf(0, "mod sounds: %u aliases (%u sounds) from the mods\n", made, sounds);
     return bank;
 }
 } // namespace
@@ -290,7 +294,7 @@ SndBank *BuildModBank()
 // once per level, after the level's own banks: (re)adds the mods' bank, building it the first time
 void SND_AddModAliasBank()
 {
-    if (!FS_ModStackActive() || !SND_Active())
+    if (!FS_ModStackActive()) // (no sound device too: the server and the no-device length notifies look aliases up)
         return;
     if (!s_modBankTried)
     {
