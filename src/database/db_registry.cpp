@@ -4323,6 +4323,24 @@ int __cdecl DB_TryLoadXFileInternal(const char *zoneName, int zoneFlags)
     zoneFile = CreateFileA(filename, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
     if ( zoneFile == (void *)-1 )
         DB_ModXFileHandle(zoneName, &zoneFile, &zoneDir);
+    // BOZportable: a zone a mod in the stack ships itself (mods/<mod>/zone/<zone>.ff), such as the World at War
+    // weapons the launcher converts from the player's own install; the game's own zone folders still come first
+    if ( zoneFile == (void *)-1 && FS_ModStackActive() )
+    {
+        char names[16][64];
+        const int count = FS_ModStackNames(names, 16);
+        for ( int m = count - 1; m >= 0 && zoneFile == (void *)-1; --m )
+        {
+            char modZone[260];
+            Com_sprintf(modZone, sizeof(modZone), "%s\\mods\\%s\\zone\\%s.ff", Sys_DefaultInstallPath(), names[m], zoneName);
+            zoneFile = CreateFileA(modZone, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
+            if ( zoneFile != (void *)-1 )
+            {
+                I_strncpyz(filename, modZone, sizeof(filename));
+                Com_Printf(10, "mods: zone '%s' from mods/%s\n", zoneName, names[m]);
+            }
+        }
+    }
     if ( zoneFile == (void *)-1 )
     {
         v2 = strstr(filename, "_load");
