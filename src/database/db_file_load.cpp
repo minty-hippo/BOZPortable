@@ -597,6 +597,8 @@ void __cdecl Load_XAssetArrayCustom(int count)
         skipShaderCreationHack = i == skipLoadingMaterialsHack;
         varXAsset = var;
         g_dbTopAssetType = var->type; // mod (L60): DB_ModPromoteWorldMaterial
+        if (getenv("BO1_TRACE_XASSETS"))
+            Com_Printf(16, "xasset %d/%d type %d header %08x\n", i, count, (int)var->type, PTR32_RAW(var->header.xmodelPieces));
         Load_XAsset(0);
         ++var;
         if ( g_load.abort )
