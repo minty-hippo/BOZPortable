@@ -57,6 +57,47 @@ main_start()
 		restore_walls( map );
 	}
 	LogPrint( "waw: box " + box + ", walls " + walls + ", " + level.zombie_weapons.size + " weapons\n" );
+	if ( GetDvarInt( #"waw_debug" ) == 1 )
+	{
+		level thread debug_report();
+	}
+}
+
+// waw_debug 1: once the players are in, what the box and Pack-a-Punch would do with the weapons (games_mp.log)
+debug_report()
+{
+	wait 30; // (the flags may not exist yet this early in _zombiemode::main())
+	players = get_players();
+	keys = GetArrayKeys( level.zombie_weapons );
+	ours = 0;
+	in_box = 0;
+	for ( i = 0; i < keys.size; i++ )
+	{
+		if ( IsSubStr( keys[i], "waw_" ) )
+		{
+			ours++;
+			if ( maps\_zombiemode_weapons::get_is_in_box( keys[i] ) )
+			{
+				in_box++;
+			}
+			up = level.zombie_weapons[keys[i]].upgrade_name;
+			if ( !IsDefined( up ) )
+			{
+				up = "none";
+			}
+			LogPrint( "waw debug: " + keys[i] + " box " + maps\_zombiemode_weapons::get_is_in_box( keys[i] ) + " upgrade " + up + " cost " + level.zombie_weapons[keys[i]].cost + "\n" );
+		}
+	}
+	picks = 0;
+	for ( i = 0; i < 300; i++ )
+	{
+		w = maps\_zombiemode_weapons::treasure_chest_ChooseWeightedRandomWeapon( players[0] );
+		if ( IsSubStr( w, "waw_" ) )
+		{
+			picks++;
+		}
+	}
+	LogPrint( "waw debug: " + ours + " of " + keys.size + " weapons are World at War's, " + in_box + " in the box; " + picks + " of 300 box picks\n" );
 }
 
 // one World at War weapon and its upgrade; in_box false for a wall-only one
