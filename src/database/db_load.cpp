@@ -6120,17 +6120,12 @@ void __cdecl Load_LocalizeEntryPtr(bool atStreamStart)
             else
                 inserted = 0;
             Load_LocalizeEntry(1);
-            if (getenv("BO1_TRACE_XASSETS"))
-                Com_Printf(16, "localize load '%s' = '%s'\n", varLocalizeEntry->name.get() ? varLocalizeEntry->name.get() : "(null)",
-                    varLocalizeEntry->value.get() ? varLocalizeEntry->value.get() : "(null)");
             Load_LocalizeEntryAsset((XAssetHeader *)varLocalizeEntryPtr);
             if ( inserted )
                 *inserted = *varLocalizeEntryPtr;
         }
         else
         {
-            if (getenv("BO1_TRACE_XASSETS"))
-                Com_Printf(16, "localize alias %08x\n", value);
             DB_ConvertOffsetToAlias((unsigned int *)varLocalizeEntryPtr);
         }
     }
