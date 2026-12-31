@@ -269,11 +269,12 @@ Ref Zone::LoadType2(uint16_t type, uint32_t count, Node *parent, const Rule *rul
             Fail(std::string("a pointer to void in ") + (parent ? parent->T().name : "?"));
             return out;
         }
-        Alloc(T.size * count, align);
+        const uint64_t dat = Alloc(T.size * count, align);
         out.kind = Ref::Data;
         out.data = Read((size_t)T.size * count);
         out.count = count;
         out.type = type;
+        dataAt.emplace(dat, out);   // other data may name it
         return out;
     }
     if (tr && tr->custom)
