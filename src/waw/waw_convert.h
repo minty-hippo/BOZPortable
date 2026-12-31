@@ -5,6 +5,7 @@
 #include "t5_reader.h"
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -79,6 +80,8 @@ public:
     std::vector<std::string> strings{""};
     std::vector<t5::WAsset> assets;
     std::vector<std::string> notes;   // what could not be converted, and why
+    // the sound aliases the converted assets name (weapon sounds, notetracks): World at War's, to convert (waw_sound.h)
+    std::set<std::string> soundNames;
 
     // a script string's index in the zone being built
     uint16_t String(const std::string &s);

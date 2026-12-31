@@ -1,9 +1,10 @@
 // Builds the port's World at War weapons zone with the native converter (src/waw):
 //   wawbuild <out folder> <World at War folder> <template zone.ff> <game asset names.txt> <weapon>...
-// writes <out>/zone/waw_weapons.ff and <out>/images/*.iwi. Weapons are World at War's names (zombie_ppsh,
+// writes <out>/zone/waw_weapons.ff, <out>/images/*.iwi and <out>/sound (waw_weapons.aliases and its WAVs). Weapons are World at War's names (zombie_ppsh,
 // ptrs41_zombie...). The template zone gives the Black Ops techsets' state (until the game provides them itself).
 #include "../../src/waw/waw_convert.h"
 #include "../../src/waw/waw_image.h"
+#include "../../src/waw/waw_sound.h"
 #include "../../src/waw/waw_weapon.h"
 #include <cstdio>
 #include <filesystem>
@@ -124,6 +125,23 @@ int main(int argc, char **argv)
         std::ofstream(out + "/images/" + im.name + ".iwi", std::ios::binary).write((const char *)t5.data(), (std::streamsize)t5.size());
         ++images;
     }
+    // the sounds they name
+    waw::Sounds snd;
+    for (const t4::Zone *z : zones)
+        snd.AddSource(z);
+    for (const std::string &n : conv.soundNames)
+        snd.Want(n);
+    for (const waw::Sounds::File &f : snd.files)
+    {
+        const std::filesystem::path p = out + "/sound/" + f.path;
+        std::filesystem::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary).write((const char *)f.data, (std::streamsize)f.size);
+    }
+    std::filesystem::create_directories(out + "/sound");
+    std::ofstream(out + "/sound/waw_weapons.aliases", std::ios::binary) << snd.AliasesText();
+    printf("sounds: %zu aliases, %zu files\n", snd.Count(), snd.files.size());
+    for (const std::string &n : snd.notes)
+        printf("note: %s\n", n.c_str());
     t5::Zone back;
     printf("zone: %zu assets, %zu script strings, %zu bytes (reads back: %s); %d images\n", conv.assets.size(), conv.strings.size(),
            ff.size(), back.Load(out + "/zone/waw_weapons.ff") ? "ok" : back.error.c_str(), images);

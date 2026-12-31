@@ -326,7 +326,10 @@ int Converter::Anim(const std::string &name)
             auto one = [&](const t4::Node *src) {
                 t5::WNode *w = New("XAnimNotifyInfo");
                 CopySame(*src, *w, 0, w->type);
-                const uint16_t s = String((size_t)src->i("name") < z.scriptStrings.size() ? z.scriptStrings[src->i("name")] : "");
+                const std::string nn = (size_t)src->i("name") < z.scriptStrings.size() ? z.scriptStrings[src->i("name")] : "";
+                if (!nn.empty())
+                    soundNames.insert(nn);   // a notetrack may name a sound alias (the converter keeps those it finds)
+                const uint16_t s = String(nn);
                 memcpy(w->bytes.data() + t5::FieldAt(t5::TypeAt(w->type).firstField + F5(w->type, "name")).off, &s, 2);
                 list.list.push_back(NodeRef(w));
             };
@@ -1043,6 +1046,21 @@ int Converter::Weapon(const std::string &t4name)
         }
         for (const char *k : {"knifeModel", "worldKnifeModel", "AdditionalMeleeModel"})
             kv.erase(k);
+        // the sounds it names (and its notetracks' map: "notetrack alias notetrack alias ...")
+        for (const auto &e : kv)
+            if (!e.second.empty() && (e.first.find("Sound") != std::string::npos || e.first.find("sound") != std::string::npos))
+            {
+                size_t a = 0;
+                while (a < e.second.size())
+                {
+                    size_t b = e.second.find_first_of(" \t", a);
+                    if (b == std::string::npos)
+                        b = e.second.size();
+                    if (b > a)
+                        soundNames.insert(e.second.substr(a, b - a));
+                    a = b + 1;
+                }
+            }
     }
     // what it names, before it (models, animations, materials)
     auto asset = [&](int t5type, const std::string &v) -> int {
