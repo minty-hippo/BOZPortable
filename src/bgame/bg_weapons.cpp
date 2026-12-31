@@ -5370,7 +5370,21 @@ WeaponVariantDef *__cdecl BG_LoadWeaponVariantDef_FastFile(const char *name)
 {
     if ( !*name )
         return 0;
-    return DB_FindXAssetHeader(ASSET_TYPE_WEAPON, (char*)name, 1, -1).weapon;
+    WeaponVariantDef *variant = DB_FindXAssetHeader(ASSET_TYPE_WEAPON, (char*)name, 1, -1).weapon;
+    // BOZportable: the game's own weapons spell an unused string as "", but a weapon built by other tools (the World
+    // at War weapons the launcher converts, OpenAssetTools' linker) can leave it null; the code reads them unchecked
+    if ( variant )
+    {
+        if ( !variant->szDisplayName ) variant->szDisplayName = "";
+        if ( !variant->szAltWeaponName ) variant->szAltWeaponName = "";
+        if ( !variant->szAmmoName ) variant->szAmmoName = "";
+        if ( !variant->szClipName ) variant->szClipName = "";
+        if ( variant->szXAnims )
+            for ( int i = 0; i < 66; ++i )
+                if ( !variant->szXAnims[i] )
+                    variant->szXAnims[i] = "";
+    }
+    return variant;
 }
 
 void __cdecl BG_AssertOffhandIndexOrNone(unsigned int offHandIndex)
