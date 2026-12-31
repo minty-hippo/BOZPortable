@@ -119,7 +119,9 @@ const uint8_t *Zone::Read(size_t bytes)
     {
         if (bufs.empty() || bufs.back().pos + bytes > bufs.back().n)
         {
-            Fail("the graph holds less than the walk reads");
+            Fail(bufs.empty() ? std::string("the walk reads with nothing from the graph")
+                              : std::string("the graph holds less of a ") + bufs.back().what + " than the walk reads (" +
+                                    std::to_string(bufs.back().n) + " bytes, wants " + std::to_string(bufs.back().pos + bytes) + ")");
             static uint8_t zero[1 << 16];
             return zero;
         }

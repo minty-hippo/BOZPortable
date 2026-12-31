@@ -292,65 +292,25 @@ int main(int argc, char **argv)
     }
     g_ref = &ref;
     g_conv = &conv;
+    if (!g_skip.empty())
+        conv.gameHas = [](int, const std::string &n) {
+            std::string low = n;
+            for (char &ch : low)
+                ch = (char)tolower((unsigned char)ch);
+            return g_skip.count(low) > 0;
+        };
+    conv.playerAnimType = [](const std::string &n) {
+        static const char *names[] = {"none", "default", "other", "sniper", "m203", "hold", "briefcase", "reviver", "radio",
+                                      "dualwield", "remotecontrol", "crossbow", "minigun", "beltfed", "g11", "rearclip",
+                                      "rearclipsniper", "ballisticknife", "nopump", "hatchet", "grimreaper", "zipline"};
+        for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); ++i)
+            if (n == names[i])
+                return i;
+        return 1;
+    };
     // materials' techset templates: the reference zone's materials on each techset
     conv.materialTemplate = [&ref](const std::string &techset, const std::string &want, waw::MaterialTemplate &out) {
-        // a material of the wanted name if it is on the techset, else the first on it
-        const t5::Node *pick = nullptr;
-        for (const auto &as : ref.assets)
-        {
-            if (as.type != waw::T5_MATERIAL || !as.node)
-                continue;
-            t5::Ref r;
-            r.kind = t5::Ref::Struct;
-            r.node = as.node;
-            if (ref.NameOf(ref.Get(as.node, "localTechniqueSet")) != techset)
-                continue;
-            if (!pick || want == ref.NameOf(r))
-                pick = as.node;
-        }
-        for (const auto &as : ref.assets)
-        {
-            if (as.node != pick)
-                continue;
-            if (as.type != waw::T5_MATERIAL || !as.node)
-                continue;
-            const t5::Node *m = as.node;
-            t5::Ref ts = ref.Get(m, "localTechniqueSet");
-            std::string tn = ref.NameOf(ts);
-            if (tn != techset)
-                continue;
-            out.material.assign(m->data, m->data + m->T().size);
-            auto each = [&](const char *field, const std::function<void(const t5::Node *)> &fn) {
-                t5::Ref r = ref.Get(m, field);
-                if (r.kind == t5::Ref::Struct)
-                    fn(r.node);
-                else if (r.kind == t5::Ref::List)
-                    for (const t5::Ref &e : *r.list)
-                        if (e.kind == t5::Ref::Struct)
-                            fn(e.node);
-            };
-            out.textures.clear();
-            each("textureTable", [&](const t5::Node *t) {
-                waw::MaterialTemplate::Texture tx;
-                tx.def.assign(t->data, t->data + t->T().size);
-                const t5::Ref *u = t->kid("u");
-                if (u && u->node)
-                    tx.image = ref.NameOf(ref.Get(u->node, "image"));
-                out.textures.push_back(tx);
-            });
-            auto bytes = [&](const char *field, std::vector<uint8_t> &o) {
-                o.clear();
-                t5::Ref r = ref.Get(m, field);
-                if (r.kind == t5::Ref::Data && r.data)
-                    o.assign(r.data, r.data + (size_t)r.count * t5::TypeAt(r.type).size);
-                else
-                    each(field, [&](const t5::Node *n) { o.insert(o.end(), n->data, n->data + n->T().size); });
-            };
-            bytes("localConstantTable", out.constants);
-            bytes("stateBitsTable", out.stateBits);
-            return true;
-        }
-        return false;
+        return waw::TemplateFromZone(ref, techset, want, out);
     };
     int compared = 0, missing = 0;
     for (const auto &as : ref.assets)
@@ -377,6 +337,13 @@ int main(int argc, char **argv)
             idx = conv.Model(name);
         else if (only == waw::T5_MATERIAL)
             idx = conv.Material(name);
+        else if (only == waw::T5_LOCALIZE)
+            idx = conv.Localize(name);
+        else if (only == waw::T5_WEAPON)
+        {
+            const std::string t4 = conv.T4WeaponFor(name);
+            idx = t4.empty() ? -1 : conv.Weapon(t4);
+        }
         if (idx < 0)
         {
             ++missing;

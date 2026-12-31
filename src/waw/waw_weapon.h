@@ -19,4 +19,9 @@ struct WeaponFileOptions
 std::string WeaponFile(const t4::Zone &z, const t4::Node *weapon, const WeaponFileOptions &o = {});
 // the weapon's internal name
 std::string WeaponName(const t4::Zone &z, const t4::Node *weapon);
+// a Black Ops weapon-file enum value's index for its parse type (weaponDefFields), or -1
+int T5EnumIndex(int parseType, const std::string &value);
+// the port's name for a World at War weapon: waw_<name without "zombie"> (keeping "_upgraded" last), so none meets a
+// Black Ops weapon of the same name
+std::string PortName(const std::string &t4name);
 } // namespace waw

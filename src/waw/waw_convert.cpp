@@ -1,6 +1,9 @@
 // BOZportable: World at War assets as Black Ops ones (waw_convert.h).
 #include "waw_convert.h"
+#include "waw_weapon.h"
+#include "t4_rules.h"
 #include <cctype>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -372,8 +375,18 @@ int Converter::Anim(const std::string &name)
 bool Converter::CopyData(const t4::Zone &z, const t4::Node &from, const char *f4, t5::WNode &to, const char *f5, int elem)
 {
     std::vector<uint8_t> b;
-    if (!T4Bytes(z.Get(&from, f4, elem), b))
+    const t4::Ref got = z.Get(&from, f4, elem);
+    if (!T4Bytes(got, b))
         return false;
+    // a shared array (named, not repeated, in World at War's zone) resolves to its first element: the rest follow it
+    const int fi = t4::FieldIndex(from.type, f4);
+    const t4::Rule *rule = fi >= 0 ? t4::RuleFor(from.type, fi) : nullptr;
+    if (rule && rule->count && got.kind == t4::Ref::Struct && got.node)
+    {
+        const size_t want = (size_t)rule->count(from) * got.node->T().size;
+        if (want > b.size())
+            b.assign(got.node->data, got.node->data + want);
+    }
     to.kids.emplace_back(Key(F5(to.type, f5), elem), DataRef(b.data(), b.size()));
     return true;
 }
@@ -934,5 +947,439 @@ void Converter::Bounds(t5::WNode &m)
         memcpy(&info->bytes[field(BT, "offset").off], c, 12);
         memcpy(&info->bytes[field(BT, "radiusSquared").off], &r2, 4);
     }
+}
+
+// ---- weapons: World at War's weapon as Black Ops' weapon file (waw_weapon.cpp), parsed the way the game parses one
+// (its weaponDefFields) into a WeaponFullDef, which the zone holds as WeaponVariantDef and WeaponDef with their arrays
+namespace
+{
+struct T5WeaponField { const char *key; uint32_t off; int type; };
+#include "waw_t5_weapon_fields.inc"
+// WeaponFullDef: the variant, the weapon, then the arrays they point at
+enum : uint32_t
+{
+    FULL_DEF = 0xE4, FULL_ARRAYS = 0x8EC, FULL_GUNMODEL = 2284, FULL_XANIMS = 2348, FULL_HIDETAGS = 2612,
+    FULL_NOTEKEYS = 2676, FULL_NOTEVALUES = 2716, FULL_WORLDMODEL = 2756, FULL_PARALLEL = 2820, FULL_PERPENDICULAR = 2944,
+    FULL_LOCATION = 3068, FULL_SIZE = 3144
+};
+std::map<std::string, std::string> KeyValues(const std::string &file)
+{
+    std::map<std::string, std::string> kv;
+    std::vector<std::string> parts;
+    size_t at = 0;
+    for (size_t n; (n = file.find('\\', at)) != std::string::npos; at = n + 1)
+        parts.push_back(file.substr(at, n - at));
+    parts.push_back(file.substr(at));
+    for (size_t i = 1; i + 1 < parts.size(); i += 2)
+        kv[parts[i]] = parts[i + 1];
+    return kv;
+}
+// World at War's shared weapon sounds its zombie maps never had: Black Ops' own
+const std::map<std::string, std::string> kGenericSounds = {{"weap_pickup", "wpn_weap_pickup_npc"},
+    {"weap_pickup_plr", "wpn_weap_pickup_plr"}, {"ammo_pickup", "wpn_ammo_pickup_npc"}, {"ammo_pickup_plr", "wpn_ammo_pickup_plr"},
+    {"weap_ammo_pickup", "wpn_ammo_pickup_npc"}, {"melee_swing_plr", "wpn_melee_whoosh_plr"},
+    {"melee_swing_small_plr", "wpn_melee_whoosh_plr"}, {"weap_putaway_plr", "wpn_weap_putaway_plr"}};
+} // namespace
+
+std::string Converter::T4WeaponFor(const std::string &port)
+{
+    for (const t4::Zone *z : sources)
+        for (const auto &a : z->assets)
+            if (a.type == T4_WEAPON && a.node)
+            {
+                const std::string n = WeaponName(*z, a.node);
+                if (Same(port, PortName(n).c_str()))
+                    return n;
+            }
+    return "";
+}
+
+int Converter::Weapon(const std::string &t4name)
+{
+    const std::string port = PortName(t4name);
+    auto it = made.find({T5_WEAPON, port});
+    if (it != made.end())
+        return it->second;
+    const Found f = Find(T4_WEAPON, t4name);
+    if (!f.n)
+    {
+        notes.push_back("no weapon " + t4name);
+        return -1;
+    }
+    const t4::Zone &z = *f.z;
+    const t4::Node &w = *f.n;
+    // the weapon's class decides the Black Ops muzzle flash and shell eject it gets (World at War's effects are its own)
+    WeaponFileOptions opt;
+    opt.weaponName = [](const std::string &n) { return PortName(n); };
+    std::map<std::string, std::string> kv = KeyValues(WeaponFile(z, &w, opt));
+    {
+        const std::string cls = kv["weapClass"];
+        const int64_t pat = w.i("playerAnimType");   // World at War's: 2 pistol, 6 sniper
+        const bool up = port.size() > 9 && port.compare(port.size() - 9, 9, "_upgraded") == 0;
+        struct Flash { const char *base, *upgraded, *eject; };
+        const Flash fl = pat == 2 ? Flash{"fx_pistol_flash_base", "fx_zombie_pistol_flash_base_ug", "fx_pistol"}
+                       : cls == "spread" ? Flash{"fx_shotgun_flash_base", "fx_zombie_shotgun_flash_base_ug", "fx_shotgun"}
+                       : cls == "mg" ? Flash{"fx_heavy_flash_base", "fx_zombie_heavy_flash_base_ug", "fx_saw"}
+                       : cls == "smg" ? Flash{"fx_smg_flash_base", "fx_zombie_smg_flash_base_ug", "fx_pistol"}
+                       : Flash{"fx_rifle2_flash_base", "fx_zombie_rifle2_flash_base_ug", "fx_saw"};
+        for (auto &e : kv)
+        {
+            const std::string &k = e.first;
+            std::string &v = e.second;
+            if (v.empty())
+                continue;
+            if (k == "viewFlashEffect" || k == "worldFlashEffect")
+                v = std::string("weapon/muzzleflashes/") + (up ? fl.upgraded : fl.base);
+            else if (k == "viewShellEjectEffect" || k == "worldShellEjectEffect" || k == "viewLastShotEjectEffect" ||
+                     k == "worldLastShotEjectEffect")
+                v = std::string("weapon/shellejects/") + fl.eject;
+            else if (k.size() > 6 && k.compare(k.size() - 6, 6, "Effect") == 0 && !(gameHas && gameHas(T5_FX, v)))
+            {
+                notes.push_back(port + ": dropped effect " + k + "=" + v);
+                v.clear();
+            }
+            else if (k.find("Sound") != std::string::npos && kGenericSounds.count(v))
+                v = kGenericSounds.at(v);
+        }
+        for (const char *k : {"knifeModel", "worldKnifeModel", "AdditionalMeleeModel"})
+            kv.erase(k);
+    }
+    // what it names, before it (models, animations, materials)
+    auto asset = [&](int t5type, const std::string &v) -> int {
+        if (v.empty())
+            return -1;
+        if (gameHas && gameHas(t5type, v))
+            return Stub(t5type, v);
+        const int i = t5type == T5_XMODEL ? Model(v) : t5type == T5_XANIM ? Anim(v) : t5type == T5_MATERIAL ? Material(v) : Stub(t5type, v);
+        if (i < 0)
+            notes.push_back(port + ": missing " + v);
+        return i;
+    };
+    std::vector<uint8_t> full(FULL_SIZE, 0);
+    std::map<uint32_t, t5::WRef> refs;   // the pointers, by offset in WeaponFullDef
+    auto assetRef = [](int i) {
+        t5::WRef r;
+        if (i >= 0)
+        {
+            r.kind = t5::WRef::Asset;
+            r.asset = i;
+        }
+        return r;
+    };
+    auto put32 = [&](uint32_t off, uint32_t v) { memcpy(&full[off], &v, 4); };
+    auto put16 = [&](uint32_t off, uint16_t v) { memcpy(&full[off], &v, 2); };
+    std::vector<std::string> bounce;
+    for (const T5WeaponField &fd : kT5WeaponFields)
+        if (fd.type == 0)
+            refs[fd.off] = StrRef("");   // as the game's InitWeaponDef: every string "" until the file says otherwise
+    for (const T5WeaponField &fd : kT5WeaponFields)
+    {
+        auto kvi = kv.find(fd.key);
+        if (kvi == kv.end())
+            continue;
+        const std::string &v = kvi->second;
+        switch (fd.type)
+        {
+        case 0: refs[fd.off] = StrRef(v); break;
+        case 1: case 2: case 3:
+        {
+            const size_t cap = fd.type == 1 ? 1024 : fd.type == 2 ? 64 : 256;
+            memcpy(&full[fd.off], v.c_str(), std::min(v.size(), cap - 1));
+            break;
+        }
+        case 4: put32(fd.off, (uint32_t)atoi(v.c_str())); break;
+        case 5: full[fd.off] = atoi(v.c_str()) != 0; break;
+        case 6: put32(fd.off, atoi(v.c_str()) != 0); break;
+        case 7: { const float x = (float)atof(v.c_str()); memcpy(&full[fd.off], &x, 4); break; }
+        case 8: put32(fd.off, (uint32_t)(int)(atof(v.c_str()) * 1000.0)); break;
+        case 9: if (!v.empty()) refs[fd.off] = assetRef(asset(T5_FX, v)); break;
+        case 10: if (!v.empty()) refs[fd.off] = assetRef(asset(T5_XMODEL, v)); break;
+        case 11: case 12: if (!v.empty()) refs[fd.off] = assetRef(asset(T5_MATERIAL, v)); break;
+        case 13: if (!v.empty()) refs[fd.off] = assetRef(asset(T5_PHYSPRESET, v)); break;
+        case 14: case 41: put16(fd.off, String(v)); break;
+        case 24: put32(fd.off, playerAnimType ? (uint32_t)playerAnimType(v) : 0); break;
+        case 27:
+        {
+            // the bounce sounds: World at War's own, one per surface
+            t4::Ref b = z.Get(&w, "bounceSound");
+            if (b.kind == t4::Ref::List)
+                for (const t4::Ref &e : *b.list)
+                    bounce.push_back(z.NameOf(e));
+            break;
+        }
+        case 40:
+        {
+            size_t at = 0, n = 0;
+            for (size_t e; at < v.size() && n < 32; at = e + 1)
+            {
+                e = v.find(' ', at);
+                if (e == std::string::npos)
+                    e = v.size();
+                if (e > at)
+                    put16(FULL_HIDETAGS + 2 * (uint32_t)n++, String(v.substr(at, e - at)));
+            }
+            break;
+        }
+        case 42:
+        {
+            std::vector<std::string> t;
+            size_t at = 0;
+            for (size_t e; at < v.size(); at = e + 1)
+            {
+                e = v.find_first_of(" \n", at);
+                if (e == std::string::npos)
+                    e = v.size();
+                if (e > at)
+                    t.push_back(v.substr(at, e - at));
+            }
+            for (size_t i = 0; i + 1 < t.size() && i / 2 < 20; i += 2)
+            {
+                put16(FULL_NOTEKEYS + (uint32_t)i, String(t[i]));
+                put16(FULL_NOTEVALUES + (uint32_t)i, String(t[i + 1]));
+            }
+            break;
+        }
+        default:
+            if (fd.type >= 15 && fd.type <= 39)
+                put32(fd.off, (uint32_t)std::max(0, T5EnumIndex(fd.type, v)));
+            break;
+        }
+    }
+    // what the game works out once a weapon file is parsed (BG_LoadWeaponVariantDefInternal)
+    {
+        auto offV = [](const char *f) { const int t = t5::TypeIndex("WeaponVariantDef"); return t5::FieldAt(t5::TypeAt(t).firstField + F5(t, f)).off; };
+        auto offD = [](const char *f) { const int t = t5::TypeIndex("WeaponDef"); return FULL_DEF + t5::FieldAt(t5::TypeAt(t).firstField + F5(t, f)).off; };
+        auto get32 = [&](uint32_t off) { int32_t v; memcpy(&v, &full[off], 4); return v; };
+        auto getF = [&](uint32_t off) { float v; memcpy(&v, &full[off], 4); return v; };
+        auto putF = [&](uint32_t off, float v) { memcpy(&full[off], &v, 4); };
+        const char *ejects[][2] = {{"viewLastShotEjectEffect", "viewShellEjectEffect"}, {"worldLastShotEjectEffect", "worldShellEjectEffect"}};
+        for (auto &e : ejects)
+        {
+            auto last = refs.find(offD(e[0]));
+            if ((last == refs.end() || last->second.kind == t5::WRef::None) && refs.count(offD(e[1])))
+                refs[offD(e[0])] = refs[offD(e[1])];
+        }
+        const int32_t in = get32(offV("iAdsTransInTime")), out = get32(offV("iAdsTransOutTime"));
+        putF(offV("fOOPosAnimLength"), in <= 0 ? 1.0f / 300.0f : 1.0f / (float)in);
+        putF(offV("fOOPosAnimLength") + 4, out <= 0 ? 1.0f / 500.0f : 1.0f / (float)out);
+        if (getF(offD("fMaxDamageRange")) <= 0.0f)
+            putF(offD("fMaxDamageRange"), 999999.0f);
+        if (getF(offD("fMinDamageRange")) <= 0.0f)
+            putF(offD("fMinDamageRange"), 999999.12f);
+        if (!full[offD("sharedAmmo")])
+        {
+            refs[offV("szAmmoName")] = StrRef("");
+            refs[offV("szClipName")] = StrRef("");
+        }
+        else
+            for (const char *f : {"szAmmoName", "szClipName"})
+                for (char &c : refs[offV(f)].str)
+                    c = (char)tolower((unsigned char)c);
+    }
+    // the variant and the weapon, each with what its pointers hold
+    t5::WNode *var = New("WeaponVariantDef"), *def = New("WeaponDef");
+    memcpy(var->bytes.data(), full.data(), FULL_DEF);
+    memcpy(def->bytes.data(), &full[FULL_DEF], FULL_ARRAYS - FULL_DEF);
+    auto place = [&](uint32_t off, t5::WRef r) {
+        t5::WNode *n = off < FULL_DEF ? var : def;
+        const uint32_t o = off < FULL_DEF ? off : off - FULL_DEF;
+        const t5::T4Type &T = t5::TypeAt(n->type);
+        for (int i = 0; i < T.fieldCount; ++i)
+        {
+            const t5::T4Field &fl = t5::FieldAt(T.firstField + i);
+            if ((fl.ptr || fl.ptrArray) && o >= fl.off && o < fl.off + fl.fsize)
+            {
+                n->kids.emplace_back(Key(i, (int)((o - fl.off) / 4)), r);
+                return;
+            }
+        }
+    };
+    for (auto &r : refs)
+        if (r.first < FULL_ARRAYS && r.second.kind != t5::WRef::None)
+            place(r.first, r.second);
+    var->kids.emplace_back(Key(F5(var->type, "szInternalName")), StrRef(port));
+    var->kids.emplace_back(Key(F5(var->type, "weapDef")), NodeRef(def));
+    def->kids.emplace_back(Key(F5(def->type, "szInternalName")), StrRef(port));
+    // the arrays: models, animations (names), hide tags, notetrack sounds, bounces, damage by hit location
+    {
+        auto models = [&](const char *key, int field) {
+            t5::WRef l;
+            l.kind = t5::WRef::List;
+            for (int i = 0; i < 16; ++i)
+            {
+                const std::string k = std::string(key) + (i ? std::to_string(i + 1) : "");
+                l.list.push_back(assetRef(kv.count(k) ? asset(T5_XMODEL, kv[k]) : -1));
+            }
+            def->kids.emplace_back(Key(field), l);
+        };
+        models("gunModel", F5(def->type, "gunXModel"));
+        models("worldModel", F5(def->type, "worldModel"));
+        t5::WRef anims;
+        anims.kind = t5::WRef::List;
+        anims.list.resize(66);
+        for (const T5WeaponField &fd : kT5WeaponFields)
+            if (fd.off >= FULL_XANIMS && fd.off < FULL_HIDETAGS && kv.count(fd.key))
+            {
+                const std::string &a = kv[fd.key];
+                anims.list[(fd.off - FULL_XANIMS) / 4] = StrRef(a);
+                if (!a.empty())
+                    asset(T5_XANIM, a);
+            }
+        var->kids.emplace_back(Key(F5(var->type, "szXAnims")), anims);
+        var->kids.emplace_back(Key(F5(var->type, "hideTags")), DataRef(&full[FULL_HIDETAGS], 64));
+        def->kids.emplace_back(Key(F5(def->type, "notetrackSoundMapKeys")), DataRef(&full[FULL_NOTEKEYS], 40));
+        def->kids.emplace_back(Key(F5(def->type, "notetrackSoundMapValues")), DataRef(&full[FULL_NOTEVALUES], 40));
+        for (const char *a : {"parallelBounce", "perpendicularBounce", "locationDamageMultipliers"})
+        {
+            // World at War holds these in the weapon itself
+            const int fi = t4::FieldIndex(w.type, a);
+            if (fi < 0)
+                continue;
+            const t4::T4Field &f4 = t4::FieldAt(w.T().firstField + fi);
+            def->kids.emplace_back(Key(F5(def->type, a)), DataRef(w.data + f4.off, f4.fsize));
+        }
+        if (!bounce.empty())
+        {
+            t5::WRef l;
+            l.kind = t5::WRef::List;
+            for (const std::string &b : bounce)
+                l.list.push_back(StrRef(b));
+            def->kids.emplace_back(Key(F5(def->type, "bounceSound")), l);
+        }
+    }
+    // flame tables (the flamethrower's): the same struct in both games, sounds by name
+    for (const char *ft : {"flameTableFirstPersonPtr", "flameTableThirdPersonPtr"})
+    {
+        t4::Ref r = z.Get(&w, ft);
+        if (r.kind == t4::Ref::List && r.list && r.list->size() == 1)
+            r = (*r.list)[0];
+        if (r.kind != t4::Ref::Struct)
+            continue;
+        const t4::Node &src = *r.node;
+        t5::WNode *t = New("flameTable");
+        CopySame(src, *t, 0, t->type);
+        // named as the weapon file names it (the game looks flame tables up by that)
+        const std::string nm = kv[ft == std::string("flameTableFirstPersonPtr") ? "flameTableFirstPerson" : "flameTableThirdPerson"];
+        t->kids.emplace_back(Key(F5(t->type, "name")), StrRef(nm.empty() ? z.Str(&src, "name") : nm));
+        for (const char *m : {"fire", "smoke", "heat", "drips", "streamFuel", "streamFuel2", "streamFlame", "streamFlame2"})
+        {
+            const t4::Ref *k = src.kid(m);
+            if (!k)
+                continue;
+            t4::Ref d = z.Deref(*k, t4::TypeIndex("Material"));
+            const char *mn = z.NameOf(d);
+            if (!*mn)
+                continue;
+            const int i = gameHas && gameHas(T5_MATERIAL, mn) ? Stub(T5_MATERIAL, mn)
+                        : Material(mn, &z, d.kind == t4::Ref::Struct ? d.node : nullptr);
+            t->kids.emplace_back(Key(F5(t->type, m)), assetRef(i));
+        }
+        for (const char *snd : {"flameOffLoopSound", "flameIgniteSound", "flameOnLoopSound", "flameCooldownSound"})
+        {
+            const t4::Ref *k = src.kid(snd);
+            t->kids.emplace_back(Key(F5(t->type, snd)), StrRef(k ? z.NameOf(*k) : ""));
+        }
+        def->kids.emplace_back(Key(F5(def->type, ft)), NodeRef(t));
+    }
+    // AI accuracy graphs: World at War's vs-AI and vs-player ones
+    {
+        const int T = def->type;
+        auto offOf = [&](const char *f) { return t5::FieldAt(t5::TypeAt(T).firstField + F5(T, f)).off; };
+        const char *names[2] = {"aiVsAiAccuracyGraph", "aiVsPlayerAccuracyGraph"};
+        for (int i = 0; i < 2; ++i)
+        {
+            const std::string n = names[i];
+            const char *gn = z.Str(&w, (n + "Name").c_str());
+            if (*gn)
+                def->kids.emplace_back(Key(F5(T, "accuracyGraphName"), i), StrRef(gn));
+            std::vector<uint8_t> b;
+            if (T4Bytes(z.Get(&w, (n + "Knots").c_str()), b))
+                def->kids.emplace_back(Key(F5(T, "accuracyGraphKnots"), i), DataRef(b.data(), b.size()));
+            const int32_t kc = (int32_t)w.i((n + "KnotCount").c_str());
+            {
+                // the original knots: often the same data as the knots (named, not repeated, in World at War's zone)
+                std::vector<uint8_t> o;
+                if (!T4Bytes(z.Get(&w, ("original" + std::string(1, (char)toupper(n[0])) + n.substr(1) + "Knots").c_str()), o) ||
+                    o.size() < (size_t)kc * 8)
+                    o = b;
+                if (!o.empty())
+                    def->kids.emplace_back(Key(F5(T, "originalAccuracyGraphKnots"), i), DataRef(o.data(), o.size()));
+            }
+            const int32_t ok = (int32_t)w.i(("original" + std::string(1, (char)toupper(n[0])) + n.substr(1) + "KnotCount").c_str());
+            memcpy(&def->bytes[offOf("accuracyGraphKnotCount") + 4 * i], &kc, 4);
+            memcpy(&def->bytes[offOf("originalAccuracyGraphKnotCount") + 4 * i], &ok, 4);
+        }
+    }
+    return Add(T5_WEAPON, var, port);
+}
+
+// ---- localized strings: the same entry in both games (World at War's are in its localized_* zones)
+int Converter::Localize(const std::string &name, const std::string &value)
+{
+    auto it = made.find({T5_LOCALIZE, name});
+    if (it != made.end())
+        return it->second;
+    std::string v = value;
+    if (v.empty())
+    {
+        const Found f = Find(T4_LOCALIZE, name);
+        if (!f.n)
+            return -1;
+        v = f.z->Str(f.n, "value");
+    }
+    t5::WNode *n = New("LocalizeEntry");
+    n->kids.emplace_back(Key(F5(n->type, "value")), StrRef(v));
+    n->kids.emplace_back(Key(F5(n->type, "name")), StrRef(name));
+    return Add(T5_LOCALIZE, n, name);
+}
+
+bool TemplateFromZone(const t5::Zone &ref, const std::string &techset, const std::string &want, MaterialTemplate &out)
+{
+    const t5::Node *pick = nullptr;
+    for (const auto &as : ref.assets)
+    {
+        if (as.type != T5_MATERIAL || !as.node)
+            continue;
+        t5::Ref r;
+        r.kind = t5::Ref::Struct;
+        r.node = as.node;
+        if (ref.NameOf(ref.Get(as.node, "localTechniqueSet")) != techset)
+            continue;
+        if (!pick || want == ref.NameOf(r))
+            pick = as.node;
+    }
+    if (!pick)
+        return false;
+    const t5::Node *m = pick;
+    out.material.assign(m->data, m->data + m->T().size);
+    auto each = [&](const char *field, const std::function<void(const t5::Node *)> &fn) {
+        t5::Ref r = ref.Get(m, field);
+        if (r.kind == t5::Ref::Struct)
+            fn(r.node);
+        else if (r.kind == t5::Ref::List)
+            for (const t5::Ref &e : *r.list)
+                if (e.kind == t5::Ref::Struct)
+                    fn(e.node);
+    };
+    out.textures.clear();
+    each("textureTable", [&](const t5::Node *t) {
+        MaterialTemplate::Texture tx;
+        tx.def.assign(t->data, t->data + t->T().size);
+        const t5::Ref *u = t->kid("u");
+        if (u && u->node)
+            tx.image = ref.NameOf(ref.Get(u->node, "image"));
+        out.textures.push_back(tx);
+    });
+    auto bytes = [&](const char *field, std::vector<uint8_t> &o) {
+        o.clear();
+        t5::Ref r = ref.Get(m, field);
+        if (r.kind == t5::Ref::Data && r.data)
+            o.assign(r.data, r.data + (size_t)r.count * t5::TypeAt(r.type).size);
+        else
+            each(field, [&](const t5::Node *n) { o.insert(o.end(), n->data, n->data + n->T().size); });
+    };
+    bytes("localConstantTable", out.constants);
+    bytes("stateBitsTable", out.stateBits);
+    return true;
 }
 } // namespace waw

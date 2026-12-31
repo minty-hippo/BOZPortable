@@ -1,5 +1,7 @@
+import os
+ROOT=os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..'))
 import re, subprocess, sys, json
-sys.path.insert(0, '/home/claude/bozportable/tools/ptr32'); import layout_audit as la
+sys.path.insert(0, ROOT+'/tools/ptr32'); import layout_audit as la
 HDR = ['gfx_d3d/fxprimitives.h','stringed/stringed_hooks.h','xanim/xanim.h','xanim/xmodel.h','gfx_d3d/r_material.h','bgame/bg_weapons.h','bgame/bg_weapons_load_obj.h','database/db_registry.h','database/db_file_load.h']
 def parse(txt):
     recs = {}
@@ -35,8 +37,8 @@ for it in range(12):
     if not todo: break
     src = ''.join(f'#include "{h}"\n' for h in HDR) + '\n' + ''.join(f'static_assert(sizeof({t}) > 0);\n' for t in todo) + "\n"
     open('lay2.cpp','w').write(src)
-    cmd = la.BASE + la.flags32() + ['-Xclang', '-fdump-record-layouts', '/home/claude/work/lay/lay2.cpp']
-    r = subprocess.run(cmd, capture_output=True, text=True, cwd='/home/claude/bozportable')
+    cmd = la.BASE + la.flags32() + ['-Xclang', '-fdump-record-layouts', os.environ.get('WAW_WORK','/tmp')+'/lay/lay2.cpp']
+    r = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT)
     recs = parse(r.stdout)
     bad = [l for l in r.stderr.split('\n') if 'lay2.cpp' in l and 'error' in l]
     for b in bad: print('ERR', b[:160])

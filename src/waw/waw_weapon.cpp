@@ -169,6 +169,36 @@ std::string ScriptString(const t4::Zone &z, double i)
 }
 } // namespace
 
+int T5EnumIndex(int type, const std::string &value)
+{
+    static const char *const impact[] = {"none", "bullet_small", "bullet_large", "bullet_ap", "bullet_xtreme", "shotgun",
+                                         "grenade_bounce", "grenade_explode", "rifle_grenade", "rocket_explode",
+                                         "rocket_explode_xtreme", "projectile_dud", "mortar_shell", "tank_shell", "bolt", "blade"};
+    static const char *const stick[] = {"Don't stick", "Stick to all", "Stick to all, except ai and clients", "Stick to ground",
+                                        "Stick to ground, maintain yaw", "Stick to flesh"};
+    EnumNames e{nullptr, 0};
+    if (type == 19)
+        e = ENUM(impact);
+    else if (type == 28)
+        e = ENUM(stick);
+    else
+        e = EnumFor(type);
+    for (int i = 0; i < e.count; ++i)
+        if (value == e.names[i])
+            return i;
+    return -1;
+}
+
+std::string PortName(const std::string &t4)
+{
+    const bool up = t4.size() > 9 && t4.compare(t4.size() - 9, 9, "_upgraded") == 0;
+    std::string b = up ? t4.substr(0, t4.size() - 9) : t4;
+    for (const char *z : {"zombie_", "_zombie"})
+        for (size_t at; (at = b.find(z)) != std::string::npos;)
+            b.erase(at, strlen(z));
+    return "waw_" + b + (up ? "_upgraded" : "");
+}
+
 std::string WeaponName(const t4::Zone &z, const t4::Node *w)
 {
     return Named(z, w, "szInternalName", 0);

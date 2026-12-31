@@ -41,6 +41,9 @@ struct ImageFile
     const t4::Node *image;   // World at War's GfxImage
 };
 
+// a template from a Black Ops zone's materials: one on the techset, of the wanted name if there is one
+bool TemplateFromZone(const t5::Zone &zone, const std::string &techset, const std::string &want, MaterialTemplate &out);
+
 class Converter
 {
 public:
@@ -48,6 +51,11 @@ public:
     // one on that techset, preferably of the same name or kind (a HUD icon for a HUD icon)
     std::function<bool(const std::string &techset, const std::string &name, MaterialTemplate &out)> materialTemplate;
     std::vector<ImageFile> images;   // the .iwi files the zone needs (written by the caller)
+    // whether the game has an asset of its own by this name (then the zone names it rather than converting World at
+    // War's); unset: it has none
+    std::function<bool(int t5type, const std::string &name)> gameHas;
+    // Black Ops' index of a player animation type (the game's playeranimtypes list); unset: 0
+    std::function<int(const std::string &name)> playerAnimType;
 
     // the World at War zones to take assets from, searched in order
     void AddSource(const t4::Zone *z);
@@ -58,6 +66,12 @@ public:
     // a material: converted from World at War's (models hold theirs inline), or a reference to the game's own
     int Material(const std::string &name, const t4::Zone *z = nullptr, const t4::Node *m = nullptr);
     int Image(const t4::Zone &z, const t4::Node &image);
+    // a World at War weapon (by its own name), as the port's (waw_<name>), with everything it names
+    int Weapon(const std::string &t4name);
+    // a localized string: World at War's by its name (value empty), or this value
+    int Localize(const std::string &name, const std::string &value = "");
+    // the World at War weapon that becomes this port weapon, or ""
+    std::string T4WeaponFor(const std::string &portName);
     // a reference to an asset the game already has (in its own zones): a named stub the loader resolves
     int Stub(int t5type, const std::string &name);
 

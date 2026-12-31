@@ -1,5 +1,7 @@
+import os
+ROOT=os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..'))
 import re, json, sys
-src=open('/home/claude/bozportable/src/bgame/bg_weapons.h').read()
+src=open(ROOT+'/src/bgame/bg_weapons.h').read()
 def members(name):
     m=re.search(r'^struct '+name+r' //[^\n]*\n\{(.*?)^\};', src, re.S|re.M)
     out=[]
