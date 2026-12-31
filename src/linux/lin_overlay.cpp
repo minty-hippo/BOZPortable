@@ -42,6 +42,15 @@ void Lin_QueueCommand(const char* text);
 namespace {
 
 bool g_initialized    = false;
+// BOZportable: ImGui's current context is per thread (imconfig.h), and the overlay is drawn from whichever thread runs
+// the renderer backend - the render thread, or the main thread during a loading or connecting screen update. Without
+// this the second thread had no context: joining a lobby on macOS crashed in ImGui_ImplSDL3_NewFrame.
+ImGuiContext* g_overlayCtx = nullptr;
+struct OverlayCtxScope {
+    ImGuiContext* prev;
+    OverlayCtxScope() : prev(ImGui::GetCurrentContext()) { if (g_overlayCtx) ImGui::SetCurrentContext(g_overlayCtx); }
+    ~OverlayCtxScope() { ImGui::SetCurrentContext(prev); }
+};
 bool g_open           = false;
 bool g_prevGrab       = false;
 bool g_pinStatusBadge = true;
@@ -1299,7 +1308,8 @@ void Lin_OverlayInit(HWND hwnd, IDirect3DDevice9* device) {
     if (g_initialized || !hwnd || !device) return;
 
     IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
+    g_overlayCtx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(g_overlayCtx);
 
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
@@ -1318,9 +1328,12 @@ void Lin_OverlayInit(HWND hwnd, IDirect3DDevice9* device) {
 
 void Lin_OverlayShutdown() {
     if (!g_initialized) return;
+    OverlayCtxScope ctxScope;
     ImGui_ImplDX9_Shutdown();
     ImGui_ImplWin32_Shutdown();
-    ImGui::DestroyContext();
+    if (ctxScope.prev == g_overlayCtx) ctxScope.prev = nullptr;
+    ImGui::DestroyContext(g_overlayCtx);
+    g_overlayCtx = nullptr;
     g_initialized = false;
     g_open        = false;
 }
@@ -1329,7 +1342,8 @@ void Lin_OverlayInit(SDL_Window* window, IDirect3DDevice9* device) {
     if (g_initialized || !window || !device) return;
 
     IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
+    g_overlayCtx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(g_overlayCtx);
 
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
@@ -1348,21 +1362,26 @@ void Lin_OverlayInit(SDL_Window* window, IDirect3DDevice9* device) {
 
 void Lin_OverlayShutdown() {
     if (!g_initialized) return;
+    OverlayCtxScope ctxScope;
     ImGui_ImplDX9_Shutdown();
     ImGui_ImplSDL3_Shutdown();
-    ImGui::DestroyContext();
+    if (ctxScope.prev == g_overlayCtx) ctxScope.prev = nullptr;
+    ImGui::DestroyContext(g_overlayCtx);
+    g_overlayCtx = nullptr;
     g_initialized = false;
     g_open        = false;
 }
 #endif
 
 void Lin_OverlayPreReset() {
+    OverlayCtxScope ctxScope;
     if (g_initialized) {
         ImGui_ImplDX9_InvalidateDeviceObjects();
     }
 }
 
 void Lin_OverlayPostReset() {
+    OverlayCtxScope ctxScope;
     if (g_initialized) {
         ImGui_ImplDX9_CreateDeviceObjects();
     }
@@ -1403,6 +1422,7 @@ void Lin_OverlaySetOpen(bool open) {
 LRESULT Lin_OverlayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, bool* outHandled) {
     if (outHandled) *outHandled = false;
     if (!g_initialized) return 0;
+    OverlayCtxScope ctxScope;
 
     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && !(lParam & (1LL << 30))) {
         if (wParam == VK_F1 || wParam == VK_INSERT) {
@@ -1450,6 +1470,7 @@ LRESULT Lin_OverlayWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, bo
 #else
 bool Lin_OverlayProcessEvent(const SDL_Event* ev) {
     if (!g_initialized || !ev) return false;
+    OverlayCtxScope ctxScope;
 
     if (ev->type == SDL_EVENT_KEY_DOWN && !ev->key.repeat) {
         if (ev->key.scancode == SDL_SCANCODE_F1 || ev->key.scancode == SDL_SCANCODE_INSERT) {
@@ -1472,6 +1493,7 @@ bool Lin_OverlayProcessEvent(const SDL_Event* ev) {
 
 void Lin_OverlayRender(IDirect3DDevice9* device) {
     if (!g_initialized || !device) return;
+    OverlayCtxScope ctxScope;
 
     const bool hasBadgeContent =
         g_pinStatusBadge && (!Lin_LobbyGetRoomCode().empty() || !Lin_LobbyGetActivePeers().empty());
