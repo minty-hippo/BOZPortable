@@ -1598,6 +1598,41 @@ void AddPowerupArgs(std::vector<std::string> &args)
                               "+set", "bo1_randomperk", GlobalOn("_randomperk", "1") ? "1" : "0" });
 }
 
+// World at War's weapons (mods/waw, converted from the player's own World at War install into the game folder): in
+// every map's Mystery Box and Pack-a-Punch, and optionally World at War's wall weapons back on its maps. Solo and
+// local matches only: a lobby's guests would need the same converted weapons.
+bool WawInstalled()
+{
+    std::error_code ec;
+    return fs::exists(fs::path(g_store.gameDir) / "mods" / "waw" / "zone" / "waw_weapons.ff", ec);
+}
+void WawRows(int &r)
+{
+    if (!WawInstalled())
+    {
+        Row(r, "World at War Weapons", "Not converted", false,
+            "World at War's zombie weapons, converted from your own copy of Call of Duty: World at War. They have not "
+            "been converted in this game folder.");
+        ++r;
+        return;
+    }
+    ToggleRow(r, "World at War Weapons", "_waw_box", true,
+              "Adds World at War's zombie weapons (PTRS-41, Panzerschreck, flamethrower, .30 cal, MG42, PPSh-41 and more) "
+              "to the Mystery Box on every map. Pack-a-Punch gives their World at War upgrades.",
+              "1");
+    ToggleRow(r, "World at War Wall Weapons", "_waw_walls", true,
+              "Puts back the wall weapons Black Ops changed on World at War's maps: the Springfield on Verrueckt, and "
+              "World at War's MP40 on Verrueckt, Shi No Numa and Der Riese.");
+}
+void AddWawArgs(std::vector<std::string> &args)
+{
+    const bool box = GlobalOn("_waw_box", "1"), walls = GlobalOn("_waw_walls");
+    if (!WawInstalled() || (!box && !walls))
+        return;
+    args.insert(args.end(), { "+set", "fs_mods", "waw", "+set", "bo1_mod_zones", "waw_weapons", "+set", "waw_box",
+                              box ? "1" : "0", "+set", "waw_walls", walls ? "1" : "0" });
+}
+
 // "Team Health Bars" (a player's own HUD option, saved): animated health bars for every player in the match
 bool TeamHealthOn()
 {
@@ -1633,6 +1668,11 @@ void StartMatch()
                                       "+set", "bo1_teamhealth", TeamHealthOn() ? "1" : "0" };
     AddPowerupArgs(args);
     AddLocalPlayerArgs(args, players);
+    bool extraMods = false; // a map entry that brings its own fs_mods (the weapon test range) keeps it
+    for (const char *const *e = m.extra; e && *e; ++e)
+        extraMods = extraMods || strcmp(*e, "fs_mods") == 0;
+    if (!extraMods)
+        AddWawArgs(args);
     for (const char *const *e = m.extra; e && *e; ++e)
         args.push_back(*e);
     args.insert(args.end(), { "+map", m.ff });
@@ -3577,6 +3617,7 @@ void DrawModifiersPopup()
         PowerupRows(r, true);
         RandomPerkRow(r, g_maps[g_mapIdx].ff, true);
         TeamHealthRow(r);
+        WawRows(r);
         if (strcmp(g_maps[g_mapIdx].ff, "zombie_theater") == 0)
             ToggleRow(r, "Theater YouTube Screen", "_theater_yt", true,
                       "Kino der Toten: lets a player spend 5000 points to play a YouTube video with audio on the theater screen.");
