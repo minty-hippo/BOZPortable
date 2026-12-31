@@ -450,5 +450,7 @@ android/app/.cxx/
 android/app/build/
 android/build/
 
-# World at War content the launcher converts from the player's own install (never shipped)
-mods/waw/
+# mods/waw: World at War weapons converted from the player's own install (never shipped; only the scripts are ours)
+mods/waw/zone/
+mods/waw/images/
+mods/waw/sound/
