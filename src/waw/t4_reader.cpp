@@ -1,13 +1,25 @@
 // BOZportable: World at War (T4) fastfile reader (t4_reader.h).
-#include "t4_reader.h"
-#include "t4_rules.h"
+// built once per namespace: t5_reader.cpp defines T4_NS t5 and T4_LAYOUT before including this file
+#ifndef T4_NS
+#define T4_NS t4
+#endif
+#include "t4_reader_body.h"
+#include "t4_rules_body.h"
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <zlib.h>
 
-namespace t4
+#ifndef T4_NS
+#define T4_NS t4
+#endif
+namespace T4_NS
 {
-#include "t4_layout.inc"
+#ifndef T4_LAYOUT
+#define T4_LAYOUT "t4_layout.inc"
+#endif
+#include T4_LAYOUT
 
 static const uint32_t INL = 0xFFFFFFFFu, INS = 0xFFFFFFFEu;
 static const int kTypeCount = (int)(sizeof(kT4Types) / sizeof(kT4Types[0]));
@@ -303,10 +315,25 @@ void Zone::Fields(uint16_t type, Node *c, int skipField, int trailField, uint16_
         }
         return;
     }
+    const TypeRule *tr = TypeRuleFor(type);
     for (int fi : order)
     {
         if (failed)
             return;
+        if (tr && !tr->interleave.empty())
+        {
+            bool in = false;
+            for (int g : tr->interleave)
+                in |= g == fi;
+            if (in)
+            {
+                if (fi == tr->interleave[0])
+                    for (int i = 0; i < tr->interleaveCount; ++i)
+                        for (int g : tr->interleave)
+                            Member(type, g, c, kT4Fields[T.firstField + g].off, 0, false, 0, i);
+                continue;
+            }
+        }
         if (fi == trailField)
         {
             const uint32_t es = ElemSize(kT4Fields[T.firstField + fi]);
@@ -320,7 +347,7 @@ void Zone::Fields(uint16_t type, Node *c, int skipField, int trailField, uint16_
     }
 }
 
-void Zone::Member(uint16_t type, int fi, Node *c, uint32_t fieldOff, int idx, bool trailing, uint16_t trailType)
+void Zone::Member(uint16_t type, int fi, Node *c, uint32_t fieldOff, int idx, bool trailing, uint16_t trailType, int only)
 {
     const T4Field &f = kT4Fields[kT4Types[type].firstField + fi];
     const Rule *rule = RuleFor(type, fi);
@@ -331,15 +358,17 @@ void Zone::Member(uint16_t type, int fi, Node *c, uint32_t fieldOff, int idx, bo
     const uint32_t n = trailing ? 1 : (f.isArray ? f.fsize / ElemSize(f) : 1);
     const uint32_t nodeAddr = c->addr;
     auto key = [&](uint32_t i) { return (uint32_t)fi << 16 | (uint32_t)(i + idx); };
+    const uint32_t from = only >= 0 ? (uint32_t)only : 0, to = only >= 0 ? (uint32_t)only + 1 : n;
     if (f.ptrArray)
     {
-        for (uint32_t i = 0; i < n; ++i)
+        for (uint32_t i = from; i < to; ++i)
         {
             uint32_t v;
             memcpy(&v, c->data + fieldOff + 4 * i, 4);
             if (v == INL || v == INS)
             {
-                const uint32_t mult = rule && rule->count ? (uint32_t)rule->count(*c) : 1;
+                const uint32_t mult = rule && rule->countAt ? (uint32_t)rule->countAt(*c, (int)i)
+                                    : rule && rule->count ? (uint32_t)rule->count(*c) : 1;
                 const uint32_t nb = kT4Types[f.type].size * f.ptrArray * mult;
                 Alloc(nb, rule && rule->align ? rule->align : 4);
                 Ref r;
@@ -361,7 +390,7 @@ void Zone::Member(uint16_t type, int fi, Node *c, uint32_t fieldOff, int idx, bo
     }
     if (f.ptr)
     {
-        for (uint32_t i = 0; i < n && !failed; ++i)
+        for (uint32_t i = from; i < to && !failed; ++i)
         {
             uint32_t v;
             memcpy(&v, c->data + fieldOff + 4 * i, 4);
@@ -389,7 +418,7 @@ void Zone::Member(uint16_t type, int fi, Node *c, uint32_t fieldOff, int idx, bo
     if (kT4Types[et].kind)   // embedded struct / union
     {
         const uint32_t es = kT4Types[et].size;
-        for (uint32_t i = 0; i < n && !failed; ++i)
+        for (uint32_t i = from; i < to && !failed; ++i)
         {
             nodes.push_back(Node{et, c->data + fieldOff + i * es, c, c->block,
                                  nodeAddr == 0xFFFFFFFFu ? nodeAddr : nodeAddr + fieldOff + i * es, {}});
@@ -403,8 +432,25 @@ void Zone::Member(uint16_t type, int fi, Node *c, uint32_t fieldOff, int idx, bo
     }
 }
 
+// T4_TRACE=<from>[,<to>] in the environment: each pointer the walk follows in that byte range (diagnostics)
+static bool Tracing(size_t p)
+{
+    static long long from = -2, to = -1;
+    if (from == -2)
+    {
+        const char *e = getenv("T4_TRACE");
+        from = e ? atoll(e) : -1;
+        const char *c = e ? strchr(e, ',') : nullptr;
+        to = c ? atoll(c + 1) : (long long)1 << 62;
+    }
+    return from >= 0 && (long long)p >= from && (long long)p <= to;
+}
+
 Ref Zone::Pointer(uint16_t target, uint32_t v, Node *c, int fi, const Rule *rule, int depth)
 {
+    if (Tracing(p))
+        fprintf(stderr, "  %zu: %s.%s -> %s%s (%08x)\n", p, c ? c->T().name : "-",
+                c && fi >= 0 ? kT4Fields[c->T().firstField + fi].name : "[]", kT4Types[target].name, depth == 2 ? "**" : "*", v);
     Ref r;
     if (v != INL && v != INS)
     {
@@ -537,6 +583,7 @@ bool Zone::LoadData(std::vector<uint8_t> &&decompressed)
         uint32_t t;
         memcpy(&t, d + listAt + 8 * i, 4);
         assets[i].type = (int)t;
+        assetPos.push_back(p);
         const int st = AssetStruct((int)t);
         if (st < 0)
         {
@@ -635,7 +682,7 @@ const char *Zone::NameOf(const Ref &r0) const
         const Ref *info = nd->kid("info");
         s = info && info->node ? Str(info->node, "name") : "";
     }
-    else if (!strcmp(t, "WeaponDef"))
+    else if (!strcmp(t, "WeaponDef") || !strcmp(t, "WeaponVariantDef"))
         s = Str(nd, "szInternalName");
     else if (!strcmp(t, "snd_alias_list_t"))
         s = Str(nd, "aliasName");
@@ -650,4 +697,4 @@ const char *Zone::NameOf(const Ref &r0) const
     }
     return s[0] == ',' ? s + 1 : s;
 }
-} // namespace t4
+} // namespace T4_NS

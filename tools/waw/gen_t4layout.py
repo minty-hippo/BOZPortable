@@ -1,11 +1,11 @@
-# t4layout.json -> src/waw/t4_layout.inc: the World at War structs' sizes, alignments and field offsets, for the
-# native reader (src/waw/t4_reader.cpp). Offsets and sizes are what a 32-bit build of the game's layout gives.
+# the struct layouts (t4layout.json for World at War, t5layout_w.json for Black Ops) -> src/waw/t4_layout.inc / t5_layout.inc:
+# sizes, alignments and field offsets for the native reader. gen_t4layout.py <out.inc> [layout.json] [types.json]
 import json, sys
-L = json.load(open('t4layout.json')); TY = json.load(open('t4types.json'))
+L = json.load(open(sys.argv[2] if len(sys.argv) > 2 else 't4layout.json')); TY = json.load(open(sys.argv[3])) if len(sys.argv) > 3 else {}
 PRIMS = {'char': (1, 1, 'S'), 'signed char': (1, 1, 'S'), 'unsigned char': (1, 1, 'U'), 'bool': (1, 1, 'U'),
          'int16_t': (2, 2, 'S'), 'short': (2, 2, 'S'), 'uint16_t': (2, 2, 'U'), 'unsigned short': (2, 2, 'U'),
          'int': (4, 4, 'S'), 'unsigned int': (4, 4, 'U'), 'volatile int': (4, 4, 'S'), 'float': (4, 4, 'F'),
-         'uint32_t': (4, 4, 'U'), 'int32_t': (4, 4, 'S'), 'void': (0, 1, 'U')}
+         'uint32_t': (4, 4, 'U'), 'int32_t': (4, 4, 'S'), 'void': (0, 1, 'U'), '_Bool': (1, 1, 'U'), 'unsigned long': (4, 4, 'U'), 'long': (4, 4, 'S'), 'double': (8, 8, 'F'), 'long long': (8, 8, 'S'), 'unsigned long long': (8, 8, 'U')}
 names = []   # all type names: records first, then primitives
 idx = {}
 def tid(t):
