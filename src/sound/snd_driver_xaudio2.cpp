@@ -435,12 +435,14 @@ int __cdecl iSND_CreateVoice(int voiceIndex, const snd_asset *snd, int isLooping
     }
     else
     {
+        // BOZportable: 16-bit PCM (mod sounds, snd_modbank.cpp; no retail asset is PCM): the bits before the block
+        // size, and no extra format bytes (the decompiled order gave a block size of 0)
         wfx->wFormatTag = 1;
+        wfx->wBitsPerSample = 16;
         wfx->nBlockAlign = (snd->channel_count * wfx->wBitsPerSample) / 8;
         wfx->nSamplesPerSec = snd->frame_rate;
         wfx->nAvgBytesPerSec = wfx->nSamplesPerSec * wfx->nBlockAlign;
-        wfx->wBitsPerSample = 16;
-        wfx->cbSize = 21072;
+        wfx->cbSize = 0;
     }
 
     XAUDIO2_BUFFER_WMA bufferWMA;

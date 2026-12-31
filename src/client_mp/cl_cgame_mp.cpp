@@ -1106,6 +1106,8 @@ void    CL_StartLoading()
     }
 }
 
+void SND_AddModAliasBank(); // sound/snd_modbank.cpp
+
 void __cdecl CL_InitCGame(int localClientNum)
 {
     char *v1; // eax
@@ -1166,6 +1168,7 @@ void __cdecl CL_InitCGame(int localClientNum)
     R_EndRemoteScreenUpdate(0);
     if ( useFastFile->current.enabled )
         DB_SyncXAssets();
+    SND_AddModAliasBank(); // BOZportable: the stacked mods' own sound aliases (snd_modbank.cpp), once the level's are in
     if ( !CG_HasClientSystemBeenInitialzed() )
     {
         Com_InitDynamicMemorySystems();
