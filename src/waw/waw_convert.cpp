@@ -378,9 +378,197 @@ bool Converter::CopyData(const t4::Zone &z, const t4::Node &from, const char *f4
     return true;
 }
 
-int Converter::Material(const std::string &name)
+// World at War's techsets -> the Black Ops ones its materials become (the "hero" variants: viewmodels and weapons)
+const char *T5Techset(const std::string &t4)
 {
-    return Stub(T5_MATERIAL, name);
+    static const std::map<std::string, const char *> m = {
+        {"mc_l_sm_r0c0s0", "mc_l_sm_r0c0s0_hero"}, {"mc_l_sm_b0c0s0", "mc_l_sm_b0c0s0"}, {"mc_l_sm_r0c0", "mc_l_sm_r0c0_hero"},
+        {"mc_l_sm_b0c0", "mc_l_sm_b0c0"}, {"2d", "2d"}, {"mc_l_sm_r0c0n0s0", "mc_l_sm_r0c0n0s0_hero"},
+        {"mc_l_sm_b0c0n0s0", "mc_l_sm_b0c0n0s0_hero"}, {"mc_l_sm_t0c0", "mc_l_sm_t0c0"}, {"mc_l_sm_t0c0s0", "mc_l_sm_t0c0n0s0"},
+        {"mc_l_sm_r0c0s0_nocast", "mc_l_sm_r0c0s0_hero"}, {"mc_l_sm_r0c0d0n0s0", "mc_l_sm_r0c0d0n0s0x0"},
+        {"mc_l_sm_r0c0d0n0", "mc_l_sm_r0c0n0s0_hero"}, {"mc_l_sm_r0c0s0_clothcharr", "mc_l_sm_r0c0s0_hero"}};
+    auto it = m.find(t4);
+    return it == m.end() ? nullptr : it->second;
+}
+
+int Converter::Material(const std::string &name, const t4::Zone *zp, const t4::Node *mp)
+{
+    auto it = made.find({T5_MATERIAL, name});
+    if (it != made.end())
+        return it->second;
+    if (!mp)
+    {
+        const Found f = Find(T4_MATERIAL, name);
+        zp = f.z;
+        mp = f.n;
+    }
+    // World at War's models and weapons hold their materials inline
+    for (size_t si = 0; !mp && si < sources.size(); ++si)
+        sources[si]->ForEachNode(t4::TypeIndex("Material"), [&](const t4::Node *n) {
+            t4::Ref r;
+            r.kind = t4::Ref::Struct;
+            r.node = const_cast<t4::Node *>(n);
+            if (!mp && n->kid("techniqueSet") && Same(name, sources[si]->NameOf(r)))   // (not a reference-only copy)
+            {
+                zp = sources[si];
+                mp = n;
+            }
+        });
+    if (!mp || !materialTemplate)
+        return Stub(T5_MATERIAL, name);   // the game's own (or none: the game shows its default)
+    const t4::Zone &z = *zp;
+    const t4::Node &m = *mp;
+    const t4::Ref *tk = m.kid("techniqueSet");
+    const char *t4tech = tk ? z.NameOf(z.Deref(*tk, t4::TypeIndex("MaterialTechniqueSet"))) : "";
+    const char *t5tech = T5Techset(t4tech);
+    MaterialTemplate tm;
+    if (!t5tech && *t4tech && materialTemplate(t4tech, name, tm))
+        t5tech = t4tech;   // a techset Black Ops has by the same name (effects)
+    else if (!t5tech || !materialTemplate(t5tech, name, tm))
+    {
+        notes.push_back("material " + name + ": no Black Ops techset for " + t4tech +
+                        (tk ? " (pointer " + std::to_string(tk->kind) + ":" + std::to_string(tk->alias) + ")" : " (no pointer)"));
+        if (!(t5tech = T5Techset("mc_l_sm_r0c0s0")) || !materialTemplate(t5tech, name, tm))
+            return Stub(T5_MATERIAL, name);
+    }
+    // World at War's textures and constants, by name hash (the same names and hash in both games)
+    std::map<uint32_t, const t4::Node *> texOf;
+    std::map<uint32_t, const uint8_t *> constOf;
+    {
+        auto each = [&](const char *field, const std::function<void(const t4::Node *)> &fn) {
+            t4::Ref r = z.Get(&m, field);
+            if (r.kind == t4::Ref::Struct)
+                fn(r.node);
+            else if (r.kind == t4::Ref::List)
+                for (const t4::Ref &e : *r.list)
+                    if (e.kind == t4::Ref::Struct)
+                        fn(e.node);
+        };
+        each("textureTable", [&](const t4::Node *t) { texOf[(uint32_t)t->i("nameHash")] = t; });
+        each("constantTable", [&](const t4::Node *c) { constOf[(uint32_t)c->i("nameHash")] = c->data; });
+    }
+    // what it names first: its images
+    std::vector<int> imgs;
+    for (const MaterialTemplate::Texture &t : tm.textures)
+    {
+        uint32_t hash;
+        memcpy(&hash, t.def.data(), 4);
+        auto ti = texOf.find(hash);
+        int idx = -1;
+        if (ti != texOf.end())
+        {
+            const t4::Ref *u = ti->second->kid("u");
+            t4::Ref im = u && u->node ? z.Get(u->node, "image") : t4::Ref{};
+            if (im.kind == t4::Ref::Struct)
+                idx = Image(z, *im.node);
+        }
+        if (idx < 0 && !t.image.empty())
+            idx = Stub(T5_IMAGE, t.image[0] == ',' ? t.image.substr(1) : t.image);   // the techset's default (the game's)
+        imgs.push_back(idx);
+    }
+    const int tech = Stub(T5_TECHSET, t5tech);
+
+    t5::WNode *n = New("Material");
+    const int T = n->type;
+    CopySame(m, *n, 0, T);   // info (name, flags, sort key, surface types), counts
+    auto off = [&](const char *f) { return t5::FieldAt(t5::TypeAt(T).firstField + F5(T, f)).off; };
+    // the techset's: state bits for each technique, the state table, flags
+    memcpy(&n->bytes[off("stateBitsEntry")], &tm.material[off("stateBitsEntry")], off("localTechniqueSet") - off("stateBitsEntry"));
+    n->bytes[off("textureCount")] = (uint8_t)tm.textures.size();
+    n->bytes[off("constantCount")] = (uint8_t)(tm.constants.size() / 32);
+    n->bytes[off("stateBitsCount")] = (uint8_t)(tm.stateBits.size() / 8);
+    {
+        t5::WNode *info = New("MaterialInfo", 1);
+        info->bytes.clear();
+        info->kids.emplace_back(Key(F5(info->type, "name")), StrRef(name));
+        n->kids.emplace_back(Key(F5(T, "info")), NodeRef(info));
+    }
+    {
+        t5::WRef r;
+        r.kind = t5::WRef::Asset;
+        r.asset = tech;
+        n->kids.emplace_back(Key(F5(T, "localTechniqueSet")), r);
+    }
+    if (!tm.textures.empty())
+    {
+        t5::WRef list;
+        list.kind = t5::WRef::List;
+        for (size_t i = 0; i < tm.textures.size(); ++i)
+        {
+            t5::WNode *d = New("MaterialTextureDef");
+            memcpy(d->bytes.data(), tm.textures[i].def.data(), d->bytes.size() < tm.textures[i].def.size() ? d->bytes.size() : tm.textures[i].def.size());
+            uint32_t hash;
+            memcpy(&hash, d->bytes.data(), 4);
+            auto ti = texOf.find(hash);
+            if (ti != texOf.end())
+                d->bytes[6] = ti->second->data[6];   // World at War's sampler (filter, mips, clamp)
+            if (imgs[i] >= 0)
+            {
+                t5::WNode *u = New("MaterialTextureDefInfo", 1);
+                u->bytes.clear();
+                t5::WRef r;
+                r.kind = t5::WRef::Asset;
+                r.asset = imgs[i];
+                u->kids.emplace_back(Key(F5(u->type, "image")), r);
+                d->kids.emplace_back(Key(F5(d->type, "u")), NodeRef(u));
+            }
+            list.list.push_back(NodeRef(d));
+        }
+        n->kids.emplace_back(Key(F5(T, "textureTable")), list.list.size() == 1 ? list.list[0] : list);
+    }
+    if (!tm.constants.empty())
+    {
+        std::vector<uint8_t> c = tm.constants;
+        for (size_t i = 0; i + 32 <= c.size(); i += 32)
+        {
+            uint32_t hash;
+            memcpy(&hash, &c[i], 4);
+            auto ci = constOf.find(hash);
+            if (ci != constOf.end())
+                memcpy(&c[i + 16], ci->second + 16, 16);   // World at War's value
+        }
+        n->kids.emplace_back(Key(F5(T, "localConstantTable")), DataRef(c.data(), c.size()));
+    }
+    if (!tm.stateBits.empty())
+        n->kids.emplace_back(Key(F5(T, "stateBitsTable")), DataRef(tm.stateBits.data(), tm.stateBits.size()));
+    return Add(T5_MATERIAL, n, name);
+}
+
+// ---- images: the zone holds each as a name and size; its pixels stream from the mod's images folder (an .iwi the
+// caller writes), as OpenAssetTools' zone does
+int Converter::Image(const t4::Zone &z, const t4::Node &im)
+{
+    t4::Ref self;
+    self.kind = t4::Ref::Struct;
+    self.node = const_cast<t4::Node *>(&im);
+    const std::string name = z.NameOf(self);
+    if (name.empty())
+        return -1;
+    if (name[0] == '$')
+        return Stub(T5_IMAGE, name);   // the engine's own ($white, $identitynormalmap...)
+    auto it = made.find({T5_IMAGE, name});
+    if (it != made.end())
+        return it->second;
+    t5::WNode *n = New("GfxImage");
+    const int T = n->type;
+    CopySame(im, *n, 0, T);   // width, height, depth, picmip flags
+    auto off = [&](const char *f) { return t5::FieldAt(t5::TypeAt(T).firstField + F5(T, f)).off; };
+    n->bytes[off("mapType")] = 0;
+    n->bytes[off("semantic")] = 0;
+    n->bytes[off("category")] = 0;
+    n->bytes[off("delayLoadPixels")] = 1;
+    n->kids.emplace_back(Key(F5(T, "name")), StrRef(name));
+    {
+        // an empty load definition: no pixels in the zone
+        t5::WNode *tex = New("GfxTexture", 1);
+        tex->bytes.clear();
+        t5::WNode *ld = New("GfxImageLoadDef");
+        ld->bytes.resize(t5::FieldAt(t5::TypeAt(ld->type).firstField + F5(ld->type, "data")).off);
+        tex->kids.emplace_back(Key(F5(tex->type, "loadDef")), NodeRef(ld));
+        n->kids.emplace_back(Key(F5(T, "texture")), NodeRef(tex));
+    }
+    images.push_back(ImageFile{name, &z, &im});
+    return Add(T5_IMAGE, n, name);
 }
 
 // ---- models: the same vertex and triangle data; Black Ops adds a fifth part-bits word, tension data and collmaps
@@ -468,7 +656,8 @@ int Converter::Model(const std::string &name)
         t4::Ref mh = z.Get(&m, "materialHandles");
         auto addMat = [&](const t4::Ref &e) {
             const char *mn = z.NameOf(e);
-            mats.push_back(*mn ? Material(mn) : -1);
+            t4::Ref d = z.Deref(e, t4::TypeIndex("Material"));
+            mats.push_back(*mn ? Material(mn, &z, d.kind == t4::Ref::Struct ? d.node : nullptr) : -1);
         };
         if (mh.kind == t4::Ref::List)
             for (const t4::Ref &e : *mh.list)

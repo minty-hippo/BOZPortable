@@ -124,7 +124,14 @@ public:
     Ref Deref(const Ref &r, int want = -1) const;
     Ref Get(const Node *n, const char *field, int i = 0) const;
     const char *Str(const Node *n, const char *field, int i = 0) const;   // a string field ("" if none)
-    const char *NameOf(const Ref &r) const;                                // an asset's name, without a leading ','
+    const char *NameOf(const Ref &r) const;
+    // every struct of a type the walk read (assets hold some inline: World at War's models and weapons, materials)
+    template <class Fn> void ForEachNode(int type, Fn fn) const
+    {
+        for (const Node &n : nodes)
+            if (n.type == type && n.addr != 0xFFFFFFFFu)
+                fn(&n);
+    }                                // an asset's name, without a leading ','
 
     // the walk
     struct Rule;

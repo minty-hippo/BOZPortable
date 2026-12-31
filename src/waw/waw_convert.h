@@ -3,6 +3,7 @@
 #pragma once
 #include "t4_reader.h"
 #include "t5_reader.h"
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -21,17 +22,42 @@ enum : int
     T4_XANIM = 4, T4_XMODEL = 5, T4_MATERIAL = 6, T4_TECHSET = 7, T4_IMAGE = 8, T4_LOCALIZE = 23, T4_WEAPON = 24, T4_FX = 26
 };
 
+// a Black Ops material on the techset a converted material uses: what Black Ops needs that World at War's material
+// cannot say (the state bits for each of its techniques, the constants and textures the techset reads)
+struct MaterialTemplate
+{
+    std::vector<uint8_t> material;            // the Material struct (stateBitsEntry .. maxStreamedMips are taken)
+    struct Texture { std::vector<uint8_t> def; std::string image; };   // MaterialTextureDef, and its image's name
+    std::vector<Texture> textures;
+    std::vector<uint8_t> constants;           // MaterialConstantDef[]
+    std::vector<uint8_t> stateBits;           // GfxStateBits[]
+};
+
+// an image the converted zone streams from the mod's images folder, and where World at War keeps its pixels
+struct ImageFile
+{
+    std::string name;
+    const t4::Zone *zone;
+    const t4::Node *image;   // World at War's GfxImage
+};
+
 class Converter
 {
 public:
+    // the Black Ops material to take a techset's state and layout from (the game's own; a test's reference zone):
+    // one on that techset, preferably of the same name or kind (a HUD icon for a HUD icon)
+    std::function<bool(const std::string &techset, const std::string &name, MaterialTemplate &out)> materialTemplate;
+    std::vector<ImageFile> images;   // the .iwi files the zone needs (written by the caller)
+
     // the World at War zones to take assets from, searched in order
     void AddSource(const t4::Zone *z);
 
     // an asset of the zone being built (converted on first use, with what it needs): its index, or -1
     int Anim(const std::string &name);
     int Model(const std::string &name);
-    // a material for a model or a weapon (until materials convert: a reference to the game's own of that name)
-    int Material(const std::string &name);
+    // a material: converted from World at War's (models hold theirs inline), or a reference to the game's own
+    int Material(const std::string &name, const t4::Zone *z = nullptr, const t4::Node *m = nullptr);
+    int Image(const t4::Zone &z, const t4::Node &image);
     // a reference to an asset the game already has (in its own zones): a named stub the loader resolves
     int Stub(int t5type, const std::string &name);
 
