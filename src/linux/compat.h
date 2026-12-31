@@ -840,7 +840,14 @@ inline int OpenClipboard(HWND h) { (void)h; return 0; }
 inline int EmptyClipboard() { return 0; }
 inline HGLOBAL GlobalAlloc(uint32_t flags, size_t bytes) { (void)flags; return malloc(bytes); }
 inline int CloseClipboard() { return 0; }
-inline int ShowCursor(int show) { (void)show; return 0; }
+// BOZportable: Win32's display counter (show: +1, hide: -1, returns the new count). A constant 0 left RB_SwapBuffers'
+// "until the count matches" loop spinning forever with the cursor hidden; clang removed that side-effect-free loop on
+// Linux, but Apple clang (newer C++ forward-progress rules) kept it: the macOS game hung on a black screen at startup.
+inline int ShowCursor(int show)
+{
+    static int count = 0;
+    return show ? ++count : --count;
+}
 inline int IsDebuggerPresent() { return 0; }
 inline int SetFileAttributesA(const char* name, uint32_t attr) { (void)name; (void)attr; return 1; }
 inline HANDLE OpenProcess(uint32_t acc, int inh, uint32_t pid) { (void)acc; (void)inh; (void)pid; return nullptr; }

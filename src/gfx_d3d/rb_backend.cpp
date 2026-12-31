@@ -5443,9 +5443,11 @@ void RB_SwapBuffers()
     {
         PROF_SCOPED("Win32 Msg Pump"); // ADD
 
+#if !defined(__LINUX__) // BOZportable: the Win32 cursor counter; elsewhere SDL shows and hides the cursor
         desiredShow = g_showCursor - 1;
         for (actualShow = ShowCursor(g_showCursor); actualShow != desiredShow; actualShow = ShowCursor(actualShow < desiredShow))
             ;
+#endif
         while (PeekMessageA(&msg, 0, 0, 0, 0))
         {
             if (!GetMessageA(&msg, 0, 0, 0))
