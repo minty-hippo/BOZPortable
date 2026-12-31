@@ -115,6 +115,21 @@ Node Node::sub(const char *field) const
 // ---- the stream and the loader's memory blocks
 const uint8_t *Zone::Read(size_t bytes)
 {
+    if (src)
+    {
+        if (bufs.empty() || bufs.back().pos + bytes > bufs.back().n)
+        {
+            Fail("the graph holds less than the walk reads");
+            static uint8_t zero[1 << 16];
+            return zero;
+        }
+        Buf &b = bufs.back();
+        const uint8_t *r = b.b + b.pos;
+        b.pos += bytes;
+        out.insert(out.end(), r, r + bytes);
+        p += bytes;
+        return r;
+    }
     if (p + bytes > n)
     {
         Fail("the zone ends early");
@@ -132,6 +147,13 @@ void Zone::Fail(const std::string &why)
     failed = true;
     p = n;
 }
+void Zone::PopBuf()
+{
+    if (!failed && bufs.back().pos != bufs.back().n)
+        Fail(std::string("the walk read less of a ") + bufs.back().what + " than the graph holds (" +
+             std::to_string(bufs.back().pos) + " of " + std::to_string(bufs.back().n) + ")");
+    bufs.pop_back();
+}
 uint64_t Zone::Alloc(uint32_t size, uint32_t align)
 {
     const uint8_t b = stack.back();
@@ -147,6 +169,10 @@ uint64_t Zone::Alloc(uint32_t size, uint32_t align)
         off[4] = o4 + 4;
     }
     off[b] += size;
+    if (off[b] > peak[b])
+        peak[b] = off[b];
+    if (off[4] > peak[4])
+        peak[4] = off[4];
     return at;
 }
 void Zone::Push(uint8_t block)
@@ -189,6 +215,29 @@ Ref Zone::LoadType2(uint16_t type, uint32_t count, Node *parent, const Rule *rul
 {
     const T4Type &T = kT4Types[type];
     const TypeRule *tr = TypeRuleFor(type);
+    const WRef *my = cur;   // writing: what this pointer holds
+    if (src)
+    {
+        if (!my)
+        {
+            Fail(std::string("nothing in the graph for a ") + T.name);
+            return Ref{};
+        }
+        size_t size = 0;
+        const uint8_t *b = Serialize(*my, rule && rule->ptrs, size);
+        PushBuf(b, size, T.name);
+    }
+    struct PopAtEnd { Zone *z; bool on; ~PopAtEnd() { if (on) z->PopBuf(); } } popAtEnd{this, src};
+    // the graph node behind element i of what this pointer holds
+    auto graphNode = [&](uint32_t i) -> WNode * {
+        if (!src || !my)
+            return nullptr;
+        if (my->kind == WRef::Struct)
+            return i == 0 ? my->node : nullptr;
+        if (my->kind == WRef::List && i < my->list.size())
+            return my->list[i].node;
+        return nullptr;
+    };
     uint32_t align = rule && rule->align ? rule->align : T.align;
     Ref out;
     if (rule && rule->ptrs)   // an array of pointers
@@ -206,6 +255,7 @@ Ref Zone::LoadType2(uint16_t type, uint32_t count, Node *parent, const Rule *rul
             memcpy(&v, buf + 4 * i, 4);
             if (v)
                 slots[at + 4 * i] = Slot{list, nullptr, i, {}};
+            cur = src && my && my->kind == WRef::List && i < my->list.size() ? &my->list[i] : nullptr;
             (*list)[i] = Pointer(type, v, parent, -1, &elem, 1);
         }
         out.kind = Ref::List;
@@ -231,7 +281,17 @@ Ref Zone::LoadType2(uint16_t type, uint32_t count, Node *parent, const Rule *rul
         lists.emplace_back();
         std::vector<Ref> *list = &lists.back();
         for (uint32_t i = 0; i < count && !failed; ++i)
+        {
+            const size_t p0 = p;
+            const size_t o0 = src ? this->out.size() : 0;
             list->push_back(tr->custom(*this, parent));
+            // the part as its bytes (for writing it again)
+            Ref &b = list->back();
+            b.kind = Ref::Data;
+            b.data = src ? nullptr : d + p0;
+            b.count = (uint32_t)(src ? this->out.size() - o0 : p - p0);
+            b.type = 0xFFFF;   // (a part read by hand: count is bytes)
+        }
         out.kind = Ref::List;
         out.list = list;
         return out;
@@ -250,6 +310,8 @@ Ref Zone::LoadType2(uint16_t type, uint32_t count, Node *parent, const Rule *rul
             const uint64_t at = Alloc(0, align);
             const uint8_t *head = Read(fl.off);
             Node *c = NewNode(type, head, parent, at);
+            if (src)
+                gmap[c] = graphNode(i);
             const int64_t m = tr->arraysize(*c);
             const uint32_t es = ElemSize(fl);
             Read((size_t)es * (size_t)m);
@@ -278,6 +340,8 @@ Ref Zone::LoadType2(uint16_t type, uint32_t count, Node *parent, const Rule *rul
     for (uint32_t i = 0; i < count && !failed; ++i)
     {
         Node *c = NewNode(type, buf + (size_t)i * T.size, parent, at + (uint64_t)i * T.size);
+        if (src)
+            gmap[c] = graphNode(i);
         Fields(type, c, -1, -1, 0, 0);
         Ref one;
         one.kind = Ref::Struct;
@@ -370,13 +434,26 @@ void Zone::Member(uint16_t type, int fi, Node *c, uint32_t fieldOff, int idx, bo
                 const uint32_t mult = rule && rule->countAt ? (uint32_t)rule->countAt(*c, (int)i)
                                     : rule && rule->count ? (uint32_t)rule->count(*c) : 1;
                 const uint32_t nb = kT4Types[f.type].size * f.ptrArray * mult;
-                Alloc(nb, rule && rule->align ? rule->align : 4);
+                const uint64_t dat = Alloc(nb, rule && rule->align ? rule->align : 4);
                 Ref r;
                 r.kind = Ref::Data;
+                const WRef *k = src ? GraphKid(c, key(i)) : nullptr;
+                if (src)
+                {
+                    if (!k || k->kind != WRef::Data)
+                    {
+                        Fail("no data in the graph for a pointer to an array");
+                        return;
+                    }
+                    PushBuf(k->data.data(), k->data.size());
+                }
                 r.data = Read(nb);
+                if (src)
+                    PopBuf();
                 r.count = f.ptrArray * mult;
                 r.type = f.type;
                 c->kids.emplace_back(key(i), r);
+                dataAt.emplace(dat, r);
             }
             else if (v)
             {
@@ -408,6 +485,7 @@ void Zone::Member(uint16_t type, int fi, Node *c, uint32_t fieldOff, int idx, bo
                 tmp.count = [ca, ii](const Node &nd) { return ca(nd, ii); };
                 r2 = &tmp;
             }
+            cur = src ? GraphKid(c, key(i)) : nullptr;
             Ref r = Pointer(f.type, v, c, fi, r2, f.ptr);
             if (r.kind != Ref::None)
                 c->kids.emplace_back(key(i), r);
@@ -423,6 +501,11 @@ void Zone::Member(uint16_t type, int fi, Node *c, uint32_t fieldOff, int idx, bo
             nodes.push_back(Node{et, c->data + fieldOff + i * es, c, c->block,
                                  nodeAddr == 0xFFFFFFFFu ? nodeAddr : nodeAddr + fieldOff + i * es, {}});
             Node *sc = &nodes.back();
+            if (src)
+            {
+                const WRef *k = GraphKid(c, key(i));
+                gmap[sc] = k ? k->node : nullptr;
+            }
             Ref r;
             r.kind = Ref::Struct;
             r.node = sc;
@@ -464,9 +547,18 @@ Ref Zone::Pointer(uint16_t target, uint32_t v, Node *c, int fi, const Rule *rule
     const T4Type &T = kT4Types[target];
     if (depth == 1 && !strcmp(T.name, "char") && !(rule && rule->count))
     {
-        const char *s = (const char *)d + p;
-        const size_t len = strnlen(s, n - p);
-        Read(len + 1);
+        if (src && (!cur || cur->kind != WRef::Str))
+        {
+            Fail("no string in the graph for a string pointer");
+            return r;
+        }
+        if (src)
+            PushBuf((const uint8_t *)cur->str.c_str(), cur->str.size() + 1);
+        const char *s = src ? cur->str.c_str() : (const char *)d + p;
+        const size_t len = src ? cur->str.size() : strnlen(s, n - p);
+        s = (const char *)Read(len + 1);
+        if (src)
+            PopBuf();
         const uint64_t at = Alloc((uint32_t)len + 1, 1);
         strs.emplace(at, s);
         r.kind = Ref::Str;
@@ -493,6 +585,8 @@ Ref Zone::Pointer(uint16_t target, uint32_t v, Node *c, int fi, const Rule *rule
         const uint64_t at = insStack.back();
         insStack.pop_back();
         slots[at] = Slot{nullptr, nullptr, 0, r};
+        if (getenv("T4_INS"))
+            fprintf(stderr, "ins %s at %u (stream %zu)\n", kT4Types[target].name, (uint32_t)at, p);
     }
     insert = false;
     return r;
@@ -590,8 +684,20 @@ bool Zone::LoadData(std::vector<uint8_t> &&decompressed)
             Fail("an asset of type " + std::to_string(t) + " this reader does not know");
             break;
         }
+        uint32_t hv;
+        memcpy(&hv, d + listAt + 8 * i + 4, 4);
+        insert = hv == INS;   // an inserted header: the loader keeps a pointer slot that references to it name
+        const size_t depth = insStack.size();
         Ref r = LoadType((uint16_t)st, 1, nullptr, nullptr);
+        insert = false;
         assets[i].node = r.kind == Ref::Struct ? r.node : nullptr;
+        if (hv == INS && insStack.size() > depth)
+        {
+            const uint64_t at = insStack.back();
+            insStack.pop_back();
+            slots[at] = Slot{nullptr, nullptr, 0, r};
+            assetIns[(uint32_t)at] = i;
+        }
     }
     if (!failed && p != n)
         Fail("the zone's assets end before the data does");
@@ -599,7 +705,7 @@ bool Zone::LoadData(std::vector<uint8_t> &&decompressed)
 }
 
 // ---- following references
-Ref Zone::Deref(const Ref &r0) const
+Ref Zone::Deref(const Ref &r0, int want) const
 {
     Ref r = r0;
     for (int depth = 0; depth < 8 && r.kind == Ref::Alias; ++depth)
@@ -613,6 +719,17 @@ Ref Zone::Deref(const Ref &r0) const
             a.kind = Ref::Struct;
             a.node = assets[as->second].node;
             return a;
+        }
+        if (want >= 0 && kT4Types[want].kind)
+        {
+            auto na = atAddr.find(k);
+            if (na != atAddr.end() && na->second->type == want)
+            {
+                Ref s;
+                s.kind = Ref::Struct;
+                s.node = na->second;
+                return s;
+            }
         }
         auto st = strs.find(k);
         if (st != strs.end())
@@ -641,6 +758,9 @@ Ref Zone::Deref(const Ref &r0) const
                 r = (*r.list)[0];
             continue;
         }
+        auto da = dataAt.find(k);
+        if (da != dataAt.end())
+            return da->second;
         auto na = atAddr.find(k);
         if (na != atAddr.end())
         {
@@ -697,4 +817,278 @@ const char *Zone::NameOf(const Ref &r0) const
     }
     return s[0] == ',' ? s + 1 : s;
 }
+
+// ---- writing
+uint32_t Zone::PatchValue(const WRef &r)
+{
+    switch (r.kind)
+    {
+    case WRef::None: return 0;
+    case WRef::Raw: return r.raw;
+    case WRef::Asset:   // the pointer slot its inserted header took (so it must be written before what names it)
+        if (r.asset < 0 || r.asset >= (int)assetInsOff.size() || assetInsOff[r.asset] < 0)
+        {
+            Fail("an asset is named before it is written (asset " + std::to_string(r.asset) + ")");
+            return 0;
+        }
+        return ((4u << 29) | (uint32_t)assetInsOff[r.asset]) + 1u;
+    default: return INL;
+    }
+}
+
+// zero a struct's pointer slots (its embedded structs' too; a union's members share bytes, so not those)
+static void ZeroPointers(uint8_t *bytes, uint16_t type)
+{
+    const T4Type &T = kT4Types[type];
+    if (T.kind != 1)
+        return;
+    for (int i = 0; i < T.fieldCount; ++i)
+    {
+        const T4Field &f = kT4Fields[T.firstField + i];
+        const uint32_t es = ElemSize(f);
+        const uint32_t cnt = f.isArray && es ? f.fsize / es : 1;
+        if (f.ptr || f.ptrArray)
+            memset(bytes + f.off, 0, 4 * cnt);
+        else if (kT4Types[f.type].kind == 1)
+            for (uint32_t e = 0; e < cnt; ++e)
+                ZeroPointers(bytes + f.off + e * es, f.type);
+    }
+}
+
+void Zone::Patch(uint8_t *bytes, uint16_t type, WNode *w)
+{
+    ZeroPointers(bytes, type);
+    if (!w)
+        return;
+    const T4Type &T = kT4Types[type];
+    for (auto &k : w->kids)
+    {
+        const int fi = (int)(k.first >> 16);
+        const uint32_t e = k.first & 0xFFFF;
+        if (fi >= T.fieldCount)
+            continue;
+        const T4Field &f = kT4Fields[T.firstField + fi];
+        const uint32_t off = f.off + e * ElemSize(f);
+        if (f.ptr || f.ptrArray)
+        {
+            const uint32_t v = PatchValue(k.second);
+            memcpy(bytes + off, &v, 4);
+        }
+        else if (kT4Types[f.type].kind && k.second.kind == WRef::Struct)
+            Patch(bytes + off, f.type, k.second.node);
+    }
+}
+
+const uint8_t *Zone::Serialize(const WRef &r, bool ptrs, size_t &size)
+{
+    serial.emplace_back();
+    std::vector<uint8_t> &b = serial.back();
+    if (ptrs)
+    {
+        for (const WRef &e : r.list)
+        {
+            const uint32_t v = PatchValue(e);
+            b.insert(b.end(), (const uint8_t *)&v, (const uint8_t *)&v + 4);
+        }
+    }
+    else if (r.kind == WRef::Struct || r.kind == WRef::List)
+    {
+        auto one = [&](const WRef &e) {
+            if (e.kind == WRef::Data)
+                b.insert(b.end(), e.data.begin(), e.data.end());
+            else if (e.kind == WRef::Struct && e.node)
+            {
+                const size_t at = b.size();
+                b.insert(b.end(), e.node->bytes.begin(), e.node->bytes.end());
+                Patch(b.data() + at, e.node->type, e.node);
+            }
+        };
+        if (r.kind == WRef::Struct)
+            one(r);
+        else
+            for (const WRef &e : r.list)
+                one(e);
+    }
+    else if (r.kind == WRef::Data)
+        b = r.data;
+    else if (r.kind == WRef::Str)
+        b.assign(r.str.begin(), r.str.end() + 0), b.push_back(0);
+    size = b.size();
+    return b.data();
+}
+
+const WRef *Zone::GraphKid(const Node *c, uint32_t key)
+{
+    auto it = gmap.find(c);
+    return it == gmap.end() || !it->second ? nullptr : it->second->kid(key);
+}
+
+bool Zone::Write(const std::vector<std::string> &strings, std::vector<WAsset> &list, std::vector<uint8_t> &zone)
+{
+    src = true;
+    failed = false;
+    error.clear();
+    out.assign(52, 0);
+    p = 52;
+    memset(off, 0, sizeof(off));
+    memset(peak, 0, sizeof(peak));
+    stack.assign(1, 4);
+    saved.clear();
+    insStack.clear();
+    // the asset list: script strings (pointers, then the strings), then each asset's type and header
+    const uint32_t sc = (uint32_t)strings.size(), ac = (uint32_t)list.size();
+    Alloc(4 * sc, 4);
+    for (uint32_t i = 0; i < sc; ++i)
+    {
+        const uint32_t v = strings[i].empty() ? 0 : INL;
+        out.insert(out.end(), (const uint8_t *)&v, (const uint8_t *)&v + 4);
+    }
+    for (const std::string &st : strings)
+        if (!st.empty())
+        {
+            out.insert(out.end(), st.begin(), st.end());
+            out.push_back(0);
+            Alloc((uint32_t)st.size() + 1, 1);
+        }
+    assetArr = (uint32_t)(Alloc(0, 4) & 0xFFFFFFFFu);
+    for (const WAsset &a : list)
+    {
+        const uint32_t t = (uint32_t)a.type;
+        out.insert(out.end(), (const uint8_t *)&t, (const uint8_t *)&t + 4);
+        out.insert(out.end(), (const uint8_t *)&INS, (const uint8_t *)&INS + 4);
+    }
+    assetInsOff.assign(ac, -1);
+    off[4] = assetArr + 8 * ac;
+    peak[4] = off[4] > peak[4] ? off[4] : peak[4];
+    p = out.size();
+    for (uint32_t i = 0; i < ac && !failed; ++i)
+    {
+        const int st = AssetStruct(list[i].type);
+        if (st < 0)
+        {
+            Fail("an asset type this writer does not know: " + std::to_string(list[i].type));
+            break;
+        }
+        cur = &list[i].ref;
+        insert = true;
+        const size_t depth = insStack.size();
+        LoadType((uint16_t)st, 1, nullptr, nullptr);
+        insert = false;
+        if (insStack.size() > depth)
+        {
+            assetInsOff[i] = (int64_t)(uint32_t)insStack.back();
+            insStack.pop_back();
+        }
+    }
+    src = false;
+    if (failed)
+        return false;
+    // the XFile header (size after it, external size, block sizes) and the asset list's counts
+    uint32_t hdr[13] = {(uint32_t)(out.size() - 36), 0};
+    for (int b = 0; b < 7; ++b)
+        hdr[2 + b] = peak[b];
+    hdr[9] = sc;
+    hdr[10] = sc ? INL : 0;
+    hdr[11] = ac;
+    hdr[12] = ac ? INL : 0;
+    memcpy(out.data(), hdr, sizeof(hdr));
+    zone.swap(out);
+    out.clear();
+    return true;
+}
+
+std::vector<uint8_t> Zone::FastFile(const std::vector<uint8_t> &zone, uint32_t version)
+{
+    std::vector<uint8_t> f(12);
+    memcpy(f.data(), "IWffu100", 8);
+    memcpy(f.data() + 8, &version, 4);
+    uLongf len = compressBound((uLong)zone.size());
+    f.resize(12 + len);
+    if (compress2(f.data() + 12, &len, zone.data(), (uLong)zone.size(), 9) != Z_OK)
+        return {};
+    f.resize(12 + len);
+    return f;
+}
+
+WRef Zone::ToWriteNode(const Node *nd, bool embedded) const
+{
+    wnodes.emplace_back();
+    WNode *w = &wnodes.back();
+    w->type = nd->type;
+    const T4Type &T = nd->T();
+    if (!embedded)
+    {
+        size_t size = T.size;
+        const TypeRule *tr = TypeRuleFor(nd->type);
+        if (tr && tr->arraysizeField >= 0)
+        {
+            const T4Field &fl = kT4Fields[T.firstField + tr->arraysizeField];
+            size = fl.off + ElemSize(fl) * (size_t)tr->arraysize(*nd);
+        }
+        w->bytes.assign(nd->data, nd->data + size);
+    }
+    for (const auto &k : nd->kids)
+    {
+        const T4Field &f = kT4Fields[T.firstField + (k.first >> 16)];
+        if (f.ptr || f.ptrArray)
+            w->kids.emplace_back(k.first, ToWrite(k.second, f.type));
+        else if (k.second.kind == Ref::Struct && k.second.node)
+            w->kids.emplace_back(k.first, ToWriteNode(k.second.node, true));
+    }
+    WRef r;
+    r.kind = WRef::Struct;
+    r.node = w;
+    return r;
+}
+
+WRef Zone::ToWrite(const Ref &r0, int want) const
+{
+    WRef w;
+    Ref r = r0;
+    if (r.kind == Ref::Alias)
+    {
+        const uint32_t o = (r.alias - 1) & ((1u << 29) - 1);
+        int idx = -1;
+        auto ai = assetIns.find(o);
+        if (ai != assetIns.end())
+            idx = (int)ai->second;
+        else
+        {
+            auto as = assetSlot.find(o);
+            if (as != assetSlot.end())
+                idx = (int)as->second;
+        }
+        if (idx >= 0 && ((r.alias - 1) >> 29) == 4)
+        {
+            w.kind = WRef::Asset;
+            w.asset = idx;
+            return w;
+        }
+        r = Deref(r, want);   // shared data: written again where this pointer is
+        if (r.kind == Ref::Alias || r.kind == Ref::None)
+            return w;
+    }
+    switch (r.kind)
+    {
+    case Ref::Struct:
+        return r.node ? ToWriteNode(r.node, false) : w;
+    case Ref::List:
+        w.kind = WRef::List;
+        for (const Ref &e : *r.list)
+            w.list.push_back(ToWrite(e, want));
+        return w;
+    case Ref::Str:
+        w.kind = WRef::Str;
+        w.str = r.str;
+        return w;
+    case Ref::Data:
+        w.kind = WRef::Data;
+        if (r.data)
+            w.data.assign(r.data, r.data + (size_t)r.count * (r.type == 0xFFFF ? 1 : kT4Types[r.type].size));
+        return w;
+    default:
+        return w;
+    }
+}
+
 } // namespace T4_NS

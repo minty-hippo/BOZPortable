@@ -69,12 +69,50 @@ struct Asset
     Node *node;
 };
 
+// ---- a zone to write: a graph of structs and what their pointers hold (the reader walks it as if it were a file)
+struct WNode;
+struct WRef
+{
+    enum Kind : uint8_t { None, Struct, List, Str, Data, Asset, Raw } kind = None;
+    WNode *node = nullptr;          // Struct: a struct (bytes as the zone holds them; pointer slots are filled in)
+    std::vector<WRef> list;         // List: several structs, or the targets of a pointer array
+    std::string str;                // Str
+    std::vector<uint8_t> data;      // Data: numbers (or a part read by hand, as its bytes)
+    int asset = -1;                 // Asset: another asset of the zone (its index in the asset list)
+    uint32_t raw = 0;               // Raw: the pointer's value as it stands
+};
+struct WNode
+{
+    uint16_t type = 0;
+    std::vector<uint8_t> bytes;     // the struct (with a variable trailing array: header and array); embedded structs: empty
+    std::vector<std::pair<uint32_t, WRef>> kids;   // (field << 16 | element, what it holds), as Node::kids
+    WRef *kid(uint32_t key)
+    {
+        for (auto &k : kids)
+            if (k.first == key)
+                return &k.second;
+        return nullptr;
+    }
+};
+struct WAsset
+{
+    int type;
+    WRef ref;   // a Struct
+};
+
 class Zone
 {
 public:
     // a zone file (decompressed here), or false (with why in error)
     bool Load(const std::string &path);
     bool LoadData(std::vector<uint8_t> &&decompressed);
+    // the zone these assets make (decompressed: XFile header onwards), walked as a load would read it; false: why in error
+    bool Write(const std::vector<std::string> &strings, std::vector<WAsset> &assets, std::vector<uint8_t> &zone);
+    // a zone as a fastfile ("IWffu100", the version, the zlib stream)
+    static std::vector<uint8_t> FastFile(const std::vector<uint8_t> &zone, uint32_t version);
+    // a read zone's asset as a graph to write (shared data copied; references to its assets kept as references)
+    WRef ToWrite(const Ref &r, int want = -1) const;
+    uint32_t peak[7] = {};          // the most each block held: the zone's block sizes
     std::string error;
 
     std::vector<std::string> scriptStrings;
@@ -82,7 +120,8 @@ public:
     std::vector<size_t> assetPos;   // where each asset starts in the data (for diagnostics)
 
     // what a reference names: an alias followed to the data it names (through any pointer it names)
-    Ref Deref(const Ref &r) const;
+    // want: the struct type the pointer names, when known (a struct and its first pointer member share an address)
+    Ref Deref(const Ref &r, int want = -1) const;
     Ref Get(const Node *n, const char *field, int i = 0) const;
     const char *Str(const Node *n, const char *field, int i = 0) const;   // a string field ("" if none)
     const char *NameOf(const Ref &r) const;                                // an asset's name, without a leading ','
@@ -102,10 +141,30 @@ private:
     std::deque<std::vector<Ref>> lists;
     std::unordered_map<uint64_t, Node *> atAddr;
     std::unordered_map<uint64_t, const char *> strs;
+    std::unordered_map<uint64_t, Ref> dataAt;   // inline arrays behind pointers to fixed arrays (const float (*)[2])
     struct Slot { std::vector<Ref> *list; Node *node; uint32_t key; Ref ins; };
     std::unordered_map<uint64_t, Slot> slots;
-    std::unordered_map<uint32_t, uint32_t> assetSlot;
+    std::unordered_map<uint32_t, uint32_t> assetSlot;   // an asset's header in the asset list -> its index
+    std::unordered_map<uint32_t, uint32_t> assetIns;    // the pointer slot an inserted (-2) asset header took -> index
+    std::vector<int64_t> assetInsOff;                   // writing: each written asset's slot (-1: not written yet)
     bool failed = false;
+    // writing: the graph supplies what the walk reads
+    bool src = false;
+    std::vector<uint8_t> out;
+    struct Buf { const uint8_t *b; size_t n, pos; const char *what; };
+    std::vector<Buf> bufs;
+    const WRef *cur = nullptr;
+    std::unordered_map<const Node *, WNode *> gmap;
+    std::deque<std::vector<uint8_t>> serial;
+    uint32_t assetArr = 0;
+    const uint8_t *Serialize(const WRef &r, bool ptrs, size_t &size);
+    void Patch(uint8_t *bytes, uint16_t type, WNode *w);
+    uint32_t PatchValue(const WRef &r);
+    const WRef *GraphKid(const Node *c, uint32_t key);
+    void PushBuf(const uint8_t *b, size_t n, const char *what = "") { bufs.push_back(Buf{b, n, 0, what}); }
+    void PopBuf();
+    WRef ToWriteNode(const Node *n, bool embedded) const;
+    mutable std::deque<WNode> wnodes;   // the graphs ToWrite makes
 
 public:
     // used by the rules (t4_rules.cpp)

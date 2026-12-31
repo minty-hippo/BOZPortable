@@ -1,6 +1,6 @@
 import re, subprocess, sys, json
 sys.path.insert(0, '/home/claude/bozportable/tools/ptr32'); import layout_audit as la
-HDR = ['stringed/stringed_hooks.h','xanim/xanim.h','xanim/xmodel.h','gfx_d3d/r_material.h','bgame/bg_weapons.h','bgame/bg_weapons_load_obj.h','database/db_registry.h','database/db_file_load.h']
+HDR = ['gfx_d3d/fxprimitives.h','stringed/stringed_hooks.h','xanim/xanim.h','xanim/xmodel.h','gfx_d3d/r_material.h','bgame/bg_weapons.h','bgame/bg_weapons_load_obj.h','database/db_registry.h','database/db_file_load.h']
 def parse(txt):
     recs = {}
     for blk in txt.split('*** Dumping AST Record Layout')[1:]:
