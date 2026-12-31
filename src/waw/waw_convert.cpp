@@ -1038,8 +1038,23 @@ int Converter::Weapon(const std::string &t4name)
                 v = std::string("weapon/shellejects/") + fl.eject;
             else if (k.size() > 6 && k.compare(k.size() - 6, 6, "Effect") == 0 && !(gameHas && gameHas(T5_FX, v)))
             {
-                notes.push_back(port + ": dropped effect " + k + "=" + v);
-                v.clear();
+                // World at War's projectile effects Black Ops has no copy of: its own rocket and grenade ones
+                const bool rocket = kv["projTrailEffect"].find("rocket") != std::string::npos ||
+                                    kv["weapClass"] == "rocketlauncher";
+                std::string sub;
+                if (v == "explosions/default_explosion")
+                    sub = rocket ? "weapon/rocket/fx_rocket_xtreme_exp_default" : "explosions/fx_grenadeexp_default";
+                else if (v.find("fx_trail_panzerfaust") != std::string::npos)
+                    sub = "weapon/grenade/fx_trail_rpg";
+                else if (v.find("fx_trail_rifle_grenade") != std::string::npos)
+                    sub = "weapon/grenade/fx_trail_grenade";
+                if (!sub.empty() && gameHas && gameHas(T5_FX, sub))
+                    v = sub;
+                else
+                {
+                    notes.push_back(port + ": dropped effect " + k + "=" + v);
+                    v.clear();
+                }
             }
             else if (k.find("Sound") != std::string::npos && kGenericSounds.count(v))
                 v = kGenericSounds.at(v);

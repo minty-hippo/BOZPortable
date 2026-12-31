@@ -16,14 +16,25 @@ repository: the weapons are converted from the player's own World at War install
 
 ## Start it
 
+Turn on **World at War Weapons** (and, if you like, **World at War Wall Weapons**) in the launcher, or enable `waw` on
+the in-game Mods page. You need World at War installed: the game finds it in Steam's libraries (or set `waw_path` to its
+folder). The first match with the mod on converts the weapons into this folder (about 10 seconds while the level loads;
+notes in `convert.log`); later matches use them as they are, until a newer version of the converter converts them again.
+
+By hand:
+
 ```
-+set fs_mods waw +set bo1_mod_zones waw_weapons [+set waw_walls 1] [+set waw_box 0]
++set fs_mods waw [+set waw_walls 1] [+set waw_box 0] [+set waw_path "<World at War's folder>"]
 ```
 
 ## How it works
 
-- The weapons are in one extra zone, `zone/waw_weapons.ff`, that the engine loads after the level
-  (`bo1_mod_zones`). Their names are `waw_<weapon>` and `waw_<weapon>_upgraded`, so none meets a Black Ops weapon of the
+- The converter is native C++ in the game (`src/waw`): it reads World at War's zombie zones and `.iwd` images, and writes
+  Black Ops assets. Materials take their state from the game's own materials on the same techsets; anything the game
+  already has (effects, Black Ops' own animations) is named, not copied. `tools/waw/wawbuild.cpp` runs it outside the
+  game.
+- The weapons are in one extra zone, `zone/waw_weapons.ff`, that the engine loads after the level whenever the mod is on
+  (as a `bo1_mod_zones` zone). Their names are `waw_<weapon>` and `waw_<weapon>_upgraded`, so none meets a Black Ops weapon of the
   same name.
 - The sounds are not in the zone: `sound/waw_weapons.aliases` lists them, and the engine builds a sound bank from it
   and the WAV files beside it (`src/sound/snd_modbank.cpp`).

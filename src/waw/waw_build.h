@@ -9,7 +9,7 @@
 namespace waw
 {
 // bumped whenever the converter's output changes: a mod folder converted by an older one is converted again
-constexpr int kBuildVersion = 1;
+constexpr int kBuildVersion = 2;
 
 struct BuildInput
 {
