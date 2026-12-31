@@ -4285,6 +4285,27 @@ void DB_TryLoadXFile()
     }
 }
 
+// BOZportable: the path of a zone a stacked mod ships itself (mods/<mod>/zone/<zone>.ff, later mods first), such as
+// the World at War weapons the launcher converts from the player's own install. False when no stacked mod has it.
+bool DB_ModStackZonePath(const char *zoneName, char *path, size_t size)
+{
+    if ( !FS_ModStackActive() )
+        return false;
+    char names[16][64];
+    const int count = FS_ModStackNames(names, 16);
+    for ( int m = count - 1; m >= 0; --m )
+    {
+        Com_sprintf(path, (int)size, "%s\\mods\\%s\\zone\\%s.ff", Sys_DefaultInstallPath(), names[m], zoneName);
+        void *f = CreateFileA(path, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
+        if ( f != (void *)-1 )
+        {
+            CloseHandle(f);
+            return true;
+        }
+    }
+    return false;
+}
+
 int __cdecl DB_TryLoadXFileInternal(const char *zoneName, int zoneFlags)
 {
     char *v2; // eax
@@ -4323,21 +4344,17 @@ int __cdecl DB_TryLoadXFileInternal(const char *zoneName, int zoneFlags)
     zoneFile = CreateFileA(filename, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
     if ( zoneFile == (void *)-1 )
         DB_ModXFileHandle(zoneName, &zoneFile, &zoneDir);
-    // BOZportable: a zone a mod in the stack ships itself (mods/<mod>/zone/<zone>.ff), such as the World at War
-    // weapons the launcher converts from the player's own install; the game's own zone folders still come first
-    if ( zoneFile == (void *)-1 && FS_ModStackActive() )
+    // BOZportable: a zone a mod in the stack ships itself (DB_ModStackZonePath); the game's own folders come first
+    if ( zoneFile == (void *)-1 )
     {
-        char names[16][64];
-        const int count = FS_ModStackNames(names, 16);
-        for ( int m = count - 1; m >= 0 && zoneFile == (void *)-1; --m )
+        char modZone[260];
+        if ( DB_ModStackZonePath(zoneName, modZone, sizeof(modZone)) )
         {
-            char modZone[260];
-            Com_sprintf(modZone, sizeof(modZone), "%s\\mods\\%s\\zone\\%s.ff", Sys_DefaultInstallPath(), names[m], zoneName);
             zoneFile = CreateFileA(modZone, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
             if ( zoneFile != (void *)-1 )
             {
                 I_strncpyz(filename, modZone, sizeof(filename));
-                Com_Printf(10, "mods: zone '%s' from mods/%s\n", zoneName, names[m]);
+                Com_Printf(10, "mods: zone '%s' from %s\n", zoneName, modZone);
             }
         }
     }
@@ -5593,7 +5610,7 @@ char __cdecl DB_FileExists(const char *zoneName, FF_DIR source)
     DB_BuildOSPath_FromSource(zoneName, source, 0x100u, filename);
     zoneFile = CreateFileA(filename, 0x80000000, 1u, 0, 3u, 0x60000000u, 0);
     if ( zoneFile == (void *)-1 )
-        return 0;
+        return source == FFD_DEFAULT && DB_ModStackZonePath(zoneName, filename, sizeof(filename)); // BOZportable
     CloseHandle(zoneFile);
     return 1;
 }
