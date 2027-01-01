@@ -1601,8 +1601,8 @@ void AddPowerupArgs(std::vector<std::string> &args)
 }
 
 // World at War's weapons (mods/waw, converted from the player's own World at War install into the game folder): in
-// every map's Mystery Box and Pack-a-Punch, and optionally World at War's wall weapons back on its maps. Solo and
-// local matches only: a lobby's guests would need the same converted weapons. The game converts them when the first
+// every map's Mystery Box and Pack-a-Punch, and optionally World at War's wall weapons back on its maps. These rows are
+// solo and local play; a lobby has its own (WawLobbyRows), and every player's weapons are compared with the host's. The game converts them when the first
 // match with them on loads (src/waw/waw_engine.cpp), from World at War's install in Steam's libraries.
 bool WawInstalled()
 {
@@ -1645,6 +1645,74 @@ void WawRows(int &r)
                            "and World at War's MP40 on Verrueckt, Shi No Numa and Der Riese.") +
                convertNote).c_str());
 }
+// our World at War weapons as a lobby compares them; the fingerprint is read again when the zone file changes
+net::WawLocal LocalWaw()
+{
+    static net::WawLocal cached;
+    static Uint64 nextCheck = 0;
+    static std::string zoneKey;
+    const Uint64 now = SDL_GetTicks();
+    if (now < nextCheck)
+        return cached;
+    nextCheck = now + 2000;
+    const fs::path mod = fs::path(g_store.gameDir) / "mods" / "waw";
+    std::error_code ec;
+    net::WawLocal w;
+    w.conv = waw::kBuildVersion;
+    if (!fs::is_directory(mod, ec))
+        return cached = net::WawLocal{};   // no mod folder (conv 0): this build can't play with them
+    w.converted = waw::ConvertedVersion(mod.string());
+    const fs::path zone = mod / "zone" / "waw_weapons.ff";
+    const auto size = fs::file_size(zone, ec);
+    const std::string key = ec ? "" : std::to_string(size) + ":" +
+                                          std::to_string(fs::last_write_time(zone, ec).time_since_epoch().count());
+    w.hash = key.empty() ? "" : key == zoneKey ? cached.hash : waw::ZoneHash(mod.string());
+    zoneKey = key;
+#ifdef __ANDROID__
+    w.found = false;   // the game doesn't convert on Android (src/waw/waw_engine.cpp)
+#else
+    w.found = WawFound();
+#endif
+    return cached = w;
+}
+
+bool LobbyWawWanted()
+{
+    return GlobalOn("_waw_lobby_box") || GlobalOn("_waw_lobby_walls");
+}
+
+// the host's World at War weapons for a lobby match: every player needs the same (the lobby compares them)
+void WawLobbyRows(int &r, bool editable)
+{
+    if (!WawAvailable())
+    {
+        Row(r, "World at War Weapons", "Not found", false,
+            "World at War's zombie weapons, converted from your own copy of Call of Duty: World at War. Install World at "
+            "War with Steam to use them.");
+        ++r;
+        return;
+    }
+    const char *every = " Everyone in the lobby needs World at War installed too; whoever hasn't converted the weapons yet "
+                        "converts them when the match loads.";
+    ToggleRow(r, "World at War Weapons", "_waw_lobby_box", editable,
+              (std::string("Adds World at War's zombie weapons to the Mystery Box, with their Pack-a-Punch upgrades.") + every)
+                  .c_str());
+    ToggleRow(r, "World at War Wall Weapons", "_waw_lobby_walls", editable,
+              (std::string("Puts back the wall weapons Black Ops changed on World at War's maps.") + every).c_str());
+}
+
+// a lobby match with World at War's weapons: each game checks its weapons against the host's (waw_expect)
+void AddLobbyWawArgs(const net::StartOrder &o, std::vector<std::string> &args)
+{
+    if (!o.waw)
+        return;
+    args.insert(args.end(), { "+set", "fs_mods", "waw", "+set", "bo1_mod_zones", "waw_weapons", "+set", "waw_net", "1",
+                              "+set", "waw_expect", o.wawHash });
+    if (o.host)
+        args.insert(args.end(), { "+set", "waw_box", GlobalOn("_waw_lobby_box") ? "1" : "0", "+set", "waw_walls",
+                                  GlobalOn("_waw_lobby_walls") ? "1" : "0" });
+}
+
 void AddWawArgs(std::vector<std::string> &args)
 {
     const bool box = GlobalOn("_waw_box", "1"), walls = GlobalOn("_waw_walls");
@@ -1711,6 +1779,7 @@ void StartLobbyGame(const net::StartOrder &o)
                                       "+set", "bo1_ptt", g_store.Get("_pttbutton"),
                                       "+set", "bo1_teamhealth", TeamHealthOn() ? "1" : "0" };
     AddLocalPlayerArgs(args, players);
+    AddLobbyWawArgs(o, args);
     // the name the lobby gave this player (unique in the lobby: a repeated profile name gets " 2"), not the profile's
     for (const net::Member &m : net::GetView().members)
         if (m.you && !m.name.empty())
@@ -2077,6 +2146,13 @@ bool PlayerRow(int index, const net::Member &m, int slot, int light = -1, const 
         rt = m.host ? "HOST  (you)" : "(you)";
     if (right)
         rt = right;
+    else if (m.waw)
+    {
+        // the lobby's World at War weapons: this player's copy
+        const char *tag = m.waw == 'o' ? "WaW" : m.waw == 'c' ? "WaW: converts" : m.waw == 'n' ? "no WaW"
+                        : m.waw == 'd' ? "WaW differs" : "WaW: old launcher";
+        rt = rt.empty() ? tag : std::string(tag) + "   " + rt;
+    }
     if (!rt.empty())
     {
         const ImVec2 sz = ImGui::CalcTextSize(rt.c_str());
@@ -2585,7 +2661,9 @@ void DrawLobby()
     ImGui::BeginChild("lobbyStart", ImVec2(leftW, startH), 0, childFlags);
     if (host)
     {
-        const std::string note = notReady ? std::to_string(notReady) + " not ready" : "";
+        const std::string note = v.wawBlocking ? std::to_string(v.wawBlocking) + " without WaW weapons"
+                                 : notReady  ? std::to_string(notReady) + " not ready"
+                                             : "";
         if (BigRow(r++, "START MATCH", note.c_str(), lobbyPhase))
         {
             if (!g_maps[g_mapIdx].installed)
@@ -2623,6 +2701,12 @@ void DrawLobby()
         ImGui::TextColored(kText, "%s", head ? head : need.c_str());
         ImGui::PopFont();
         ImGui::TextColored(kDim, "%s", v.transport.c_str());
+        if (!v.wawNote.empty())
+        {
+            ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX());
+            ImGui::TextColored(kGoldDim, "%s", v.wawNote.c_str());
+            ImGui::PopTextWrapPos();
+        }
         ImGui::Dummy(ImVec2(0, 2.0f * g_scale));
     }
     int shown = 0;
@@ -3624,6 +3708,7 @@ void DrawModifiersPopup()
             PerkLimitRow(r, lobbyPhase); // the host runs the match: its own setting applies
             PowerupRows(r, lobbyPhase);
             RandomPerkRow(r, v.map, lobbyPhase);
+            WawLobbyRows(r, lobbyPhase);
             if (v.map == "zombie_theater")
                 ToggleRow(r, "Theater YouTube Screen", "_theater_yt", lobbyPhase,
                           "Kino der Toten: lets a player spend 5000 points to play a YouTube video with audio on the theater screen.");
@@ -5793,6 +5878,7 @@ int BO1_LauncherMain(const char *exePath, const char *gameDir)
         }
         DiscordTick();
         UpdateCheckTick();
+        net::SetWaw(LobbyWawWanted(), LocalWaw());   // what the lobby compares (sent when it changes)
         {
             net::StartOrder order;
             if (!g_childRunning && !g_pc.open && net::TakeStartOrder(&order))

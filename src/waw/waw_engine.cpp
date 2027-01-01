@@ -205,17 +205,44 @@ static bool Loaded(bool on)
     return on;
 }
 
-// a network game (a lobby's guests, LAN or online): they would need the very same converted weapons, so the mod
-// stays off there
+// a network game (a lobby's guests, LAN or online): every player needs the very same converted weapons, so the mod
+// is on there only when the launcher's lobby has checked that (waw_net 1, with the host's fingerprint in waw_expect)
 static bool NetworkGame()
 {
     const dvar_s *link = Dvar_FindVar("systemlink");
     return (onlinegame && onlinegame->current.enabled) || (link && link->current.enabled);
 }
 
+static std::string NetDvar(const char *name, const char *desc)
+{
+    const dvar_s *d = Dvar_FindVar(name);
+    if (!d)
+        d = _Dvar_RegisterString(name, "", 0, desc);
+    return d && d->current.string ? std::string((const char *)d->current.string) : std::string();
+}
+
+static bool LobbyWaw()
+{
+    return NetDvar("waw_net", "1: this lobby match has World at War's weapons (set by the launcher)") == "1";
+}
+
 bool WAW_LevelZone()
 {
-    return Loaded(LevelZone());
+    const bool on = Loaded(LevelZone());
+    if (!ModOn() || !NetworkGame() || !LobbyWaw())
+        return on;
+    // a lobby match: this player's weapons have to be the host's, or the match would fall apart (the weapons' numbers
+    // differ); leave it with a reason instead
+    const std::string expect = NetDvar("waw_expect", "the lobby host's World at War weapons fingerprint (set by the launcher)");
+    if (!on)
+        Com_Error(ERR_DROP, "This match uses World at War's weapons, and yours couldn't be converted (see mods/waw/convert.log).");
+    const std::string have = waw::ZoneHash(ModDir().string());
+    if (!expect.empty() && have != expect)
+    {
+        Loaded(false);
+        Com_Error(ERR_DROP, "Your World at War weapons don't match the host's (%s, the host's %s).", have.c_str(), expect.c_str());
+    }
+    return true;
 }
 
 static bool LevelZone()
@@ -223,9 +250,9 @@ static bool LevelZone()
     WawPathDvar();
     if (!ModOn())
         return false;
-    if (NetworkGame())
+    if (NetworkGame() && !LobbyWaw())
     {
-        Com_Printf(16, "waw: World at War's weapons are for solo and local games only: off in this network game\n");
+        Com_Printf(16, "waw: World at War's weapons are off in this network game (the lobby's host didn't turn them on)\n");
         return false;
     }
     static bool s_tried;   // one conversion a run: a failed one is not retried on every level

@@ -102,6 +102,13 @@ int g_bots = 0;
 int g_maxPlayers = 4; // the match size (4 retail, 8 with the 8-player option): the host's, sent in the state
 int g_myId = 0;
 bool g_ready = false;
+
+// World at War's weapons (the waw mod): each launcher reports its converted copy, the host compares them with its own
+WawLocal g_wawLocal;          // ours
+bool g_wawWanted = false;     // host: the lobby's setting
+bool g_hostWaw = false;       // client: the host's lobby has them on ...
+std::string g_hostWawHash;    // ... with these weapons
+int g_hostWawConv = 0;        // ... made by this converter
 std::map<int, bool> g_muted;
 
 struct Peer
@@ -123,6 +130,7 @@ struct Peer
     SOCKET gameSock[4] = { INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET }; // host: tunnel sockets
                                       // towards our game, one per local player of this member
     std::vector<sockaddr_in> candidates; // client: other addresses the host may answer from (its LAN addresses)
+    WawLocal waw;                        // host: the member's World at War weapons (conv 0: its launcher doesn't say)
 };
 
 void CloseGameSocks(Peer &p);
@@ -572,17 +580,52 @@ void EnterLobbyVoice()
 }
 
 // ---- host
+// host: whether its own weapons can be the lobby's (converted by this converter)
+bool HostWawReady()
+{
+    return g_wawLocal.conv > 0 && g_wawLocal.converted == g_wawLocal.conv && !g_wawLocal.hash.empty();
+}
+bool WawOn()
+{
+    return g_wawWanted && HostWawReady();
+}
+// a member's copy against the lobby's (see Member::waw)
+char WawStatus(const WawLocal &w, int conv, const std::string &hash)
+{
+    if (w.conv == 0)
+        return 'u';
+    if (w.conv != conv)
+        return 'd';
+    if (!w.hash.empty() && w.hash == hash)
+        return 'o';
+    if (!w.hash.empty() && w.converted == w.conv)
+        return 'd'; // up to date, and still not the host's: converting again would make the same
+    return w.found ? 'c' : 'n';
+}
+bool WawCanPlay(char st)
+{
+    return st == 'o' || st == 'c';
+}
+std::string WawText(const WawLocal &w)
+{
+    return std::to_string(w.conv) + "|" + std::to_string(w.converted) + "|" + w.hash + "|" + (w.found ? "1" : "0");
+}
+
 std::string StateText()
 {
     std::string phase = g_phase == Phase::Starting ? "starting" : g_phase == Phase::InGame ? "ingame" : "lobby";
     std::string t = phase + "|" + g_map + "|" + std::to_string(g_bots) + "|";
     const Uint64 now = SDL_GetTicks();
-    t += "0," + Clean(g_name) + ",1," + std::to_string(g_localPlayers) + ",0," + (g_micTalking ? "1" : "0") + ",1;";
+    const bool waw = WawOn();
+    t += "0," + Clean(g_name) + ",1," + std::to_string(g_localPlayers) + ",0," + (g_micTalking ? "1" : "0") + ",1," +
+         (waw ? "o" : "-") + ";";
     for (const Peer &p : g_peers)
         t += std::to_string(p.id) + "," + Clean(p.name) + "," + (p.ready ? "1" : "0") + "," +
              std::to_string(p.localPlayers) + "," + std::to_string(p.pingMs) + "," + (now < p.talkingUntil ? "1" : "0") +
-             ",0;";
-    return t + "|" + std::to_string(g_maxPlayers); // a field older launchers ignore
+             ",0," + (waw ? std::string(1, WawStatus(p.waw, g_wawLocal.conv, g_wawLocal.hash)) : "-") + ";";
+    // fields older launchers ignore: the match size; World at War's weapons ("1,<fingerprint>,<converter>" or "0")
+    return t + "|" + std::to_string(g_maxPlayers) + "|" +
+           (waw ? "1," + g_wawLocal.hash + "," + std::to_string(g_wawLocal.conv) : std::string("0"));
 }
 
 void BroadcastState()
@@ -768,6 +811,19 @@ void HostHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8_t
             p->ready = n > 0 && d[0];
             BroadcastState();
             break;
+        case 'M':
+        {
+            // the member's World at War weapons: converter|converted by|fingerprint|World at War installed
+            const auto f = Split(text, '|');
+            if (f.size() < 4)
+                break;
+            p->waw.conv = atoi(f[0].c_str());
+            p->waw.converted = atoi(f[1].c_str());
+            p->waw.hash = Clean(f[2]).substr(0, 32);
+            p->waw.found = f[3] == "1";
+            BroadcastState();
+            break;
+        }
         case 'K':
             SendMsg(*p, 'k', d, (size_t)n);
             if (n >= 8)
@@ -915,6 +971,7 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
             g_phase = Phase::Lobby;
             EnterLobbyVoice();
             Log("lobby: joined as member %d (%s)", g_myId, host.relayed ? "relay" : "direct");
+            SendText(host, 'M', WawText(g_wawLocal));
         }
         break;
     case 'F':
@@ -979,10 +1036,17 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
             mm.pingMs = atoi(e[4].c_str());
             mm.talking = e[5] == "1";
             mm.host = e[6] == "1";
+            mm.waw = e.size() > 7 && !e[7].empty() && e[7][0] != '-' ? e[7][0] : 0;
             mm.you = mm.id == g_myId;
             ms.push_back(mm);
         }
         g_remoteMembers = ms;
+        {
+            const auto w = f.size() > 5 ? Split(f[5], ',') : std::vector<std::string>{};
+            g_hostWaw = w.size() >= 3 && w[0] == "1";
+            g_hostWawHash = g_hostWaw ? Clean(w[1]).substr(0, 32) : "";
+            g_hostWawConv = g_hostWaw ? atoi(w[2].c_str()) : 0;
+        }
         const bool up = g_hostPhase == "starting" || g_hostPhase == "ingame";
         const bool wasUp = prev == "starting" || prev == "ingame";
         if (up && !wasUp && !g_clientGameRunning)
@@ -1001,6 +1065,8 @@ void ClientHandle(const sockaddr_in &from, bool viaRelay, char type, const uint8
             o.proxyPort = o.proxyPorts[0];
             o.voicePort = g_ctlPort;
             o.totalPlayers = g_localPlayers;
+            o.waw = g_hostWaw;
+            o.wawHash = g_hostWawHash;
             g_clientGameRunning = true;
             g_phase = Phase::InGame;
             std::lock_guard<std::mutex> lk(g_mx);
@@ -1615,11 +1681,14 @@ void Publish()
         me.localPlayers = g_localPlayers;
         me.talking = g_micTalking;
         v.members.push_back(me);
+        if (WawOn())
+            v.members.back().waw = 'o';
         for (const Peer &p : g_peers)
         {
             Member m;
             m.id = p.id;
             m.name = p.name;
+            m.waw = WawOn() ? WawStatus(p.waw, g_wawLocal.conv, g_wawLocal.hash) : 0;
             m.ready = p.ready;
             m.localPlayers = p.localPlayers;
             m.pingMs = p.pingMs;
@@ -1647,6 +1716,30 @@ void Publish()
     v.totalPlayers = 0;
     for (const Member &m : v.members)
         v.totalPlayers += m.localPlayers;
+    if (g_isHost)
+    {
+        v.waw = WawOn();
+        v.wawHash = v.waw ? g_wawLocal.hash : "";
+        if (g_wawWanted && !v.waw)
+            v.wawNote = !g_wawLocal.found && g_wawLocal.hash.empty()
+                            ? "World at War's weapons need World at War installed."
+                            : "World at War's weapons aren't converted yet: play one solo match with them on first.";
+        for (const Member &m : v.members)
+            v.wawBlocking += v.waw && !m.host && !WawCanPlay(m.waw);
+    }
+    else
+    {
+        v.waw = g_hostWaw;
+        v.wawHash = g_hostWawHash;
+        if (g_hostWaw)
+        {
+            const char st = WawStatus(g_wawLocal, g_hostWawConv, g_hostWawHash);
+            v.wawNote = st == 'o'   ? "The host plays with World at War's weapons; yours match."
+                        : st == 'c' ? "The host plays with World at War's weapons: yours are converted when the match loads."
+                        : st == 'n' ? "The host plays with World at War's weapons: you need World at War installed to play."
+                                    : "The host plays with World at War's weapons: yours differ (another BOZportable version?).";
+        }
+    }
     std::lock_guard<std::mutex> lk(g_mx);
     g_view = std::move(v);
 }
@@ -1995,6 +2088,22 @@ void StartMatch()
     Queue([] {
         if (!g_isHost || g_phase != Phase::Lobby)
             return;
+        const bool waw = WawOn();
+        if (waw)
+        {
+            // everyone needs the host's very weapons (or to convert the same ones when the match loads)
+            std::string who;
+            for (const Peer &p : g_peers)
+                if (!WawCanPlay(WawStatus(p.waw, g_wawLocal.conv, g_wawLocal.hash)))
+                    who += (who.empty() ? "" : ", ") + p.name;
+            if (!who.empty())
+            {
+                Notice("Can't start with World at War's weapons: " + who +
+                       (who.find(", ") != std::string::npos ? " don't" : " doesn't") +
+                       " have them. Turn them off in Game Modifiers to play without them.");
+                return;
+            }
+        }
         g_phase = Phase::Starting;
         g_startAt = SDL_GetTicks();
         g_nextProbe = SDL_GetTicks() + 3000;
@@ -2007,10 +2116,35 @@ void StartMatch()
         o.totalPlayers = TotalPlayers();
         o.gamePort = 3074;
         o.voicePort = g_ctlPort;
+        o.waw = waw;
+        o.wawHash = waw ? g_wawLocal.hash : "";
         BroadcastState();
         std::lock_guard<std::mutex> lk(g_mx);
         g_orders.push_back(o);
         Log("lobby: starting the match (%d players, %d bots)", o.totalPlayers, o.bots);
+    });
+}
+
+void SetWaw(bool hostOn, const WawLocal &local)
+{
+    static std::mutex mx;
+    static bool lastOn = false, first = true;
+    static WawLocal last;
+    {
+        std::lock_guard<std::mutex> lk(mx);
+        if (!first && lastOn == hostOn && last == local)
+            return;
+        first = false;
+        lastOn = hostOn;
+        last = local;
+    }
+    Queue([hostOn, local] {
+        g_wawWanted = hostOn;
+        g_wawLocal = local;
+        if (g_isHost && g_phase != Phase::Idle)
+            BroadcastState();
+        else if (!g_isHost && g_phase == Phase::Lobby && !g_peers.empty())
+            SendText(g_peers[0], 'M', WawText(g_wawLocal));
     });
 }
 

@@ -29,6 +29,12 @@ const std::vector<std::string> &PortWeapons();
 // World at War's install: has the zones the converter reads
 bool IsWawInstall(const std::string &dir);
 
+// the converted weapons' fingerprint: 16 hex digits of the zone's FNV-1a hash, "" when there is none. The converter is
+// deterministic (the same World at War and Black Ops files make the same zone), so a lobby's players match by this
+std::string ZoneHash(const std::string &modDir);
+// the converter version that made the mod folder's weapons (kBuildVersion then; 0: not converted)
+int ConvertedVersion(const std::string &modDir);
+
 // builds the mod's files; false: why in error (nothing is left half written: the zone is written last)
 bool Build(const BuildInput &in, std::string &error);
 } // namespace waw

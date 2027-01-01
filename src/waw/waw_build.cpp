@@ -4,6 +4,7 @@
 #include "waw_sound.h"
 #include "waw_weapon.h"
 #include <cctype>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -39,6 +40,41 @@ bool IsWawInstall(const std::string &dir)
     std::error_code ec;
     return fs::is_regular_file(fs::path(dir) / "zone" / "english" / "nazi_zombie_factory.ff", ec) &&
            fs::is_regular_file(fs::path(dir) / "zone" / "english" / "common.ff", ec) && fs::is_directory(fs::path(dir) / "main", ec);
+}
+
+std::string ZoneHash(const std::string &modDir)
+{
+    std::ifstream f(fs::path(modDir) / "zone" / "waw_weapons.ff", std::ios::binary);
+    if (!f)
+        return "";
+    uint64_t h = 0xcbf29ce484222325ull;
+    std::vector<char> buf(1 << 16);
+    bool any = false;
+    while (f)
+    {
+        f.read(buf.data(), (std::streamsize)buf.size());
+        const std::streamsize n = f.gcount();
+        for (std::streamsize i = 0; i < n; ++i)
+            h = (h ^ (uint8_t)buf[(size_t)i]) * 0x100000001b3ull;
+        any |= n > 0;
+    }
+    if (!any)
+        return "";
+    char hex[17];
+    snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)h);
+    return hex;
+}
+
+int ConvertedVersion(const std::string &modDir)
+{
+    std::error_code ec;
+    if (!fs::is_regular_file(fs::path(modDir) / "zone" / "waw_weapons.ff", ec))
+        return 0;
+    std::ifstream f(fs::path(modDir) / "zone" / "waw_weapons.version");
+    std::string word;
+    int version = 0;
+    f >> word >> version;
+    return version;
 }
 
 // Black Ops' player animation types (its playeranimtypes list)
