@@ -194,17 +194,53 @@ bool Convert(const std::string &wawDir)
 }
 } // namespace
 
+static bool LevelZone();
+
+// tells the mod's script (maps/waw/_waw.gsc) whether the weapons' zone loads with this level
+static bool Loaded(bool on)
+{
+    if (!Dvar_FindVar("waw_loaded"))
+        _Dvar_RegisterString("waw_loaded", "0", 0, "whether the waw mod's weapons zone loads with this level (set by the game)");
+    Dvar_SetStringByName("waw_loaded", (char *)(on ? "1" : "0"));
+    return on;
+}
+
+// a network game (a lobby's guests, LAN or online): they would need the very same converted weapons, so the mod
+// stays off there
+static bool NetworkGame()
+{
+    const dvar_s *link = Dvar_FindVar("systemlink");
+    return (onlinegame && onlinegame->current.enabled) || (link && link->current.enabled);
+}
+
 bool WAW_LevelZone()
+{
+    return Loaded(LevelZone());
+}
+
+static bool LevelZone()
 {
     WawPathDvar();
     if (!ModOn())
         return false;
+    if (NetworkGame())
+    {
+        Com_Printf(16, "waw: World at War's weapons are for solo and local games only: off in this network game\n");
+        return false;
+    }
     static bool s_tried;   // one conversion a run: a failed one is not retried on every level
     int version = 0;
     const bool have = Converted(version);
     if ((have && version == waw::kBuildVersion) || s_tried)
         return have;
     s_tried = true;
+#ifdef __ANDROID__
+    // converting needs ~1.5 GB of memory and World at War's PC install: weapons converted on a PC and copied into the
+    // mod folder are used, nothing is converted here
+    Com_PrintWarning(16, "waw: World at War's weapons %s; convert them on a PC and copy mods/waw over\n",
+                     have ? "were converted by an older version" : "are not converted");
+    return have;
+#endif
     const std::string wawDir = FindWaw();
     if (wawDir.empty())
     {

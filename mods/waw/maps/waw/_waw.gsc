@@ -22,6 +22,12 @@ main_start()
 	{
 		return;
 	}
+	if ( GetDvar( #"waw_loaded" ) != "1" )
+	{
+		// the weapons' zone isn't loaded (a network game, or World at War's weapons aren't converted)
+		LogPrint( "waw: the weapons are not loaded, the mod is off\n" );
+		return;
+	}
 	map = ToLower( GetDvar( #"mapname" ) );
 
 	if ( box )
