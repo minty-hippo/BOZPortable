@@ -21,6 +21,10 @@ the in-game Mods page. You need World at War installed: the game finds it in Ste
 folder). The first match with the mod on converts the weapons into this folder (about 10 seconds while the level loads;
 notes in `convert.log`); later matches use them as they are, until a newer version of the converter converts them again.
 
+The weapons are for solo and local split-screen games only: in a LAN or online lobby (`systemlink` / `onlinegame`) the
+mod stays off, since every guest would need the same converted weapons. On Android the game doesn't convert: copy a
+`mods/waw` folder converted on a PC.
+
 By hand:
 
 ```
