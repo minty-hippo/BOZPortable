@@ -897,7 +897,7 @@ bo1_wall_spot( spot, out, side )
 	return r;
 }
 
-// +set bo1_survey "x y z;x y z;...": for placing machines, each spot's walls (16 directions: distance, normal), floor and
+// +set bo1_survey "x,y,z|x,y,z|...": for placing machines, each spot's walls (16 directions: distance, normal), floor and
 // ceiling in the log, and four screenshots from it (survey_<n>_<yaw>)
 bo1_survey()
 {
@@ -905,14 +905,14 @@ bo1_survey()
 	if ( text == "" || text == "0" || IsDefined( level.bo1_surveyed ) )
 		return;
 	level.bo1_surveyed = true;
-	spots = StrTok( text, ";" );
+	spots = StrTok( text, "|" );
 	players = get_players();
 	p = players[0];
 	p EnableInvulnerability();
 	p.ignoreme = true;
 	for ( i = 0; i < spots.size; i++ )
 	{
-		c = StrTok( spots[i], " " );
+		c = StrTok( spots[i], "," );
 		if ( c.size < 3 )
 			continue;
 		o = ( float( c[0] ), float( c[1] ), float( c[2] ) );
