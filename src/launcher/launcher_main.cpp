@@ -1640,6 +1640,9 @@ void WawRows(int &r)
                            "and more) to the Mystery Box on every map. Pack-a-Punch gives their World at War upgrades.") +
                convertNote).c_str(),
               "1");
+    ToggleRow(r, "World at War Weapons Only", "_waw_box_only", GlobalOn("_waw_box", "1"),
+              "The Mystery Box holds only World at War's weapons: Black Ops' own are taken out, except the Ray Gun, the "
+              "Wunderwaffe DG-2 and the Monkey Bomb, which World at War's box had too. Wall buys keep their weapons.");
     ToggleRow(r, "World at War Wall Weapons", "_waw_walls", true,
               (std::string("Puts back the wall weapons Black Ops changed on World at War's maps: the Springfield on Verrueckt, "
                            "and World at War's MP40 on Verrueckt, Shi No Numa and Der Riese.") +
@@ -1697,6 +1700,9 @@ void WawLobbyRows(int &r, bool editable)
     ToggleRow(r, "World at War Weapons", "_waw_lobby_box", editable,
               (std::string("Adds World at War's zombie weapons to the Mystery Box, with their Pack-a-Punch upgrades.") + every)
                   .c_str());
+    ToggleRow(r, "World at War Weapons Only", "_waw_lobby_box_only", editable && GlobalOn("_waw_lobby_box"),
+              "The Mystery Box holds only World at War's weapons: Black Ops' own are taken out, except the Ray Gun, the "
+              "Wunderwaffe DG-2 and the Monkey Bomb, which World at War's box had too. Wall buys keep their weapons.");
     ToggleRow(r, "World at War Wall Weapons", "_waw_lobby_walls", editable,
               (std::string("Puts back the wall weapons Black Ops changed on World at War's maps.") + every).c_str());
 }
@@ -1710,7 +1716,8 @@ void AddLobbyWawArgs(const net::StartOrder &o, std::vector<std::string> &args)
                               "+set", "waw_expect", o.wawHash });
     if (o.host)
         args.insert(args.end(), { "+set", "waw_box", GlobalOn("_waw_lobby_box") ? "1" : "0", "+set", "waw_walls",
-                                  GlobalOn("_waw_lobby_walls") ? "1" : "0" });
+                                  GlobalOn("_waw_lobby_walls") ? "1" : "0", "+set", "waw_box_only",
+                                  GlobalOn("_waw_lobby_box") && GlobalOn("_waw_lobby_box_only") ? "1" : "0" });
 }
 
 void AddWawArgs(std::vector<std::string> &args)
@@ -1719,7 +1726,8 @@ void AddWawArgs(std::vector<std::string> &args)
     if (!WawAvailable() || (!box && !walls))
         return;
     args.insert(args.end(), { "+set", "fs_mods", "waw", "+set", "bo1_mod_zones", "waw_weapons", "+set", "waw_box",
-                              box ? "1" : "0", "+set", "waw_walls", walls ? "1" : "0" });
+                              box ? "1" : "0", "+set", "waw_walls", walls ? "1" : "0", "+set", "waw_box_only",
+                              box && GlobalOn("_waw_box_only") ? "1" : "0" });
 }
 
 // "Team Health Bars" (a player's own HUD option, saved): animated health bars for every player in the match

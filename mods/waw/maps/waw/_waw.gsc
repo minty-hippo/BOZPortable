@@ -6,6 +6,9 @@
 //   waw_walls 1          the wall weapons Black Ops changed on its World at War maps go back to World at War's: the
 //                        Springfield on Verrueckt (Black Ops: a second Kar98k), World at War's MP40 on Verrueckt, Shi No
 //                        Numa and Der Riese (Black Ops: its own MP40). Off by default.
+//   waw_box_only 1       (with waw_box) the box holds World at War's weapons only: Black Ops' own leave it, except the
+//                        ones World at War's box had too (the Ray Gun, the Wunderwaffe DG-2, the Monkey Bomb). Off by
+//                        default. Wall buys keep their weapons.
 //
 // Every weapon goes through the original scripts' own include_zombie_weapon() / add_zombie_weapon(), as a map's own
 // include_weapons() does, so the box, the wall buys and Pack-a-Punch treat them like the map's weapons. The weapon names
@@ -56,6 +59,10 @@ main_start()
 		// the M1 Garand's rifle grenade is its alternate weapon
 		maps\_zombiemode_weapons::include_zombie_weapon( "waw_m7_launcher", false );
 		maps\_zombiemode_weapons::include_zombie_weapon( "waw_m7_launcher_upgraded", false );
+		if ( GetDvarInt( #"waw_box_only" ) == 1 )
+		{
+			box_only();
+		}
 	}
 
 	if ( walls )
@@ -67,6 +74,34 @@ main_start()
 	{
 		level thread debug_report();
 	}
+}
+
+// waw_box_only: Black Ops' weapons out of the box. The map's include_weapons() has run (it comes before
+// _zombiemode::main()), and the weapons are added with their box flag from it later (_zombiemode_weapons::init()), so
+// clearing the flag here keeps them out; wall buys don't look at it.
+box_only()
+{
+	// World at War's wonder weapons and the Monkey Bomb: in its box too (Black Ops' copies of them)
+	keep = [];
+	keep["ray_gun_zm"] = true;
+	keep["tesla_gun_zm"] = true;
+	keep["zombie_cymbal_monkey"] = true;
+	keys = GetArrayKeys( level.zombie_include_weapons );
+	removed = 0;
+	for ( i = 0; i < keys.size; i++ )
+	{
+		if ( IsSubStr( keys[i], "waw_" ) || IsDefined( keep[keys[i]] ) || !level.zombie_include_weapons[keys[i]] )
+		{
+			continue;
+		}
+		level.zombie_include_weapons[keys[i]] = false;
+		if ( IsDefined( level.zombie_weapons ) && IsDefined( level.zombie_weapons[keys[i]] ) )
+		{
+			level.zombie_weapons[keys[i]].is_in_box = false;
+		}
+		removed++;
+	}
+	LogPrint( "waw: World at War's weapons only in the box (" + removed + " of Black Ops' taken out)\n" );
 }
 
 // waw_debug 1: once the players are in, what the box and Pack-a-Punch would do with the weapons (games_mp.log)

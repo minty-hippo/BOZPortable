@@ -32,7 +32,7 @@ Without the lobby's switch the mod stays off in network games. On Android the ga
 By hand:
 
 ```
-+set fs_mods waw [+set waw_walls 1] [+set waw_box 0] [+set waw_path "<World at War's folder>"]
++set fs_mods waw [+set waw_walls 1] [+set waw_box 0] [+set waw_box_only 1] [+set waw_path "<World at War's folder>"]
 ```
 
 ## How it works
