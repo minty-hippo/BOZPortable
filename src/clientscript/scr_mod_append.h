@@ -952,8 +952,8 @@ bo1_survey()
 	bo1_gridscan();
 }
 
-// +set bo1_gridscan "x0,y0,x1,y1,z,step[|...]": a floor plan around a spot, for placing machines - each cell '#' where a short
-// vertical probe at height z starts inside something solid (a wall, a pillar), '.' where it doesn't; rows from the north
+// +set bo1_gridscan "x0,y0,x1,y1,z,step[|...]": a floor plan around a spot, for placing machines - each cell '#' where a wall
+// stands between it and the next cell east or north at height z, '.' where none does; rows from the north
 // (y1) down, columns from the west (x0), in the log as bo1_grid lines
 bo1_gridscan()
 {
@@ -983,13 +983,16 @@ bo1_gridscan_area( text )
 		row = "";
 		for ( x = x0; x <= x1; x += st )
 		{
-			tr = BulletTrace( ( x, y, z ), ( x, y, z - 4 ), false, undefined );
-			if ( tr["fraction"] < 0.01 )
+			// a wall between this cell and the next one east or north (sideways traces also meet models, which a
+			// probe starting inside them doesn't)
+			te = BulletTrace( ( x, y, z ), ( x + st, y, z ), false, undefined );
+			tn = BulletTrace( ( x, y, z ), ( x, y + st, z ), false, undefined );
+			if ( te["fraction"] < 1 || tn["fraction"] < 1 )
 				row = row + "#";
 			else
 				row = row + ".";
 			n++;
-			if ( n % 150 == 0 )
+			if ( n % 80 == 0 )
 				wait 0.05;
 		}
 		logprint( "bo1_grid " + int( y ) + " " + row + "\n" );
