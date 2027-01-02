@@ -957,7 +957,7 @@ bo1_pap_init()
 	spot = bo1_machine_spot( "pap", GetDvar( #"mapname" ) );
 	if ( !IsDefined( spot ) )
 		return;
-	if ( !bo1_assetexists( "xmodel", "zombie_vending_packapunch_on" ) || !bo1_assetexists( "weapon", "zombie_knuckle_crack" ) )
+	if ( !bo1_assetexists( "xmodel", "zombie_vending_packapunch_on" ) || !bo1_assetexists( "weaponfile", "zombie_knuckle_crack" ) )
 	{
 		logprint( "bo1_pap: the machine's model or the knuckle crack isn't loaded\n" );
 		return;
