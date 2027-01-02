@@ -851,9 +851,9 @@ bo1_machine_spot( what, map )
 		if ( map == "zombie_cod5_asylum" )
 			s = bo1_spot( ( 1280, 480, 100 ), 0 ); // (the closet behind Quick Revive's wall: its east wall)
 		else if ( map == "zombie_cod5_sumpf" )
-			s = bo1_spot( ( 10400, 1150, -440 ), 90 );
+			s = bo1_spot( ( 10200, 1150, -480 ), 180 ); // (the north wing upstairs: its west wall)
 		else if ( map == "zombie_cod5_factory" )
-			s = bo1_spot( ( -489, -2180, 190 ), 270 );
+			s = bo1_spot( ( -600, -2250, 200 ), 90 ); // (the tunnel west of Quick Revive: its north end)
 	}
 	else if ( what == "pap" )
 	{
@@ -864,7 +864,7 @@ bo1_machine_spot( what, map )
 		else if ( map == "zombie_cod5_asylum" )
 			s = bo1_spot( ( -410, -100, 305 ), 90 ); // (the power room's north wall, clear of its door and desks)
 		else if ( map == "zombie_cod5_sumpf" )
-			s = bo1_spot( ( 10150, 700, -570 ), 90 );
+			s = bo1_spot( ( 10300, 540, -610 ), 0 ); // (the hut's middle section: its east wall)
 	}
 	text = GetDvar( "bo1_" + what + "_spot" );
 	if ( text != "" )
