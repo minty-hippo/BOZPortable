@@ -860,7 +860,7 @@ bo1_machine_spot( what, map )
 		// Nacht: the wall across from the random perk machine; Verrueckt: the power switch's room; Shi No Numa: the
 		// ground floor of the starting hut, its middle, against the wall across from the box's room
 		if ( map == "zombie_cod5_prototype" )
-			s = bo1_spot( ( 0, 316, 190 ), 180 ); // (straight across is a wide window: the pillar beside it)
+			s = bo1_spot( ( -100, 164, 190 ), 180 ); // (straight across is a wide window: the wall south of it)
 		else if ( map == "zombie_cod5_asylum" )
 			s = bo1_spot( ( -450, -225, 305 ), 90 );
 		else if ( map == "zombie_cod5_sumpf" )
