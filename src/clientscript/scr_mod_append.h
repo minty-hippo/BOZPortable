@@ -944,6 +944,45 @@ bo1_survey()
 		}
 	}
 	logprint( "bo1_survey: done\n" );
+	bo1_gridscan();
+}
+
+// +set bo1_gridscan "x0,y0,x1,y1,z,step": a floor plan around a spot, for placing machines - each cell '#' where a short
+// vertical probe at height z starts inside something solid (a wall, a pillar), '.' where it doesn't; rows from the north
+// (y1) down, columns from the west (x0), in the log as bo1_grid lines
+bo1_gridscan()
+{
+	text = GetDvar( #"bo1_gridscan" );
+	if ( text == "" || text == "0" )
+		return;
+	c = StrTok( text, "," );
+	if ( c.size < 6 )
+		return;
+	x0 = float( c[0] );
+	y0 = float( c[1] );
+	x1 = float( c[2] );
+	y1 = float( c[3] );
+	z = float( c[4] );
+	st = float( c[5] );
+	logprint( "bo1_grid: x " + x0 + ".." + x1 + " y " + y1 + ".." + y0 + " z " + z + " step " + st + "\n" );
+	n = 0;
+	for ( y = y1; y >= y0; y -= st )
+	{
+		row = "";
+		for ( x = x0; x <= x1; x += st )
+		{
+			tr = BulletTrace( ( x, y, z ), ( x, y, z - 4 ), false, undefined );
+			if ( tr["fraction"] < 0.01 )
+				row = row + "#";
+			else
+				row = row + ".";
+			n++;
+			if ( n % 150 == 0 )
+				wait 0.05;
+		}
+		logprint( "bo1_grid " + int( y ) + " " + row + "\n" );
+	}
+	logprint( "bo1_grid: done\n" );
 }
 
 // bo1_pap_machine 1: a Pack-a-Punch machine on the World at War maps Black Ops left without one (Nacht, Verrueckt, Shi No
