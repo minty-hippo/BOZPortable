@@ -849,7 +849,7 @@ bo1_machine_spot( what, map )
 		// Verrueckt: the back room's closet by Quick Revive; Shi No Numa: the second room upstairs; Der Riese: the
 		// end of the tunnel by Quick Revive
 		if ( map == "zombie_cod5_asylum" )
-			s = bo1_spot( ( 1060, 402, 100 ), 0 );
+			s = bo1_spot( ( 1280, 480, 100 ), 0 ); // (the closet behind Quick Revive's wall: its east wall)
 		else if ( map == "zombie_cod5_sumpf" )
 			s = bo1_spot( ( 10400, 1150, -440 ), 90 );
 		else if ( map == "zombie_cod5_factory" )
@@ -862,7 +862,7 @@ bo1_machine_spot( what, map )
 		if ( map == "zombie_cod5_prototype" )
 			s = bo1_spot( ( -100, 164, 190 ), 180 ); // (straight across is a wide window: the wall south of it)
 		else if ( map == "zombie_cod5_asylum" )
-			s = bo1_spot( ( -450, -225, 305 ), 90 );
+			s = bo1_spot( ( -410, -100, 305 ), 90 ); // (the power room's north wall, clear of its door and desks)
 		else if ( map == "zombie_cod5_sumpf" )
 			s = bo1_spot( ( 10150, 700, -570 ), 90 );
 	}
