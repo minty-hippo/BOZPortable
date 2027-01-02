@@ -1597,22 +1597,34 @@ void PowerupRows(int &r, bool editable)
 // the maps with the random perk machine (scr_mod_append.h bo1_rp_init: Nacht der Untoten and Kino der Toten)
 bool HasRandomPerkMachine(const std::string &map)
 {
-    return map == "zombie_cod5_prototype" || map == "zombie_theater";
+    return map == "zombie_cod5_prototype" || map == "zombie_theater" || map == "zombie_cod5_asylum" ||
+           map == "zombie_cod5_sumpf" || map == "zombie_cod5_factory";
+}
+// World at War's maps Black Ops left without a Pack-a-Punch (scr_mod_append.h bo1_pap_*)
+bool HasAddedPapMachine(const std::string &map)
+{
+    return map == "zombie_cod5_prototype" || map == "zombie_cod5_asylum" || map == "zombie_cod5_sumpf";
 }
 void RandomPerkRow(int &r, const std::string &map, bool editable)
 {
     if (HasRandomPerkMachine(map))
         ToggleRow(r, "Random Perk Machine", "_randomperk", editable,
-                  "Nacht der Untoten and Kino der Toten: a glass machine that sells a random perk for 3000 points (any "
-                  "perk from the DLC maps). On Kino it needs the power.",
+                  "Nacht der Untoten, Verrueckt, Shi No Numa, Der Riese and Kino der Toten: a glass machine that sells a "
+                  "random perk for 3000 points (any perk from the DLC maps). On Verrueckt, Der Riese and Kino it needs "
+                  "the power.",
                   "1");
+    if (HasAddedPapMachine(map))
+        ToggleRow(r, "Pack-a-Punch Machine", "_papmachine", editable,
+                  "Nacht der Untoten, Verrueckt and Shi No Numa: a Pack-a-Punch machine (5000 points), as on the maps "
+                  "that have one. On Verrueckt it needs the power.");
 }
 void AddPowerupArgs(std::vector<std::string> &args)
 {
     args.insert(args.end(), { "+set", "bo1_pu_perkbottle", GlobalOn("_pu_perkbottle") ? "1" : "0", "+set", "bo1_pu_pap",
                               GlobalOn("_pu_pap") ? "1" : "0", "+set", "bo1_theater_youtube",
                               (strcmp(g_maps[g_mapIdx].ff, "zombie_theater") == 0 && GlobalOn("_theater_yt")) ? "1" : "0",
-                              "+set", "bo1_randomperk", GlobalOn("_randomperk", "1") ? "1" : "0" });
+                              "+set", "bo1_randomperk", GlobalOn("_randomperk", "1") ? "1" : "0", "+set", "bo1_pap_machine",
+                              GlobalOn("_papmachine") ? "1" : "0" });
 }
 
 // World at War's weapons (mods/waw, converted from the player's own World at War install into the game folder): in

@@ -152,6 +152,7 @@ bo1_pu_init()
 	}
 	println( "bo1 powerups: perk bottle " + IsDefined( level.bo1_pu_perk ) + ", pack-a-punch " + IsDefined( level.bo1_pu_pap ) );
 	bo1_rp_init();
+	bo1_pap_init();
 	if ( GetDvarInt( #"bo1_boxtest" ) > 0 )
 		level thread bo1_boxtest( GetDvarInt( #"bo1_boxtest" ) );
 	if ( GetDvarInt( #"bo1_boxmodels" ) > 0 )
@@ -274,10 +275,20 @@ bo1_rp_init()
 {
 	map = GetDvar( #"mapname" );
 	key = "";
+	// where: next to a wall buy (Nacht, Kino), or against the wall a spot's direction reaches (bo1_machine_spot)
 	if ( map == "zombie_cod5_prototype" )
 		key = "sawed";
 	else if ( map == "zombie_theater" )
 		key = "m14";
+	else
+	{
+		spot = bo1_machine_spot( "rp", map );
+		if ( IsDefined( spot ) )
+		{
+			level.bo1_rp_spot = spot;
+			key = "spot";
+		}
+	}
 	if ( GetDvar( #"bo1_rp_weapon" ) != "" )
 		key = GetDvar( #"bo1_rp_weapon" );
 	if ( key == "" || GetDvar( #"bo1_randomperk" ) == "0" )
@@ -359,6 +370,18 @@ bo1_rp_spawn( key )
 {
 	flag_wait( "all_players_connected" );
 	wait 1;
+	bo1_survey();
+	if ( key == "spot" && IsDefined( level.bo1_rp_spot ) )
+	{
+		s = bo1_wall_spot( level.bo1_rp_spot, 22 + GetDvarFloat( #"bo1_rp_out" ), GetDvarFloat( #"bo1_rp_side" ) );
+		if ( !IsDefined( s ) )
+		{
+			logprint( "bo1_rp: no wall from " + level.bo1_rp_spot.origin + " yaw " + level.bo1_rp_spot.yaw + "\n" );
+			return;
+		}
+		bo1_rp_machine( s.origin, s.normal, "spot " + level.bo1_rp_spot.origin );
+		return;
+	}
 	buys = GetEntArray( "weapon_upgrade", "targetname" );
 	trig = undefined;
 	for ( i = 0; i < buys.size; i++ )
@@ -449,13 +472,19 @@ bo1_rp_spawn( key )
 	if ( IsDefined( refFloor ) )
 		refText = "" + refFloor;
 	logprint( "bo1_rp: spot " + side + " floor " + pos[2] + " (buy floor " + refText + ")\n" );
+	bo1_rp_machine( pos, normal, trig.zombie_weapon_upgrade );
+}
+
+// the machine itself, standing at pos with its front along normal
+bo1_rp_machine( pos, normal, what )
+{
 	ang = VectorToAngles( normal );
 	yaw = ang[1] + 90 + GetDvarFloat( #"bo1_rp_yaw" ); // the vending models face their +y
 	pool = "";
 	for ( i = 0; i < level.bo1_rp_perks.size; i++ )
 		pool = pool + " " + level.bo1_rp_perks[i];
 	logprint( "bo1_rp: perks" + pool + "\n" );
-	logprint( "bo1_rp: machine for " + trig.zombie_weapon_upgrade + " at " + pos + " yaw " + yaw + " model " + level.bo1_rp_model + "\n" );
+	logprint( "bo1_rp: machine for " + what + " at " + pos + " yaw " + yaw + " model " + level.bo1_rp_model + "\n" );
 	if ( level.bo1_rp_model != "" )
 	{
 		m = Spawn( "script_model", pos );
@@ -469,8 +498,9 @@ bo1_rp_spawn( key )
 		level.bo1_rp_machine = m;
 		m thread bo1_rp_effects( pos, normal );
 	}
-	// power: every map with the machine except Nacht (no power switch) sells only once the power is on
-	needsPower = GetDvar( #"mapname" ) != "zombie_cod5_prototype" && IsDefined( level.flag ) && IsDefined( level.flag["power_on"] );
+	// power: on the maps with a power switch it sells only once the power is on (Shi No Numa has none: every map
+	// has the flag, not every map sets it)
+	needsPower = bo1_map_has_power();
 	// the triggers stand at the machine's front at mid height: the prompt needs a clear line from the player's eye to
 	// the trigger (at the machine's base, inside the model, it showed only from a few angles)
 	tpos = pos + vector_scale( normal, 24 ) + ( 0, 0, 36 );
@@ -800,6 +830,226 @@ bo1_rp_give( perk )
 
 // test hook: +set bo1_rp_test 1 puts the first player in front of the machine, with points, and buys twice
 // the floor height under a point (a trace down from height top), or undefined
+// the maps whose power switch sets power_on (the others never set the flag _zombiemode makes on every map)
+bo1_map_has_power()
+{
+	map = GetDvar( #"mapname" );
+	if ( map != "zombie_theater" && map != "zombie_cod5_asylum" && map != "zombie_cod5_factory" )
+		return false;
+	return IsDefined( level.flag ) && IsDefined( level.flag["power_on"] );
+}
+
+// where a machine stands on a map: a spot in the room (origin, a few feet up) and the direction of the wall it stands
+// against (yaw); +set bo1_<what>_spot "x y z" and bo1_<what>_spotyaw <yaw> put it elsewhere (what: rp, pap)
+bo1_machine_spot( what, map )
+{
+	s = undefined;
+	if ( what == "rp" )
+	{
+		// Verrueckt: the back room's closet by Quick Revive; Shi No Numa: the second room upstairs; Der Riese: the
+		// end of the tunnel by Quick Revive
+		if ( map == "zombie_cod5_asylum" )
+			s = bo1_spot( ( 1060, 402, 100 ), 0 );
+		else if ( map == "zombie_cod5_sumpf" )
+			s = bo1_spot( ( 10400, 1150, -440 ), 90 );
+		else if ( map == "zombie_cod5_factory" )
+			s = bo1_spot( ( -489, -2180, 190 ), 270 );
+	}
+	else if ( what == "pap" )
+	{
+		// Nacht: the wall across from the random perk machine; Verrueckt: the power switch's room; Shi No Numa: the
+		// ground floor of the starting hut, its middle, against the wall across from the box's room
+		if ( map == "zombie_cod5_prototype" )
+			s = bo1_spot( ( 150, 543, 184 ), 180 );
+		else if ( map == "zombie_cod5_asylum" )
+			s = bo1_spot( ( -450, -225, 305 ), 90 );
+		else if ( map == "zombie_cod5_sumpf" )
+			s = bo1_spot( ( 10150, 700, -570 ), 90 );
+	}
+	if ( GetDvar( "bo1_" + what + "_spot" ) != "" )
+		s = bo1_spot( GetDvarVector( "bo1_" + what + "_spot" ), GetDvarFloat( "bo1_" + what + "_spotyaw" ) );
+	return s;
+}
+
+bo1_spot( origin, yaw )
+{
+	s = SpawnStruct();
+	s.origin = origin;
+	s.yaw = yaw;
+	return s;
+}
+
+// where a machine stands against the wall a spot's direction reaches: its floor position and its front (the wall's
+// normal); side slides it along the wall
+bo1_wall_spot( spot, out, side )
+{
+	dir = AnglesToForward( ( 0, spot.yaw, 0 ) );
+	tr = BulletTrace( spot.origin, spot.origin + vector_scale( dir, 800 ), false, undefined );
+	if ( tr["fraction"] >= 1 )
+		return undefined;
+	normal = VectorNormalize( ( tr["normal"][0], tr["normal"][1], 0 ) );
+	along = ( 0 - normal[1], normal[0], 0 );
+	pos = tr["position"] + vector_scale( normal, out ) + vector_scale( along, side );
+	pos = ( pos[0], pos[1], bo1_rp_footprint_top( pos, normal, along, spot.origin[2] ) );
+	r = SpawnStruct();
+	r.origin = pos;
+	r.normal = normal;
+	return r;
+}
+
+// +set bo1_survey "x y z;x y z;...": for placing machines, each spot's walls (16 directions: distance, normal), floor and
+// ceiling in the log, and four screenshots from it (survey_<n>_<yaw>)
+bo1_survey()
+{
+	text = GetDvar( #"bo1_survey" );
+	if ( text == "" || text == "0" || IsDefined( level.bo1_surveyed ) )
+		return;
+	level.bo1_surveyed = true;
+	spots = StrTok( text, ";" );
+	players = get_players();
+	p = players[0];
+	p EnableInvulnerability();
+	p.ignoreme = true;
+	for ( i = 0; i < spots.size; i++ )
+	{
+		c = StrTok( spots[i], " " );
+		if ( c.size < 3 )
+			continue;
+		o = ( float( c[0] ), float( c[1] ), float( c[2] ) );
+		floorZ = bo1_rp_floor( o, o[2] );
+		up = BulletTrace( o, o + ( 0, 0, 400 ), false, undefined );
+		line = "bo1_survey " + i + " at " + o + " floor ";
+		if ( IsDefined( floorZ ) )
+			line = line + floorZ;
+		else
+			line = line + "-";
+		line = line + " ceiling " + up["position"][2] + ":";
+		for ( a = 0; a < 360; a += 22.5 )
+		{
+			tr = BulletTrace( o, o + vector_scale( AnglesToForward( ( 0, a, 0 ) ), 1500 ), false, undefined );
+			n = tr["normal"];
+			line = line + " " + a + "=" + int( Distance( o, tr["position"] ) ) + "(" + int( n[0] * 100 ) + "," + int( n[1] * 100 ) + ")";
+		}
+		logprint( line + "\n" );
+		eye = o;
+		if ( IsDefined( floorZ ) )
+			eye = ( o[0], o[1], floorZ );
+		for ( a = 0; a < 360; a += 90 )
+		{
+			p SetOrigin( eye );
+			p SetPlayerAngles( ( 10, a, 0 ) );
+			wait 0.6;
+			bo1_shot( "survey_" + i + "_" + a );
+			wait 0.6;
+		}
+	}
+	logprint( "bo1_survey: done\n" );
+}
+
+// bo1_pap_machine 1: a Pack-a-Punch machine on the World at War maps Black Ops left without one (Nacht, Verrueckt, Shi No
+// Numa), run by the original scripts' own Pack-a-Punch (_zombiemode_perks::vending_weapon_upgrade). The machine's model
+// and the knuckle crack are in Black Ops' common zone. Precached here, while the level loads; placed once the players
+// are in.
+bo1_pap_init()
+{
+	if ( GetDvarInt( #"bo1_pap_machine" ) != 1 || GetEntArray( "zombie_vending_upgrade", "targetname" ).size > 0 )
+		return;
+	spot = bo1_machine_spot( "pap", GetDvar( #"mapname" ) );
+	if ( !IsDefined( spot ) )
+		return;
+	if ( !bo1_assetexists( "xmodel", "zombie_vending_packapunch_on" ) || !bo1_assetexists( "weapon", "zombie_knuckle_crack" ) )
+	{
+		logprint( "bo1_pap: the machine's model or the knuckle crack isn't loaded\n" );
+		return;
+	}
+	PrecacheModel( "zombie_vending_packapunch_on" );
+	PrecacheItem( "zombie_knuckle_crack" );
+	PrecacheString( &"ZOMBIE_PERK_PACKAPUNCH" );
+	PrecacheString( &"ZOMBIE_GET_UPGRADED" );
+	PrecacheString( &"ZOMBIE_NEED_POWER" );
+	// the upgrade's burst (the Pack-a-Punch maps' own effect, else the Ray Gun's)
+	if ( !IsDefined( level._effect ) )
+		level._effect = [];
+	if ( !IsDefined( level._effect[ "packapunch_fx" ] ) )
+		level._effect[ "packapunch_fx" ] = loadfx( bo1_firstasset( "fx", "maps/zombie/fx_zombie_packapunch weapon/muzzleflashes/fx_raygun_world" ) );
+	if ( !IsDefined( level.packapunch_timeout ) )
+		level.packapunch_timeout = 15;
+	level thread bo1_pap_spawn( spot );
+}
+
+bo1_pap_spawn( spot )
+{
+	flag_wait( "all_players_connected" );
+	wait 1;
+	bo1_survey();
+	s = bo1_wall_spot( spot, 24 + GetDvarFloat( #"bo1_pap_out" ), GetDvarFloat( #"bo1_pap_side" ) );
+	if ( !IsDefined( s ) )
+	{
+		logprint( "bo1_pap: no wall from " + spot.origin + " yaw " + spot.yaw + "\n" );
+		return;
+	}
+	pos = s.origin;
+	normal = s.normal;
+	ang = VectorToAngles( normal );
+	// the machine's front is its -y (as the Pack-a-Punch maps place theirs)
+	m = Spawn( "script_model", pos );
+	m.angles = ( 0, ang[1] + 90 + GetDvarFloat( #"bo1_pap_yaw" ), 0 );
+	m SetModel( "zombie_vending_packapunch_on" );
+	m.targetname = "bo1_pap_machine";
+	trig = Spawn( "trigger_radius_use", pos + vector_scale( normal, 20 ) + ( 0, 0, 40 ), 0, 48, 80 );
+	trig.targetname = "zombie_vending_upgrade";
+	trig.target = "bo1_pap_machine";
+	trig thread maps\_zombiemode_perks::vending_weapon_upgrade();
+	logprint( "bo1_pap: machine at " + pos + " yaw " + m.angles[1] + " (spot " + spot.origin + " yaw " + spot.yaw + ")\n" );
+	if ( GetDvarInt( #"bo1_pap_test" ) == 1 )
+		level thread bo1_pap_viewtest( pos, normal );
+	// on Verrueckt it needs the power; Nacht and Shi No Numa have none to turn on
+	if ( bo1_map_has_power() && GetDvarInt( #"bo1_pap_testpower" ) != 1 )
+		flag_wait( "power_on" );
+	else
+		wait 0.5;
+	m PlaySound( "zmb_perks_power_on" );
+	level notify( "Pack_A_Punch_on" );
+	logprint( "bo1_pap: on\n" );
+}
+
+// bo1_pap_test 1: the player in front of the machine, screenshots, then an upgrade of the gun in hand
+bo1_pap_viewtest( pos, normal )
+{
+	wait 6;
+	players = get_players();
+	p = players[0];
+	p EnableInvulnerability();
+	p.ignoreme = true;
+	for ( i = 0; i < 3; i++ )
+	{
+		a = ( i - 1 ) * 35;
+		dir = VectorNormalize( RotatePoint( normal, ( 0, a, 0 ) ) );
+		eye = pos + vector_scale( dir, 110 );
+		p SetOrigin( ( eye[0], eye[1], pos[2] ) );
+		p SetPlayerAngles( VectorToAngles( ( pos + ( 0, 0, 40 ) ) - ( eye + ( 0, 0, 60 ) ) ) );
+		wait 1;
+		bo1_shot( "pap_view_" + i );
+		wait 0.5;
+	}
+	// stand at the trigger and use it: the gun goes in, and comes out upgraded
+	p SetOrigin( pos + vector_scale( normal, 45 ) );
+	p SetPlayerAngles( VectorToAngles( ( pos + ( 0, 0, 40 ) ) - ( pos + vector_scale( normal, 45 ) + ( 0, 0, 60 ) ) ) );
+	p maps\_zombiemode_score::add_to_player_score( 10000 );
+	wait 1;
+	before = p GetCurrentWeapon();
+	trig = GetEnt( "zombie_vending_upgrade", "targetname" );
+	trig notify( "trigger", p );
+	wait 1.5;
+	bo1_shot( "pap_in" );
+	wait 4;
+	bo1_shot( "pap_ready" );
+	trig notify( "trigger", p );
+	wait 2;
+	bo1_shot( "pap_out" );
+	logprint( "bo1_pap_test: " + before + " -> " + p GetCurrentWeapon() + ", score " + p.score + "\n" );
+}
+
 bo1_rp_floor( p, top )
 {
 	tr = BulletTrace( ( p[0], p[1], top ), ( p[0], p[1], top - 300 ), false, undefined );

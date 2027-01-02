@@ -2,6 +2,7 @@
 // Searched after BO1Zombies's own tables and before the generated not-ported table (see
 // src/game_sp/scr_sp_tables.h). Add a row per real port, keep the end marker last, then rerun
 // `python tools/gen_sp_builtins.py` so the name's not-ported stub is dropped.
+#include <qcommon/cmd.h>
 #include <EffectsCore/fx_load_obj.h>
 #include "scr_sp_tables.h"
 #include "g_scr_sp_ai.h"
@@ -401,6 +402,28 @@ static void G_f_bo1_startpoints()
     Scr_AddInt(d ? d->current.integer : 500, SCRIPTINSTANCE_SERVER);
 }
 
+// bo1_shot( name ): a screenshot (screenshotJpeg <name>) for the placement surveys of the appended script (bo1_survey,
+// bo1_rp_test, bo1_pap_test); nothing without bo1_survey or one of those on
+static void G_f_bo1_shot()
+{
+    bool on = false;
+    for (const char *n : { "bo1_survey", "bo1_rp_test", "bo1_pap_test" })
+    {
+        const dvar_s *d = Dvar_FindVar(n);
+        on |= d && d->current.string && *(const char *)d->current.string && strcmp((const char *)d->current.string, "0");
+    }
+    const char *name = Scr_GetString(0, SCRIPTINSTANCE_SERVER);
+    if (!on || !name || !*name)
+        return;
+    char clean[64];
+    int n = 0;
+    for (const char *c = name; *c && n < (int)sizeof(clean) - 1; ++c)
+        if (isalnum((unsigned char)*c) || *c == '_')
+            clean[n++] = *c;
+    clean[n] = 0;
+    Cbuf_AddText(0, va("screenshotJpeg %s\n", clean));
+}
+
 static void G_f_bo1_yt_prompt()
 {
     const gentity_s *e = Scr_GetEntity(0);
@@ -694,6 +717,7 @@ const BuiltinFunctionDef g_sp_ai_functions[] =
     { "bo1_round_all", G_f_bo1_round_all, 0 },
     { "bo1_yt_state", G_f_bo1_yt_state, 0 },
     { "bo1_startpoints", G_f_bo1_startpoints, 0 },
+    { "bo1_shot", G_f_bo1_shot, 0 }, // the appended script's placement surveys (screenshots)
     { "getaispeciesarray", G_f_getaispeciesarray, 0 },
     { "getaiarray", G_f_getaiarray, 0 },
     { "createthreatbiasgroup", G_f_createthreatbiasgroup, 0 },
