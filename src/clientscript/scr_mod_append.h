@@ -864,7 +864,7 @@ bo1_machine_spot( what, map )
 		else if ( map == "zombie_cod5_asylum" )
 			s = bo1_spot( ( -410, -100, 305 ), 90 ); // (the power room's north wall, clear of its door and desks)
 		else if ( map == "zombie_cod5_sumpf" )
-			s = bo1_spot( ( 10300, 540, -610 ), 0 ); // (the hut's middle section: its east wall)
+			s = bo1_spot( ( 10500, 700, -610 ), 0 ); // (the hut's middle section: its outer east wall)
 	}
 	text = GetDvar( "bo1_" + what + "_spot" );
 	if ( text != "" )
@@ -1221,6 +1221,7 @@ bo1_rp_viewtest( pos, normal )
 		logprint( line + "\n" );
 	}
 	wait 2;
+	bo1_shot( "rp_view" );
 	logprint( "bo1_rp_test: player at " + p.origin + " machine at " + pos + "\n" );
 	p maps\_zombiemode_score::add_to_player_score( 10000 );
 	wait 20;
