@@ -866,8 +866,13 @@ bo1_machine_spot( what, map )
 		else if ( map == "zombie_cod5_sumpf" )
 			s = bo1_spot( ( 10150, 700, -570 ), 90 );
 	}
-	if ( GetDvar( "bo1_" + what + "_spot" ) != "" )
-		s = bo1_spot( GetDvarVector( "bo1_" + what + "_spot" ), GetDvarFloat( "bo1_" + what + "_spotyaw" ) );
+	text = GetDvar( "bo1_" + what + "_spot" );
+	if ( text != "" )
+	{
+		c = StrTok( text, ", " );
+		if ( c.size >= 3 )
+			s = bo1_spot( ( float( c[0] ), float( c[1] ), float( c[2] ) ), GetDvarFloat( "bo1_" + what + "_spotyaw" ) );
+	}
 	return s;
 }
 
@@ -1062,8 +1067,8 @@ bo1_pap_viewtest( pos, normal )
 	p.ignoreme = true;
 	for ( i = 0; i < 3; i++ )
 	{
-		a = ( i - 1 ) * 35;
-		dir = VectorNormalize( RotatePoint( normal, ( 0, a, 0 ) ) );
+		front = VectorToAngles( normal );
+		dir = AnglesToForward( ( 0, front[1] + ( i - 1 ) * 35, 0 ) );
 		eye = pos + vector_scale( dir, 110 );
 		p SetOrigin( ( eye[0], eye[1], pos[2] ) );
 		p SetPlayerAngles( VectorToAngles( ( pos + ( 0, 0, 40 ) ) - ( eye + ( 0, 0, 60 ) ) ) );
