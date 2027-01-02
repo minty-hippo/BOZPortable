@@ -1385,7 +1385,9 @@ std::string Timestamp()
 
 fs::path DesktopDir()
 {
-#if defined(_WIN32)
+#if defined(__ANDROID__)
+    return fs::path(g_gameDir); // (no desktop: the BOZportable folder, which a file manager shows)
+#elif defined(_WIN32)
     char buf[MAX_PATH] = {};
     if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, buf)) && buf[0])
         return fs::path(buf);
@@ -1798,7 +1800,7 @@ void DoPackageLogs()
     SetState(State::Idle, "Packaged " + std::to_string(count) + " log file(s) to " + zipPath.string(), 1.0f, "Complete");
 }
 
-void DoExportCleanPortable(std::string version, std::string destParent)
+void DoExportCleanPortable(std::string version, std::string destParent, bool includeWaw)
 {
     Progress("Scanning files for clean portable export...", 0.05f, "Scanning files...");
     std::error_code ec;
@@ -1834,6 +1836,9 @@ void DoExportCleanPortable(std::string version, std::string destParent)
     };
     std::vector<CopyItem> items;
     uint64_t totalBytes = 0;
+    // the waw mod's converted World at War weapons (World at War's own content, from this player's copy)
+    const fs::path wawDir = srcRoot / "mods" / "waw";
+    int wawFiles = 0;
 
     auto collectDir = [&](auto &self, const fs::path &curSrc, const fs::path &curDst, bool isMainDir) -> void {
         for (const auto &e : fs::directory_iterator(curSrc, fs::directory_options::follow_directory_symlink, ec))
@@ -1851,6 +1856,8 @@ void DoExportCleanPortable(std::string version, std::string destParent)
                 if (isMainDir && (lower == "screenshots" || lower == "launcher" || lower == "players" || lower == "bo1_raw" ||
                                   lower == "vkcache"))
                     continue;
+                if (curSrc == wawDir && (lower == "zone" || lower == "images" || lower == "sound") && !includeWaw)
+                    continue;
                 self(self, e.path(), curDst / name, curSrc == srcRoot && lower == "main");
             }
             else if (e.is_regular_file(ec))
@@ -1862,6 +1869,11 @@ void DoExportCleanPortable(std::string version, std::string destParent)
                     continue;
                 const uint64_t sz = e.file_size(ec);
                 totalBytes += sz;
+                {
+                    const std::string rel = e.path().lexically_relative(wawDir).generic_string();
+                    wawFiles += !rel.empty() && rel.rfind("..", 0) != 0 &&
+                                (rel.rfind("zone/", 0) == 0 || rel.rfind("images/", 0) == 0 || rel.rfind("sound/", 0) == 0);
+                }
                 items.push_back({ e.path(), curDst / name, sz });
             }
         }
@@ -1876,6 +1888,8 @@ void DoExportCleanPortable(std::string version, std::string destParent)
     }
 
     AddLine("exporting " + std::to_string(items.size()) + " file(s) to " + dstRoot.string());
+    AddLine(includeWaw ? "World at War weapons: " + std::to_string(wawFiles) + " converted file(s) included"
+                       : std::string("World at War weapons: left out"));
     uint64_t doneBytes = 0;
     for (size_t i = 0; i < items.size(); ++i)
     {
@@ -1921,7 +1935,10 @@ void DoExportCleanPortable(std::string version, std::string destParent)
         }
     }
 
-    SetState(State::Idle, "Exported clean portable build to " + dstRoot.string(), 1.0f, "Complete");
+    SetState(State::Idle,
+             "Exported clean portable build to " + dstRoot.string() +
+                 (includeWaw && wawFiles ? " (with your converted World at War weapons: keep it to your own devices)" : ""),
+             1.0f, "Complete");
 }
 } // namespace
 
@@ -1962,17 +1979,19 @@ void CleanBuildCache()
     Launch(DoCleanBuildCache);
 }
 
-void ExportCleanPortable(const std::string &version, const std::string &destParent)
+void ExportCleanPortable(const std::string &version, const std::string &destParent, bool includeWaw)
 {
     static std::string s_ver, s_dest;
+    static bool s_waw;
     {
         std::lock_guard<std::mutex> lk(g_mx);
         if (g_status.state == State::Checking || g_status.state == State::Working)
             return;
         s_ver = version;
         s_dest = destParent;
+        s_waw = includeWaw;
     }
-    Launch([] { DoExportCleanPortable(s_ver, s_dest); });
+    Launch([] { DoExportCleanPortable(s_ver, s_dest, s_waw); });
 }
 
 void PackageLatestLogs()

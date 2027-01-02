@@ -47,7 +47,9 @@ void UpdateAndBuild();
 void InstallBuildTools();
 void UninstallBuildTools();
 // exports a clean, profile/config/log-free portable copy (with game files) to Desktop
-void ExportCleanPortable(const std::string &version, const std::string &destParent = std::string()); // destParent: the Desktop when empty
+// destParent: the Desktop when empty; includeWaw: the waw mod's converted World at War weapons go along (mods/waw's
+// zone, images and sound; its scripts always do), for the player's own other devices
+void ExportCleanPortable(const std::string &version, const std::string &destParent = std::string(), bool includeWaw = true);
 // packages the latest log files into a .zip on Desktop
 void PackageLatestLogs();
 // what the build tools take on disk (the Updates page): scanned in the background, then read with BuildTools()

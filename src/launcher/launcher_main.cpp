@@ -212,6 +212,13 @@ bool g_companion = false;
 // text popup here shows only the text
 bool g_bottomScreen = false;
 // a handheld's small screen (Android): a narrower menu with bigger labels, a bigger START MATCH
+// Discord's desktop app (Rich Presence talks to it): not on Android
+#if defined(__ANDROID__)
+constexpr bool kDiscordSupported = false;
+#else
+constexpr bool kDiscordSupported = true;
+#endif
+
 #ifdef __ANDROID__
 const bool kCompact = true;
 #else
@@ -841,7 +848,11 @@ bool StartGame(const std::vector<std::string> &matchArgs)
     }
     g_childMap.clear();
     g_childLocal = 1;
+#if defined(BO1Z_HAS_OPENXR)
     g_childVr = g_store.Get("_vr") == "1";
+#else
+    g_childVr = false;
+#endif
     g_childRange = false;
     for (size_t i = 0; i + 1 < args.size(); ++i)
     {
@@ -863,7 +874,11 @@ bool StartGame(const std::vector<std::string> &matchArgs)
 #endif
     // VR (Settings > VR > Play in VR): the game started for the headset (BO1_VR=1: vr/bo1_xr.cpp)
     {
+#if defined(BO1Z_HAS_OPENXR)
         const bool vr = g_store.Get("_vr") == "1";
+#else
+        const bool vr = false; // (no headset support in this build: a setting copied from another device is ignored)
+#endif
 #if defined(_WIN32)
         SetEnvironmentVariableA("BO1_VR", vr ? "1" : nullptr);
 #else
@@ -1604,6 +1619,13 @@ void AddPowerupArgs(std::vector<std::string> &args)
 // every map's Mystery Box and Pack-a-Punch, and optionally World at War's wall weapons back on its maps. These rows are
 // solo and local play; a lobby has its own (WawLobbyRows), and every player's weapons are compared with the host's. The game converts them when the first
 // match with them on loads (src/waw/waw_engine.cpp), from World at War's install in Steam's libraries.
+#if defined(__ANDROID__)
+const char *const kWawMissingHelp = "World at War's zombie weapons, converted on a PC from your own copy of Call of Duty: "
+                                    "World at War. Copy the mods/waw folder of a PC that has converted them here.";
+#else
+const char *const kWawMissingHelp = "World at War's zombie weapons, converted from your own copy of Call of Duty: World "
+                                    "at War. Install World at War with Steam to use them.";
+#endif
 bool WawInstalled()
 {
     std::error_code ec;
@@ -1611,6 +1633,9 @@ bool WawInstalled()
 }
 bool WawFound()
 {
+#if defined(__ANDROID__)
+    return false; // (the game doesn't convert on Android: a PC's converted mods/waw is copied over)
+#endif
     static int s_found = -1;   // looked for once a run
     if (s_found < 0)
         s_found = !BO1_FindInstalls({"Call of Duty World at War", "Call of Duty - World at War", "Call of Duty: World at War", "CoDWaW"},
@@ -1628,8 +1653,7 @@ void WawRows(int &r)
     if (!WawAvailable())
     {
         Row(r, "World at War Weapons", "Not found", false,
-            "World at War's zombie weapons, converted from your own copy of Call of Duty: World at War. Install World at "
-            "War with Steam to use them.");
+            kWawMissingHelp);
         ++r;
         return;
     }
@@ -1690,8 +1714,7 @@ void WawLobbyRows(int &r, bool editable)
     if (!WawAvailable())
     {
         Row(r, "World at War Weapons", "Not found", false,
-            "World at War's zombie weapons, converted from your own copy of Call of Duty: World at War. Install World at "
-            "War with Steam to use them.");
+            kWawMissingHelp);
         ++r;
         return;
     }
@@ -2635,7 +2658,7 @@ void DrawLobby()
             SetStatus(discord::Connected() ? "Invite copied. You can also invite from Discord: + in a chat > Invite to join."
                                            : "Invite copied: paste it in a Discord chat.");
         }
-        if (!DiscordAppId().empty())
+        if (kDiscordSupported && !DiscordAppId().empty())
         {
             const bool on = g_store.GetGlobal("_discord", "1") == "1";
             if (Row(r++, "Discord Invites", !on ? "Off" : discord::Connected() ? "On" : "On (Discord not running)", true,
@@ -2854,6 +2877,11 @@ void DrawProfiles()
 // rows that only matter with another setting on: the upscaler's quality and sharpness with an upscaler chosen
 bool SettingHidden(const Setting &s)
 {
+#if defined(__ANDROID__)
+    // the app always fills the device's own screen: no window modes, monitors or refresh rates to pick
+    if (!strcmp(s.key, "_displaymode") || !strcmp(s.key, "r_monitor") || !strcmp(s.key, "_refresh"))
+        return true;
+#endif
 #if defined(_WIN32)
     // MSAA (an Upscaler choice) draws at full resolution: no upscaler quality, sharpness or render resolution
     const std::string up = g_store.Get("r_vk_upscale");
@@ -2867,7 +2895,11 @@ bool SettingHidden(const Setting &s)
 }
 
 const char *const kSettingsTabs[] = { "Graphics", "Display", "Audio", "Controls", "VR" };
+#if defined(BO1Z_HAS_OPENXR)
 constexpr int kSettingsTabCount = 5;
+#else
+constexpr int kSettingsTabCount = 4; // (no VR tab: this build has no headset support; OpenXR is in the Linux builds)
+#endif
 
 // Settings > Display: a desktop shortcut with BOZportable's icon or one made from one of the game's Zombies pictures
 // (launcher_shortcut.cpp); the chosen picture is previewed beside the rows (read in the background)
@@ -3037,8 +3069,10 @@ void DrawSettings()
             if (!strcmp(s.tab, tab) && !SettingHidden(s))
                 SettingRow(r++, s);
     }
+#if !defined(__ANDROID__)
     if (!strcmp(tab, "Display"))
-        ShortcutRows(r);
+        ShortcutRows(r); // (a desktop shortcut: Android's launcher icon is the app's own)
+#endif
     if (!strcmp(tab, "Graphics"))
     {
         // build the shaders of one map or all of them (PrecompileBegin), any time
@@ -3093,6 +3127,9 @@ std::string DiscordAppId()
 void UpdateCheckTick()
 {
     static Uint64 s_next = 8000;
+#if defined(__ANDROID__)
+    return; // (the app updates as a new APK: nothing here to check)
+#endif
     if (g_selfTest || g_store.GetGlobal("_autocheck", "1") != "1")
         return;
     const Uint64 now = SDL_GetTicks();
@@ -3114,7 +3151,7 @@ bool UpdateAvailableNow(update::Status *out = nullptr)
 // Discord presence follows the lobby; an invite accepted in Discord joins its lobby (leaving the one we are in)
 void DiscordTick()
 {
-    const bool want = !DiscordAppId().empty() && g_store.GetGlobal("_discord", "1") == "1";
+    const bool want = kDiscordSupported && !DiscordAppId().empty() && g_store.GetGlobal("_discord", "1") == "1";
     if (want != discord::Enabled())
     {
         if (want)
@@ -3217,6 +3254,25 @@ void DrawUpdates()
     int r = 0;
     const update::Status st = update::Get();
     SectionTitle("UPDATES");
+#if defined(__ANDROID__)
+    // the app updates as a new APK: no channel, checks, source or build tools here
+    {
+        ImGui::TextColored(kDim, "Installed build: %s", g_sourceCommit.empty() ? "unknown" : g_sourceCommit.substr(0, 7).c_str());
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(kText, "Updates come as a new BOZportable app: install the newer APK over this one. Your game "
+                                  "files, profiles and settings are kept.");
+        if (!st.message.empty())
+            ImGui::TextColored(st.state == update::State::Failed ? ImVec4(1.0f, 0.45f, 0.35f, 1.0f) : kGold, "%s",
+                               st.message.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 6.0f * g_scale));
+        const bool busy = update::Busy();
+        if (ButtonRow(r++, "Package Latest Logs (.zip)", !busy))
+            update::PackageLatestLogs(); // (into the BOZportable folder: Android has no desktop)
+        g_rowCount = r;
+        return;
+    }
+#endif
     // the build tools' size on disk (measured in the background when this page opens and after changes)
     static bool s_scanned;
     if (!s_scanned)
@@ -3616,10 +3672,23 @@ void DrawFiles()
                            ust.message.c_str());
         ImGui::PopTextWrapPos();
     }
+#if !defined(__ANDROID__)
+    // (Android: no desktop, and its game folder comes from a PC's)
+    if (WawInstalled())
+        ToggleRow(r, "Include World at War Weapons", "_export_waw", !updateBusy,
+                  "Export Clean Portable takes your converted World at War weapons along (mods/waw), so a device that "
+                  "can't convert them (Android, the Steam Frame) has them too. They are World at War's own content, "
+                  "from your copy: turn this off for a copy you give to someone else.",
+                  "1");
     if (ButtonRow(r++, "Export Clean Portable to Desktop", !updateBusy))
-        OpenConfirm("Export a clean, profile/config/log-free portable install to your Desktop? Its game archives are "
-                    "written trimmed to what Zombies uses and with Opus sounds (a few minutes).",
-                    [] { update::ExportCleanPortable(g_sourceCommit.empty() ? "dev" : g_sourceCommit.substr(0, 7)); });
+    {
+        const bool waw = WawInstalled() && GlobalOn("_export_waw", "1");
+        OpenConfirm(std::string("Export a clean, profile/config/log-free portable install to your Desktop? Its game "
+                                "archives are written trimmed to what Zombies uses and with Opus sounds (a few minutes).") +
+                        (waw ? " Your converted World at War weapons go along." : ""),
+                    [waw] { update::ExportCleanPortable(g_sourceCommit.empty() ? "dev" : g_sourceCommit.substr(0, 7), "", waw); });
+    }
+#endif
     if (ButtonRow(r++, "Check Again", !updateBusy))
     {
         RescanFiles();
@@ -3633,7 +3702,11 @@ void DrawQuit()
 {
     int r = 0;
     SectionTitle("QUIT");
+#if defined(__ANDROID__)
+    if (ButtonRow(r++, "Quit"))
+#else
     if (ButtonRow(r++, "Quit to Desktop"))
+#endif
         g_running = false;
     g_rowCount = r;
 }
