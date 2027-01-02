@@ -851,7 +851,7 @@ bo1_machine_spot( what, map )
 		if ( map == "zombie_cod5_asylum" )
 			s = bo1_spot( ( 1280, 480, 100 ), 0 ); // (the closet behind Quick Revive's wall: its east wall)
 		else if ( map == "zombie_cod5_sumpf" )
-			s = bo1_spot( ( 10200, 1150, -480 ), 180 ); // (the north wing upstairs: its west wall)
+			s = bo1_spot( ( 10200, 1240, -480 ), 180 ); // (the north wing upstairs: its west wall, clear of the window and bed)
 		else if ( map == "zombie_cod5_factory" )
 			s = bo1_spot( ( -600, -2250, 200 ), 90 ); // (the tunnel west of Quick Revive: its north end)
 	}
